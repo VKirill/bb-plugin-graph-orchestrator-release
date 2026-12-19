@@ -1,0 +1,373 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import {
+  createCoreBridgeService,
+  ORCHESTRATOR_ROLES,
+  probeBbRuntime,
+} from "@/src/modules/core-bridge/server";
+import { createLogger, type LogEntry } from "@/src/shared/logger";
+
+type FakeHost = ReturnType<typeof createFakePluginHost>;
+
+const SECRET_API_KEY = "dummy-api-value-001";
+const SECRET_TOKEN = "dummy-tok-value-002";
+
+function captureServiceLogs(): {
+  logger: ReturnType<typeof createLogger>;
+  entries: LogEntry[];
+  lines: () => string[];
+} {
+  const entries: LogEntry[] = [];
+  const collected: string[] = [];
+  const logger = createLogger("CoreBridgeService", {
+    level: "debug",
+    sink: (entry, line) => {
+      entries.push(entry);
+      collected.push(line);
+    },
+  });
+  return { logger, entries, lines: () => [...collected] };
+}
+
+function exposeSdkThreads(host: FakeHost, threadsArea: Record<string, unknown>): void {
+  Object.defineProperty(host.bb, "sdk", {
+    value: { threads: threadsArea },
+    configurable: true,
+  });
+}
+
+function makeStockHost(): {
+  dataDir: string;
+  host: FakeHost;
+  sent: unknown[];
+  spawned: Array<Record<string, unknown>>;
+} {
+  const dataDir = mkdtempSync(join(tmpdir(), "bb-core-bridge-"));
+  const sent: unknown[] = [];
+  const spawned: Array<Record<string, unknown>> = [];
+  const host = createFakePluginHost({ dataDir });
+  exposeSdkThreads(host, {
+    spawn: async (args: unknown) => {
+      spawned.push(args as Record<string, unknown>);
+      return { threadId: "thr_stock_1" };
+    },
+    get: async () => ({ id: "thr_stock_1" }),
+    send: async (args: unknown) => {
+      sent.push(args);
+      return {};
+    },
+  });
+  return { dataDir, host, sent, spawned };
+}
+
+async function disposeHost(dataDir: string, host: FakeHost): Promise<void> {
+  try {
+    await host.harness.lifecycle.dispose();
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+}
+
+describe("core-bridge stock-bb-0.52 runtime", () => {
+  it("probes safely when bb.sdk access throws before binding", async () => {
+    const { dataDir, host } = makeStockHost();
+    try {
+      const unbound = {
+        agents: {},
+        background: {},
+        server: {},
+        get sdk(): unknown {
+          throw new Error("SDK not bound");
+        },
+      } as unknown as BbPluginApi;
+      const probe = probeBbRuntime(unbound);
+      expect(probe.sdkBound).toBe(false);
+      expect(probe.runtimeMode).toBe("stock-bb-0.52");
+      expect(createCoreBridgeService(host.bb).inspectRuntime().runtimeMode).toBe("stock-bb-0.52");
+    } finally {
+      await disposeHost(dataDir, host);
+    }
+  });
+
+  it("registers stock advisory policies and reuses keyed threads from SQLite", async () => {
+    const { logger, lines } = captureServiceLogs();
+    const { dataDir, host, spawned } = makeStockHost();
+    try {
+      const service = createCoreBridgeService(host.bb, { logger });
+      const policies = service.registerRolePolicies();
+      expect(policies.mode).toBe("stock-advisory");
+      expect(policies.registeredRoles).toEqual([...ORCHESTRATOR_ROLES]);
+      const first = await service.spawnRoleThread({
+        threadKey: "worker-stock-1",
+        role: "code-worker",
+        title: "Stock worker",
+        prompt: "Do the slice.",
+        projectId: "proj_stock",
+      });
+      expect(first.policyEnforcement).toBe("stock-advisory");
+      expect(first.via).toBe("stock-sqlite-key");
+      expect(first.reused).toBe(false);
+      const second = await service.spawnRoleThread({
+        threadKey: "worker-stock-1",
+        role: "code-worker",
+        title: "Stock worker",
+        prompt: "Do the slice.",
+        projectId: "proj_stock",
+      });
+      expect(second.reused).toBe(true);
+      expect(second.threadId).toBe(first.threadId);
+      expect(spawned).toHaveLength(1);
+      for (const args of spawned) {
+        expect(Object.keys(args).some((key) => key.startsWith("experimental_vk"))).toBe(false);
+      }
+      expect(lines().some((line) => line.includes("Stock SQLite keyed-thread fallback used"))).toBe(
+        true,
+      );
+    } finally {
+      await disposeHost(dataDir, host);
+    }
+  });
+
+  it("falls back to prefixed thread send and stock-noop detach", async () => {
+    const { logger, lines } = captureServiceLogs();
+    const { dataDir, host, sent } = makeStockHost();
+    try {
+      const service = createCoreBridgeService(host.bb, { logger });
+      const notice = await service.notifyThread({
+        threadId: "thr_stock_1",
+        title: "Heads up",
+        body: "Pilot closed.",
+      });
+      expect(notice.via).toBe("stock-prefixed-send");
+      expect(notice.delivered).toBe(true);
+      expect(sent).toHaveLength(1);
+      expect(service.detachToolCall("call_1", "done")).toEqual({
+        detached: false,
+        via: "stock-noop",
+      });
+      expect(lines().some((line) => line.includes("Stock prefixed thread notice used"))).toBe(true);
+    } finally {
+      await disposeHost(dataDir, host);
+    }
+  });
+
+  it("schedules isolated jobs on the stock scheduler with timeout and overlap guard", async () => {
+    const { logger, lines } = captureServiceLogs();
+    const { dataDir, host } = makeStockHost();
+    try {
+      const service = createCoreBridgeService(host.bb, { logger });
+      let ran = false;
+      const job = service.scheduleIsolatedJob({
+        name: "nightly-stock",
+        cron: "* * * * *",
+        run: async () => {
+          ran = true;
+        },
+      });
+      expect(job.via).toBe("stock-schedule");
+      await job.triggerNow?.();
+      expect(ran).toBe(true);
+      let aborted = false;
+      const abortable = service.scheduleIsolatedJob({
+        name: "abortable-stock",
+        cron: "* * * * *",
+        timeoutMs: 40,
+        run: (signal) =>
+          new Promise<void>((resolve) => {
+            if (signal.aborted) {
+              aborted = true;
+              resolve();
+              return;
+            }
+            signal.addEventListener(
+              "abort",
+              () => {
+                aborted = true;
+                resolve();
+              },
+              { once: true },
+            );
+          }),
+      });
+      await abortable.triggerNow?.();
+      expect(aborted).toBe(true);
+      let runs = 0;
+      const guarded = service.scheduleIsolatedJob({
+        name: "mutex-stock",
+        cron: "* * * * *",
+        run: async () => {
+          runs += 1;
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 60);
+          });
+        },
+      });
+      await Promise.all([guarded.triggerNow?.(), guarded.triggerNow?.()]);
+      expect(runs).toBe(1);
+      await guarded.triggerNow?.();
+      expect(runs).toBe(2);
+      expect(lines().some((line) => line.includes("Stock background schedule used"))).toBe(true);
+    } finally {
+      await disposeHost(dataDir, host);
+    }
+  });
+
+  it("drains active operations on dispose budget and redacts secrets from logs", async () => {
+    const { logger, lines } = captureServiceLogs();
+    const { dataDir, host } = makeStockHost();
+    try {
+      const service = createCoreBridgeService(host.bb, { logger });
+      const end = service.beginOperation("lingering-op");
+      expect(service.activeOperationCount()).toBe(1);
+      const timedOut = await service.drainActiveOperations(40);
+      expect(timedOut).toEqual({ drained: false, timedOut: true, remaining: 1 });
+      end();
+      const drained = await service.drainActiveOperations(500);
+      expect(drained.drained).toBe(true);
+      await service.spawnRoleThread({
+        threadKey: "worker-secrets",
+        role: "code-worker",
+        title: "Secrets probe",
+        prompt: "Handle with care.",
+        projectId: "proj_stock",
+        extraMetadata: {
+          apiKey: SECRET_API_KEY,
+          nested: { secretToken: SECRET_TOKEN },
+        },
+      });
+      logger.info("spawnRoleThread", "metadata probe", {
+        apiKey: SECRET_API_KEY,
+        nested: { secretToken: SECRET_TOKEN },
+      });
+      const text = lines().join("\n");
+      expect(text).not.toContain(SECRET_API_KEY);
+      expect(text).not.toContain(SECRET_TOKEN);
+      expect(text).toContain("[REDACTED]");
+    } finally {
+      await disposeHost(dataDir, host);
+    }
+  });
+});
+
+describe("core-bridge vk-fork-0.52 runtime", () => {
+  function injectVkFork(host: FakeHost): {
+    sessionPolicies: unknown[][];
+    spawns: unknown[][];
+    notices: unknown[][];
+    detaches: unknown[][];
+    schedules: unknown[][];
+  } {
+    const calls = {
+      sessionPolicies: [] as unknown[][],
+      spawns: [] as unknown[][],
+      notices: [] as unknown[][],
+      detaches: [] as unknown[][],
+      schedules: [] as unknown[][],
+    };
+    const agents = host.bb.agents as unknown as Record<string, unknown>;
+    const background = host.bb.background as unknown as Record<string, unknown>;
+    const server = host.bb.server as unknown as Record<string, unknown>;
+    agents["experimental_vkSessionPolicy"] = (...args: Array<unknown>) => {
+      calls.sessionPolicies.push(args);
+    };
+    agents["experimental_vkRequiredSessionPolicy"] = (...args: Array<unknown>) => {
+      calls.sessionPolicies.push(args);
+      return { ok: true };
+    };
+    agents["experimental_vkDetachToolCall"] = (...args: Array<unknown>) => {
+      calls.detaches.push(args);
+      return true;
+    };
+    server["experimental_vkPluginLifecycle"] = true;
+    background["experimental_vkSchedule"] = (...args: Array<unknown>) => {
+      calls.schedules.push(args);
+    };
+    exposeSdkThreads(host, {
+      spawn: async () => ({ threadId: "thr_vk_fallback" }),
+      get: async () => ({ id: "thr_vk_fallback" }),
+      send: async (...args: Array<unknown>) => {
+        calls.notices.push(args);
+        return {};
+      },
+      experimental_vkSpawnKeyed: (...args: Array<unknown>) => {
+        calls.spawns.push(args);
+        return Promise.resolve({ threadId: "thr_vk_1" });
+      },
+      experimental_vkSystemNotice: (...args: Array<unknown>) => {
+        calls.notices.push(args);
+        return Promise.resolve({});
+      },
+    });
+    return calls;
+  }
+
+  it("enforces VK session policies and spawns through vk keyed threads", async () => {
+    const { logger } = captureServiceLogs();
+    const { dataDir, host } = makeStockHost();
+    try {
+      const calls = injectVkFork(host);
+      const service = createCoreBridgeService(host.bb, { logger });
+      expect(service.inspectRuntime().runtimeMode).toBe("vk-fork-0.52");
+      const policies = service.registerRolePolicies();
+      expect(policies.mode).toBe("vk-enforced");
+      expect(policies.registeredRoles).toEqual([...ORCHESTRATOR_ROLES]);
+      expect(calls.sessionPolicies.length).toBeGreaterThan(0);
+      expect(calls.sessionPolicies[0]?.[0]).toMatchObject({ mode: "vk-enforced" });
+      const spawned = await service.spawnRoleThread({
+        threadKey: "worker-vk-1",
+        role: "code-worker",
+        title: "VK worker",
+        prompt: "Do the slice.",
+      });
+      expect(spawned.policyEnforcement).toBe("vk-enforced");
+      expect(spawned.via).toBe("vk-spawn-keyed");
+      expect(calls.spawns).toHaveLength(1);
+      expect(calls.spawns[0]?.[0]).toMatchObject({
+        experimental_vkRequiredSessionPolicy: expect.anything(),
+      });
+    } finally {
+      await disposeHost(dataDir, host);
+    }
+  });
+
+  it("routes notices, detach, schedules, and lifecycle drain through VK hooks", async () => {
+    const { logger, lines } = captureServiceLogs();
+    const { dataDir, host } = makeStockHost();
+    try {
+      const calls = injectVkFork(host);
+      const service = createCoreBridgeService(host.bb, { logger });
+      const notice = await service.notifyThread({
+        threadId: "thr_vk_1",
+        title: "VK notice",
+        body: "Pilot closed.",
+      });
+      expect(notice.via).toBe("vk-system-notice");
+      expect(calls.notices).toHaveLength(1);
+      expect(service.detachToolCall("call_vk_1", "done")).toEqual({
+        detached: true,
+        via: "vk",
+      });
+      expect(calls.detaches).toHaveLength(1);
+      const job = service.scheduleIsolatedJob({
+        name: "nightly-vk",
+        cron: "* * * * *",
+        run: async () => undefined,
+      });
+      expect(job.via).toBe("vk-schedule");
+      expect(calls.schedules).toHaveLength(1);
+      const handler = service.createLifecycleHandler();
+      const end = service.beginOperation("vk-job");
+      const draining = handler.drain({ timeoutMs: 2000 });
+      end();
+      const result = await draining;
+      expect(result.drained).toBe(true);
+      expect(lines().some((line) => line.includes("[CoreBridgeService.lifecycle]"))).toBe(true);
+    } finally {
+      await disposeHost(dataDir, host);
+    }
+  });
+});

@@ -1,0 +1,82 @@
+{
+  "name": "bb-plugin-graph-orchestrator",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "BB plugin for cross-project AI PM, compiled Wiki-Graph memory, right-sized 4-route DAG orchestration, and 4-ray cross-model verification.",
+  "keywords": [
+    "bb",
+    "bb-plugin",
+    "orchestrator",
+    "work-graphs",
+    "dag",
+    "memory",
+    "ai-pm",
+    "verification"
+  ],
+  "engines": {
+    "bb": ">=0.52.0",
+    "bbPluginSdk": ">=0.6.255"
+  },
+  "files": [
+    "dist",
+    "server.ts",
+    "host.ts",
+    "app.tsx",
+    "app.css",
+    "src",
+    "README.md",
+    "vk-requires.json"
+  ],
+  "vk": {
+    "rpcCallerPolicy": true,
+    "lifecycle": {
+      "drain": {
+        "timeoutMs": 10000
+      }
+    }
+  },
+  "bb": {
+    "name": "Graph Orchestrator",
+    "description": "Cross-project AI Product Manager, federated Wiki-Graph memory, 4-route gated wave DAG execution, and 4-ray cross-model verification.",
+    "branding": {
+      "icon": "Layers"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx",
+    "host": "./host.ts"
+  },
+  "dependencies": {
+    "@get-bb/plugin-sdk": "0.6.255",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@testing-library/react": "^16.3.3",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@typescript-eslint/parser": "8.71.2",
+    "better-sqlite3": "^12.11.1",
+    "cron-parser": "^5.5.0",
+    "eslint": "10.16.0",
+    "hono": "^4.11.9",
+    "jsdom": "^27.4.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^5.7.0",
+    "vitest": "^4.1.12"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint --max-warnings 0 .",
+    "pretest": "npm run lint",
+    "test": "vitest run",
+    "build": "bb plugin build ."
+  },
+  "author": "Kirill Vechkasov",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/VKirill/bb-plugin-graph-orchestrator.git"
+  }
+}

@@ -1,0 +1,266 @@
+import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+
+export interface CodeIntelProbeResult {
+  repowiseAvailable: boolean;
+  gitnexusAvailable: boolean;
+  symbols: string[];
+  summaryHints: string[];
+  skippedReason?: string;
+}
+
+export interface CodeIntelProbeParams {
+  repowiseUrl: string;
+  gitnexusUrl: string;
+  query: string;
+  bearerTokenEnvName?: string;
+  signal?: AbortSignal;
+}
+
+export interface CodeIntelRepoOptions {
+  fetchFn?: typeof fetch;
+  enableNetworkInTest?: boolean;
+  timeoutMs?: number;
+  logger?: StructuredLogger;
+}
+
+export interface CodeIntelRepo {
+  probeAndQueryCodeIntel(params: CodeIntelProbeParams): Promise<CodeIntelProbeResult>;
+}
+
+interface EndpointProbeResult {
+  available: boolean;
+  symbols: string[];
+  summaryHints: string[];
+}
+
+const DEFAULT_TIMEOUT_MS = 1500;
+const MAX_HINTS_PER_ENDPOINT = 100;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function pushHint(list: string[], value: unknown): void {
+  if (typeof value !== "string") {
+    return;
+  }
+  const trimmed = value.trim();
+  if (trimmed === "" || list.includes(trimmed) || list.length >= MAX_HINTS_PER_ENDPOINT) {
+    return;
+  }
+  list.push(trimmed);
+}
+
+function collectNamedEntry(
+  entry: unknown,
+  symbols: string[],
+  summaryHints: string[],
+): void {
+  if (typeof entry === "string") {
+    pushHint(symbols, entry);
+    return;
+  }
+  if (!isRecord(entry)) {
+    return;
+  }
+  pushHint(symbols, entry["symbol"]);
+  pushHint(symbols, entry["name"]);
+  pushHint(summaryHints, entry["summary"]);
+  pushHint(summaryHints, entry["description"]);
+}
+
+function collectEndpointHints(payload: unknown): { valid: boolean; symbols: string[]; summaryHints: string[] } {
+  const symbols: string[] = [];
+  const summaryHints: string[] = [];
+  if (!isRecord(payload) || !("result" in payload) || "error" in payload) {
+    return { valid: false, symbols, summaryHints };
+  }
+  const result = payload["result"];
+  if (!isRecord(result) && !Array.isArray(result)) {
+    return { valid: false, symbols, summaryHints };
+  }
+
+  const toolEntries = isRecord(result) && Array.isArray(result["tools"])
+    ? result["tools"]
+    : Array.isArray(result)
+      ? result
+      : [];
+  for (const tool of toolEntries) {
+    if (typeof tool === "string") {
+      pushHint(summaryHints, tool);
+      continue;
+    }
+    if (!isRecord(tool)) {
+      continue;
+    }
+    const toolName = tool["name"];
+    if (typeof toolName === "string" && toolName.trim() !== "") {
+      pushHint(summaryHints, toolName);
+    }
+    pushHint(summaryHints, tool["description"]);
+    pushHint(summaryHints, tool["summary"]);
+  }
+
+  if (isRecord(result)) {
+    for (const key of ["symbols", "matches", "nodes", "results"] as const) {
+      const entries = result[key];
+      if (!Array.isArray(entries)) {
+        continue;
+      }
+      for (const entry of entries) {
+        collectNamedEntry(entry, symbols, summaryHints);
+      }
+    }
+    pushHint(summaryHints, result["summary"]);
+    pushHint(summaryHints, result["answer"]);
+  }
+
+  return { valid: true, symbols, summaryHints };
+}
+
+function mergeDeduped(left: readonly string[], right: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const value of [...left, ...right]) {
+    if (!out.includes(value)) {
+      out.push(value);
+    }
+  }
+  return out;
+}
+
+function redactSecretValues(values: readonly string[], secret: string | null): string[] {
+  if (secret === null) {
+    return [...values];
+  }
+  return values.map((value) => value.split(secret).join("[REDACTED]"));
+}
+
+function resolveTimeoutMs(timeoutMs: number | undefined): number {
+  if (typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    return Math.floor(timeoutMs);
+  }
+  return DEFAULT_TIMEOUT_MS;
+}
+
+function networkDisabledInTest(options: CodeIntelRepoOptions | undefined): boolean {
+  const underTest = typeof process.env["VITEST"] === "string" || process.env["NODE_ENV"] === "test";
+  if (!underTest) {
+    return false;
+  }
+  return options?.enableNetworkInTest !== true && typeof options?.fetchFn !== "function";
+}
+
+function raceWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (response: T | null): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      resolve(response);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    timer.unref();
+    promise.then(
+      (response) => finish(response),
+      () => finish(null),
+    );
+  });
+}
+
+export function createCodeIntelRepo(options?: CodeIntelRepoOptions): CodeIntelRepo {
+  const logger = options?.logger ?? createLogger("CodeIntelRepo");
+  const timeoutMs = resolveTimeoutMs(options?.timeoutMs);
+  const fetchFn = options?.fetchFn ?? fetch;
+
+  async function probeEndpoint(
+    url: string,
+    authorizationHeader: string | null,
+    bearerToken: string | null,
+    outerSignal: AbortSignal | undefined,
+  ): Promise<EndpointProbeResult> {
+    const signal = AbortSignal.any([
+      AbortSignal.timeout(timeoutMs),
+      ...(outerSignal !== undefined ? [outerSignal] : []),
+    ]);
+    const headers: Record<string, string> = {
+      "accept": "application/json",
+      "content-type": "application/json",
+    };
+    if (authorizationHeader !== null) {
+      headers["authorization"] = authorizationHeader;
+    }
+    try {
+      const fetchPromise = Promise.resolve().then(() => fetchFn(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+        signal,
+      }));
+      const response = await raceWithTimeout(fetchPromise, timeoutMs);
+      if (response === null) {
+        return { available: false, symbols: [], summaryHints: [] };
+      }
+      const responseOk = typeof response.ok === "boolean"
+        ? response.ok
+        : response.status >= 200 && response.status < 300;
+      if (!responseOk) {
+        return { available: false, symbols: [], summaryHints: [] };
+      }
+      const payload = await raceWithTimeout(
+        Promise.resolve().then(() => response.json()),
+        timeoutMs,
+      );
+      if (payload === null) {
+        return { available: false, symbols: [], summaryHints: [] };
+      }
+      const hints = collectEndpointHints(payload);
+      return {
+        available: hints.valid,
+        symbols: redactSecretValues(hints.symbols, bearerToken),
+        summaryHints: redactSecretValues(hints.summaryHints, bearerToken),
+      };
+    } catch {
+      return { available: false, symbols: [], summaryHints: [] };
+    }
+  }
+
+  return {
+    async probeAndQueryCodeIntel(params: CodeIntelProbeParams): Promise<CodeIntelProbeResult> {
+      if (networkDisabledInTest(options)) {
+        return {
+          repowiseAvailable: false,
+          gitnexusAvailable: false,
+          symbols: [],
+          summaryHints: [],
+          skippedReason: "test_network_disabled",
+        };
+      }
+
+      const startedAt = Date.now();
+      const bearerToken = typeof params.bearerTokenEnvName === "string" && params.bearerTokenEnvName !== ""
+        ? process.env[params.bearerTokenEnvName]
+        : undefined;
+      const secretToRedact = typeof bearerToken === "string" && bearerToken !== "" ? bearerToken : null;
+      const authorizationHeader = secretToRedact === null ? null : "Bearer " + secretToRedact;
+      const [repowise, gitnexus] = await Promise.all([
+        probeEndpoint(params.repowiseUrl, authorizationHeader, secretToRedact, params.signal),
+        probeEndpoint(params.gitnexusUrl, authorizationHeader, secretToRedact, params.signal),
+      ]);
+      const result: CodeIntelProbeResult = {
+        repowiseAvailable: repowise.available,
+        gitnexusAvailable: gitnexus.available,
+        symbols: mergeDeduped(repowise.symbols, gitnexus.symbols),
+        summaryHints: mergeDeduped(repowise.summaryHints, gitnexus.summaryHints),
+      };
+      logger.debug("probeAndQueryCodeIntel", "Code intelligence endpoints probed", {
+        repowiseAvailable: result.repowiseAvailable,
+        gitnexusAvailable: result.gitnexusAvailable,
+        durationMs: Date.now() - startedAt,
+      });
+      return result;
+    },
+  };
+}

@@ -1,0 +1,20 @@
+{
+  "required": [],
+  "optional": [
+    "experimental_vkSessionPolicy",
+    "experimental_vkRequiredSessionPolicy",
+    "experimental_vkContextContributions",
+    "experimental_vkSpawnKeyed",
+    "experimental_vkFindByKey",
+    "experimental_vkFindByPluginMetadata",
+    "experimental_vkSystemNotice",
+    "experimental_vkDetachToolCall",
+    "experimental_vkSchedule",
+    "experimental_vkLifecycle",
+    "experimental_vkThreadInstructions",
+    "experimental_vkCaller",
+    "experimental_vkLastTurn",
+    "experimental_vkQuietChild",
+    "experimental_vkLaunchTuning"
+  ]
+}

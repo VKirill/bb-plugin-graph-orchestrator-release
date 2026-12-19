@@ -1,0 +1,342 @@
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import type { RuntimeMode, VkCapabilityFlags } from "../../models/capabilities";
+import {
+  buildRoleSessionPolicy,
+  buildRoleSpawnOptions,
+  type OrchestratorRole,
+  type PolicyEnforcementMode,
+} from "../../models/session-policy";
+import { createLogger, type StructuredLogger } from "../../../../shared/logger";
+import {
+  createBbRuntimeRepo,
+  type BbRuntimeRepo,
+  type EnvCatalogKeyStatus,
+  type ProbeEnvCatalogKeysParams,
+  type RegisterIsolatedScheduleResult,
+  type RegisterSessionPoliciesOptions,
+  type RequestUserInputOptions,
+  type RequestUserInputResult,
+  type ResolveThreadWorkspaceParams,
+  type ResolvedThreadWorkspace,
+  type SendSystemNoticeResult,
+  type SpawnKeyedThreadResult,
+  type UpdateThreadPluginMetadataParams,
+} from "../repositories/bb-runtime-repo";
+
+export const ORCHESTRATOR_ROLES: readonly OrchestratorRole[] = [
+  "pm-readonly",
+  "research-readonly",
+  "docs-writer",
+  "code-worker",
+  "critic",
+];
+
+export interface CoreBridgeServiceOptions {
+  logger?: StructuredLogger;
+  drainTimeoutMs?: number;
+}
+
+export interface DrainActiveOperationsResult {
+  drained: boolean;
+  remaining: number;
+  timedOut: boolean;
+}
+
+export interface LifecycleDrainOptions {
+  timeoutMs?: number;
+}
+
+export interface LifecycleHandler {
+  drain: (opts?: LifecycleDrainOptions) => Promise<DrainActiveOperationsResult>;
+  onDrain: (opts?: LifecycleDrainOptions) => Promise<DrainActiveOperationsResult>;
+}
+
+export interface SpawnRoleThreadParams {
+  threadKey: string;
+  role: OrchestratorRole;
+  title: string;
+  prompt: string;
+  projectId?: string;
+  environmentId?: string;
+  extraMetadata?: Record<string, unknown>;
+}
+
+export interface NotifyThreadParams {
+  threadId: string;
+  title: string;
+  body: string;
+  level?: "info" | "warn" | "error";
+}
+
+export interface ScheduleIsolatedJobParams {
+  name: string;
+  cron: string;
+  timeoutMs?: number;
+  run: (signal: AbortSignal) => void | Promise<void>;
+}
+
+export interface CoreBridgeService {
+  inspectRuntime(): { runtimeMode: RuntimeMode; vkCapabilities: VkCapabilityFlags; sdkBound: boolean };
+  registerRolePolicies(
+    options?: RegisterSessionPoliciesOptions,
+  ): { mode: PolicyEnforcementMode; registeredRoles: OrchestratorRole[] };
+  spawnRoleThread(params: SpawnRoleThreadParams): Promise<SpawnKeyedThreadResult>;
+  getThreadRoleByThreadId(threadId: string): OrchestratorRole | null;
+  notifyThread(params: NotifyThreadParams): Promise<SendSystemNoticeResult>;
+  detachToolCall(callId: string, reason?: string): { detached: boolean; via: "vk" | "stock-noop" };
+  scheduleIsolatedJob(params: ScheduleIsolatedJobParams): RegisterIsolatedScheduleResult;
+  kvGet<T>(key: string): Promise<T | undefined>;
+  kvSet<T>(key: string, value: T): Promise<void>;
+  kvDelete(key: string): Promise<void>;
+  kvList(prefix?: string): Promise<string[]>;
+  publishRealtime(channel: string, payload: unknown): void;
+  requestUserInput<TValue = unknown>(
+    request: Parameters<BbPluginApi["ui"]["requestInput"]>[0],
+    options?: RequestUserInputOptions,
+  ): Promise<RequestUserInputResult<TValue>>;
+  resolveThreadWorkspace(params: ResolveThreadWorkspaceParams): Promise<ResolvedThreadWorkspace>;
+  updateThreadPluginMetadata(params: UpdateThreadPluginMetadataParams): Promise<boolean>;
+  probeEnvCatalogKeys(params: ProbeEnvCatalogKeysParams): Promise<Record<string, EnvCatalogKeyStatus>>;
+  beginOperation(label: string): () => void;
+  activeOperationCount(): number;
+  drainActiveOperations(timeoutMs?: number): Promise<DrainActiveOperationsResult>;
+  createLifecycleHandler(): LifecycleHandler;
+}
+
+export function createLifecycleHandler(
+  service: { drainActiveOperations: (timeoutMs?: number) => Promise<DrainActiveOperationsResult> },
+  options?: { logger?: StructuredLogger },
+): LifecycleHandler {
+  const handlerLogger = options?.logger ?? createLogger("CoreBridgeService");
+  const runDrain = async (opts?: LifecycleDrainOptions): Promise<DrainActiveOperationsResult> => {
+    handlerLogger.info("lifecycle", "Lifecycle drain started", { timeoutMs: opts?.timeoutMs });
+    const result = await service.drainActiveOperations(opts?.timeoutMs);
+    if (result.timedOut) {
+      handlerLogger.warn("lifecycle", "Lifecycle drain timed out", { remaining: result.remaining });
+    } else {
+      handlerLogger.info("lifecycle", "Lifecycle drain completed", { remaining: result.remaining });
+    }
+    return result;
+  };
+  return { drain: runDrain, onDrain: runDrain };
+}
+
+const DEFAULT_DRAIN_TIMEOUT_MS = 10000;
+export function createCoreBridgeService(
+  bb: BbPluginApi,
+  options?: CoreBridgeServiceOptions,
+): CoreBridgeService {
+  const logger = options?.logger ?? createLogger("CoreBridgeService");
+  const drainTimeoutMs = options?.drainTimeoutMs ?? DEFAULT_DRAIN_TIMEOUT_MS;
+  const repo: BbRuntimeRepo = createBbRuntimeRepo(bb, { logger });
+  const disposeAbortController = new AbortController();
+
+  let activeOperations = 0;
+
+  function beginOperation(operationLabel: string): () => void {
+    void operationLabel;
+    activeOperations += 1;
+    let ended = false;
+    return () => {
+      if (ended) {
+        return;
+      }
+      ended = true;
+      activeOperations = Math.max(0, activeOperations - 1);
+    };
+  }
+
+  function activeOperationCount(): number {
+    return activeOperations;
+  }
+
+  async function drainActiveOperations(timeoutMs?: number): Promise<DrainActiveOperationsResult> {
+    const budget = timeoutMs ?? drainTimeoutMs;
+    const deadline = Date.now() + budget;
+    while (activeOperations > 0 && Date.now() < deadline) {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 20);
+      });
+    }
+    const remaining = activeOperations;
+    const drained = remaining === 0;
+    return { drained, remaining, timedOut: !drained };
+  }
+
+  async function runTrackedOperation<T>(operation: string, run: () => Promise<T>): Promise<T> {
+    const endOperation = beginOperation("core-bridge:" + operation);
+    try {
+      return await run();
+    } finally {
+      endOperation();
+    }
+  }
+
+  const service: CoreBridgeService = {
+    inspectRuntime() {
+      const probe = repo.probe();
+      return {
+        runtimeMode: probe.runtimeMode,
+        vkCapabilities: probe.vkCapabilities,
+        sdkBound: probe.sdkBound,
+      };
+    },
+
+    registerRolePolicies(options?: RegisterSessionPoliciesOptions) {
+      const probe = repo.probe();
+      const policies = ORCHESTRATOR_ROLES.map((role) => buildRoleSessionPolicy(role, probe.vkCapabilities));
+      const result = repo.registerSessionPolicies(policies, options);
+      logger.info("registerRolePolicies", "Role session policies registered", {
+        mode: result.mode,
+        registeredRoles: result.registeredRoles,
+        runtimeMode: probe.runtimeMode,
+      });
+      if (probe.runtimeMode === "stock-bb-0.52") {
+        logger.debug("fallback", "Stock advisory session policies used", {
+          mode: result.mode,
+          runtimeMode: probe.runtimeMode,
+        });
+      }
+      return result;
+    },
+
+    async spawnRoleThread(params: SpawnRoleThreadParams) {
+      const probe = repo.probe();
+      const spawnResult = buildRoleSpawnOptions({
+        role: params.role,
+        capabilities: probe.vkCapabilities,
+        title: params.title,
+        prompt: params.prompt,
+        threadKey: params.threadKey,
+        environmentId: params.environmentId,
+        projectId: params.projectId,
+        extraMetadata: params.extraMetadata,
+      });
+      const outcome = await repo.spawnKeyedThread({
+        threadKey: params.threadKey,
+        role: params.role,
+        spawnResult,
+        projectId: params.projectId,
+        environmentId: params.environmentId,
+      });
+      logger.info("spawnRoleThread", "Role thread spawned", {
+        threadKey: params.threadKey,
+        role: params.role,
+        threadId: outcome.threadId,
+        reused: outcome.reused,
+        runtimeMode: probe.runtimeMode,
+        policyEnforcement: outcome.policyEnforcement,
+      });
+      if (probe.runtimeMode === "stock-bb-0.52") {
+        logger.debug("fallback", "Stock SQLite keyed-thread fallback used", {
+          threadKey: params.threadKey,
+          via: outcome.via,
+        });
+      }
+      return outcome;
+    },
+
+    getThreadRoleByThreadId(threadId: string): OrchestratorRole | null {
+      return repo.getThreadRoleByThreadId(threadId);
+    },
+
+    async notifyThread(params: NotifyThreadParams) {
+      const result = await repo.sendSystemNotice(params);
+      if (result.via !== "vk-system-notice") {
+        logger.debug("fallback", "Stock prefixed thread notice used", {
+          threadId: params.threadId,
+          via: result.via,
+        });
+      }
+      return result;
+    },
+
+    detachToolCall(callId: string, reason?: string) {
+      return repo.detachToolCall(callId, reason);
+    },
+
+    scheduleIsolatedJob(params: ScheduleIsolatedJobParams) {
+      const wrapped = async (signal: AbortSignal): Promise<void> => {
+        const end = beginOperation("schedule:" + params.name);
+        try {
+          await params.run(signal);
+        } finally {
+          end();
+        }
+      };
+      const result = repo.registerIsolatedSchedule({
+        name: params.name,
+        cron: params.cron,
+        timeoutMs: params.timeoutMs,
+        run: wrapped,
+      });
+      if (result.via !== "vk-schedule") {
+        logger.debug("fallback", "Stock background schedule used", {
+          name: params.name,
+          via: result.via,
+        });
+      }
+      return result;
+    },
+
+    kvGet<T>(key: string): Promise<T | undefined> {
+      return runTrackedOperation("kvGet", () => repo.kvGet<T>(key));
+    },
+
+    kvSet<T>(key: string, value: T): Promise<void> {
+      return runTrackedOperation("kvSet", () => repo.kvSet(key, value));
+    },
+
+    kvDelete(key: string): Promise<void> {
+      return runTrackedOperation("kvDelete", () => repo.kvDelete(key));
+    },
+
+    kvList(prefix?: string): Promise<string[]> {
+      return runTrackedOperation("kvList", () => repo.kvList(prefix));
+    },
+
+    publishRealtime(channel: string, payload: unknown): void {
+      repo.publishRealtime(channel, payload);
+    },
+
+    requestUserInput<TValue = unknown>(
+      request: Parameters<BbPluginApi["ui"]["requestInput"]>[0],
+      options?: RequestUserInputOptions,
+    ): Promise<RequestUserInputResult<TValue>> {
+      const signals = options?.signal === undefined
+        ? [disposeAbortController.signal]
+        : [disposeAbortController.signal, options.signal];
+      return repo.requestUserInput<TValue>(request, {
+        ...(options ?? {}),
+        signal: AbortSignal.any(signals),
+      });
+    },
+
+    resolveThreadWorkspace(params: ResolveThreadWorkspaceParams): Promise<ResolvedThreadWorkspace> {
+      return runTrackedOperation("resolveThreadWorkspace", () => repo.resolveThreadWorkspace(params));
+    },
+
+    updateThreadPluginMetadata(params: UpdateThreadPluginMetadataParams): Promise<boolean> {
+      return runTrackedOperation("updateThreadPluginMetadata", () => repo.updateThreadPluginMetadata(params));
+    },
+
+    probeEnvCatalogKeys(params: ProbeEnvCatalogKeysParams): Promise<Record<string, EnvCatalogKeyStatus>> {
+      return runTrackedOperation("probeEnvCatalogKeys", () => repo.probeEnvCatalogKeys(params));
+    },
+
+    beginOperation,
+    activeOperationCount,
+    drainActiveOperations,
+
+    createLifecycleHandler() {
+      return createLifecycleHandler({ drainActiveOperations }, { logger });
+    },
+  };
+
+  repo.registerDisposeHook(async () => {
+    disposeAbortController.abort();
+    await drainActiveOperations();
+  });
+
+  return service;
+}

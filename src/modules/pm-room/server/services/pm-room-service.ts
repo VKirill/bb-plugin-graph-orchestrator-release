@@ -1,0 +1,865 @@
+import { randomUUID } from "node:crypto";
+import type { z } from "zod";
+import {
+  abcOptionIdSchema,
+  approveDiscoveryBriefInputSchema,
+  discoveryBriefDraftInputSchema,
+  pmApproveDiscoveryBriefInputSchema,
+  pmGetWorldModelInputSchema,
+  pmGroundProjectInputSchema,
+  pmRequestAbcChoiceInputSchema,
+  type ApproveDiscoveryBriefOutput,
+  type DiscoveryBriefCore,
+  type DiscoveryBriefDraftInput,
+  type DiscoveryBriefRecord,
+  type DiscoveryBriefStatus,
+  type GroundingReport,
+  type GroundingTier,
+  type InspectRepoGroundingHostOutput,
+  type PmRequestAbcChoiceOutput,
+  type WorldModelSnapshot,
+} from "@/src/contracts/pm-schemas";
+import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
+import type { DagRunService } from "@/src/modules/dag-engine/server";
+import type { MemoryHubService } from "@/src/modules/memory-hub/server";
+import {
+  analyzeBrownfieldGrounding,
+  buildDagRunHandoffFromBrief,
+  buildGreenfieldWorldModelSeed,
+  classifyProjectMode,
+  computeDiscoveryBriefSha,
+  evaluateDiscoveryGateG1,
+  parseAdrSummary,
+  parseInFlightMarkdown,
+  parseProductMapMarkdown,
+  renderDiscoveryBriefMarkdown,
+  renderHtmlScreenSketch,
+  renderInFlightMarkdown,
+  stripBriefAuthorityFields,
+  type InFlightWorkEntry,
+} from "@/src/modules/pm-room";
+import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import type { CodeIntelRepo } from "../repositories/code-intel-repo";
+import type { PmHostCaller } from "../repositories/pm-host-client-repo";
+import type { PmSqliteRepo } from "../repositories/pm-sqlite-repo";
+import type { SettingsService } from "./settings-service";
+
+export type PmGetWorldModelServiceInput = z.input<typeof pmGetWorldModelInputSchema> & {
+  signal?: AbortSignal;
+};
+
+export type PmGroundProjectServiceInput = z.input<typeof pmGroundProjectInputSchema> & {
+  signal?: AbortSignal;
+};
+
+export type PmRequestAbcChoiceServiceInput = z.input<typeof pmRequestAbcChoiceInputSchema> & {
+  signal?: AbortSignal;
+};
+
+export type PmApproveDiscoveryBriefServiceInput = z.input<typeof pmApproveDiscoveryBriefInputSchema> & {
+  signal?: AbortSignal;
+};
+
+export interface PmRoomServiceOptions {
+  pmSqliteRepo: PmSqliteRepo;
+  settingsService: SettingsService;
+  codeIntelRepo: CodeIntelRepo;
+  memoryHubService: MemoryHubService;
+  dagRunService: DagRunService;
+  coreBridgeService: CoreBridgeService;
+  callHost: PmHostCaller;
+  logger?: StructuredLogger;
+  nowFn?: () => number;
+}
+
+export interface PmRoomService {
+  getWorldModel(input: PmGetWorldModelServiceInput): Promise<WorldModelSnapshot>;
+  groundProject(input: PmGroundProjectServiceInput): Promise<GroundingReport>;
+  saveDiscoveryDraft(
+    rawInput: Record<string, unknown> | DiscoveryBriefDraftInput,
+    opts?: { signal?: AbortSignal },
+  ): Promise<DiscoveryBriefRecord>;
+  requestAbcChoice(input: PmRequestAbcChoiceServiceInput): Promise<PmRequestAbcChoiceOutput>;
+  approveDiscoveryBrief(input: PmApproveDiscoveryBriefServiceInput): Promise<ApproveDiscoveryBriefOutput>;
+  listDiscoveryBriefs(filter?: { projectId?: string; status?: DiscoveryBriefStatus }): DiscoveryBriefRecord[];
+  countPendingDecisions(): number;
+}
+
+interface ResolvedWorkspaceTarget {
+  workspaceRoot: string | null;
+  hostId: string | null;
+}
+
+function nonEmptyString(value: string | null | undefined): string | null {
+  return typeof value === "string" && value.trim() !== "" ? value : null;
+}
+
+function errorCode(error: unknown): string {
+  return error instanceof Error ? error.name : "unknown";
+}
+
+function directiveText(runId: string, briefId: string): string {
+  return "::graph-orch{run=\"" + runId + "\" brief=\"" + briefId + "\"}";
+}
+
+function approvalFailure(
+  reasonCode: string,
+  blockingReasons: readonly string[],
+  brief: DiscoveryBriefRecord | null,
+): ApproveDiscoveryBriefOutput {
+  return {
+    ok: false,
+    reasonCode,
+    blockingReasons: [...blockingReasons],
+    brief,
+    handoffRun: null,
+    directiveText: null,
+  };
+}
+
+function approvalSuccess(
+  brief: DiscoveryBriefRecord,
+  handoffRun: ApproveDiscoveryBriefOutput["handoffRun"],
+  runId: string,
+): ApproveDiscoveryBriefOutput {
+  return {
+    ok: true,
+    reasonCode: null,
+    blockingReasons: [],
+    brief,
+    handoffRun,
+    directiveText: directiveText(runId, brief.briefId),
+  };
+}
+
+function snapshotFromInspection(params: {
+  projectId: string;
+  hostId: string | null;
+  inspection: InspectRepoGroundingHostOutput;
+  slopFreeZonePatterns: readonly string[];
+  nowMs: number;
+}): WorldModelSnapshot {
+  const productMapMarkdown = params.inspection.productMapMarkdown ?? "";
+  const parsedProductMap = parseProductMapMarkdown(productMapMarkdown);
+  return {
+    projectId: params.projectId,
+    workspaceRoot: params.inspection.canonicalWorkspaceRoot,
+    hostId: params.hostId,
+    initialized: params.inspection.productMapMarkdown !== null,
+    productMapMarkdown,
+    architectureMarkdown: params.inspection.architectureMarkdown ?? "",
+    inFlightMarkdown: params.inspection.inFlightMarkdown ?? "",
+    adrSummaries: params.inspection.adrFiles.map((file) => parseAdrSummary(file.content, file.relPath)),
+    featureIds: parsedProductMap.featureIds,
+    noGos: parsedProductMap.noGos,
+    slopFreeZonePatterns: [...params.slopFreeZonePatterns],
+    syncedAt: params.nowMs,
+  };
+}
+
+function briefCore(record: DiscoveryBriefCore): DiscoveryBriefCore {
+  return {
+    title: record.title,
+    problemStatement: record.problemStatement,
+    mode: record.mode,
+    routeKind: record.routeKind,
+    appetite: record.appetite,
+    noGos: [...record.noGos],
+    options: record.options.map((option) => ({ ...option, touchedPaths: [...option.touchedPaths], tradeOffs: [...option.tradeOffs] })),
+    selectedOptionId: record.selectedOptionId,
+    rollbackStrategy: record.rollbackStrategy,
+    touchesUi: record.touchesUi,
+    sketchRelPath: record.sketchRelPath,
+    walkingSkeletonRequired: record.walkingSkeletonRequired,
+    targetPaths: [...record.targetPaths],
+  };
+}
+
+export function createPmRoomService(options: PmRoomServiceOptions): PmRoomService {
+  const logger = options.logger ?? createLogger("PmRoomService");
+  const nowFn = options.nowFn ?? (() => Date.now());
+  const pmSqliteRepo = options.pmSqliteRepo;
+  const settingsService = options.settingsService;
+  const codeIntelRepo = options.codeIntelRepo;
+  const memoryHubService = options.memoryHubService;
+  const dagRunService = options.dagRunService;
+  const coreBridgeService = options.coreBridgeService;
+  const callHost = options.callHost;
+
+  async function resolveWorkspaceTarget(input: {
+    threadId?: string;
+    workspaceRoot?: string;
+    hostId?: string;
+    signal?: AbortSignal;
+  }): Promise<ResolvedWorkspaceTarget> {
+    let workspaceRoot = nonEmptyString(input.workspaceRoot);
+    let hostId = nonEmptyString(input.hostId);
+    if (input.threadId !== undefined && (workspaceRoot === null || hostId === null)) {
+      const resolved = await coreBridgeService.resolveThreadWorkspace({
+        threadId: input.threadId,
+        signal: input.signal,
+      });
+      workspaceRoot = workspaceRoot ?? nonEmptyString(resolved.workspacePath);
+      hostId = hostId ?? nonEmptyString(resolved.hostId);
+    }
+    if (workspaceRoot === null) {
+      return { workspaceRoot: null, hostId: null };
+    }
+    return { workspaceRoot, hostId: hostId ?? "local" };
+  }
+
+  async function inspectWorldModel(params: {
+    projectId: string;
+    target: ResolvedWorkspaceTarget;
+    signal?: AbortSignal;
+  }): Promise<WorldModelSnapshot> {
+    const settings = await settingsService.getSettings();
+    if (params.target.workspaceRoot === null) {
+      return {
+        projectId: params.projectId,
+        workspaceRoot: null,
+        hostId: null,
+        initialized: false,
+        productMapMarkdown: "",
+        architectureMarkdown: "",
+        inFlightMarkdown: "",
+        adrSummaries: [],
+        featureIds: [],
+        noGos: [],
+        slopFreeZonePatterns: [...settings.slopFreeZones],
+        syncedAt: nowFn(),
+      };
+    }
+    const hostId = params.target.hostId ?? "local";
+    const inspection = await callHost.inspectRepoGrounding({
+      workspaceRoot: params.target.workspaceRoot,
+      maxFiles: 500,
+      astGrepCandidates: [],
+      disableAstGrep: true,
+    }, { hostId, signal: params.signal });
+    return snapshotFromInspection({
+      projectId: params.projectId,
+      hostId,
+      inspection,
+      slopFreeZonePatterns: settings.slopFreeZones,
+      nowMs: nowFn(),
+    });
+  }
+
+  async function getWorldModel(input: PmGetWorldModelServiceInput): Promise<WorldModelSnapshot> {
+    const target = await resolveWorkspaceTarget(input);
+    return inspectWorldModel({
+      projectId: input.projectId,
+      target,
+      signal: input.signal,
+    });
+  }
+
+  function collectActiveDagNodes(projectId: string): { runId: string; nodeId: string; ownsPaths: readonly string[] }[] {
+    const activeNodes: { runId: string; nodeId: string; ownsPaths: readonly string[] }[] = [];
+    for (const run of dagRunService.listRuns({ projectId, status: "active" })) {
+      const detail = dagRunService.getRun(run.runId);
+      if (detail === null) {
+        continue;
+      }
+      for (const node of detail.nodes) {
+        if (node.status !== "file_closed") {
+          activeNodes.push({ runId: run.runId, nodeId: node.nodeId, ownsPaths: [...node.ownsPaths] });
+        }
+      }
+    }
+    for (const lock of pmSqliteRepo.listActiveInFlightLocks(projectId)) {
+      activeNodes.push({ runId: lock.runId, nodeId: lock.lockId, ownsPaths: [...lock.claimedPaths] });
+    }
+    return activeNodes;
+  }
+
+  async function groundProject(input: PmGroundProjectServiceInput): Promise<GroundingReport> {
+    const { signal, ...schemaPayload } = input;
+    const parsed = pmGroundProjectInputSchema.parse(schemaPayload);
+    const target = await resolveWorkspaceTarget({ ...parsed, signal });
+    if (target.workspaceRoot === null) {
+      return {
+        projectId: parsed.projectId,
+        mode: "greenfield",
+        groundingTier: "no-workspace",
+        degraded: true,
+        repowiseAvailable: false,
+        gitnexusAvailable: false,
+        astGrepAvailable: false,
+        detectedStacks: [],
+        entryPoints: [],
+        overlappingFeatures: [],
+        inFlightCollisions: [],
+        slopFreeHits: [],
+        walkingSkeletonRequired: true,
+        inspectedFileCount: 0,
+      };
+    }
+
+    const hostId = target.hostId ?? "local";
+    const settings = await settingsService.getSettings();
+    const query = [parsed.candidateTitle, ...parsed.candidateKeywords].join(" ").trim();
+    const bearerTokenEnvName = settings.envCatalogBindings.includes("MCP_MESH_TOKEN")
+      ? "MCP_MESH_TOKEN"
+      : undefined;
+    const [codeIntel, inspection] = await Promise.all([
+      codeIntelRepo.probeAndQueryCodeIntel({
+        repowiseUrl: settings.repowiseUrl,
+        gitnexusUrl: settings.gitnexusUrl,
+        query,
+        ...(bearerTokenEnvName === undefined ? {} : { bearerTokenEnvName }),
+        signal,
+      }),
+      callHost.inspectRepoGrounding({
+        workspaceRoot: target.workspaceRoot,
+        maxFiles: 500,
+        astGrepCandidates: [],
+        disableAstGrep: false,
+      }, { hostId, signal }),
+    ]);
+
+    const worldModel = snapshotFromInspection({
+      projectId: parsed.projectId,
+      hostId,
+      inspection,
+      slopFreeZonePatterns: settings.slopFreeZones,
+      nowMs: nowFn(),
+    });
+    const mode = classifyProjectMode({
+      hasSourceFiles: inspection.hasSourceFiles,
+      hasPackageOrBuildManifest: inspection.hasPackageOrBuildManifest,
+      productMapExists: inspection.productMapMarkdown !== null,
+    });
+    const analysis = analyzeBrownfieldGrounding({
+      candidateTitle: parsed.candidateTitle,
+      candidateKeywords: parsed.candidateKeywords,
+      candidatePaths: parsed.candidatePaths,
+      worldModel,
+      activeDagNodes: collectActiveDagNodes(parsed.projectId),
+      slopFreeZones: settings.slopFreeZones,
+    });
+
+    let groundingTier: GroundingTier;
+    let degraded: boolean;
+    if (codeIntel.repowiseAvailable || codeIntel.gitnexusAvailable) {
+      groundingTier = "code-intel-mcp";
+      degraded = false;
+    } else if (inspection.astGrepAvailable) {
+      groundingTier = "ast-grep-outline";
+      degraded = false;
+    } else {
+      groundingTier = "filesystem-fallback";
+      degraded = true;
+    }
+
+    if (mode === "greenfield" && parsed.seedWorldModel === true) {
+      const seed = buildGreenfieldWorldModelSeed({
+        projectId: parsed.projectId,
+        productTitle: parsed.candidateTitle,
+        primaryGoal: parsed.candidateTitle,
+        stackTags: inspection.detectedStacks,
+        noGos: worldModel.noGos,
+        nowMs: nowFn(),
+      });
+      const writeResult = await callHost.writePmPlanningArtifacts({
+        workspaceRoot: target.workspaceRoot,
+        files: seed.files.map((file) => ({ relPath: file.relPath, content: file.content })),
+      }, { hostId, signal });
+      if (!writeResult.ok) {
+        throw new Error("Failed to write greenfield world-model seed: " + (writeResult.reasonCode ?? "unknown"));
+      }
+      await memoryHubService.syncProjectWiki({
+        projectId: parsed.projectId,
+        workspaceRoot: writeResult.canonicalWorkspaceRoot ?? target.workspaceRoot,
+        hostId,
+        signal,
+      });
+    }
+
+    return {
+      projectId: parsed.projectId,
+      mode,
+      groundingTier,
+      degraded,
+      repowiseAvailable: codeIntel.repowiseAvailable,
+      gitnexusAvailable: codeIntel.gitnexusAvailable,
+      astGrepAvailable: inspection.astGrepAvailable,
+      detectedStacks: [...inspection.detectedStacks],
+      entryPoints: [...inspection.entryPoints],
+      overlappingFeatures: analysis.overlappingFeatures,
+      inFlightCollisions: analysis.inFlightCollisions,
+      slopFreeHits: analysis.slopFreeHits,
+      walkingSkeletonRequired: mode === "greenfield",
+      inspectedFileCount: inspection.inspectedFileCount,
+    };
+  }
+
+  async function writeDraftArtifacts(
+    record: DiscoveryBriefRecord,
+    evaluation: ReturnType<typeof evaluateDiscoveryGateG1>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (record.workspaceRoot === null) {
+      return;
+    }
+    const files = [{
+      relPath: record.briefRelPath ?? ".orchestrator/discovery/" + record.briefId + "/01-discovery-brief.md",
+      content: renderDiscoveryBriefMarkdown(record, evaluation),
+    }];
+    if (record.touchesUi && record.sketchRelPath !== null) {
+      files.push({
+        relPath: record.sketchRelPath,
+        content: renderHtmlScreenSketch({
+          briefId: record.briefId,
+          title: record.title,
+          selectedOptionId: record.selectedOptionId,
+          routeKind: record.routeKind,
+          screens: record.screens,
+          noGos: record.noGos,
+        }),
+      });
+    }
+    const writeResult = await callHost.writePmPlanningArtifacts({
+      workspaceRoot: record.workspaceRoot,
+      files,
+    }, { hostId: record.hostId ?? "local", signal });
+    if (!writeResult.ok) {
+      throw new Error("Failed to write discovery planning artifacts: " + (writeResult.reasonCode ?? "unknown"));
+    }
+  }
+
+  async function saveDiscoveryDraft(
+    rawInput: Record<string, unknown> | DiscoveryBriefDraftInput,
+    opts?: { signal?: AbortSignal },
+  ): Promise<DiscoveryBriefRecord> {
+    const stripped = stripBriefAuthorityFields(rawInput);
+    if (stripped.strippedKeys.length > 0) {
+      logger.warn("saveDiscoveryDraft", "Stripped hostile discovery brief authority fields", {
+        strippedKeys: stripped.strippedKeys,
+      });
+    }
+    const parsed = discoveryBriefDraftInputSchema.parse(stripped.sanitized);
+    const briefId = parsed.briefId ?? "brief_" + randomUUID();
+    const briefRelPath = ".orchestrator/discovery/" + briefId + "/01-discovery-brief.md";
+    const sketchRelPath = parsed.touchesUi
+      ? (parsed.sketchRelPath ?? ".orchestrator/discovery/" + briefId + "/sketch.html")
+      : null;
+    const core = briefCore({
+      title: parsed.title,
+      problemStatement: parsed.problemStatement,
+      mode: parsed.mode,
+      routeKind: parsed.routeKind,
+      appetite: parsed.appetite,
+      noGos: parsed.noGos,
+      options: parsed.options,
+      selectedOptionId: parsed.selectedOptionId,
+      rollbackStrategy: parsed.rollbackStrategy,
+      touchesUi: parsed.touchesUi,
+      sketchRelPath,
+      walkingSkeletonRequired: parsed.walkingSkeletonRequired,
+      targetPaths: parsed.targetPaths,
+    });
+    const briefSha = computeDiscoveryBriefSha(core);
+    const evaluation = evaluateDiscoveryGateG1({
+      brief: core,
+      sketchExistsOnDisk: parsed.touchesUi,
+      ownerApproval: null,
+      strippedAuthorityKeys: stripped.strippedKeys,
+    });
+    const nowMs = nowFn();
+    const record: DiscoveryBriefRecord = {
+      ...core,
+      screens: parsed.screens,
+      briefId,
+      projectId: parsed.projectId,
+      threadId: parsed.threadId ?? null,
+      status: "awaiting_approval",
+      briefSha,
+      approvedBriefSha: null,
+      handoffRunId: null,
+      workspaceRoot: parsed.workspaceRoot ?? null,
+      hostId: parsed.hostId ?? null,
+      briefRelPath,
+      createdAt: nowMs,
+      updatedAt: nowMs,
+    };
+
+    await writeDraftArtifacts(record, evaluation, opts?.signal);
+    const saved = pmSqliteRepo.saveBriefDraft(record);
+    coreBridgeService.publishRealtime("graph-orchestrator", {
+      kind: "brief-updated",
+      briefId: saved.briefId,
+      projectId: saved.projectId,
+    });
+    logger.info("saveDiscoveryDraft", "Discovery brief draft saved", {
+      briefId: saved.briefId,
+      briefSha: saved.briefSha,
+      touchesUi: saved.touchesUi,
+    });
+    return saved;
+  }
+
+  async function persistSelectedOptionDraft(
+    brief: DiscoveryBriefRecord,
+    selectedOptionId: DiscoveryBriefRecord["selectedOptionId"],
+    signal?: AbortSignal,
+  ): Promise<DiscoveryBriefRecord> {
+    if (selectedOptionId === brief.selectedOptionId || brief.status !== "awaiting_approval") {
+      return brief;
+    }
+    const core = briefCore({ ...brief, selectedOptionId });
+    const evaluation = evaluateDiscoveryGateG1({
+      brief: core,
+      sketchExistsOnDisk: brief.touchesUi,
+      ownerApproval: null,
+    });
+    const updated: DiscoveryBriefRecord = {
+      ...brief,
+      ...core,
+      status: "awaiting_approval",
+      briefSha: evaluation.briefSha,
+      approvedBriefSha: null,
+      handoffRunId: null,
+      updatedAt: nowFn(),
+    };
+    await writeDraftArtifacts(updated, evaluation, signal);
+    return pmSqliteRepo.saveBriefDraft(updated);
+  }
+
+  async function requestAbcChoice(input: PmRequestAbcChoiceServiceInput): Promise<PmRequestAbcChoiceOutput> {
+    const brief = pmSqliteRepo.getBrief(input.briefId);
+    if (brief === null) {
+      return {
+        outcome: "not_found",
+        selectedOptionId: null,
+        brief: null,
+        approval: null,
+        cancelReason: null,
+      };
+    }
+
+    const response = await coreBridgeService.requestUserInput({
+      threadId: input.threadId,
+      rendererId: "pm-discovery-choice",
+      title: brief.title,
+      payload: {
+        briefId: brief.briefId,
+        briefSha: brief.briefSha,
+        appetite: brief.appetite,
+        noGos: brief.noGos,
+        options: brief.options,
+        recommendedOptionId: brief.options.find((option) => option.recommended)?.id ?? brief.options[0]?.id ?? null,
+      },
+    }, { signal: input.signal });
+    logger.info("requestAbcChoice", "A/B/C discovery choice settled", {
+      briefId: brief.briefId,
+      outcome: response.outcome,
+    });
+
+    if (response.outcome === "cancelled") {
+      return {
+        outcome: "cancelled",
+        selectedOptionId: null,
+        brief,
+        approval: null,
+        cancelReason: response.reason,
+      };
+    }
+
+    const value = typeof response.value === "object" && response.value !== null
+      ? response.value as Record<string, unknown>
+      : {};
+    const selectedParse = abcOptionIdSchema.safeParse(value["selectedOptionId"]);
+    if (!selectedParse.success) {
+      throw new Error("A/B/C discovery submission did not include a valid selectedOptionId.");
+    }
+    const selectedOptionId = selectedParse.data;
+    if (value["approveG1"] === true) {
+      const approvedBriefSha = typeof value["approvedBriefSha"] === "string"
+        ? value["approvedBriefSha"] as string
+        : brief.briefSha;
+      const approval = await approveDiscoveryBrief({
+        briefId: brief.briefId,
+        selectedOptionId,
+        approvedBriefSha,
+        ...(brief.workspaceRoot === null ? {} : { workspaceRoot: brief.workspaceRoot }),
+        ...(brief.hostId === null ? {} : { hostId: brief.hostId }),
+        signal: input.signal,
+      });
+      return {
+        outcome: "submitted",
+        selectedOptionId,
+        brief: approval.brief ?? brief,
+        approval,
+        cancelReason: null,
+      };
+    }
+
+    const updatedBrief = await persistSelectedOptionDraft(brief, selectedOptionId, input.signal);
+    return {
+      outcome: "submitted",
+      selectedOptionId,
+      brief: updatedBrief,
+      approval: null,
+      cancelReason: null,
+    };
+  }
+
+  async function inspectSketchExists(
+    brief: DiscoveryBriefRecord,
+    workspaceRoot: string | null,
+    hostId: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (!brief.touchesUi || brief.sketchRelPath === null || workspaceRoot === null) {
+      return false;
+    }
+    try {
+      return await callHost.checkArtifactExistsOnHost({
+        workspaceRoot,
+        relPath: brief.sketchRelPath,
+      }, { hostId, signal });
+    } catch (error) {
+      logger.warn("approveDiscoveryBrief", "UI sketch existence check failed closed", {
+        briefId: brief.briefId,
+        code: errorCode(error),
+      });
+      return false;
+    }
+  }
+
+  async function writeApprovedArtifacts(params: {
+    brief: DiscoveryBriefRecord;
+    evaluation: ReturnType<typeof evaluateDiscoveryGateG1>;
+    workspaceRoot: string;
+    hostId: string;
+    runId: string;
+    signal?: AbortSignal;
+  }): Promise<void> {
+    const inspection = await callHost.inspectRepoGrounding({
+      workspaceRoot: params.workspaceRoot,
+      maxFiles: 500,
+      astGrepCandidates: [],
+      disableAstGrep: true,
+    }, { hostId: params.hostId, signal: params.signal });
+    const existingEntries = parseInFlightMarkdown(inspection.inFlightMarkdown ?? "");
+    const nextEntry: InFlightWorkEntry = {
+      runId: params.runId,
+      briefId: params.brief.briefId,
+      title: params.brief.title,
+      routeKind: params.brief.routeKind,
+      claimedPaths: [...params.brief.targetPaths],
+      updatedAt: nowFn(),
+    };
+    const inFlightEntries = [
+      ...existingEntries.filter((entry) => entry.runId !== params.runId),
+      nextEntry,
+    ];
+    const approvedBriefMarkdown = renderDiscoveryBriefMarkdown(params.brief, params.evaluation)
+      .replace(/^gate_status: (?:passed|blocked)$/m, "gate_status: approved");
+    const files = [{
+      relPath: params.brief.briefRelPath ?? ".orchestrator/discovery/" + params.brief.briefId + "/01-discovery-brief.md",
+      content: approvedBriefMarkdown,
+    }, {
+      relPath: ".orchestrator/wiki/IN-FLIGHT.md",
+      content: renderInFlightMarkdown(inFlightEntries, {
+        projectId: params.brief.projectId,
+        nowMs: nowFn(),
+      }),
+    }];
+    const writeResult = await callHost.writePmPlanningArtifacts({
+      workspaceRoot: params.workspaceRoot,
+      files,
+    }, { hostId: params.hostId, signal: params.signal });
+    if (!writeResult.ok) {
+      throw new Error("Failed to write approved discovery artifacts: " + (writeResult.reasonCode ?? "unknown"));
+    }
+  }
+
+  function tryIdempotentApproval(
+    record: DiscoveryBriefRecord,
+    approvedBriefSha: string,
+  ): ApproveDiscoveryBriefOutput | null {
+    if (
+      record.status === "approved" &&
+      record.handoffRunId !== null &&
+      (record.approvedBriefSha === approvedBriefSha || record.briefSha === approvedBriefSha)
+    ) {
+      const detail = dagRunService.getRun(record.handoffRunId);
+      return approvalSuccess(record, detail?.summary ?? null, record.handoffRunId);
+    }
+    return null;
+  }
+
+  async function approveDiscoveryBrief(input: PmApproveDiscoveryBriefServiceInput): Promise<ApproveDiscoveryBriefOutput> {
+    const { signal, ...schemaPayload } = input;
+    const parsed = approveDiscoveryBriefInputSchema.parse(schemaPayload);
+    logger.debug("approveDiscoveryBrief", "Evaluating G1 discovery brief approval", {
+      briefId: parsed.briefId,
+      hasSelectedOption: parsed.selectedOptionId !== undefined,
+    });
+    const brief = pmSqliteRepo.getBrief(parsed.briefId);
+    if (brief === null) {
+      logger.warn("approveDiscoveryBrief", "Discovery brief not found", {
+        briefId: parsed.briefId,
+      });
+      return approvalFailure("brief_not_found", ["brief_not_found"], null);
+    }
+
+    const preAwaitReplay = tryIdempotentApproval(brief, parsed.approvedBriefSha);
+    if (preAwaitReplay !== null) {
+      logger.info("approveDiscoveryBrief", "Returning idempotent G1 approval replay", {
+        briefId: brief.briefId,
+        handoffRunId: brief.handoffRunId,
+      });
+      return preAwaitReplay;
+    }
+
+    if (
+      (brief.workspaceRoot !== null && parsed.workspaceRoot !== undefined && parsed.workspaceRoot !== brief.workspaceRoot) ||
+      (brief.hostId !== null && parsed.hostId !== undefined && parsed.hostId !== brief.hostId)
+    ) {
+      logger.warn("approveDiscoveryBrief", "Discovery brief workspace binding mismatch", {
+        briefId: brief.briefId,
+      });
+      return approvalFailure("workspace_binding_mismatch", ["workspace_binding_mismatch"], brief);
+    }
+
+    const effectiveWorkspaceRoot = brief.workspaceRoot ?? parsed.workspaceRoot ?? null;
+    const effectiveHostId = brief.hostId ?? parsed.hostId ?? "local";
+    const sketchExistsOnDisk = await inspectSketchExists(brief, effectiveWorkspaceRoot, effectiveHostId, signal);
+
+    // Re-read synchronously after awaiting host I/O so concurrent approvals cannot create orphan DAG runs.
+    const latestBrief = pmSqliteRepo.getBrief(parsed.briefId);
+    if (latestBrief === null) {
+      logger.warn("approveDiscoveryBrief", "Discovery brief removed during sketch check", {
+        briefId: parsed.briefId,
+      });
+      return approvalFailure("brief_not_found", ["brief_not_found"], null);
+    }
+    const postAwaitReplay = tryIdempotentApproval(latestBrief, parsed.approvedBriefSha);
+    if (postAwaitReplay !== null) {
+      logger.info("approveDiscoveryBrief", "Concurrent G1 approval resolved via idempotent replay before run creation", {
+        briefId: latestBrief.briefId,
+        handoffRunId: latestBrief.handoffRunId,
+      });
+      return postAwaitReplay;
+    }
+    if (latestBrief.status === "approved" || latestBrief.briefSha !== brief.briefSha) {
+      logger.warn("approveDiscoveryBrief", "Discovery brief changed concurrently before G1 handoff", {
+        briefId: latestBrief.briefId,
+        status: latestBrief.status,
+      });
+      return approvalFailure(
+        "stale_or_mismatched_brief_sha",
+        ["stale_or_mismatched_brief_sha"],
+        latestBrief,
+      );
+    }
+
+    let effectiveBrief = latestBrief;
+    let ownerApprovalSha = parsed.approvedBriefSha;
+    if (parsed.selectedOptionId !== undefined && parsed.selectedOptionId !== latestBrief.selectedOptionId) {
+      if (parsed.approvedBriefSha !== latestBrief.briefSha) {
+        return approvalFailure(
+          "stale_or_mismatched_brief_sha",
+          ["stale_or_mismatched_brief_sha"],
+          latestBrief,
+        );
+      }
+      effectiveBrief = { ...latestBrief, selectedOptionId: parsed.selectedOptionId };
+      ownerApprovalSha = computeDiscoveryBriefSha(briefCore(effectiveBrief));
+    }
+
+    const evaluation = evaluateDiscoveryGateG1({
+      brief: briefCore(effectiveBrief),
+      sketchExistsOnDisk,
+      ownerApproval: {
+        approvedByOwner: true,
+        approvedBriefSha: ownerApprovalSha,
+      },
+    });
+    if (!evaluation.passed) {
+      logger.info("approveDiscoveryBrief", "Discovery brief G1 gate blocked", {
+        briefId: latestBrief.briefId,
+        ok: false,
+        handoffRunId: null,
+        blockingReasons: evaluation.blockingReasons,
+      });
+      return approvalFailure("g1_gate_blocked", evaluation.blockingReasons, latestBrief);
+    }
+
+    const handoffRun = dagRunService.createRun(buildDagRunHandoffFromBrief(effectiveBrief));
+    const updatedBrief: DiscoveryBriefRecord = {
+      ...effectiveBrief,
+      status: "approved",
+      briefSha: evaluation.briefSha,
+      approvedBriefSha: parsed.approvedBriefSha,
+      handoffRunId: handoffRun.runId,
+      updatedAt: nowFn(),
+    };
+    const handoffPersisted = pmSqliteRepo.recordApprovedBriefHandoff({
+      briefId: latestBrief.briefId,
+      expectedBriefSha: latestBrief.briefSha,
+      handoffRunId: handoffRun.runId,
+      claimedPaths: effectiveBrief.targetPaths,
+      updatedBrief,
+    });
+
+    if (handoffPersisted.idempotentReplay) {
+      const replayedBrief = handoffPersisted.brief ?? latestBrief;
+      const replayedRunId = replayedBrief.handoffRunId;
+      const replayedRun = replayedRunId === null ? null : dagRunService.getRun(replayedRunId)?.summary ?? null;
+      return approvalSuccess(replayedBrief, replayedRun, replayedRunId ?? handoffRun.runId);
+    }
+    if (!handoffPersisted.applied || handoffPersisted.brief === null) {
+      const reasonCode = handoffPersisted.reasonCode ?? "handoff_persistence_failed";
+      return approvalFailure(reasonCode, [reasonCode], handoffPersisted.brief ?? latestBrief);
+    }
+
+    const persistedBrief = handoffPersisted.brief;
+    if (effectiveWorkspaceRoot !== null) {
+      await writeApprovedArtifacts({
+        brief: persistedBrief,
+        evaluation,
+        workspaceRoot: effectiveWorkspaceRoot,
+        hostId: effectiveHostId,
+        runId: handoffRun.runId,
+        signal,
+      });
+    }
+
+    coreBridgeService.publishRealtime("graph-orchestrator", {
+      kind: "g1-approved",
+      briefId: latestBrief.briefId,
+      runId: handoffRun.runId,
+      projectId: latestBrief.projectId,
+    });
+    logger.info("approveDiscoveryBrief", "Discovery brief G1 approval evaluated", {
+      briefId: latestBrief.briefId,
+      ok: true,
+      handoffRunId: handoffRun.runId,
+      blockingReasons: [],
+    });
+    return approvalSuccess(persistedBrief, handoffRun, handoffRun.runId);
+  }
+
+  function listDiscoveryBriefs(filter?: { projectId?: string; status?: DiscoveryBriefStatus }): DiscoveryBriefRecord[] {
+    return pmSqliteRepo.listBriefs(filter);
+  }
+
+  function countPendingDecisions(): number {
+    return pmSqliteRepo.countPendingDecisions();
+  }
+
+  return {
+    getWorldModel,
+    groundProject,
+    saveDiscoveryDraft,
+    requestAbcChoice,
+    approveDiscoveryBrief,
+    listDiscoveryBriefs,
+    countPendingDecisions,
+  };
+}

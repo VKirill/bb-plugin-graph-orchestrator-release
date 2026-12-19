@@ -1,0 +1,176 @@
+import {
+  composerPrefsSchema,
+  orchestratorSettingsSchema,
+  type ComposerPrefs,
+  type OrchestratorSettings,
+  type SettingsGetOutput,
+} from "@/src/contracts/pm-schemas";
+import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
+import { DEFAULT_SLOP_FREE_ZONES } from "@/src/modules/pm-room";
+import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import type { SettingsKvRepo } from "../repositories/settings-kv-repo";
+
+export const DEFAULT_COMPOSER_PREFS: ComposerPrefs = {
+  participationMode: "pm-and-graph",
+  routeOverride: "auto",
+  qualityLoopMode: "blockers-only",
+  appetitePreset: "medium",
+};
+
+export const DEFAULT_ORCHESTRATOR_SETTINGS: OrchestratorSettings = {
+  roleModels: {
+    "pm-readonly": null,
+    "spec-architect": null,
+    "plan-critic": null,
+    "code-worker": null,
+    "code-critic": null,
+    "security-critic": null,
+    "spec-critic": null,
+    "visual-critic": null,
+  },
+  freePoolGateways: [],
+  autoEscalateFailures: 2,
+  defaultQualityLoopMode: "blockers-only",
+  maxFixRoundsBlockers: 2,
+  maxFixRoundsZeroBug: 5,
+  maxParallelWorkers: 3,
+  maxActiveReviews: 2,
+  allowGreenAutoAdvance: true,
+  slopFreeZones: [...DEFAULT_SLOP_FREE_ZONES],
+  nodeMemoryTokenCap: 4500,
+  nightlyDistillerEnabled: true,
+  repowiseUrl: "http://127.0.0.1:7339/mcp",
+  gitnexusUrl: "http://127.0.0.1:7340/mcp",
+  envCatalogBindings: ["MCP_MESH_TOKEN", "NVIDIA_NIM_API_KEY", "OPENROUTER_API_KEY"],
+};
+
+export interface SettingsServiceOptions {
+  settingsKvRepo: SettingsKvRepo;
+  coreBridgeService: CoreBridgeService;
+  logger?: StructuredLogger;
+}
+
+export interface SettingsService {
+  getSettings(): Promise<OrchestratorSettings>;
+  getSettingsWithEnvStatus(signal?: AbortSignal): Promise<SettingsGetOutput>;
+  updateSettings(input: OrchestratorSettings): Promise<OrchestratorSettings>;
+  getComposerPrefs(threadId: string | null): Promise<ComposerPrefs>;
+  setComposerPrefs(threadId: string | null, prefs: ComposerPrefs, signal?: AbortSignal): Promise<ComposerPrefs>;
+}
+
+function asFieldObject(raw: unknown): Record<string, unknown> {
+  if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  return {};
+}
+
+function cloneJsonValue<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function defaultOrchestratorSettings(): OrchestratorSettings {
+  return cloneJsonValue(DEFAULT_ORCHESTRATOR_SETTINGS);
+}
+
+function defaultComposerPrefs(): ComposerPrefs {
+  return cloneJsonValue(DEFAULT_COMPOSER_PREFS);
+}
+
+type OrchestratorSettingsField = keyof OrchestratorSettings;
+type ComposerPrefsField = keyof ComposerPrefs;
+
+const ORCHESTRATOR_SETTINGS_FIELDS = Object.keys(orchestratorSettingsSchema.shape) as OrchestratorSettingsField[];
+const COMPOSER_PREFS_FIELDS = Object.keys(composerPrefsSchema.shape) as ComposerPrefsField[];
+
+export function parseResilientOrchestratorSettings(raw: unknown): OrchestratorSettings {
+  const source = asFieldObject(raw);
+  const defaults = defaultOrchestratorSettings();
+  const output: Record<OrchestratorSettingsField, unknown> = { ...defaults };
+
+  for (const field of ORCHESTRATOR_SETTINGS_FIELDS) {
+    let candidate: unknown = source[field];
+    if (field === "nodeMemoryTokenCap" && typeof candidate === "number" && Number.isFinite(candidate)) {
+      candidate = Math.min(4500, Math.max(500, candidate));
+    }
+    const parsed = orchestratorSettingsSchema.shape[field].safeParse(candidate);
+    output[field] = parsed.success ? parsed.data : cloneJsonValue(defaults[field]);
+  }
+  return output as OrchestratorSettings;
+}
+
+export function parseResilientComposerPrefs(raw: unknown): ComposerPrefs {
+  const source = asFieldObject(raw);
+  const defaults = defaultComposerPrefs();
+  const output: Record<ComposerPrefsField, unknown> = { ...defaults };
+
+  for (const field of COMPOSER_PREFS_FIELDS) {
+    const parsed = composerPrefsSchema.shape[field].safeParse(source[field]);
+    output[field] = parsed.success ? parsed.data : cloneJsonValue(defaults[field]);
+  }
+  return output as ComposerPrefs;
+}
+
+function sameJsonValue(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+export function createSettingsService(options: SettingsServiceOptions): SettingsService {
+  const logger = options.logger ?? createLogger("SettingsService");
+  const settingsKvRepo = options.settingsKvRepo;
+  const coreBridgeService = options.coreBridgeService;
+
+  async function getSettings(): Promise<OrchestratorSettings> {
+    return parseResilientOrchestratorSettings(await settingsKvRepo.readRawSettings());
+  }
+
+  async function getSettingsWithEnvStatus(signal?: AbortSignal): Promise<SettingsGetOutput> {
+    const settings = await getSettings();
+    const envCatalogStatus = await coreBridgeService.probeEnvCatalogKeys({
+      keyNames: settings.envCatalogBindings,
+      signal,
+    });
+    return {
+      ...settings,
+      envCatalogStatus,
+    };
+  }
+
+  async function updateSettings(input: OrchestratorSettings): Promise<OrchestratorSettings> {
+    const validated = orchestratorSettingsSchema.parse(input);
+    const current = await getSettings();
+    const changedFields = ORCHESTRATOR_SETTINGS_FIELDS.filter(
+      (field) => !sameJsonValue(current[field], validated[field]),
+    );
+    await settingsKvRepo.writeSettings(validated);
+    logger.debug("updateSettings", "Orchestrator settings updated", {
+      changedFields,
+    });
+    return validated;
+  }
+
+  async function getComposerPrefs(threadId: string | null): Promise<ComposerPrefs> {
+    return parseResilientComposerPrefs(await settingsKvRepo.readRawComposerPrefs(threadId));
+  }
+
+  async function setComposerPrefs(
+    threadId: string | null,
+    prefs: ComposerPrefs,
+    signal?: AbortSignal,
+  ): Promise<ComposerPrefs> {
+    const validated = composerPrefsSchema.parse(prefs);
+    await settingsKvRepo.writeComposerPrefs(threadId, validated, signal);
+    logger.debug("setComposerPrefs", "Composer preferences updated", {
+      threadScoped: threadId !== null,
+    });
+    return validated;
+  }
+
+  return {
+    getSettings,
+    getSettingsWithEnvStatus,
+    updateSettings,
+    getComposerPrefs,
+    setComposerPrefs,
+  };
+}

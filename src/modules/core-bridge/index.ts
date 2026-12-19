@@ -1,0 +1,32 @@
+export {
+  detectVkCapabilities,
+  extractVkCaller,
+  extractVkLastTurn,
+  resolveRuntimeMode,
+  summarizeCapabilityProbe,
+  type CapabilityProbeSummary,
+  type RuntimeMode,
+  type RuntimeProbeShape,
+  type VkCallerInfo,
+  type VkCapabilityFlags,
+  type VkLastTurnInfo,
+} from "./models/capabilities";
+
+export {
+  buildRoleSessionPolicy,
+  buildRoleSpawnOptions,
+  ROLE_POLICY_PROFILES,
+  type BuildRoleSessionPolicyOptions,
+  type BuildRoleSpawnOptionsParams,
+  type OrchestratorRole,
+  type PolicyEnforcementMode,
+  type RequiredSessionPolicy,
+  type RolePolicyProfile,
+  type RoleSessionPolicy,
+  type RoleSessionPolicyDiagnostics,
+  type RoleSpawnDiagnostics,
+  type RoleSpawnResult,
+  type StockSpawnOptions,
+  type VkEnforcedSpawnOptions,
+  type VkLaunchTuning,
+} from "./models/session-policy";

@@ -1,0 +1,1168 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Прототип интерфейса | Graph Orchestrator для BB 0.52+</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg-canvas-light: #ececf1;
+      --bg-canvas-dark: #111216;
+      --bg-well-light: #f4f4f7;
+      --bg-well-dark: #181a20;
+      --bg-card-light: #ffffff;
+      --bg-card-dark: #1f222a;
+      --bg-subtle-light: #f8f8fb;
+      --bg-subtle-dark: #262a34;
+      --fg-main-light: #17181c;
+      --fg-main-dark: #f2f3f7;
+      --fg-muted-light: #646876;
+      --fg-muted-dark: #9ca1b2;
+      --border-light: rgba(23, 24, 28, 0.09);
+      --border-dark: rgba(255, 255, 255, 0.10);
+      --accent-solid-light: #7c3aed;
+      --accent-solid-dark: #a78bfa;
+      --success-bg-light: rgba(22, 163, 74, 0.12);
+      --success-bg-dark: rgba(34, 197, 94, 0.18);
+      --success-fg-light: #15803d;
+      --success-fg-dark: #86efac;
+      --info-bg-light: rgba(124, 58, 237, 0.12);
+      --info-bg-dark: rgba(167, 139, 250, 0.18);
+      --info-fg-light: #6d28d9;
+      --info-fg-dark: #c4b5fd;
+      --warn-bg-light: rgba(217, 119, 6, 0.14);
+      --warn-bg-dark: rgba(245, 158, 11, 0.20);
+      --warn-fg-light: #b45309;
+      --warn-fg-dark: #fcd34d;
+      --danger-bg-light: rgba(220, 38, 38, 0.13);
+      --danger-bg-dark: rgba(248, 113, 113, 0.20);
+      --danger-fg-light: #b91c1c;
+      --danger-fg-dark: #fca5a5;
+
+      --go-canvas: var(--bg-canvas-light);
+      --go-well: var(--bg-well-light);
+      --go-card: var(--bg-card-light);
+      --go-subtle: var(--bg-subtle-light);
+      --go-fg: var(--fg-main-light);
+      --go-muted: var(--fg-muted-light);
+      --go-border: var(--border-light);
+      --go-accent-solid: var(--accent-solid-light);
+      --go-accent-grad: linear-gradient(135deg, #ec4899 0%, #8b5cf6 55%, #6366f1 100%);
+      --go-success-bg: var(--success-bg-light);
+      --go-success-fg: var(--success-fg-light);
+      --go-info-bg: var(--info-bg-light);
+      --go-info-fg: var(--info-fg-light);
+      --go-warn-bg: var(--warn-bg-light);
+      --go-warn-fg: var(--warn-fg-light);
+      --go-danger-bg: var(--danger-bg-light);
+      --go-danger-fg: var(--danger-fg-light);
+      --go-shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 4px 12px rgba(16, 24, 40, 0.03);
+      accent-color: var(--go-accent-solid);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --go-canvas: var(--bg-canvas-dark);
+        --go-well: var(--bg-well-dark);
+        --go-card: var(--bg-card-dark);
+        --go-subtle: var(--bg-subtle-dark);
+        --go-fg: var(--fg-main-dark);
+        --go-muted: var(--fg-muted-dark);
+        --go-border: var(--border-dark);
+        --go-accent-solid: var(--accent-solid-dark);
+        --go-success-bg: var(--success-bg-dark);
+        --go-success-fg: var(--success-fg-dark);
+        --go-info-bg: var(--info-bg-dark);
+        --go-info-fg: var(--info-fg-dark);
+        --go-warn-bg: var(--warn-bg-dark);
+        --go-warn-fg: var(--warn-fg-dark);
+        --go-danger-bg: var(--danger-bg-dark);
+        --go-danger-fg: var(--danger-fg-dark);
+        --go-shadow: 0 2px 8px rgba(0, 0, 0, 0.32);
+      }
+    }
+
+    @supports (color: light-dark(white, black)) {
+      :root {
+        --go-canvas: light-dark(var(--bg-canvas-light), var(--bg-canvas-dark));
+        --go-well: light-dark(var(--bg-well-light), var(--bg-well-dark));
+        --go-card: light-dark(var(--bg-card-light), var(--bg-card-dark));
+        --go-subtle: light-dark(var(--bg-subtle-light), var(--bg-subtle-dark));
+        --go-fg: light-dark(var(--fg-main-light), var(--fg-main-dark));
+        --go-muted: light-dark(var(--fg-muted-light), var(--fg-muted-dark));
+        --go-border: light-dark(var(--border-light), var(--border-dark));
+        --go-accent-solid: light-dark(var(--accent-solid-light), var(--accent-solid-dark));
+        --go-success-bg: light-dark(var(--success-bg-light), var(--success-bg-dark));
+        --go-success-fg: light-dark(var(--success-fg-light), var(--success-fg-dark));
+        --go-info-bg: light-dark(var(--info-bg-light), var(--info-bg-dark));
+        --go-info-fg: light-dark(var(--info-fg-light), var(--info-fg-dark));
+        --go-warn-bg: light-dark(var(--warn-bg-light), var(--warn-bg-dark));
+        --go-warn-fg: light-dark(var(--warn-fg-light), var(--warn-fg-dark));
+        --go-danger-bg: light-dark(var(--danger-bg-light), var(--danger-bg-dark));
+        --go-danger-fg: light-dark(var(--danger-fg-light), var(--danger-fg-dark));
+      }
+    }
+
+    html[data-theme="light"] { color-scheme: light; }
+    html[data-theme="dark"] { color-scheme: dark; }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 14px;
+      line-height: 1.45;
+      background: var(--go-canvas);
+      color: var(--go-fg);
+    }
+
+    :where(button, select, input, a):focus-visible {
+      outline: 2px solid var(--go-accent-solid);
+      outline-offset: 2px;
+    }
+
+    .go-shell {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 16px;
+      container-type: inline-size;
+    }
+
+    .go-strip {
+      background: var(--go-card);
+      border: 1px solid var(--go-border);
+      border-radius: 14px;
+      padding: 14px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+      box-shadow: var(--go-shadow);
+      margin-bottom: 14px;
+    }
+
+    .go-strip h1 {
+      font-size: 19px;
+      font-weight: 600;
+      margin: 0;
+    }
+
+    .go-sub {
+      font-size: 12px;
+      color: var(--go-muted);
+      margin: 2px 0 0;
+    }
+
+    .go-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    /* Accessible single-row tablist per modern-web-guidance `tabs` */
+    .go-tablist {
+      display: flex;
+      overflow-x: auto;
+      gap: 4px;
+      background: var(--go-well);
+      border: 1px solid var(--go-border);
+      border-radius: 11px;
+      padding: 4px;
+      margin-bottom: 14px;
+    }
+
+    .go-tablist [role="tab"] {
+      flex: none;
+      position: relative;
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--go-muted);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      padding: 8px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      min-block-size: 36px;
+    }
+
+    .go-tablist [role="tab"][aria-selected="true"] {
+      background: var(--go-card);
+      color: var(--go-fg);
+      border-color: var(--go-border);
+      box-shadow: var(--go-shadow);
+    }
+
+    .go-tablist [role="tab"][aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 10px 2px;
+      border-block-end: 2.5px solid var(--go-accent-solid);
+      border-radius: 2px;
+    }
+
+    /* Never put padding/border/background directly on hidden="until-found" tabpanel */
+    .go-panels-stack {
+      display: grid;
+    }
+
+    .go-panels-stack > [role="tabpanel"] {
+      grid-area: 1 / 1;
+    }
+
+    .go-panel-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .go-two-col {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 14px;
+    }
+
+    @container (min-width: 860px) {
+      .go-two-col {
+        grid-template-columns: minmax(0, 1fr) 340px;
+      }
+    }
+
+    .go-well {
+      background: var(--go-well);
+      border: 1px solid var(--go-border);
+      border-radius: 16px;
+      padding: 10px;
+    }
+
+    .go-well-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 8px 10px;
+    }
+
+    .go-well-head h2 {
+      font-size: 13px;
+      font-weight: 600;
+      margin: 0;
+    }
+
+    .go-card {
+      background: var(--go-card);
+      border: 1px solid var(--go-border);
+      border-radius: 12px;
+      padding: 14px;
+      box-shadow: var(--go-shadow);
+    }
+
+    .go-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .go-pill-success { background: var(--go-success-bg); color: var(--go-success-fg); }
+    .go-pill-info { background: var(--go-info-bg); color: var(--go-info-fg); }
+    .go-pill-warn { background: var(--go-warn-bg); color: var(--go-warn-fg); }
+    .go-pill-danger { background: var(--go-danger-bg); color: var(--go-danger-fg); }
+    .go-pill-muted { background: var(--go-subtle); color: var(--go-muted); border: 1px solid var(--go-border); }
+
+    .go-btn {
+      appearance: none;
+      border: 1px solid var(--go-border);
+      background: var(--go-card);
+      color: var(--go-fg);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      padding: 7px 13px;
+      border-radius: 8px;
+      min-block-size: 34px;
+      cursor: pointer;
+      box-shadow: var(--go-shadow);
+    }
+    .go-btn:hover { background: var(--go-subtle); }
+
+    .go-btn-accent {
+      background: var(--go-accent-grad);
+      color: #ffffff;
+      border-color: transparent;
+    }
+    .go-btn-accent:hover { opacity: 0.94; background: var(--go-accent-grad); }
+
+    .go-btn-danger {
+      background: var(--go-danger-bg);
+      color: var(--go-danger-fg);
+      border-color: transparent;
+      box-shadow: none;
+    }
+
+    .go-stages {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin: 10px 0 12px;
+    }
+
+    .go-stage-btn {
+      font: inherit;
+      font-size: 12px;
+      padding: 5px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--go-border);
+      background: var(--go-subtle);
+      color: var(--go-muted);
+      cursor: pointer;
+      min-block-size: 30px;
+    }
+    .go-stage-btn[aria-pressed="true"] {
+      background: var(--go-info-bg);
+      color: var(--go-info-fg);
+      border-color: var(--go-accent-solid);
+      font-weight: 600;
+    }
+
+    .go-agent-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin: 10px 0;
+    }
+
+    .go-agent-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 9px 11px;
+      border-radius: 9px;
+      background: var(--go-subtle);
+      border: 1px solid var(--go-border);
+    }
+
+    .go-mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+    }
+
+    .go-composer {
+      margin-top: 12px;
+      border: 1px solid var(--go-border);
+      border-radius: 12px;
+      padding: 10px;
+      background: var(--go-subtle);
+    }
+
+    .go-select, .go-input {
+      font: inherit;
+      font-size: 12.5px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--go-border);
+      background: var(--go-card);
+      color: var(--go-fg);
+      min-block-size: 32px;
+    }
+
+    table.go-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    .go-table caption {
+      text-align: left;
+      font-size: 12px;
+      color: var(--go-muted);
+      padding-bottom: 8px;
+    }
+    .go-table th, .go-table td {
+      text-align: left;
+      padding: 10px 8px;
+      border-bottom: 1px solid var(--go-border);
+      vertical-align: middle;
+    }
+    .go-table th {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--go-muted);
+    }
+
+    .go-ray-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 8px;
+      margin: 10px 0;
+    }
+
+    .go-ray-box {
+      padding: 10px;
+      border-radius: 9px;
+      border: 1px solid var(--go-border);
+      background: var(--go-subtle);
+    }
+
+    .go-ray-box h3 {
+      margin: 0 0 4px;
+      font-size: 12.5px;
+    }
+
+    .go-log-box {
+      background: var(--go-subtle);
+      border: 1px solid var(--go-border);
+      border-radius: 9px;
+      padding: 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: var(--go-muted);
+      margin-top: 8px;
+    }
+
+    .go-divider {
+      border: 0;
+      border-top: 1px solid var(--go-border);
+      margin: 12px 0;
+    }
+
+    /* Карточка конвейера в чате в стиле BB (Threads + вертикальный степпер) */
+    .go-bb-msg {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .go-thread-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--go-info-bg);
+      color: var(--go-info-fg);
+      font-size: 12.5px;
+      font-weight: 500;
+    }
+    .go-pipeline-box {
+      border: 1px solid var(--go-border);
+      border-radius: 14px;
+      padding: 16px;
+      background: var(--go-card);
+      box-shadow: var(--go-shadow);
+    }
+    .go-threads-card {
+      border: 1px solid var(--go-border);
+      border-radius: 11px;
+      background: var(--go-subtle);
+      overflow: hidden;
+      margin: 12px 0 16px;
+    }
+    .go-threads-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--go-border);
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .go-thread-item {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--go-border);
+    }
+    .go-thread-item:last-child { border-bottom: 0; }
+    .go-thread-title-line {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+      font-size: 13.5px;
+    }
+    .go-dot-live {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: #3b82f6;
+      margin-right: 6px;
+    }
+    .go-thread-quote {
+      margin-top: 6px;
+      padding-left: 10px;
+      border-left: 2px solid var(--go-border);
+      font-size: 12.5px;
+      color: var(--go-muted);
+    }
+    .go-stepper {
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+      margin: 8px 0 14px;
+    }
+    .go-step-row {
+      display: grid;
+      grid-template-columns: 28px minmax(0, 1fr);
+      gap: 10px;
+    }
+    .go-step-rail {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    .go-step-circle {
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: var(--go-subtle);
+      color: var(--go-muted);
+      border: 1px solid var(--go-border);
+      flex: none;
+    }
+    .go-step-circle.is-done {
+      background: var(--go-success-bg);
+      color: var(--go-success-fg);
+      border-color: transparent;
+    }
+    .go-step-circle.is-active {
+      background: var(--go-info-bg);
+      color: var(--go-info-fg);
+      border-color: var(--go-accent-solid);
+    }
+    .go-step-line {
+      width: 1.5px;
+      flex: 1;
+      min-height: 14px;
+      background: var(--go-border);
+      margin: 3px 0;
+    }
+    .go-step-body {
+      padding-bottom: 12px;
+    }
+    .go-step-title {
+      font-weight: 600;
+      font-size: 13.5px;
+    }
+  </style>
+</head>
+<body>
+  <div class="go-shell">
+    <header class="go-strip">
+      <div>
+        <h1>Graph Orchestrator — Интерактивный прототип плагина BB 0.52+</h1>
+        <p class="go-sub">Стиль Pokecut · Родные слоты <code>@get-bb/plugin-sdk@0.6.255</code> · Переключайте экраны, этапы и режим дожима ошибок</p>
+      </div>
+      <div class="go-row">
+        <label for="loop-mode-global" class="go-sub">Передача ошибок:</label>
+        <select id="loop-mode-global" class="go-select">
+          <option value="blocker">🚀 Быстрая сдача — только блокеры (макс. 2 круга)</option>
+          <option value="zerobug">🔬 Охота до нуля ошибок (цикл до 0 дефектов)</option>
+        </select>
+        <button type="button" id="theme-btn" class="go-btn">Светлая / Тёмная</button>
+      </div>
+    </header>
+
+    <main>
+      <div class="go-tablist" role="tablist" aria-label="Поверхности плагина Graph Orchestrator в BB">
+        <button type="button" role="tab" id="tab-chat" aria-selected="true" tabindex="0">1. Карточка в чате + Ввод</button>
+        <button type="button" role="tab" id="tab-sidebar" aria-selected="false" tabindex="-1">2. Правый сайдбар чата («Граф»)</button>
+        <button type="button" role="tab" id="tab-settings" aria-selected="false" tabindex="-1">3. Настройки плагина (4 блока)</button>
+        <button type="button" role="tab" id="tab-hub" aria-selected="false" tabindex="-1">4. Главная панель и Передача ролей</button>
+      </div>
+
+      <div class="go-panels-stack">
+        <!-- ЭКРАН 1: ЧАТ + СТРОКА ВВОДА -->
+        <section role="tabpanel" id="panel-chat" aria-labelledby="tab-chat">
+          <div class="go-panel-wrap">
+            <div class="go-two-col">
+              <div class="go-well">
+                <div class="go-well-head">
+                  <h2>Живая карточка запуска в ленте чата (слот <code>app.slots.messageDirective</code>)</h2>
+                  <span id="loop-badge-chat" class="go-pill go-pill-info">🚀 Только блокеры</span>
+                </div>
+
+                <div class="go-card go-bb-msg">
+                  <div style="font-size: 13.5px;">
+                    <strong>Пакет передан координатору</strong>
+                    <span class="go-thread-chip">⑂ Оркестратор проекта</span>
+                    <span class="go-sub" style="display: inline;"> (полный договор приёмки в <code>02-spec.md</code>; шаг 2 из 5 выполнен, цикл волн и ревью займёт ~35 минут).</span>
+                  </div>
+
+                  <div class="go-pipeline-box">
+                    <div class="go-row" style="justify-content: space-between;">
+                      <strong style="font-size: 15px;">Конвейер «Оплата подписки и чеки» запущен</strong>
+                      <span class="go-pill go-pill-muted">Маршрут: feature</span>
+                    </div>
+
+                    <div class="go-stages" role="group" aria-label="Переключить демонстрационный этап карточки">
+                      <button type="button" class="go-stage-btn" data-stage="pm" aria-pressed="false">1. Обсуждение с ПМ</button>
+                      <button type="button" class="go-stage-btn" data-stage="waves" aria-pressed="true">2. Передано Оркестратору (Волны)</button>
+                      <button type="button" class="go-stage-btn" data-stage="review" aria-pressed="false">3. Веер 4 лучей ревью</button>
+                      <button type="button" class="go-stage-btn" data-stage="verdict" aria-pressed="false">4. Приёмка 60с</button>
+                    </div>
+
+                    <div id="stage-content"></div>
+                  </div>
+
+                  <div class="go-sub" style="font-size: 13px; color: var(--go-fg);">
+                    Следующий шаг (0 минут): <strong>конвейер идёт автономно</strong> — ИИ-ПМ проведёт финальную сверку со спекой и отпишется по готовности, а в этом чате можно сразу обсуждать следующую идею.
+                  </div>
+                </div>
+
+                <!-- СТРОКА НАД ПОЛЕМ ВВОДА -->
+                <div class="go-composer">
+                  <div class="go-sub" style="margin-bottom: 6px;">Выбираемые чипы над полем ввода чата (<code>app.composer.customize</code>):</div>
+                  <div class="go-row">
+                    <label>
+                      <span class="go-sub">Режим чата:</span>
+                      <select class="go-select">
+                        <option>🧠 ИИ-ПМ и Граф</option>
+                        <option>⚡ По запросу</option>
+                        <option>💬 Обычный чат (выкл)</option>
+                      </select>
+                    </label>
+                    <label>
+                      <span class="go-sub">Маршрут:</span>
+                      <select class="go-select">
+                        <option>Авто (Фича)</option>
+                        <option>Быстрый фикс</option>
+                        <option>Документация (код закрыт)</option>
+                        <option>Разведка (без записи)</option>
+                      </select>
+                    </label>
+                    <label>
+                      <span class="go-sub">Аппетит:</span>
+                      <select class="go-select">
+                        <option>Средний (до 45 мин)</option>
+                        <option>Быстрый (до 15 мин)</option>
+                        <option>Крупный (серия волн)</option>
+                      </select>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- ПОДСКАЗКА СПРАВА НА ЭКРАНЕ 1 -->
+              <aside class="go-well">
+                <div class="go-well-head">
+                  <h2>Как владелец видит работу без спама</h2>
+                </div>
+                <div class="go-card">
+                  <p style="margin-top: 0;"><strong>Никаких 40 служебных чатов в левой панели.</strong></p>
+                  <p class="go-sub">Все кодеры и 4 ревьюера запускаются скрытыми (<code>visibility: "hidden"</code> + <code>experimental_vkQuietChild</code>). В вашем чате живёт ровно одна аккуратная карточка.</p>
+                  <hr class="go-divider">
+                  <p style="margin: 0 0 6px;"><strong>Одно главное действие:</strong></p>
+                  <p class="go-sub" style="margin: 0;">Градиентная кнопка Pokecut меняется по этапу: сначала «Утвердить бриф», во время кода — «Открыть граф справа», на приёмке — «Принять за 60 секунд».</p>
+                </div>
+              </aside>
+            </div>
+          </div>
+        </section>
+
+        <!-- ЭКРАН 2: ПРАВЫЙ САЙДБАР ЧАТА -->
+        <section role="tabpanel" id="panel-sidebar" aria-labelledby="tab-sidebar" hidden="until-found">
+          <div class="go-panel-wrap">
+            <div class="go-two-col">
+              <div class="go-well">
+                <div class="go-well-head">
+                  <h2>Левая часть экрана BB: ваш обычный чат с ИИ-ПМ</h2>
+                  <span class="go-pill go-pill-muted">Переписка не блокируется</span>
+                </div>
+                <div class="go-card">
+                  <p style="margin-top: 0;"><strong>Вы:</strong> Пока кодеры делают оплату, давай прикинем реферальную программу на следующую неделю.</p>
+                  <p style="margin-bottom: 0;"><strong>🧠 ИИ-ПМ (Opus 5.5 · Read-Only):</strong> Проверил <code>PRODUCT-MAP.md</code> и <code>IN-FLIGHT.md</code>. Сейчас в работе платёжный вебхук (#GO-14), поэтому реферальные бонусы лучше начислять поверх новой таблицы <code>ledger_entries</code>. Подготовил 3 варианта (A / B / C) — ни один файл текущего запуска не затронут.</p>
+                </div>
+              </div>
+
+              <!-- САМ ПРАВЫЙ САЙДБАР -->
+              <div class="go-well">
+                <div class="go-well-head">
+                  <h2>Правый сайдбар: вкладка «Граф» (<code>experimental_tab</code>)</h2>
+                  <span class="go-pill go-pill-info">Волна 1/2</span>
+                </div>
+                <div class="go-card">
+                  <div class="go-row" style="justify-content: space-between; margin-bottom: 8px;">
+                    <span class="go-sub">Сторож квот 24/7: норма</span>
+                    <span class="go-mono">$0.42 · 4м 12с</span>
+                  </div>
+
+                  <div class="go-agent-list">
+                    <div class="go-agent-row">
+                      <div>
+                        <strong>✓ S1 Пилот: Таблицы заказов</strong>
+                        <div class="go-sub">Codex · <code>SHA-256: 8f3a…c91</code></div>
+                      </div>
+                      <span class="go-pill go-pill-success">Закрыт</span>
+                    </div>
+                    <div class="go-agent-row">
+                      <div>
+                        <strong>● S2 Вебхук оплаты</strong>
+                        <div class="go-sub">Codex · пишет код после красного теста</div>
+                      </div>
+                      <button type="button" class="go-btn" id="peek-s2-btn">Чат агента</button>
+                    </div>
+                    <div class="go-agent-row">
+                      <div>
+                        <strong>● S3 Экран корзины</strong>
+                        <div class="go-sub">Gemini 4 Carbon · 3 файла в <code>ui/</code></div>
+                      </div>
+                      <button type="button" class="go-btn" id="peek-s3-btn">Чат агента</button>
+                    </div>
+                    <div class="go-agent-row">
+                      <div>
+                        <strong>○ Волна 2 · S4 Чеки на почту</strong>
+                        <div class="go-sub">Ждёт завершения Волны 1</div>
+                      </div>
+                      <span class="go-pill go-pill-muted">Барьер</span>
+                    </div>
+                  </div>
+
+                  <div class="go-log-box" id="worker-peek-box">
+                    [ThreadChat compact · S2 Вебхук оплаты]<br>
+                    1. Красный тест webhook-signature.test.ts подтверждён (red_confirmed).<br>
+                    2. Добавлена проверка подписи и идемпотентности события.<br>
+                    3. Прогон локальных проверок перед сдачей квитанции SHA-256…
+                  </div>
+
+                  <div class="go-row" style="margin-top: 10px;">
+                    <button type="button" class="go-btn go-btn-accent">Открыть дифф волны</button>
+                    <button type="button" class="go-btn">Сменить маршрут</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ЭКРАН 3: НАСТРОЙКИ ПЛАГИНА -->
+        <section role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" hidden="until-found">
+          <div class="go-panel-wrap">
+            <div class="go-well">
+              <div class="go-well-head">
+                <h2>Настройки плагина (<code>app.slots.settingsSection</code> поверх <code>bb.storage.kv</code>)</h2>
+                <span class="go-pill go-pill-success">Инверсия моделей соблюдена</span>
+              </div>
+
+              <div class="go-card" style="margin-bottom: 12px;">
+                <table class="go-table">
+                  <caption>Блок 1. Модели по ролям (в реальном плагине — штатный <code>experimental_ProviderModelPicker</code> BB)</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Роль в графе</th>
+                      <th scope="col">Основная модель</th>
+                      <th scope="col">Резерв Watchdog (90с / квота)</th>
+                      <th scope="col">Потолок прав</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><strong>🧠 ИИ-ПМ / Архитектор</strong></td>
+                      <td>Claude Opus 5.5 (high)</td>
+                      <td>GPT-6.2 Astra (high)</td>
+                      <td><span class="go-pill go-pill-muted">Только чтение</span></td>
+                    </tr>
+                    <tr>
+                      <td><strong>📐 Критик плана</strong></td>
+                      <td>GPT-6.2 Astra (high)</td>
+                      <td>Gemini 4 Carbon (high)</td>
+                      <td><span class="go-pill go-pill-info">Другая семья от ПМ</span></td>
+                    </tr>
+                    <tr>
+                      <td><strong>⚙️ Кодеры волн</strong></td>
+                      <td>GPT-6.2 Codex / Carbon</td>
+                      <td>Claude Sonnet → Haiku</td>
+                      <td><span class="go-pill go-pill-warn">Zero-Leak + свои пути</span></td>
+                    </tr>
+                    <tr>
+                      <td><strong>🛡️ 4 луча ревью (Код / Взлом / Спека / Экран)</strong></td>
+                      <td>Claude Opus 5.5 + Gemini 4 Carbon</td>
+                      <td>GPT-6.2 Astra (high)</td>
+                      <td><span class="go-pill go-pill-success">Холодный старт без чата</span></td>
+                    </tr>
+                    <tr>
+                      <td><strong>⚡ Второстепенные узлы (Pre-Scan, логи, черновые доки, выжимки)</strong></td>
+                      <td>Пул Free API: NVIDIA NIM → AMD → OpenRouter Free</td>
+                      <td>Haiku / Flash → авто-повышение до Astra при 2 сбоях</td>
+                      <td><span class="go-pill go-pill-danger">Строгий Zero-Leak (0 секретов)</span></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="go-two-col">
+                <div class="go-card">
+                  <h3 style="margin-top: 0; font-size: 14px;">Блок 2. Циклы дожима ошибок и предохранители</h3>
+                  <div class="go-agent-list">
+                    <label class="go-agent-row" for="cfg-zero-bug">
+                      <span>Режим по умолчанию для новых задач</span>
+                      <select id="cfg-zero-bug" class="go-select">
+                        <option>🚀 Быстрая сдача (только блокеры, макс. 2 круга)</option>
+                        <option>🔬 Охота до нуля ошибок (ходить до 0 дефектов)</option>
+                      </select>
+                    </label>
+                    <label class="go-agent-row" for="cfg-max-loops">
+                      <span>Максимум кругов в режиме «До нуля ошибок»</span>
+                      <input id="cfg-max-loops" class="go-input go-mono" type="number" value="6" min="1" max="15" style="width: 78px;">
+                    </label>
+                    <label class="go-agent-row" for="cfg-oscillation">
+                      <span>Стоп при зацикливании на одних строках (2 круга подряд)</span>
+                      <input id="cfg-oscillation" type="checkbox" checked>
+                    </label>
+                    <label class="go-agent-row" for="cfg-slop-free">
+                      <span>Запрет авто-слияния в миграциях БД, оплате и AGENTS.md</span>
+                      <input id="cfg-slop-free" type="checkbox" checked>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="go-card">
+                  <h3 style="margin-top: 0; font-size: 14px;">Блок 3. Память, ключи Env Catalog и ядро VK</h3>
+                  <div class="go-agent-list">
+                    <div class="go-agent-row">
+                      <span>Потолок пакета памяти на один узел графа</span>
+                      <span class="go-mono">4 500 токенов</span>
+                    </div>
+                    <div class="go-agent-row">
+                      <span>Ночное обучение навыков на победах и провалах</span>
+                      <span class="go-pill go-pill-success">Включено (03:30)</span>
+                    </div>
+                    <div class="go-agent-row">
+                      <span>Ключи внешних стендов через <code>env-catalog</code></span>
+                      <span class="go-pill go-pill-success">✓ Сейф подключён</span>
+                    </div>
+                    <div class="go-agent-row">
+                      <span>Индексы кода <code>RepoWise :7339</code> + <code>GitNexus :7340</code></span>
+                      <span class="go-pill go-pill-success">✓ На связи</span>
+                    </div>
+                  </div>
+                  <div class="go-row" style="margin-top: 12px;">
+                    <button type="button" class="go-btn go-btn-accent">Сохранить настройки</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ЭКРАН 4: ГЛАВНАЯ ПАНЕЛЬ + ЭСТАФЕТА РОЛЕЙ -->
+        <section role="tabpanel" id="panel-hub" aria-labelledby="tab-hub" hidden="until-found">
+          <div class="go-panel-wrap">
+            <div class="go-well">
+              <div class="go-well-head">
+                <h2>Главная панель <code>Graph Orchestrator</code> (<code>app.slots.navPanel</code>) и пакеты передачи задач</h2>
+                <span class="go-pill go-pill-warn">2 решения ждут владельца</span>
+              </div>
+
+              <div class="go-card" style="margin-bottom: 12px;">
+                <table class="go-table">
+                  <caption>Входящие решения со всех проектов на Mac mini</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Проект и запуск</th>
+                      <th scope="col">Полоса риска</th>
+                      <th scope="col">Что проверено</th>
+                      <th scope="col">Действие</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><strong>ai-photo-studio · #GO-14</strong><br><span class="go-sub">Оплата подписки и чеки</span></td>
+                      <td><span class="go-pill go-pill-warn">🟡 Карточка 60с</span></td>
+                      <td>18 тестов ✓ · 0 блокеров · видео E2E (24с)</td>
+                      <td><button type="button" class="go-btn go-btn-accent">Открыть карточку</button></td>
+                    </tr>
+                    <tr>
+                      <td><strong>seo-radar · #GO-09</strong><br><span class="go-sub">Ночная охота до 0 ошибок</span></td>
+                      <td><span class="go-pill go-pill-success">🟢 0 ошибок (4 круга)</span></td>
+                      <td>Устранено 5 крайних багов · все тесты зелёные</td>
+                      <td><button type="button" class="go-btn">Влить ветку</button></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="go-card">
+                <h3 style="margin-top: 0; font-size: 14px;">Как передаётся эстафета (нажмите роль, чтобы увидеть её инструкцию и пакет)</h3>
+                <div class="go-stages" id="role-buttons" role="group" aria-label="Роли конвейера">
+                  <button type="button" class="go-stage-btn" data-role="pm" aria-pressed="true">1. ИИ-ПМ</button>
+                  <button type="button" class="go-stage-btn" data-role="planner" aria-pressed="false">2. Планировщик + Критик</button>
+                  <button type="button" class="go-stage-btn" data-role="coder" aria-pressed="false">3. Кодер волны</button>
+                  <button type="button" class="go-stage-btn" data-role="critics" aria-pressed="false">4. Четыре луча ревью</button>
+                  <button type="button" class="go-stage-btn" data-role="judge" aria-pressed="false">5. Глушитель + Судья</button>
+                </div>
+                <div id="role-detail" class="go-log-box"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    // Переключение темы (светлая / тёмная)
+    const themeBtn = document.getElementById("theme-btn");
+    themeBtn.addEventListener("click", () => {
+      const root = document.documentElement;
+      const current = root.getAttribute("data-theme");
+      const isDark = current ? current === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+      root.setAttribute("data-theme", isDark ? "light" : "dark");
+    });
+
+    // Доступные вкладки с клавишами стрелок и синхронизацией hidden="until-found"
+    const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+    const panels = tabs.map(t => document.getElementById(t.id.replace("tab-", "panel-")));
+
+    function selectTab(nextTab, moveFocus = false) {
+      tabs.forEach((tab, idx) => {
+        const active = tab === nextTab;
+        tab.setAttribute("aria-selected", String(active));
+        tab.tabIndex = active ? 0 : -1;
+        if (active) {
+          panels[idx].removeAttribute("hidden");
+        } else {
+          panels[idx].setAttribute("hidden", "until-found");
+        }
+      });
+      if (moveFocus) nextTab.focus();
+    }
+
+    tabs.forEach((tab, idx) => {
+      tab.addEventListener("click", () => selectTab(tab, false));
+      tab.addEventListener("keydown", e => {
+        if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+          e.preventDefault();
+          const dir = e.key === "ArrowRight" ? 1 : -1;
+          const next = tabs[(idx + dir + tabs.length) % tabs.length];
+          selectTab(next, true);
+        }
+      });
+      panels[idx].addEventListener("beforematch", () => selectTab(tab, false));
+    });
+
+    // Переключатель глобального режима ошибок
+    const loopSelect = document.getElementById("loop-mode-global");
+    const loopBadgeChat = document.getElementById("loop-badge-chat");
+    let currentStage = "waves";
+
+    const stageTemplates = {
+      pm: (mode) => `
+        <div class="go-agent-list">
+          <div class="go-agent-row">
+            <div>
+              <strong>🧠 ИИ-ПМ / Архитектор (Claude Opus 5.5 · только чтение)</strong>
+              <div class="go-sub">Прочитал PRODUCT-MAP.md, 4 ADR и радиус в GitNexus за 1.2с без лишних вопросов</div>
+            </div>
+            <span class="go-pill go-pill-info">Ждёт выбора A/B/C</span>
+          </div>
+          <div class="go-agent-row">
+            <div>
+              <strong>Предложено 3 варианта встраивания оплаты (бюджет: до 45 мин, список No-Gos зафиксирован)</strong>
+              <div class="go-sub">Приложен быстрый HTML-эскиз экрана корзины для визуальной сверки до написания кода</div>
+            </div>
+          </div>
+        </div>
+        <div class="go-row" style="margin-top: 10px;">
+          <button type="button" class="go-btn go-btn-accent">Утвердить вариант A и запустить волны</button>
+          <button type="button" class="go-btn">Открыть HTML-эскиз экрана</button>
+          <button type="button" class="go-btn">Уточнить голосом / текстом</button>
+        </div>
+      `,
+      waves: (mode) => `
+        <div class="go-threads-card">
+          <div class="go-threads-head">
+            <span>⑂ Threads 3</span>
+            <span class="go-sub" style="margin:0;">updated just now ↻</span>
+          </div>
+          <div class="go-thread-item">
+            <div class="go-thread-title-line">
+              <span><span class="go-dot-live"></span>Оркестратор проекта</span>
+              <span class="go-sub">›</span>
+            </div>
+            <div class="go-sub">Waiting on 2 running workers · OpenAI Codex · gpt-6.2-astra · high · 1 min ago</div>
+            <div class="go-thread-quote">
+              Шаг 3 из 5: пилот Волны 1 закрыт (квитанция SHA-256 ✓). Параллельно идут кодер оплаты на Astra и сборщик документации/сканов на бесплатном пуле NVIDIA NIM…
+            </div>
+          </div>
+          <div class="go-thread-item">
+            <div class="go-thread-title-line">
+              <span><span class="go-dot-live"></span>Кодер S2: Вебхук оплаты</span>
+              <span class="go-pill go-pill-info">Astra · high · 1m 14s</span>
+            </div>
+          </div>
+          <div class="go-thread-item">
+            <div class="go-thread-title-line">
+              <span><span class="go-dot-live"></span>Вспом. узел S3: Pre-Scan логов и доки</span>
+              <span class="go-pill go-pill-success">NVIDIA Free Pool · qwen3-coder · 0$</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="go-stepper">
+          <div class="go-step-row">
+            <div class="go-step-rail"><div class="go-step-circle is-done">✓</div><div class="go-step-line"></div></div>
+            <div class="go-step-body">
+              <div class="go-step-title">Архитектура, бюджет и договор приёмки</div>
+              <div class="go-sub">ИИ-ПМ (Claude Opus 5.5) → переданы Оркестратору проекта</div>
+            </div>
+          </div>
+          <div class="go-step-row">
+            <div class="go-step-rail"><div class="go-step-circle is-done">✓</div><div class="go-step-line"></div></div>
+            <div class="go-step-body">
+              <div class="go-step-title">Спека 02-spec.md, ADR и слепая проверка плана</div>
+              <div class="go-sub">Планировщик (Astra high) → Критик плана (Opus 5.5 · 0 лишних фич)</div>
+            </div>
+          </div>
+          <div class="go-step-row">
+            <div class="go-step-rail"><div class="go-step-circle is-active">3</div><div class="go-step-line"></div></div>
+            <div class="go-step-body">
+              <div class="go-step-title">Волна 1: боевой код + второстепенные задачи на бесплатном пуле</div>
+              <div class="go-sub">Ядро оплаты: Astra + Carbon · Сжатие контекста, сканы и доки: NVIDIA / AMD Free Pool (Zero-Leak)</div>
+            </div>
+          </div>
+          <div class="go-step-row">
+            <div class="go-step-rail"><div class="go-step-circle">4</div><div class="go-step-line"></div></div>
+            <div class="go-step-body">
+              <div class="go-step-title">Ступень 0 (0$) + Веер 4 лучей ревью (Код, Взлом, Спека, Экран)</div>
+              <div class="go-sub">Триаж шума: Free Pool → Боевые критики: Opus 5.5 + Gemini 4 Carbon (${mode === "blocker" ? "только блокеры" : "цикл до 0 ошибок"})</div>
+            </div>
+          </div>
+          <div class="go-step-row">
+            <div class="go-step-rail"><div class="go-step-circle">5</div></div>
+            <div class="go-step-body" style="padding-bottom:0;">
+              <div class="go-step-title">Вердикт слияния и возврат отчёта в чат ИИ-ПМ</div>
+              <div class="go-sub">Зелёная авто-полоса / Жёлтая карточка 60с / Красный стоп</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="go-row" style="margin-top: 8px;">
+          <button type="button" class="go-btn go-btn-accent" id="jump-sidebar-btn">Открыть граф справа</button>
+          <button type="button" class="go-btn">Пауза после Волны 1</button>
+          <button type="button" class="go-btn">${mode === "blocker" ? "Переключить в «До 0 ошибок»" : "Вернуть «Только блокеры»"}</button>
+          <button type="button" class="go-btn go-btn-danger">Стоп</button>
+        </div>
+      `,
+      review: (mode) => `
+        <div class="go-sub">Ступень 0 (бесплатный робот-барьер): временное слияние main + ветка · сборка ✓ · 18 тестов ✓ · gitleaks 0 утечек ✓</div>
+        <div class="go-ray-grid">
+          <div class="go-ray-box">
+            <h3>🔍 Луч A: Логика кода</h3>
+            <div class="go-sub">Claude Opus 5.5 (инверсия к Codex)</div>
+            <span class="go-pill go-pill-warn" style="margin-top:6px;">1 гонка при повторе вебхука</span>
+          </div>
+          <div class="go-ray-box">
+            <h3>🛡️ Луч B: Безопасность</h3>
+            <div class="go-sub">Роль атакующего (холодный старт)</div>
+            <span class="go-pill go-pill-success" style="margin-top:6px;">0 обходов прав и инъекций</span>
+          </div>
+          <div class="go-ray-box">
+            <h3>📋 Луч C: Спека и ADR</h3>
+            <div class="go-sub">Построчная сверка обещаний 1:1</div>
+            <span class="go-pill go-pill-success" style="margin-top:6px;">8 из 8 пунктов выполнены</span>
+          </div>
+          <div class="go-ray-box">
+            <h3>🖥️ Луч D: Живой браузер</h3>
+            <div class="go-sub">Прокликивание корзины + видео</div>
+            <span class="go-pill go-pill-success" style="margin-top:6px;">Скриншоты + видео 24с ✓</span>
+          </div>
+        </div>
+        <div class="go-log-box">
+          ${mode === "blocker"
+            ? "Глушитель шума (Режим «Быстрая сдача»): из 11 замечаний отброшено 8 мелких придирок, 2 идеи отложены в список «На полировку», 1 реальный блокер (гонка вебхука) отправлен кодеру в круг ремонта 1 из 2."
+            : "Цикл «Охота до нуля ошибок» (Круг 2 из 6, расход $0.68 / лимит $3.00): устранены 3 дефекта, агент пишет падающий тест на последний крайний случай повторного вебхука до полного обнуления счётчика."}
+        </div>
+      `,
+      verdict: (mode) => `
+        <div class="go-row" style="margin-bottom: 8px;">
+          <span class="go-pill go-pill-warn">🟡 Жёлтая полоса: карточка на 60 секунд</span>
+          <span class="go-pill go-pill-success">Обратимо (за фича-флагом)</span>
+          <span class="go-pill go-pill-muted">Радиус: 5 файлов</span>
+        </div>
+        <div class="go-agent-list">
+          <div class="go-agent-row">
+            <div><strong>Данные → API → Экран проверены</strong><div class="go-sub">Добавлена таблица идемпотентности платежей, ручка POST /webhooks/stripe и экран чека (приложены 3 скриншота и видео 24с)</div></div>
+          </div>
+          <div class="go-agent-row">
+            <div><strong>Единственный вопрос владельцу (15 секунд):</strong><div class="go-sub">Боевой ключ Stripe в песочнице недоступен — проверено на локальном эмуляторе. Разрешить вливание под выключенным флагом?</div></div>
+          </div>
+        </div>
+        <div class="go-row" style="margin-top: 10px;">
+          <button type="button" class="go-btn go-btn-accent">Принять и влить ветку</button>
+          <button type="button" class="go-btn">Дожать до 0 ошибок (включая 2 отложенные мелочи)</button>
+          <button type="button" class="go-btn">Смотреть дифф и видео</button>
+        </div>
+      `
+    };
+
+    function renderStage() {
+      const mode = loopSelect.value;
+      loopBadgeChat.textContent = mode === "blocker" ? "🚀 Только блокеры" : "🔬 До нуля ошибок";
+      loopBadgeChat.className = mode === "blocker" ? "go-pill go-pill-info" : "go-pill go-pill-warn";
+      document.getElementById("stage-content").innerHTML = stageTemplates[currentStage](mode);
+      const jumpBtn = document.getElementById("jump-sidebar-btn");
+      if (jumpBtn) {
+        jumpBtn.addEventListener("click", () => selectTab(document.getElementById("tab-sidebar"), true));
+      }
+    }
+
+    document.querySelectorAll("[data-stage]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        currentStage = btn.getAttribute("data-stage");
+        document.querySelectorAll("[data-stage]").forEach(b => b.setAttribute("aria-pressed", String(b === btn)));
+        renderStage();
+      });
+    });
+
+    loopSelect.addEventListener("change", renderStage);
+    renderStage();
+
+    // Переключение просмотра чата воркера в правом сайдбаре
+    const peekBox = document.getElementById("worker-peek-box");
+    document.getElementById("peek-s2-btn").addEventListener("click", () => {
+      peekBox.innerHTML = "[ThreadChat compact · S2 Вебхук оплаты]<br>1. Красный тест webhook-signature.test.ts подтверждён (red_confirmed).<br>2. Добавлена проверка подписи и защита от повторного списания.<br>3. Прогон локальных проверок перед сдачей квитанции SHA-256…";
+    });
+    document.getElementById("peek-s3-btn").addEventListener("click", () => {
+      peekBox.innerHTML = "[ThreadChat compact · S3 Экран корзины]<br>1. Проверен HTML-эскиз из брифа ИИ-ПМ.<br>2. Собраны состояния загрузки, пустой корзины и ошибки карты.<br>3. Сняты 2 скриншота (узкий 360px и широкий 1280px) в квитанцию.";
+    });
+
+    // Инструкции и пакеты передачи ролей на Экране 4
+    const roleDescriptions = {
+      pm: "1. ИИ-ПМ / Архитектор (Read-Only)\n• Инструкция: запрещено менять код и спрашивать у владельца то, что видно в GitNexus/RepoWise. Сначала фиксирует бюджет (appetite) и No-Gos, предлагает варианты A/B/C.\n• Передаёт дальше: подписанный 01-discovery-brief.md + HTML-эскиз экрана (никакой сырой переписки чата!).",
+      planner: "2. Планировщик спек -> Слепой Критик плана\n• Инструкция планировщика: порядок Данные -> API -> Поведение -> Экран, обязательный пилот в Волне 1 и разведённые файлы owns_paths.\n• Инструкция критика (другая модель, пустой контекст): сверка обещаний 1:1 и жёсткий запрет раздувать функции сверх No-Gos.",
+      coder: "3. Кодер волны (изолированный git worktree + Zero-Leak)\n• Инструкция: видит только свой срез спеки и<= 4 500 токенов памяти без единого секрета в окружении. До кода обязан получить красный тест (red_confirmed). При сюрпризе в архитектуре вызывает SPEC_DELTA_PROPOSAL.\n• Передаёт дальше: криптографическую квитанцию Artifact Receipt (SHA-256 файлов и коды тестов) + Claim Ledger.",
+      critics: "4. Четыре холодных луча ревью (инверсия модели Claude <-> GPT/Gemini)\n• Инструкция: запускаются только после бесплатного барьера Ступени 0, без истории чата автора. Луч A ищет баги логики (бан стилистики), Луч B пытается взломать права и ввод, Луч C сверяет пункты спеки 1:1, Луч D кликает живой экран и пишет видео.",
+      judge: "5. Валидатор шума + Судья слияния\n• Инструкция: отбрасывает >90% неподтверждённого шума. В режиме «Быстрая сдача» чинит только блокеры (до 2 кругов), остальное кладёт в «На полировку». В режиме «До 0 ошибок» крутит ремонт до 0 дефектов с защитой от осцилляции. Судья направляет итог в Зелёную, Жёлтую (60с) или Красную полосу."
+    };
+
+    const roleDetail = document.getElementById("role-detail");
+    function setRole(roleKey) {
+      roleDetail.textContent = roleDescriptions[roleKey];
+      roleDetail.style.whiteSpace = "pre-line";
+    }
+    document.querySelectorAll("[data-role]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const key = btn.getAttribute("data-role");
+        document.querySelectorAll("[data-role]").forEach(b => b.setAttribute("aria-pressed", String(b === btn)));
+        setRole(key);
+      });
+    });
+    setRole("pm");
+  </script>
+</body>
+</html>

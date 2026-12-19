@@ -1,0 +1,1186 @@
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import type Database from "better-sqlite3";
+import { z } from "zod";
+import {
+  detectVkCapabilities,
+  resolveRuntimeMode,
+  type RuntimeMode,
+  type RuntimeProbeShape,
+  type VkCapabilityFlags,
+} from "../../models/capabilities";
+import {
+  ROLE_POLICY_PROFILES,
+  type OrchestratorRole,
+  type PolicyEnforcementMode,
+  type RoleSessionPolicy,
+  type RoleSpawnResult,
+} from "../../models/session-policy";
+import { createLogger, type StructuredLogger } from "../../../../shared/logger";
+
+/**
+ * Append-only SQLite migration for the keyed-thread registry.
+ *
+ * Index 0 in the shared plugin data.db _bb_migrations table. Exported so the
+ * DAG SQLite repo (Task 9) can prepend it at index 0 and both modules compose
+ * safely on the same database in any initialization order. Never reorder or
+ * edit shipped statements.
+ */
+export const CORE_BRIDGE_MIGRATION_STATEMENTS: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS core_bridge_thread_keys (
+    thread_key TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    policy_enforcement TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+];
+export interface RuntimeProbeResult {
+  sdkBound: boolean;
+  runtimeMode: RuntimeMode;
+  vkCapabilities: VkCapabilityFlags;
+}
+
+export interface ThreadKeyRecord {
+  threadKey: string;
+  threadId: string;
+  role: OrchestratorRole;
+  policyEnforcement: PolicyEnforcementMode;
+  createdAt: number;
+}
+
+export interface SaveThreadKeyParams {
+  threadKey: string;
+  threadId: string;
+  role: OrchestratorRole;
+  policyEnforcement: PolicyEnforcementMode;
+  createdAt: number;
+}
+
+export interface RegisterSessionPoliciesOptions {
+  pluginToolNames?: readonly string[];
+}
+
+export interface RegisterSessionPoliciesResult {
+  mode: PolicyEnforcementMode;
+  registeredRoles: OrchestratorRole[];
+}
+
+export interface SpawnKeyedThreadParams {
+  threadKey: string;
+  role: OrchestratorRole;
+  spawnResult: RoleSpawnResult;
+  projectId?: string;
+  environmentId?: string;
+}
+
+export interface SpawnKeyedThreadResult {
+  threadId: string;
+  reused: boolean;
+  policyEnforcement: PolicyEnforcementMode;
+  via: "vk-spawn-keyed" | "stock-sqlite-key";
+}
+
+export interface FoundKeyedThread {
+  threadKey: string;
+  threadId: string;
+  role?: OrchestratorRole;
+  policyEnforcement?: PolicyEnforcementMode;
+  thread: unknown;
+  via: "vk-find-by-key" | "stock-sqlite-key";
+}
+
+export interface SendSystemNoticeParams {
+  threadId: string;
+  title: string;
+  body: string;
+  level?: "info" | "warn" | "error";
+}
+
+export interface SendSystemNoticeResult {
+  delivered: boolean;
+  via: "vk-system-notice" | "stock-prefixed-send" | "stock-send-unavailable";
+}
+
+export interface DetachToolCallResult {
+  detached: boolean;
+  via: "vk" | "stock-noop";
+}
+
+export interface RegisterIsolatedScheduleParams {
+  name: string;
+  cron: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  run: (signal: AbortSignal) => void | Promise<void>;
+}
+
+export interface RegisterIsolatedScheduleResult {
+  via: "vk-schedule" | "stock-schedule";
+  triggerNow?: () => Promise<void>;
+}
+
+export const KV_PAYLOAD_MAX_BYTES = 262144;
+
+export class KvPayloadTooLargeError extends Error {
+  readonly key: string;
+  readonly bytes: number;
+  readonly maxBytes: number;
+
+  constructor(key: string, bytes: number, maxBytes: number = KV_PAYLOAD_MAX_BYTES) {
+    super("KV payload for key '" + key + "' is " + bytes + " bytes, exceeding the " + maxBytes + "-byte limit");
+    this.name = "KvPayloadTooLargeError";
+    this.key = key;
+    this.bytes = bytes;
+    this.maxBytes = maxBytes;
+  }
+}
+
+export interface RequestUserInputOptions {
+  signal?: AbortSignal;
+}
+
+export type RequestUserInputResult<TValue = unknown> =
+  | { outcome: "submitted"; value: TValue }
+  | { outcome: "cancelled"; reason: string };
+
+export interface ResolvedThreadWorkspace {
+  threadId: string;
+  projectId: string | null;
+  environmentId: string | null;
+  workspacePath: string | null;
+  hostId: string | null;
+  isGitRepo: boolean;
+  branchName: string | null;
+}
+
+export interface ResolveThreadWorkspaceParams {
+  threadId: string;
+  signal?: AbortSignal;
+}
+
+export interface UpdateThreadPluginMetadataParams {
+  threadId: string;
+  patch: Record<string, unknown>;
+  signal?: AbortSignal;
+}
+
+export interface EnvCatalogKeyStatus {
+  present: boolean;
+  source: "env-catalog" | "unavailable";
+}
+
+export interface ProbeEnvCatalogKeysParams {
+  keyNames: readonly string[];
+  signal?: AbortSignal;
+}
+
+export interface BbRuntimeRepoOptions {
+  logger?: StructuredLogger;
+}
+
+export interface BbRuntimeRepo {
+  probe(): RuntimeProbeResult;
+  ensureThreadKeyTable(): Database.Database | null;
+  lookupThreadKey(threadKey: string): ThreadKeyRecord | null;
+  getThreadRoleByThreadId(threadId: string): OrchestratorRole | null;
+  saveThreadKey(record: SaveThreadKeyParams): void;
+  deleteThreadKey(threadKey: string): void;
+  registerSessionPolicies(
+    policies: readonly RoleSessionPolicy[],
+    options?: RegisterSessionPoliciesOptions,
+  ): RegisterSessionPoliciesResult;
+  spawnKeyedThread(params: SpawnKeyedThreadParams): Promise<SpawnKeyedThreadResult>;
+  findThreadByKey(threadKey: string): Promise<FoundKeyedThread | null>;
+  findThreadsByMetadata(filter: Record<string, unknown>): Promise<unknown[]>;
+  sendSystemNotice(params: SendSystemNoticeParams): Promise<SendSystemNoticeResult>;
+  detachToolCall(callId: string, reason?: string): DetachToolCallResult;
+  registerIsolatedSchedule(params: RegisterIsolatedScheduleParams): RegisterIsolatedScheduleResult;
+  registerDisposeHook(fn: () => void | Promise<void>): void;
+  kvGet<T>(key: string): Promise<T | undefined>;
+  kvSet<T>(key: string, value: T): Promise<void>;
+  kvDelete(key: string): Promise<void>;
+  kvList(prefix?: string): Promise<string[]>;
+  publishRealtime(channel: string, payload: unknown): void;
+  requestUserInput<TValue = unknown>(
+    request: Parameters<BbPluginApi["ui"]["requestInput"]>[0],
+    options?: RequestUserInputOptions,
+  ): Promise<RequestUserInputResult<TValue>>;
+  resolveThreadWorkspace(params: ResolveThreadWorkspaceParams): Promise<ResolvedThreadWorkspace>;
+  updateThreadPluginMetadata(params: UpdateThreadPluginMetadataParams): Promise<boolean>;
+  probeEnvCatalogKeys(params: ProbeEnvCatalogKeysParams): Promise<Record<string, EnvCatalogKeyStatus>>;
+}
+
+function safeRead<T>(read: () => T): T | undefined {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value === "object" && value !== null) {
+    return value as Record<string, unknown>;
+  }
+  return undefined;
+}
+
+type SdkThreadGetResult = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["get"]>>;
+type SdkPluginMetadataPatch = NonNullable<
+  Parameters<BbPluginApi["sdk"]["threads"]["updatePluginMetadata"]>[0]["set"]
+>;
+
+type VkHook = (...args: unknown[]) => unknown;
+
+function asFn(value: unknown): VkHook | undefined {
+  return typeof value === "function" ? (value as VkHook) : undefined;
+}
+
+/**
+ * Bind-safe runtime probe. bb.sdk is bind-gated and its getter throws when
+ * read before SDK binding, so every bb.* access is wrapped in try/catch and
+ * startup factory probing never throws.
+ */
+export function probeBbRuntime(bb: BbPluginApi): RuntimeProbeResult {
+  const agents = asRecord(safeRead(() => bb.agents));
+  const background = asRecord(safeRead(() => bb.background));
+  const server = asRecord(safeRead(() => bb.server));
+  const sdkValue: unknown = safeRead(() => bb.sdk);
+  const sdkBound = sdkValue !== undefined && sdkValue !== null;
+  const threads = sdkBound ? asRecord((sdkValue as { threads?: unknown }).threads) : undefined;
+
+  const shape: RuntimeProbeShape = {};
+  if (agents !== undefined) {
+    shape.agents = agents;
+  }
+  if (background !== undefined) {
+    shape.background = background;
+  }
+  if (server !== undefined) {
+    shape.server = server;
+  }
+  if (sdkBound) {
+    shape.sdk = threads !== undefined ? { threads } : {};
+  }
+
+  const vkCapabilities = detectVkCapabilities(shape);
+  const runtimeMode = resolveRuntimeMode(vkCapabilities);
+  const detectedFlags = Object.keys(vkCapabilities).filter(
+    (key) => vkCapabilities[key as keyof VkCapabilityFlags],
+  );
+  createLogger("CoreBridgeRepo").debug("probe", "Runtime probe completed", {
+    sdkBound,
+    runtimeMode,
+    detectedFlags,
+  });
+  return { sdkBound, runtimeMode, vkCapabilities };
+}
+
+function extractThreadId(value: unknown): { threadId: string; reused: boolean } | null {
+  const record = asRecord(value);
+  if (record === undefined) {
+    return null;
+  }
+  const byKey = record["threadId"];
+  const byId = record["id"];
+  const threadId = typeof byKey === "string" ? byKey : typeof byId === "string" ? byId : undefined;
+  if (threadId === undefined) {
+    return null;
+  }
+  return { threadId, reused: record["reused"] === true };
+}
+
+function readThreadsArea(bb: BbPluginApi): Record<string, unknown> | undefined {
+  const sdkValue: unknown = safeRead(() => bb.sdk);
+  if (sdkValue === undefined || sdkValue === null) {
+    return undefined;
+  }
+  return asRecord((sdkValue as { threads?: unknown }).threads);
+}
+
+function isLiveThread(thread: unknown): boolean {
+  const record = asRecord(thread);
+  if (record === undefined) {
+    return false;
+  }
+  const deletedAt = record["deletedAt"];
+  const archivedAt = record["archivedAt"];
+  const deleted = deletedAt !== null && deletedAt !== undefined;
+  const archived = archivedAt !== null && archivedAt !== undefined;
+  return !deleted && !archived;
+}
+
+function normalizeToArray(value: unknown): unknown[] {
+  if (Array.isArray(value)) {
+    return value;
+  }
+  const record = asRecord(value);
+  if (record === undefined) {
+    return [];
+  }
+  const keys = ["items", "threads", "rows", "results"];
+  for (const key of keys) {
+    if (Array.isArray(record[key])) {
+      return record[key] as unknown[];
+    }
+  }
+  return [];
+}
+
+function shallowMatchesFilter(candidate: unknown, filter: Record<string, unknown>): boolean {
+  const record = asRecord(candidate);
+  if (record === undefined) {
+    return false;
+  }
+  const metadata = asRecord(record["metadata"]);
+  const source = metadata ?? record;
+  return Object.keys(filter).every((key) => {
+    try {
+      return JSON.stringify(source[key]) === JSON.stringify(filter[key]);
+    } catch {
+      return false;
+    }
+  });
+}
+
+const envCatalogListOutputSchema = z.object({
+  variables: z.array(z.object({ name: z.string() })),
+});
+
+function utf8JsonByteLength(value: unknown): number {
+  const serialized = JSON.stringify(value);
+  return new TextEncoder().encode(serialized ?? "null").length;
+}
+
+function emptyResolvedThreadWorkspace(threadId: string): ResolvedThreadWorkspace {
+  return {
+    threadId,
+    projectId: null,
+    environmentId: null,
+    workspacePath: null,
+    hostId: null,
+    isGitRepo: false,
+    branchName: null,
+  };
+}
+
+function unavailableEnvCatalogStatuses(keyNames: readonly string[]): Record<string, EnvCatalogKeyStatus> {
+  const statuses: Record<string, EnvCatalogKeyStatus> = {};
+  for (const keyName of keyNames) {
+    statuses[keyName] = { present: false, source: "unavailable" };
+  }
+  return statuses;
+}
+export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOptions): BbRuntimeRepo {
+  const logger = options?.logger ?? createLogger("CoreBridgeRepo");
+
+  function ensureThreadKeyTable(): Database.Database | null {
+    const storage = safeRead(() => bb.storage);
+    if (storage === undefined || storage === null) {
+      return null;
+    }
+    try {
+      const db = storage.database();
+      storage.migrate(db, [...CORE_BRIDGE_MIGRATION_STATEMENTS]);
+      return db;
+    } catch (error) {
+      logger.debug("ensureThreadKeyTable", "Thread-key table unavailable", { error });
+      return null;
+    }
+  }
+
+  function lookupThreadKey(threadKey: string): ThreadKeyRecord | null {
+    const db = ensureThreadKeyTable();
+    if (db === null) {
+      return null;
+    }
+    try {
+      const row = db
+        .prepare(
+          "SELECT thread_key, thread_id, role, policy_enforcement, created_at FROM core_bridge_thread_keys WHERE thread_key = ?",
+        )
+        .get(threadKey) as
+        | {
+            thread_key: string;
+            thread_id: string;
+            role: OrchestratorRole;
+            policy_enforcement: PolicyEnforcementMode;
+            created_at: number;
+          }
+        | undefined;
+      if (row === undefined) {
+        return null;
+      }
+      return {
+        threadKey: row.thread_key,
+        threadId: row.thread_id,
+        role: row.role,
+        policyEnforcement: row.policy_enforcement,
+        createdAt: row.created_at,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function saveThreadKey(record: SaveThreadKeyParams): void {
+    const db = ensureThreadKeyTable();
+    if (db === null) {
+      return;
+    }
+    db.prepare(
+      "INSERT INTO core_bridge_thread_keys (thread_key, thread_id, role, policy_enforcement, created_at) " +
+        "VALUES (?, ?, ?, ?, ?) " +
+        "ON CONFLICT(thread_key) DO UPDATE SET " +
+        "thread_id = excluded.thread_id, " +
+        "role = excluded.role, " +
+        "policy_enforcement = excluded.policy_enforcement, " +
+        "created_at = excluded.created_at",
+    ).run(record.threadKey, record.threadId, record.role, record.policyEnforcement, record.createdAt);
+  }
+
+  function deleteThreadKey(threadKey: string): void {
+    const db = ensureThreadKeyTable();
+    if (db === null) {
+      return;
+    }
+    try {
+      db.prepare("DELETE FROM core_bridge_thread_keys WHERE thread_key = ?").run(threadKey);
+    } catch {
+      // Best-effort cleanup; a missing table means there is nothing to delete.
+    }
+  }
+
+  function lookupRoleByThreadId(threadId: string): OrchestratorRole | null {
+    if (threadId.trim() === "") {
+      return null;
+    }
+    const db = ensureThreadKeyTable();
+    if (db === null) {
+      return null;
+    }
+    try {
+      const row = db
+        .prepare("SELECT role FROM core_bridge_thread_keys WHERE thread_id = ? LIMIT 1")
+        .get(threadId) as { role: string } | undefined;
+      return row !== undefined && Object.prototype.hasOwnProperty.call(ROLE_POLICY_PROFILES, row.role)
+        ? row.role as OrchestratorRole
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  const pendingSpawnRolesByProject = new Map<string, OrchestratorRole[]>();
+
+  function isValidRole(value: unknown, instructionsByRole: ReadonlyMap<OrchestratorRole, string>): value is OrchestratorRole {
+    return typeof value === "string" && instructionsByRole.has(value as OrchestratorRole);
+  }
+
+  function resolveRoleFromConfigureContext(
+    ctx: unknown,
+    instructionsByRole: ReadonlyMap<OrchestratorRole, string>,
+  ): OrchestratorRole | null {
+    const rec = asRecord(ctx);
+    const pluginMeta = asRecord(rec?.["pluginMetadata"]);
+    if (isValidRole(pluginMeta?.["role"], instructionsByRole)) {
+      return pluginMeta["role"];
+    }
+    const threadObj = asRecord(rec?.["thread"]);
+    const threadId =
+      typeof threadObj?.["id"] === "string"
+        ? threadObj["id"]
+        : typeof rec?.["threadId"] === "string"
+          ? rec["threadId"]
+          : "";
+    if (threadId === "") {
+      return null;
+    }
+    return lookupRoleByThreadId(threadId);
+  }
+
+  function registerSessionPolicies(
+    policies: readonly RoleSessionPolicy[],
+    options?: RegisterSessionPoliciesOptions,
+  ): RegisterSessionPoliciesResult {
+    const registeredRoles = policies.map((policy) => policy.role);
+    const pluginToolNames = [...(options?.pluginToolNames ?? [])];
+    const instructionsByRole = new Map<OrchestratorRole, string>(
+      policies.map((policy) => [policy.role, policy.fallbackInstructions] as const),
+    );
+    const agents = asRecord(safeRead(() => bb.agents));
+    const vkSessionPolicy = asFn(agents?.["experimental_vkSessionPolicy"]);
+    const hasRequiredSessionPolicy = asFn(agents?.["experimental_vkRequiredSessionPolicy"]) !== undefined;
+    if (vkSessionPolicy !== undefined) {
+      const succeededRoles: OrchestratorRole[] = [];
+      for (const policy of policies) {
+        try {
+          vkSessionPolicy({ mode: "vk-enforced", policy });
+          succeededRoles.push(policy.role);
+        } catch (error) {
+          logger.warn("registerSessionPolicies", "VK session policy registration failed for role", {
+            role: policy.role,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      if (succeededRoles.length > 0 && hasRequiredSessionPolicy) {
+        return { mode: "vk-enforced", registeredRoles: succeededRoles };
+      }
+      logger.warn("registerSessionPolicies", "Falling back to stock-advisory session policy mode", {
+        succeededCount: succeededRoles.length,
+        hasRequiredSessionPolicy,
+      });
+      if (succeededRoles.length > 0) {
+        return { mode: "stock-advisory", registeredRoles: succeededRoles };
+      }
+    }
+    const configure = asFn(agents?.["configure"]);
+    if (configure !== undefined) {
+      try {
+        configure((ctx: unknown) => {
+          const role = resolveRoleFromConfigureContext(ctx, instructionsByRole);
+          if (role === null) {
+            return { tools: [...pluginToolNames], skills: [] };
+          }
+          const instructions = instructionsByRole.get(role);
+          logger.debug("registerSessionPolicies", "Resolved role-scoped agent configuration", {
+            role,
+            hasInstructions: instructions !== undefined,
+          });
+          return instructions !== undefined
+            ? { tools: [...pluginToolNames], skills: [], instructions }
+            : { tools: [...pluginToolNames], skills: [] };
+        });
+        return { mode: "stock-advisory", registeredRoles };
+      } catch (error) {
+        logger.warn("registerSessionPolicies", "agents.configure registration skipped", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    const contributeInstructions = asFn(agents?.["contributeInstructions"]);
+    if (contributeInstructions !== undefined) {
+      try {
+        contributeInstructions((ctx: unknown) => {
+          const rec = asRecord(ctx);
+          const threadId = typeof rec?.["threadId"] === "string" ? rec["threadId"] : "";
+          const projectId = typeof rec?.["projectId"] === "string" ? rec["projectId"] : "";
+          let role = lookupRoleByThreadId(threadId);
+          if (role === null && projectId !== "") {
+            const inflight = pendingSpawnRolesByProject.get(projectId);
+            if (inflight !== undefined && inflight.length > 0) {
+              role = inflight[inflight.length - 1] ?? null;
+            }
+          }
+          if (role === null) {
+            return null;
+          }
+          const instructions = instructionsByRole.get(role) ?? null;
+          logger.debug("registerSessionPolicies", "Resolved role-scoped stock instructions", {
+            threadId,
+            role,
+            matched: instructions !== null,
+          });
+          return instructions;
+        });
+      } catch (error) {
+        logger.warn("registerSessionPolicies", "contributeInstructions registration skipped", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return { mode: "stock-advisory", registeredRoles };
+    }
+    return { mode: "stock-advisory", registeredRoles };
+  }
+  async function spawnKeyedThread(params: SpawnKeyedThreadParams): Promise<SpawnKeyedThreadResult> {
+    const threads = readThreadsArea(bb);
+    if (threads === undefined) {
+      throw new Error("BB SDK threads area is unavailable (SDK not bound)");
+    }
+    const vkSpawnKeyed = asFn(threads["experimental_vkSpawnKeyed"]);
+    if (vkSpawnKeyed !== undefined) {
+      const spawnOptions = params.spawnResult.spawnOptions as unknown as Record<string, unknown>;
+      const raw = await vkSpawnKeyed({ key: params.threadKey, ...spawnOptions });
+      const extracted = extractThreadId(raw);
+      if (extracted === null) {
+        throw new Error("experimental_vkSpawnKeyed returned no thread id");
+      }
+      return {
+        threadId: extracted.threadId,
+        reused: extracted.reused,
+        policyEnforcement: params.spawnResult.policyEnforcement,
+        via: "vk-spawn-keyed",
+      };
+    }
+
+    const existingRecord = lookupThreadKey(params.threadKey);
+    if (existingRecord !== null) {
+      const getThread = asFn(threads["get"]);
+      if (getThread === undefined) {
+        return {
+          threadId: existingRecord.threadId,
+          reused: true,
+          policyEnforcement: existingRecord.policyEnforcement,
+          via: "stock-sqlite-key",
+        };
+      }
+      try {
+        const current = await getThread({ threadId: existingRecord.threadId });
+        if (isLiveThread(current)) {
+          return {
+            threadId: existingRecord.threadId,
+            reused: true,
+            policyEnforcement: existingRecord.policyEnforcement,
+            via: "stock-sqlite-key",
+          };
+        }
+      } catch {
+        // Unknown or unreadable thread: fall through and spawn a replacement.
+      }
+    }
+
+    const spawnFn = asFn(threads["spawn"]);
+    if (spawnFn === undefined) {
+      throw new Error("BB SDK threads.spawn is unavailable (SDK not bound)");
+    }
+    // Stock BB 0.52.0: conform strictly to SDK CreateThreadRequest / ThreadSpawnArgs.
+    // experimental_vk* keys are never forwarded, and environment uses the discriminated union.
+    const spawnOptions = params.spawnResult.spawnOptions as unknown as Record<string, unknown>;
+    const rawProjectId = params.projectId ?? spawnOptions["projectId"];
+    if (typeof rawProjectId !== "string" || rawProjectId.trim() === "") {
+      throw new Error("Stock BB threads.spawn requires a non-empty projectId");
+    }
+    const projectId = rawProjectId.trim();
+    const rawEnvironmentId = params.environmentId ?? spawnOptions["environmentId"];
+    const environment: Parameters<BbPluginApi["sdk"]["threads"]["spawn"]>[0]["environment"] =
+      typeof rawEnvironmentId === "string" && rawEnvironmentId.trim() !== ""
+        ? { type: "reuse", environmentId: rawEnvironmentId.trim() }
+        : { type: "project-default" };
+    const metadata = asRecord(spawnOptions["metadata"]) ?? {};
+    const title = typeof spawnOptions["title"] === "string" ? spawnOptions["title"] : undefined;
+    const prompt = typeof spawnOptions["prompt"] === "string" ? spawnOptions["prompt"] : "";
+    const cleanArgs: Parameters<BbPluginApi["sdk"]["threads"]["spawn"]>[0] = {
+      projectId,
+      environment,
+      prompt,
+      ...(title !== undefined ? { title } : {}),
+      pluginMetadata: {
+        ...(metadata as Record<string, never>),
+        threadKey: params.threadKey,
+        role: params.role,
+        policyEnforcement: params.spawnResult.policyEnforcement,
+      },
+    };
+    const inflightQueue = pendingSpawnRolesByProject.get(projectId) ?? [];
+    inflightQueue.push(params.role);
+    pendingSpawnRolesByProject.set(projectId, inflightQueue);
+    let spawned: unknown;
+    try {
+      logger.debug("spawnKeyedThread", "Spawning stock BB role thread", {
+        threadKey: params.threadKey,
+        role: params.role,
+        projectId,
+        environmentType: environment.type,
+      });
+      spawned = await spawnFn(cleanArgs);
+    } finally {
+      const idx = inflightQueue.lastIndexOf(params.role);
+      if (idx >= 0) {
+        inflightQueue.splice(idx, 1);
+      }
+      if (inflightQueue.length === 0) {
+        pendingSpawnRolesByProject.delete(projectId);
+      }
+    }
+    const extracted = extractThreadId(spawned);
+    if (extracted === null) {
+      throw new Error("threads.spawn returned no thread id");
+    }
+    saveThreadKey({
+      threadKey: params.threadKey,
+      threadId: extracted.threadId,
+      role: params.role,
+      policyEnforcement: params.spawnResult.policyEnforcement,
+      createdAt: Date.now(),
+    });
+    return {
+      threadId: extracted.threadId,
+      reused: false,
+      policyEnforcement: params.spawnResult.policyEnforcement,
+      via: "stock-sqlite-key",
+    };
+  }
+
+  async function findThreadByKey(threadKey: string): Promise<FoundKeyedThread | null> {
+    const threads = readThreadsArea(bb);
+    if (threads === undefined) {
+      return null;
+    }
+    const vkFindByKey = asFn(threads["experimental_vkFindByKey"]);
+    if (vkFindByKey !== undefined) {
+      const attempts: unknown[] = [threadKey, { key: threadKey }];
+      for (const attempt of attempts) {
+        try {
+          const found = await vkFindByKey(attempt);
+          if (found === null || found === undefined) {
+            continue;
+          }
+          const extracted = extractThreadId(found);
+          if (extracted === null) {
+            continue;
+          }
+          return { threadKey, threadId: extracted.threadId, thread: found, via: "vk-find-by-key" };
+        } catch {
+          // Try the next calling convention, then fall through to null.
+        }
+      }
+      return null;
+    }
+    const existingRecord = lookupThreadKey(threadKey);
+    if (existingRecord === null) {
+      return null;
+    }
+    const getThread = asFn(threads["get"]);
+    if (getThread === undefined) {
+      return {
+        threadKey,
+        threadId: existingRecord.threadId,
+        role: existingRecord.role,
+        policyEnforcement: existingRecord.policyEnforcement,
+        thread: null,
+        via: "stock-sqlite-key",
+      };
+    }
+    try {
+      const current = await getThread({ threadId: existingRecord.threadId });
+      if (!isLiveThread(current)) {
+        return null;
+      }
+      return {
+        threadKey,
+        threadId: existingRecord.threadId,
+        role: existingRecord.role,
+        policyEnforcement: existingRecord.policyEnforcement,
+        thread: current,
+        via: "stock-sqlite-key",
+      };
+    } catch {
+      return null;
+    }
+  }
+  async function findThreadsByMetadata(filter: Record<string, unknown>): Promise<unknown[]> {
+    const threads = readThreadsArea(bb);
+    if (threads === undefined) {
+      return [];
+    }
+    const vkFindByMetadata = asFn(threads["experimental_vkFindByPluginMetadata"]);
+    if (vkFindByMetadata !== undefined) {
+      try {
+        return normalizeToArray(await vkFindByMetadata(filter));
+      } catch {
+        return [];
+      }
+    }
+    const listPluginMetadata = asFn(threads["experimental_listPluginMetadata"]);
+    if (listPluginMetadata !== undefined) {
+      try {
+        const db = ensureThreadKeyTable();
+        const threadIds: string[] = [];
+        if (db !== null) {
+          const rows = db.prepare("SELECT thread_id FROM core_bridge_thread_keys").all() as Array<{
+            thread_id: string;
+          }>;
+          for (const row of rows) {
+            threadIds.push(row.thread_id);
+          }
+        }
+        const pluginId = safeRead(() => bb.pluginId);
+        const raw = await listPluginMetadata({ pluginId, threadIds });
+        return normalizeToArray(raw).filter((candidate) => shallowMatchesFilter(candidate, filter));
+      } catch {
+        // Fall through to threads.list below.
+      }
+    }
+    const listThreads = asFn(threads["list"]);
+    if (listThreads !== undefined) {
+      try {
+        return normalizeToArray(await listThreads({ limit: 100 }));
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  }
+
+  async function sendSystemNotice(params: SendSystemNoticeParams): Promise<SendSystemNoticeResult> {
+    const threads = readThreadsArea(bb);
+    if (threads === undefined) {
+      return { delivered: false, via: "stock-send-unavailable" };
+    }
+    const vkSystemNotice = asFn(threads["experimental_vkSystemNotice"]);
+    if (vkSystemNotice !== undefined) {
+      try {
+        await vkSystemNotice(params);
+        return { delivered: true, via: "vk-system-notice" };
+      } catch {
+        // Fall through to the stock prefixed send below.
+      }
+    }
+    const send = asFn(threads["send"]);
+    if (send === undefined) {
+      return { delivered: false, via: "stock-send-unavailable" };
+    }
+    const text = "[Graph Orchestrator Notice · " + params.title + "] " + params.body;
+    const attempts: unknown[][] = [
+      [{ threadId: params.threadId, input: [{ type: "text", text }], mode: "auto" }],
+      [params.threadId, { text }],
+      [{ threadId: params.threadId, text }],
+    ];
+    for (const attempt of attempts) {
+      try {
+        await send(...attempt);
+        return { delivered: true, via: "stock-prefixed-send" };
+      } catch {
+        // Try the next historical send signature.
+      }
+    }
+    return { delivered: false, via: "stock-send-unavailable" };
+  }
+
+  function detachToolCall(callId: string, reason?: string): DetachToolCallResult {
+    const agents = asRecord(safeRead(() => bb.agents));
+    const vkDetach = asFn(agents?.["experimental_vkDetachToolCall"]);
+    if (vkDetach !== undefined) {
+      try {
+        vkDetach(callId, reason);
+        return { detached: true, via: "vk" };
+      } catch {
+        // Fall through to the stock no-op below.
+      }
+    }
+    return { detached: false, via: "stock-noop" };
+  }
+
+  function registerIsolatedSchedule(
+    params: RegisterIsolatedScheduleParams,
+  ): RegisterIsolatedScheduleResult {
+    const background = asRecord(safeRead(() => bb.background));
+    const vkSchedule = asFn(background?.["experimental_vkSchedule"]);
+    if (vkSchedule !== undefined) {
+      try {
+        vkSchedule({ name: params.name, cron: params.cron, timeoutMs: params.timeoutMs, run: params.run });
+        return { via: "vk-schedule" };
+      } catch {
+        // Fall through to the stock schedule below.
+      }
+    }
+    const schedule = asFn(background?.["schedule"]);
+    if (schedule === undefined) {
+      return {
+        via: "stock-schedule",
+        triggerNow: () => Promise.resolve(params.run(new AbortController().signal)).then(() => undefined),
+      };
+    }
+    let running = false;
+    let disposed = false;
+    const invoke = async (): Promise<void> => {
+      if (disposed || running) {
+        return;
+      }
+      running = true;
+      const controller = new AbortController();
+      const onParentAbort = (): void => {
+        controller.abort();
+      };
+      if (params.signal !== undefined) {
+        if (params.signal.aborted) {
+          controller.abort();
+        } else {
+          params.signal.addEventListener("abort", onParentAbort, { once: true });
+        }
+      }
+      const timer =
+        params.timeoutMs !== undefined
+          ? setTimeout(() => {
+              controller.abort();
+            }, params.timeoutMs)
+          : undefined;
+      try {
+        await params.run(controller.signal);
+      } finally {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+        }
+        params.signal?.removeEventListener("abort", onParentAbort);
+        running = false;
+      }
+    };
+    try {
+      schedule(params.name, params.cron, () => {
+        void invoke();
+      });
+    } catch {
+      // Scheduler registration failed; triggerNow keeps the job runnable manually.
+    }
+    registerDisposeHook(() => {
+      disposed = true;
+    });
+    return { via: "stock-schedule", triggerNow: invoke };
+  }
+
+  function requireKvStorage(): BbPluginApi["storage"]["kv"] {
+    const storage = safeRead(() => bb.storage);
+    if (storage === undefined || storage === null) {
+      throw new Error("BB plugin KV storage is unavailable");
+    }
+    return storage.kv;
+  }
+
+  async function kvGet<T>(key: string): Promise<T | undefined> {
+    const value = await requireKvStorage().get<T>(key);
+    logger.debug("kvGet", "KV value read", {
+      settingKey: key,
+      bytes: value === undefined ? 0 : utf8JsonByteLength(value),
+    });
+    return value;
+  }
+
+  async function kvSet<T>(key: string, value: T): Promise<void> {
+    const bytes = utf8JsonByteLength(value);
+    if (bytes > KV_PAYLOAD_MAX_BYTES) {
+      throw new KvPayloadTooLargeError(key, bytes);
+    }
+    await requireKvStorage().set(key, value);
+    logger.debug("kvSet", "KV value written", { settingKey: key, bytes });
+  }
+
+  async function kvDelete(key: string): Promise<void> {
+    await requireKvStorage().delete(key);
+    logger.debug("kvDelete", "KV value deleted", { settingKey: key });
+  }
+
+  async function kvList(prefix?: string): Promise<string[]> {
+    const keys = await requireKvStorage().list(prefix);
+    logger.debug("kvList", "KV keys listed", {
+      count: keys.length,
+      hasPrefix: prefix !== undefined,
+    });
+    return keys;
+  }
+
+  function publishRealtime(channel: string, payload: unknown): void {
+    const realtime = safeRead(() => bb.realtime);
+    if (realtime === undefined || realtime === null || typeof realtime.publish !== "function") {
+      logger.warn("publishRealtime", "Realtime publish is unavailable", { channel });
+      return;
+    }
+    try {
+      realtime.publish(channel, payload);
+      logger.debug("publishRealtime", "Realtime signal published", { channel });
+    } catch (error) {
+      logger.warn("publishRealtime", "Realtime publish failed", {
+        channel,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  async function requestUserInput<TValue = unknown>(
+    request: Parameters<BbPluginApi["ui"]["requestInput"]>[0],
+    options?: RequestUserInputOptions,
+  ): Promise<RequestUserInputResult<TValue>> {
+    const ui = safeRead(() => bb.ui);
+    logger.debug("requestUserInput", "User input requested", { rendererId: request.rendererId });
+    if (ui === undefined || ui === null || typeof ui.requestInput !== "function") {
+      logger.warn("requestUserInput", "User input bridge is unavailable", { rendererId: request.rendererId });
+      return { outcome: "cancelled", reason: "request-aborted" };
+    }
+    const result = (await ui.requestInput(request, options)) as RequestUserInputResult<TValue>;
+    logger.debug("requestUserInput", "User input settled", {
+      rendererId: request.rendererId,
+      outcome: result.outcome,
+    });
+    return result;
+  }
+
+  async function resolveThreadWorkspace(
+    params: ResolveThreadWorkspaceParams,
+  ): Promise<ResolvedThreadWorkspace> {
+    const empty = emptyResolvedThreadWorkspace(params.threadId);
+    const sdk = safeRead(() => bb.sdk);
+    if (sdk === undefined || sdk.threads === undefined || typeof sdk.threads.get !== "function") {
+      logger.warn("resolveThreadWorkspace", "Thread lookup is unavailable", { threadId: params.threadId });
+      return empty;
+    }
+    const threads = sdk.threads;
+
+    let thread: SdkThreadGetResult;
+    try {
+      thread = await threads.get({ threadId: params.threadId, signal: params.signal });
+    } catch (error) {
+      logger.warn("resolveThreadWorkspace", "Thread lookup failed", {
+        threadId: params.threadId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return empty;
+    }
+
+    const projectId = typeof thread.projectId === "string" ? thread.projectId : null;
+    const environmentId = typeof thread.environmentId === "string" ? thread.environmentId : null;
+    const resolved: ResolvedThreadWorkspace = { ...empty, projectId, environmentId };
+    if (environmentId === null) {
+      logger.debug("resolveThreadWorkspace", "Thread workspace resolved", {
+        threadId: params.threadId,
+        environmentId,
+        hostId: null,
+        hasPath: false,
+      });
+      return resolved;
+    }
+
+    const environments = sdk.environments;
+    if (environments === undefined || typeof environments.get !== "function") {
+      logger.warn("resolveThreadWorkspace", "Environment lookup is unavailable", {
+        threadId: params.threadId,
+        environmentId,
+      });
+      return resolved;
+    }
+
+    try {
+      const environment = await environments.get({
+        environmentId,
+        signal: params.signal,
+      });
+      resolved.workspacePath = environment.path;
+      resolved.hostId = environment.hostId;
+      resolved.isGitRepo = environment.isGitRepo;
+      resolved.branchName = environment.branchName;
+    } catch (error) {
+      logger.warn("resolveThreadWorkspace", "Environment lookup failed", {
+        threadId: params.threadId,
+        environmentId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    logger.debug("resolveThreadWorkspace", "Thread workspace resolved", {
+      threadId: params.threadId,
+      environmentId,
+      hostId: resolved.hostId,
+      hasPath: resolved.workspacePath !== null,
+    });
+    return resolved;
+  }
+
+  async function updateThreadPluginMetadata(
+    params: UpdateThreadPluginMetadataParams,
+  ): Promise<boolean> {
+    const sdk = safeRead(() => bb.sdk);
+    const threads = sdk?.threads;
+    if (threads === undefined || typeof threads.updatePluginMetadata !== "function") {
+      logger.debug("updateThreadPluginMetadata", "Thread plugin metadata update is unavailable", {
+        threadId: params.threadId,
+      });
+      return false;
+    }
+    try {
+      await threads.updatePluginMetadata({
+        threadId: params.threadId,
+        set: params.patch as SdkPluginMetadataPatch,
+        signal: params.signal,
+      });
+      logger.debug("updateThreadPluginMetadata", "Thread plugin metadata updated", {
+        threadId: params.threadId,
+        patchCount: Object.keys(params.patch).length,
+      });
+      return true;
+    } catch (error) {
+      logger.debug("updateThreadPluginMetadata", "Thread plugin metadata update unavailable", {
+        threadId: params.threadId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  }
+
+  async function probeEnvCatalogKeys(
+    params: ProbeEnvCatalogKeysParams,
+  ): Promise<Record<string, EnvCatalogKeyStatus>> {
+    if (params.keyNames.length === 0) {
+      return {};
+    }
+    const unavailable = unavailableEnvCatalogStatuses(params.keyNames);
+    const sdk = safeRead(() => bb.sdk);
+    const plugins = sdk?.plugins;
+    if (plugins === undefined || typeof plugins.callRpc !== "function") {
+      logger.warn("probeEnvCatalogKeys", "Plugin RPC bridge is unavailable", {
+        count: params.keyNames.length,
+      });
+      return unavailable;
+    }
+    try {
+      const output = await plugins.callRpc({
+        pluginId: "env-catalog",
+        method: "env_list",
+        input: {},
+        outputSchema: envCatalogListOutputSchema,
+        signal: params.signal,
+      });
+      const presentNames = new Set(output.variables.map((variable) => variable.name));
+      const statuses: Record<string, EnvCatalogKeyStatus> = {};
+      for (const keyName of params.keyNames) {
+        statuses[keyName] = { present: presentNames.has(keyName), source: "env-catalog" };
+      }
+      logger.debug("probeEnvCatalogKeys", "Env catalog key presence probed", {
+        count: params.keyNames.length,
+        available: true,
+      });
+      return statuses;
+    } catch (error) {
+      logger.warn("probeEnvCatalogKeys", "env-catalog is unavailable", {
+        count: params.keyNames.length,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return unavailable;
+    }
+  }
+
+  function registerDisposeHook(fn: () => void | Promise<void>): void {
+    const onDispose = safeRead(() => bb.onDispose);
+    if (typeof onDispose !== "function") {
+      return;
+    }
+    try {
+      (onDispose as (hook: () => void | Promise<void>) => void).call(bb, fn);
+    } catch {
+      logger.warn("registerDisposeHook", "Failed to register dispose hook");
+    }
+  }
+
+  return {
+    probe: () => probeBbRuntime(bb),
+    ensureThreadKeyTable,
+    lookupThreadKey,
+    getThreadRoleByThreadId: lookupRoleByThreadId,
+    saveThreadKey,
+    deleteThreadKey,
+    registerSessionPolicies,
+    spawnKeyedThread,
+    findThreadByKey,
+    findThreadsByMetadata,
+    sendSystemNotice,
+    detachToolCall,
+    registerIsolatedSchedule,
+    registerDisposeHook,
+    kvGet,
+    kvSet,
+    kvDelete,
+    kvList,
+    publishRealtime,
+    requestUserInput,
+    resolveThreadWorkspace,
+    updateThreadPluginMetadata,
+    probeEnvCatalogKeys,
+  };
+}

@@ -1,0 +1,71 @@
+# bb-project-folders:gitignore:start
+# OS & editors
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Secrets & local environment
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+*.p12
+!.env.example
+!.env.sample
+!.env.template
+
+# Dependencies & build outputs
+node_modules/
+.pnpm-store/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+.next/
+.nuxt/
+.output/
+.turbo/
+.cache/
+coverage/
+target/
+
+# Logs & temp
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+tmp/
+.tmp/
+
+# BB & local AI agent state
+.bb/
+.ai-factory/
+.repowise/
+.gitnexus/
+.worktrees/
+.agents/runs/
+.claude/settings.local.json
+.claude/worktrees/
+# bb-project-folders:gitignore:end
+
+# Keep AI Factory architecture, description, rules, config, and roadmap tracked in Git
+!/.ai-factory/
+/.ai-factory/*
+!/.ai-factory/ROADMAP.md
+!/.ai-factory/DESCRIPTION.md
+!/.ai-factory/ARCHITECTURE.md
+!/.ai-factory/config.yaml
+!/.ai-factory/rules/
+!/.ai-factory/rules/**

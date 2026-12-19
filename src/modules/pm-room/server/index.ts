@@ -1,0 +1,60 @@
+export {
+  PM_ROOM_MIGRATION_STATEMENTS,
+  createPmSqliteRepo,
+  type PmInFlightLockRecord,
+  type PmSqliteRepo,
+  type PmSqliteRepoOptions,
+  type RecordApprovedBriefHandoffParams,
+  type RecordApprovedBriefHandoffResult,
+} from "./repositories/pm-sqlite-repo";
+export {
+  COMPOSER_DEFAULT_KV_KEY,
+  composerThreadKvKey,
+  createSettingsKvRepo,
+  SETTINGS_KV_KEY,
+  type SettingsKvRepo,
+  type SettingsKvRepoOptions,
+} from "./repositories/settings-kv-repo";
+export {
+  DEFAULT_COMPOSER_PREFS,
+  DEFAULT_ORCHESTRATOR_SETTINGS,
+  createSettingsService,
+  parseResilientComposerPrefs,
+  parseResilientOrchestratorSettings,
+  type SettingsService,
+  type SettingsServiceOptions,
+} from "./services/settings-service";
+export {
+  createCodeIntelRepo,
+  type CodeIntelProbeParams,
+  type CodeIntelProbeResult,
+  type CodeIntelRepo,
+  type CodeIntelRepoOptions,
+} from "./repositories/code-intel-repo";
+export {
+  createPmHostClientRepo,
+  type PmArtifactExistsInput,
+  type PmHostCallOptions,
+  type PmHostCaller,
+  type PmHostClientRepoOptions,
+} from "./repositories/pm-host-client-repo";
+export {
+  createPmRoomService,
+  type PmApproveDiscoveryBriefServiceInput,
+  type PmGetWorldModelServiceInput,
+  type PmGroundProjectServiceInput,
+  type PmRequestAbcChoiceServiceInput,
+  type PmRoomService,
+  type PmRoomServiceOptions,
+} from "./services/pm-room-service";
+export {
+  createPmRpcHandlers,
+  type PmRpcHandlerOptions,
+  type PmRpcHandlers,
+} from "./handlers/pm-rpc";
+export {
+  PM_TOOL_NAMES,
+  registerPmTools,
+  type PmToolName,
+  type PmToolsOptions,
+} from "./handlers/pm-tools";

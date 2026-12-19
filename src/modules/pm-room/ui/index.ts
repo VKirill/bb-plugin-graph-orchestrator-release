@@ -1,0 +1,43 @@
+import { useCallback, useEffect, useState } from "react";
+import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import type { ExperimentalBadge } from "@get-bb/plugin-sdk/app";
+import type { rpcContract } from "@/src/contracts/rpc";
+
+export { PmComposerControls } from "./pm-composer-controls";
+export { GraphOrchDirectiveCard } from "./graph-orch-directive-card";
+export { PmAbcInteractionForm } from "./pm-abc-interaction-form";
+export { OrchestratorSettingsSection } from "./orchestrator-settings-section";
+export { PmWorldModelTab } from "./pm-world-model-tab";
+
+export function usePendingDecisionsBadge(): ExperimentalBadge | null {
+  const rpc = useRpc<typeof rpcContract>();
+  const [count, setCount] = useState(0);
+
+  const refresh = useCallback(async () => {
+    try {
+      const status = await rpc.call("status", null);
+      setCount(status.pendingDecisionCount ?? 0);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Failed to load pending PM decision count.";
+      console.warn("[usePendingDecisionsBadge.rpc]", { action: "status", message });
+    }
+  }, [rpc]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const handleRealtime = useCallback(() => {
+    void refresh();
+  }, [refresh]);
+  useRealtime("graph-orchestrator", handleRealtime);
+
+  if (count <= 0) {
+    return null;
+  }
+  return {
+    count,
+    tone: "warning",
+    label: String(count) + " pending PM decisions",
+  };
+}

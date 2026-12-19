@@ -1,0 +1,15 @@
+title = "bb-plugin-graph-orchestrator gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Synthetic secret-masking fixtures in quarantined reference/sma and AI Factory bundled security-checklist example"
+paths = [
+  '''^reference/sma/''',
+  '''^node_modules/''',
+  '''^dist/''',
+  '''^\.repowise/''',
+  '''^\.gitnexus/''',
+  '''^(\.agents|\.claude|\.codex)/skills/aif-security-checklist/SKILL\.md$''',
+]
