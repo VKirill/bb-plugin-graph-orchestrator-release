@@ -561,6 +561,10 @@ export function PmComposerControls(): React.JSX.Element {
 
   const summary = summarizeTrigger(prefs);
   const isOpen = hostPopupOpen || fallbackOpen;
+  const grillMe = grillMeActive(prefs);
+  const ideas = ideasActive(prefs);
+  const hasModeBoost = summary.active && (grillMe || ideas);
+  const triggerAriaLabel = saving ? "Сохраняем настройки граф-оркестратора…" : summary.title;
 
   return (
     <div className="go-composer-controls">
@@ -574,17 +578,40 @@ export function PmComposerControls(): React.JSX.Element {
               : "go-composer-trigger"
         }
         aria-expanded={isOpen}
-        aria-label={summary.title}
+        aria-label={triggerAriaLabel}
         title={summary.title}
+        data-participation-mode={prefs.participationMode}
+        data-grill-me={grillMe ? "true" : "false"}
+        data-ideas={ideas ? "true" : "false"}
         disabled={loading && !isOpen}
         onClick={handleToggle}
       >
+        <svg
+          className="go-composer-icon"
+          viewBox="0 0 24 24"
+          width="15"
+          height="15"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M12 2 2 7l10 5 10-5-10-5Z" />
+          <path d="m2 12 10 5 10-5" />
+          <path d="m2 17 10 5 10-5" />
+        </svg>
         <span
-          className={summary.active ? "go-composer-dot go-composer-dot-on" : "go-composer-dot"}
+          className={
+            hasModeBoost
+              ? "go-composer-dot go-composer-dot-boost"
+              : summary.active
+                ? "go-composer-dot go-composer-dot-on"
+                : "go-composer-dot"
+          }
           aria-hidden="true"
         />
-        <span className="go-composer-trigger-text">{saving ? "Сохраняем…" : summary.badge}</span>
-        <span className="go-composer-caret" aria-hidden="true">▾</span>
       </button>
       <div
         id={fallbackPopoverId}

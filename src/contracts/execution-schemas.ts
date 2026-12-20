@@ -367,6 +367,7 @@ export type ExecGetPoolStatusOutputInput = z.input<typeof execGetPoolStatusOutpu
 export const execSpawnRoleThreadInputSchema = z.strictObject({
   projectId: z.string().min(1),
   environmentId: z.string().min(1).optional(),
+  parentThreadId: z.string().min(1).max(160).optional(),
   role: z.enum(["pm-readonly", "research-readonly", "docs-writer", "code-worker", "critic"]),
   modelRole: z.string().min(1).max(64).optional(),
   providerId: z.string().min(1).max(120).optional(),

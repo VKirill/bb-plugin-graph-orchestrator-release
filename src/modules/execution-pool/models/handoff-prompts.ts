@@ -54,6 +54,138 @@ export interface AiSlopAnalysisResult {
   flags: string[];
 }
 
+export interface Stage0ChangeManifestInput {
+  hostId: string;
+  workspaceRoot: string;
+  headSha?: string | null;
+  numstatStdout?: string;
+  untrackedStdout?: string;
+  maxListedFiles?: number;
+}
+
+const DEFAULT_STAGE0_MANIFEST_FILE_LIMIT = 15;
+const STAGE0_MANIFEST_MAX_CHARS = 1800;
+
+interface ParsedNumstatEntry {
+  path: string;
+  added: number | null;
+  deleted: number | null;
+  untracked: boolean;
+}
+
+export function formatStage0ChangeManifest(input: Stage0ChangeManifestInput): string {
+  const limit = Math.max(1, Math.min(50, input.maxListedFiles ?? DEFAULT_STAGE0_MANIFEST_FILE_LIMIT));
+  const headText = input.headSha !== undefined && input.headSha !== null && input.headSha.trim() !== ""
+    ? input.headSha.trim().slice(0, 12)
+    : "unknown";
+  const entriesByPath = new Map<string, ParsedNumstatEntry>();
+  let totalAdded = 0;
+  let totalDeleted = 0;
+
+  for (const rawLine of (input.numstatStdout ?? "").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line === "") {
+      continue;
+    }
+    const parts = line.split("\t");
+    if (parts.length < 3) {
+      continue;
+    }
+    const addedRaw = parts[0] ?? "";
+    const deletedRaw = parts[1] ?? "";
+    const filePath = parts.slice(2).join("\t").trim();
+    if (filePath === "") {
+      continue;
+    }
+    const added = addedRaw === "-" ? null : Number.parseInt(addedRaw, 10);
+    const deleted = deletedRaw === "-" ? null : Number.parseInt(deletedRaw, 10);
+    const validAdded = added !== null && Number.isFinite(added) ? added : null;
+    const validDeleted = deleted !== null && Number.isFinite(deleted) ? deleted : null;
+    if (validAdded !== null) {
+      totalAdded += validAdded;
+    }
+    if (validDeleted !== null) {
+      totalDeleted += validDeleted;
+    }
+    entriesByPath.set(filePath, {
+      path: filePath,
+      added: validAdded,
+      deleted: validDeleted,
+      untracked: false,
+    });
+  }
+
+  let untrackedCount = 0;
+  for (const rawLine of (input.untrackedStdout ?? "").split(/\r?\n/)) {
+    const filePath = rawLine.trim();
+    if (filePath === "" || entriesByPath.has(filePath)) {
+      continue;
+    }
+    untrackedCount += 1;
+    entriesByPath.set(filePath, {
+      path: filePath,
+      added: null,
+      deleted: null,
+      untracked: true,
+    });
+  }
+
+  const allEntries = [...entriesByPath.values()].sort((a, b) => {
+    const churnA = (a.added ?? 0) + (a.deleted ?? 0);
+    const churnB = (b.added ?? 0) + (b.deleted ?? 0);
+    if (churnB !== churnA) {
+      return churnB - churnA;
+    }
+    if (a.untracked !== b.untracked) {
+      return a.untracked ? 1 : -1;
+    }
+    return a.path.localeCompare(b.path);
+  });
+
+  const header =
+    "Stage-0 Zero-Leak host check passed (git diff --check exit 0 on " +
+    input.hostId +
+    ", HEAD " +
+    headText +
+    ", workspace " +
+    input.workspaceRoot +
+    ").";
+
+  if (allEntries.length === 0) {
+    return truncateText(
+      header + "\nChanged files manifest: 0 modified or untracked files.",
+      STAGE0_MANIFEST_MAX_CHARS,
+    );
+  }
+
+  const listed = allEntries.slice(0, limit).map((entry) => {
+    if (entry.untracked) {
+      return "  - " + entry.path + " (untracked)";
+    }
+    if (entry.added === null || entry.deleted === null) {
+      return "  - " + entry.path + " (binary)";
+    }
+    return "  - " + entry.path + " (+" + String(entry.added) + "/-" + String(entry.deleted) + ")";
+  });
+  const remainder = allEntries.length - listed.length;
+  const lines = [
+    header,
+    "Changed files manifest: " +
+      String(allEntries.length) +
+      " files (+" +
+      String(totalAdded) +
+      "/-" +
+      String(totalDeleted) +
+      (untrackedCount > 0 ? ", " + String(untrackedCount) + " untracked" : "") +
+      "). Inspect directly inside the shared workspace via git diff -- <path>, ast-grep outline, or read_file; raw multi-file diffs are intentionally omitted.",
+    ...listed,
+    ...(remainder > 0
+      ? ["  ... and " + String(remainder) + " more files (run git diff --stat in workspace to list all)."]
+      : []),
+  ];
+  return truncateText(lines.join("\n"), STAGE0_MANIFEST_MAX_CHARS);
+}
+
 export interface HierarchicalHandoffPromptContext {
   task?: HandoffWaveTask;
   criticKind?: string;
@@ -305,6 +437,8 @@ function buildHandoffContext(
     "Route: " + pipeline.routeKind,
     "Active workType: " + workType,
     "Recommended skills for this workType: " + profile.recommendedSkills.join(", "),
+    ...(pipeline.workspaceRoot !== null ? ["Shared workspace root: " + pipeline.workspaceRoot] : []),
+    ...(pipeline.environmentId !== null ? ["Shared BB environmentId: " + pipeline.environmentId] : []),
     "Quality loop: " + pipeline.qualityLoopMode + "; fix round cap: " + String(pipeline.maxFixRounds) + ".",
     "Goal:",
     pipeline.goal,
@@ -347,9 +481,12 @@ function structuredOutputLines(stage: HandoffStage): string[] {
 }
 
 function criticMission(criticKind: string): string[] {
+  const sharedWorkspaceRule =
+    "Inspect only the relevant changed files listed in the Stage-0 manifest directly inside the shared workspace (use git diff -- <path>, ast-grep outline, or targeted read_file); do not expect raw multi-file diffs inline in <handoff_context>.";
   if (criticKind === "spec-critic") {
     return [
       "Cold review ray: spec-critic.",
+      sharedWorkspaceRule,
       "Audit only one-to-one coverage of the approved goal, wave plan, ARCHITECTURE.md constraints, and explicit No-Gos.",
       "Check that every promised behavior is implemented and that no unrequested expansion slipped in.",
       "Do not review style, formatting, naming taste, security posture, or micro-performance; those belong to other rays.",
@@ -359,6 +496,7 @@ function criticMission(criticKind: string): string[] {
   if (criticKind === "code-critic") {
     return [
       "Cold review ray: code-critic.",
+      sharedWorkspaceRule,
       "Hunt concrete runtime bugs, race conditions, contract mismatches, edge-case failures, broken migrations, and missing tests.",
       "Every material blocker must include a file:line citation plus the exact failing scenario or missing test evidence.",
       "Do not report style nits, subjective naming, formatting, or speculative refactors.",
@@ -368,6 +506,7 @@ function criticMission(criticKind: string): string[] {
   if (criticKind === "security-critic") {
     return [
       "Cold review ray: security-critic.",
+      sharedWorkspaceRule,
       "Think adversarially: auth or policy bypass, path traversal, injection, secret leakage, unsafe deserialization, dependency or supply-chain exposure, and cross-tenant data access.",
       "Tie each blocker to an exploit path, affected input, and concrete evidence; do not edit files.",
       "Do not duplicate general correctness or style review unless the defect creates a security impact.",
@@ -376,6 +515,7 @@ function criticMission(criticKind: string): string[] {
   if (criticKind === "visual-critic") {
     return [
       "Cold review ray: visual-critic.",
+      sharedWorkspaceRule,
       "Inspect layout overflow, overlap, clipping, responsive desktop and mobile viewports, visual hierarchy, focus states, empty/loading/error states, contrast, and accessibility-critical interactions.",
       "Require viewport-specific evidence for material UI claims; do not rewrite copy or audit backend architecture.",
       "Block only user-visible defects or missing responsive evidence, not subjective aesthetic preferences.",

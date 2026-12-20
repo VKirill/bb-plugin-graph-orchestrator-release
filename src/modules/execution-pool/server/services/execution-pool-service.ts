@@ -514,12 +514,14 @@ export function createExecutionPoolService(deps: ExecutionPoolServiceDeps): Exec
       modelRole,
       ...(parsed.runId !== undefined ? { runId: parsed.runId } : {}),
       ...(parsed.nodeId !== undefined ? { nodeId: parsed.nodeId } : {}),
+      ...(parsed.parentThreadId !== undefined ? { parentThreadId: parsed.parentThreadId } : {}),
       ...(providerId !== undefined ? { providerId } : {}),
       ...(model !== undefined ? { model } : {}),
     };
     const outcome = await coreBridgeService.spawnRoleThread({
       projectId: parsed.projectId,
       ...(parsed.environmentId !== undefined ? { environmentId: parsed.environmentId } : {}),
+      ...(parsed.parentThreadId !== undefined ? { parentThreadId: parsed.parentThreadId } : {}),
       role: parsed.role,
       threadKey: parsed.threadKey,
       title: parsed.title,

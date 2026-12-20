@@ -85,6 +85,8 @@ export interface SpawnKeyedThreadParams {
   spawnResult: RoleSpawnResult;
   projectId?: string;
   environmentId?: string;
+  parentThreadId?: string;
+  parentNotifications?: "auto" | "off" | "stuck";
   providerId?: string;
   model?: string;
   reasoningLevel?: string;
@@ -745,9 +747,17 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
         spawnOptions["experimental_vkRequiredSessionPolicy"],
       );
       const vkQuietChild = spawnOptions["experimental_vkQuietChild"];
+      const parentThreadId =
+        typeof params.parentThreadId === "string" && params.parentThreadId.trim() !== ""
+          ? params.parentThreadId.trim()
+          : undefined;
+      const parentNotifications =
+        params.parentNotifications ?? (parentThreadId !== undefined ? "off" : undefined);
       const buildVkPayload = (includePolicy: boolean): Record<string, unknown> => ({
         key: params.threadKey,
         ...(projectId !== "" ? { projectId } : {}),
+        ...(parentThreadId !== undefined ? { parentThreadId } : {}),
+        ...(parentNotifications !== undefined ? { parentNotifications } : {}),
         ...modelExecutionFields,
         environment,
         prompt,
@@ -756,6 +766,7 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
           ...metadata,
           threadKey: params.threadKey,
           role: params.role,
+          ...(parentThreadId !== undefined ? { parentThreadId } : {}),
           policyEnforcement: includePolicy && vkWirePolicy !== undefined ? "vk-enforced" : "stock-advisory",
           ...(vkQuietChild === true ? { experimental_vkQuietChild: true } : {}),
         },
@@ -872,8 +883,16 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     const metadata = asRecord(spawnOptions["metadata"]) ?? {};
     const title = typeof spawnOptions["title"] === "string" ? spawnOptions["title"] : undefined;
     const prompt = typeof spawnOptions["prompt"] === "string" ? spawnOptions["prompt"] : "";
+    const parentThreadId =
+      typeof params.parentThreadId === "string" && params.parentThreadId.trim() !== ""
+        ? params.parentThreadId.trim()
+        : undefined;
+    const parentNotifications =
+      params.parentNotifications ?? (parentThreadId !== undefined ? "off" : undefined);
     const cleanArgs: Parameters<BbPluginApi["sdk"]["threads"]["spawn"]>[0] = {
       projectId,
+      ...(parentThreadId !== undefined ? { parentThreadId } : {}),
+      ...(parentNotifications !== undefined ? { parentNotifications } : {}),
       ...modelExecutionFields,
       environment,
       prompt,
@@ -882,6 +901,7 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
         ...(metadata as Record<string, never>),
         threadKey: params.threadKey,
         role: params.role,
+        ...(parentThreadId !== undefined ? { parentThreadId } : {}),
         policyEnforcement: params.spawnResult.policyEnforcement,
       },
     };

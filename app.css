@@ -16,8 +16,22 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
+  box-sizing: border-box;
+  flex: 1 1 0%;
+  min-height: 0;
+  height: 100%;
+  width: 100%;
   padding: 20px;
-  max-width: 1200px;
+  padding-bottom: max(24px, env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  max-width: none;
+}
+
+.go-root > * {
+  flex-shrink: 0;
 }
 
 .go-header {
@@ -574,6 +588,7 @@
 @media (max-width: 640px) {
   .go-root {
     padding: 12px;
+    padding-bottom: max(24px, env(safe-area-inset-bottom));
     gap: 12px;
   }
 
@@ -754,12 +769,23 @@
 .go-orchestrator-tabs,
 .go-settings-tabs {
   display: flex;
+  flex-shrink: 0;
   gap: 4px;
+  max-width: 100%;
   overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
+  scrollbar-width: none;
   padding: 4px;
   border: 1px solid var(--go-border-token);
   border-radius: 11px;
   background: var(--go-well-token);
+}
+
+.go-orchestrator-tabs::-webkit-scrollbar,
+.go-settings-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .go-seg {
@@ -802,32 +828,36 @@
 .go-composer-controls {
   display: inline-flex;
   align-items: center;
-  max-width: 100%;
+  flex: 0 0 auto;
   height: 28px;
   color: var(--go-fg-token);
 }
 
 .go-composer-trigger {
+  position: relative;
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
   flex: 0 0 auto;
-  width: auto;
-  min-width: max-content;
-  max-width: 220px;
+  width: 28px;
+  min-width: 28px;
+  max-width: 28px;
   height: 28px;
-  padding: 0 9px;
+  padding: 0;
   border: 1px solid var(--go-border-token);
-  border-radius: 999px;
+  border-radius: 8px;
   background: var(--go-well-token);
   color: var(--go-muted-token);
   cursor: pointer;
-  font: inherit;
-  font-size: 0.74rem;
-  font-weight: 550;
   line-height: 1;
-  white-space: nowrap;
+}
+
+.go-composer-icon {
+  display: block;
+  width: 15px;
+  height: 15px;
+  pointer-events: none;
 }
 
 .go-composer-trigger:hover:not(:disabled) {
@@ -837,6 +867,7 @@
 
 .go-composer-trigger-active {
   color: var(--go-fg-token);
+  border-color: color-mix(in srgb, var(--go-accent-token) 45%, var(--go-border-token));
 }
 
 .go-composer-trigger-open {
@@ -851,12 +882,15 @@
 }
 
 .go-composer-dot {
-  flex: 0 0 auto;
+  position: absolute;
+  top: 2px;
+  right: 2px;
   width: 6px;
   height: 6px;
   border-radius: 999px;
   background: var(--go-muted-token);
-  opacity: 0.55;
+  opacity: 0.45;
+  pointer-events: none;
 }
 
 .go-composer-dot-on {
@@ -864,16 +898,9 @@
   opacity: 1;
 }
 
-.go-composer-trigger-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.go-composer-caret {
-  flex: 0 0 auto;
-  font-size: 0.68rem;
-  opacity: 0.75;
+.go-composer-dot-boost {
+  background: var(--go-warn-fg-token);
+  opacity: 1;
 }
 
 .go-composer-fallback-popover {

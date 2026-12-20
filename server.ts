@@ -27,6 +27,7 @@ import {
   createHostClientRepo,
   registerDagTools,
 } from "@/src/modules/dag-engine/server";
+import { formatStage0ChangeManifest } from "@/src/modules/execution-pool";
 import {
   EXECUTION_POOL_MIGRATION_STATEMENTS,
   EXECUTION_POOL_TOOL_NAMES,
@@ -315,26 +316,53 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
           };
         }
         if (diffCheck.exitCode === 0) {
-          let diffExcerpt = "";
+          let headSha: string | null = null;
+          let numstatStdout = "";
+          let untrackedStdout = "";
           try {
-            const diffOut = await executionHostClientRepo.runZeroLeakWorker(
-              {
-                workspaceRoot,
-                argv: ["git", "diff", "--unified=2", "--no-color"],
-                timeoutMs: 15000,
-              },
-              { hostId, timeoutMs: 20000 },
-            );
-            const rawDiff = diffOut.stdoutSnippet.trim();
-            if (rawDiff !== "") {
-              diffExcerpt = "\nObserved git diff excerpt:\n" + rawDiff.slice(0, 2400);
+            const [headRes, numstatHeadRes, untrackedRes] = await Promise.all([
+              executionHostClientRepo.runZeroLeakWorker(
+                { workspaceRoot, argv: ["git", "rev-parse", "--short", "HEAD"], timeoutMs: 10000 },
+                { hostId, timeoutMs: 15000 },
+              ),
+              executionHostClientRepo.runZeroLeakWorker(
+                { workspaceRoot, argv: ["git", "diff", "--numstat", "HEAD"], timeoutMs: 15000 },
+                { hostId, timeoutMs: 20000 },
+              ),
+              executionHostClientRepo.runZeroLeakWorker(
+                { workspaceRoot, argv: ["git", "ls-files", "--others", "--exclude-standard"], timeoutMs: 10000 },
+                { hostId, timeoutMs: 15000 },
+              ),
+            ]);
+            if (headRes.exitCode === 0) {
+              headSha = headRes.stdoutSnippet.trim();
+            }
+            if (numstatHeadRes.exitCode === 0) {
+              numstatStdout = numstatHeadRes.stdoutSnippet;
+            } else {
+              const fallbackNumstat = await executionHostClientRepo.runZeroLeakWorker(
+                { workspaceRoot, argv: ["git", "diff", "--numstat"], timeoutMs: 15000 },
+                { hostId, timeoutMs: 20000 },
+              );
+              if (fallbackNumstat.exitCode === 0) {
+                numstatStdout = fallbackNumstat.stdoutSnippet;
+              }
+            }
+            if (untrackedRes.exitCode === 0) {
+              untrackedStdout = untrackedRes.stdoutSnippet;
             }
           } catch {
-            // Diff excerpt is best-effort context for cold critics.
+            // Manifest stats are best-effort; Stage-0 passes even if git metadata lookup fails.
           }
           return {
             ok: true,
-            summary: "Stage-0 Zero-Leak host check passed (git diff --check exit 0 on " + hostId + ")." + diffExcerpt,
+            summary: formatStage0ChangeManifest({
+              hostId,
+              workspaceRoot,
+              headSha,
+              numstatStdout,
+              untrackedStdout,
+            }),
           };
         }
         const combined = (diffCheck.stdoutSnippet + "\n" + diffCheck.stderrSnippet).trim();

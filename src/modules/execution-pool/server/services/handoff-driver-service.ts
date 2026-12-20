@@ -57,7 +57,8 @@ export interface HandoffStage0CheckResult {
 export interface HandoffDriverServiceDeps {
   handoffRepo: HandoffSqliteRepo;
   executionPoolService: Pick<ExecutionPoolService, "spawnRoleThread">;
-  coreBridgeService: Pick<CoreBridgeService, "notifyThread" | "publishRealtime">;
+  coreBridgeService: Pick<CoreBridgeService, "notifyThread" | "publishRealtime"> &
+    Partial<Pick<CoreBridgeService, "resolveThreadWorkspace">>;
   runStage0Check?: (input: HandoffStage0CheckInput) => Promise<HandoffStage0CheckResult> | HandoffStage0CheckResult;
   resolveProjectContext?: (pipeline: HandoffPipelineRecord) => Promise<string | null>;
   runContentAiDetect?: (text: string) => Promise<AiSlopAnalysisResult>;
@@ -163,6 +164,7 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
       const outcome = await executionPoolService.spawnRoleThread({
         projectId: pipeline.projectId,
         ...(pipeline.environmentId === null ? {} : { environmentId: pipeline.environmentId }),
+        ...(pipeline.parentThreadId === null ? {} : { parentThreadId: pipeline.parentThreadId }),
         role: thread.role,
         modelRole: thread.modelRole,
         threadKey: thread.threadKey,
@@ -439,12 +441,32 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
     }
     const settings = await resolveSettings();
     const qualityLoopMode = parsed.qualityLoopMode ?? "blockers-only";
+    let resolvedEnvironmentId = parsed.environmentId ?? null;
+    let resolvedWorkspaceRoot = parsed.workspaceRoot ?? null;
+    let resolvedHostId = parsed.hostId ?? null;
+    if (
+      parsed.parentThreadId !== undefined &&
+      (resolvedEnvironmentId === null || resolvedWorkspaceRoot === null || resolvedHostId === null) &&
+      typeof coreBridgeService.resolveThreadWorkspace === "function"
+    ) {
+      try {
+        const ws = await coreBridgeService.resolveThreadWorkspace({ threadId: parsed.parentThreadId });
+        resolvedEnvironmentId = resolvedEnvironmentId ?? ws.environmentId;
+        resolvedWorkspaceRoot = resolvedWorkspaceRoot ?? ws.workspacePath;
+        resolvedHostId = resolvedHostId ?? ws.hostId;
+      } catch (error) {
+        logger.warn("startPipeline", "Failed to resolve parent thread workspace; proceeding with explicit inputs", {
+          parentThreadId: parsed.parentThreadId,
+          error: normalizeError(error),
+        });
+      }
+    }
     const pipeline = handoffRepo.createPipeline({
       runId: parsed.runId,
       projectId: parsed.projectId,
-      environmentId: parsed.environmentId ?? null,
-      workspaceRoot: parsed.workspaceRoot ?? null,
-      hostId: parsed.hostId ?? null,
+      environmentId: resolvedEnvironmentId,
+      workspaceRoot: resolvedWorkspaceRoot,
+      hostId: resolvedHostId,
       parentThreadId: parsed.parentThreadId ?? null,
       routeKind: parsed.routeKind,
       workType: parsed.workType,

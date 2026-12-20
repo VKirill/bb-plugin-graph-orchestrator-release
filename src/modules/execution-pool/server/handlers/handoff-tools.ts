@@ -43,7 +43,16 @@ export function registerHandoffTools(bb: BbPluginApi, deps: HandoffToolsDeps): v
           runId: params.runId,
           routeKind: params.routeKind,
         });
-        return JSON.stringify(await handoffDriverService.startPipeline(params));
+        const ctxThreadId = typeof ctx?.threadId === "string" && ctx.threadId.trim() !== ""
+          ? ctx.threadId.trim()
+          : undefined;
+        const resolvedParams = {
+          ...params,
+          ...(params.parentThreadId === undefined && ctxThreadId !== undefined
+            ? { parentThreadId: ctxThreadId }
+            : {}),
+        };
+        return JSON.stringify(await handoffDriverService.startPipeline(resolvedParams));
       } catch (error) {
         logger.error("tool", "Tool graph_orchestrator_handoff_start failed", {
           caller,

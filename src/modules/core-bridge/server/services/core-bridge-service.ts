@@ -58,6 +58,8 @@ export interface SpawnRoleThreadParams {
   prompt: string;
   projectId?: string;
   environmentId?: string;
+  parentThreadId?: string;
+  parentNotifications?: "auto" | "off" | "stuck";
   providerId?: string;
   model?: string;
   reasoningLevel?: string;
@@ -223,6 +225,8 @@ export function createCoreBridgeService(
         spawnResult,
         projectId: params.projectId,
         environmentId: params.environmentId,
+        parentThreadId: params.parentThreadId,
+        parentNotifications: params.parentNotifications,
         providerId: params.providerId,
         model: params.model,
         reasoningLevel: params.reasoningLevel,
