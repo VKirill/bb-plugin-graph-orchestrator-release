@@ -32,6 +32,14 @@ export interface HandoffCliDeps {
       totalKpiObservations: number;
     };
   };
+  growthPacks?: {
+    getOverview(input?: { projectId?: string }): {
+      forgeArtifacts: readonly { artifactId: string; kind: string; slug: string; status: string; title: string }[];
+      openUnblockCards: readonly { cardId: string; kind: string; platform: string; title: string }[];
+      totalEvaluations: number;
+      recentSocialTopicsCount: number;
+    };
+  };
 }
 
 function formatStageLine(stage: {
@@ -328,6 +336,39 @@ export function registerHandoffCli(bb: BbPluginApi, deps: HandoffCliDeps): void 
                   " | promoted genes: " + String(overview.promotedGenes.length) +
                   " | kpi obs: " + String(overview.totalKpiObservations),
                 ...overview.contracts.map((c) => "  - [" + c.status + " · " + c.domain + "] " + c.title + " (" + c.contractId + ")"),
+              ];
+              return { exitCode: 0, stdout: lines.join("\n") + "\n" };
+            } finally {
+              endOp();
+            }
+          },
+        }),
+
+        growth: cliCommand({
+          summary: "Show M9 Skill/MCP Forge artifacts, open Human Unblock Cards, and Growth Pack counters",
+          options: {
+            project: { type: "string", description: "Filter by project ID" },
+            json: { type: "boolean", description: "Output JSON" },
+          },
+          run({ options }) {
+            const endOp = deps.coreBridgeService.beginOperation("cli.graph-orchestrator.growth");
+            try {
+              if (deps.growthPacks === undefined) {
+                throw new PluginCliError("M9 Growth Packs engine is unavailable.", { code: "m9_unavailable" });
+              }
+              const overview = deps.growthPacks.getOverview(
+                options.project === undefined ? {} : { projectId: options.project },
+              );
+              if (options.json) {
+                return { exitCode: 0, stdout: JSON.stringify(overview, null, 2) + "\n" };
+              }
+              const lines = [
+                "forge artifacts: " + String(overview.forgeArtifacts.length) +
+                  " | open unblock cards: " + String(overview.openUnblockCards.length) +
+                  " | pack evals: " + String(overview.totalEvaluations) +
+                  " | 14d social topics: " + String(overview.recentSocialTopicsCount),
+                ...overview.openUnblockCards.map((c) => "  ! [UNBLOCK · " + c.platform + "/" + c.kind + "] " + c.title + " (" + c.cardId + ")"),
+                ...overview.forgeArtifacts.slice(0, 10).map((f) => "  - [" + f.status + " · " + f.kind + "] " + f.slug + ": " + f.title),
               ];
               return { exitCode: 0, stdout: lines.join("\n") + "\n" };
             } finally {

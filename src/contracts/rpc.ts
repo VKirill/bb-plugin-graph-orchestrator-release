@@ -44,6 +44,24 @@ import {
   proctorJudgeOutputSchema,
 } from "./m8-portfolio-schemas";
 import {
+  capabilityResolveInputSchema,
+  capabilityResolveOutputSchema,
+  forgeArtifactRecordSchema,
+  forgeDecideInputSchema,
+  forgeProposeInputSchema,
+  m9OverviewInputSchema,
+  m9OverviewOutputSchema,
+  paidAdsEvaluateInputSchema,
+  paidAdsEvaluateOutputSchema,
+  socialPackEvaluateInputSchema,
+  socialPackEvaluateOutputSchema,
+  unblockCardCreateInputSchema,
+  unblockCardRecordSchema,
+  unblockCardResolveInputSchema,
+  websitePackEvaluateInputSchema,
+  websitePackEvaluateOutputSchema,
+} from "./m9-growth-packs-schemas";
+import {
   dreamerDecideProposalInputSchema,
   dreamerDecideProposalOutputSchema,
   dreamerGetDigestInputSchema,
@@ -542,6 +560,45 @@ export const m8PortfolioRpcEndpoints = {
   },
 } as const;
 
+export const m9GrowthPacksRpcEndpoints = {
+  m9ResolveCapability: {
+    input: capabilityResolveInputSchema,
+    output: capabilityResolveOutputSchema,
+  },
+  m9ProposeForgeArtifact: {
+    input: forgeProposeInputSchema,
+    output: forgeArtifactRecordSchema,
+  },
+  m9DecideForgeArtifact: {
+    input: forgeDecideInputSchema,
+    output: forgeArtifactRecordSchema,
+  },
+  m9CreateUnblockCard: {
+    input: unblockCardCreateInputSchema,
+    output: unblockCardRecordSchema,
+  },
+  m9ResolveUnblockCard: {
+    input: unblockCardResolveInputSchema,
+    output: unblockCardRecordSchema,
+  },
+  m9EvaluateWebsitePack: {
+    input: websitePackEvaluateInputSchema,
+    output: websitePackEvaluateOutputSchema,
+  },
+  m9EvaluateSocialPack: {
+    input: socialPackEvaluateInputSchema,
+    output: socialPackEvaluateOutputSchema,
+  },
+  m9EvaluatePaidAdsPack: {
+    input: paidAdsEvaluateInputSchema,
+    output: paidAdsEvaluateOutputSchema,
+  },
+  m9GetOverview: {
+    input: m9OverviewInputSchema,
+    output: m9OverviewOutputSchema,
+  },
+} as const;
+
 export const rpcContract = defineRpcContract({
   ...m4RpcEndpoints,
   ...execRpcEndpoints,
@@ -550,6 +607,7 @@ export const rpcContract = defineRpcContract({
   ...distillerRpcEndpoints,
   ...playbookDreamerRpcEndpoints,
   ...m8PortfolioRpcEndpoints,
+  ...m9GrowthPacksRpcEndpoints,
 });
 
 export type RpcContract = typeof rpcContract;

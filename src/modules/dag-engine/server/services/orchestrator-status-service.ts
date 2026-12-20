@@ -4,7 +4,7 @@ import { inspectBbRuntime, type CoreBridgeService } from "@/src/modules/core-bri
 import { EXECUTION_ROUTES } from "../../models/routes";
 import type { DagRunService } from "./dag-run-service";
 
-const PLUGIN_VERSION = "0.6.0";
+const PLUGIN_VERSION = "0.7.0";
 
 export interface OrchestratorStatusDeps {
   coreBridgeService?: CoreBridgeService;

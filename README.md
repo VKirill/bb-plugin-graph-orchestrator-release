@@ -2,7 +2,7 @@
 
 Native BB `0.52.0+` plugin (`@get-bb/plugin-sdk@0.6.255`) for cross-project AI Product Management (`Read-Only` world model), federated Wiki-Graph memory (`<= 4 500` tokens per compiled context pack), four right-sized execution routes (`feature | fix | docs | research`), gated wave DAG orchestration, the resilient execution-pool control plane, the M6 review gate with a 3-lane merge judge, and the M7 sleep-time skill distiller.
 
-## Shipped Capabilities (M1-M7)
+## Shipped Capabilities (M1-M9)
 
 ### M1: Deterministic DAG Engine & VK Core Bridge
 
@@ -75,6 +75,24 @@ Native BB `0.52.0+` plugin (`@get-bb/plugin-sdk@0.6.255`) for cross-project AI P
 - Candidate evaluation applies a static secret/injection scan, an Intel-style `2×2` FActScore prune that keeps only novel and holdout-useful claims, the hard `<= 8 000`-character EVOLVE-BLOCK cap, the NAMS grounding/coverage/step gate, and the PlateauOverPromotionGuard noise floor and promotion caps.
 - Promotion is splice-only: the host reads and rewrites `.orchestrator/skills/**/*.md` inside exact `<!-- EVOLVE-BLOCK-START -->` / `<!-- EVOLVE-BLOCK-END -->` markers, preserves bytes outside the markers byte-for-byte, rejects symlink/workspace escapes, and verifies supplied identity-manifest SHA-256 pins before mutation.
 - The `Sleep Distiller` tab in `OrchestratorPage` renders regime reachability, Pass/Fail and owner-pushback events, bad/why/good editorial triples, candidate promotion/rejection evidence, character budgets, and the latest regime-run wall.
+
+### Unlimited Playbooks, Nocturnal Dreamer & Native BB UX (`v0.4.0–v0.5.0`)
+
+- Autonomous Handoff Driver (`handoffStartPipeline`, `handoffGetStatus`, `handoffListPipelines`, `handoffPauseOrResume`, `handoffSidebarThreadStatuses`) with 5 core work-type graphs (`backend`, `frontend-design`, `content-post` with `AI-Detect`, `marketing-ads`, `research-docs`), live interactive `::graph-orch{run="..."}` chat cards, thread-row badges, and native `bb graph-orchestrator` CLI (`status`, `list`, `inspect`, `pause`, `resume`, `playbooks`, `dream`, `digest`, `m8`, `growth`).
+- Native BB Right Sidebar (Project, Work, Models, and Plan tabs) with global `experimental_ProviderModelPicker` across all 14 roles, Pokecut-safe mobile/desktop layout, Morning Digest owner-approval card, and Playbooks Registry card.
+- Unlimited Playbooks Registry (7 starter playbooks + YAML export/import + unlimited owner/dreamer playbooks) and Nocturnal Dreamer (`03:00` cron + manual run) scanning live BB threads for pushbacks/golden turns with a bounded `15 approved / 15 rejected` editorial taste window and morning owner-approval digest.
+
+### M8: Open-Ended Creative Portfolio, PROCTOR/QD-Rec Judge, Harness Gene Bank & Delayed-KPI Engine (`v0.6.0`)
+
+- `src/modules/creative-portfolio/` owns migration indexes `77..82` (`m8_goal_contracts`, `m8_portfolio_variants`, `m8_harness_genes`, `m8_kpi_observations` + indexes).
+- Pre-flight `Goal Contract & Kill Gates` (wall-clock, A/B sample floor, adoption rate, and token-ROI budget checks), heterogeneous `UCB1` model-subgroup selection, Jacobi-eigensolver `Vendi Score`, `cos > 0.95` clone rejection, Novelty-First k-NN + Chebyshev `MOEA/D` `QD-Rec` ranking.
+- `PROCTOR` 5-layer deterministic pre-apply veto (structural bounds, secret scan, No-Go/budget cap, canary checks, `fork-without-merge` sandbox isolation) + 3-band Decision Model confidence routing (`auto_pass | escalate_review | auto_reject`), `Harness Gene Bank` gated by `paired-2σ` (`z >= 1.96`), and `Impatient Bandits` (`6h -> 24h -> 72h -> 30d`) with `P1` Spearman arm-rank surrogate guard (`rho_arm > 0`).
+
+### M9: Controlled Skill/MCP Forge, Human Unblock Cards & 3 Domain Growth Packs (`v0.7.0`)
+
+- `src/modules/growth-packs/` owns migration indexes `83..88` (`m9_forge_artifacts`, `m9_human_unblock_cards`, `m9_growth_evaluations`, `m9_social_topics` + indexes), bringing the composed append-only database to `89` migrations (`0..88`), `81` typed RPC endpoints, `26` agent tools, and `10` `bb graph-orchestrator` CLI subcommands.
+- Capability Resolver across `MCPHub`, logged-in `browser-automation`, and playbooks; 2-step sandboxed `Skill & MCP Forge` (static secret/gitleaks + anti-bypass scan + automated test verification + explicit 1-click owner activation) and `Human Unblock Cards` (`login_required | captcha | antibot | spend_approval | external_oauth`) surfaced directly in the BB Right Sidebar.
+- Three domain Growth Packs: **Website & Landing-Page Pack** (fork-without-merge + mandatory desktop `1440px` & mobile `390px` overflow/error gates + outer-loop A/B winner), **Organic Social Pack** (`Threads`/`Instagram`/`Facebook`, 5–7d reader-reply question graph, 14-day topic dedupe, `15/15` taste readiness, fail-closed `PRODUCT-MAP.md` fact-check), and **Paid Acquisition Pack** (`Yandex Direct`/`Meta Ads`/`Telegram Ads`, epistemic missing-column refusal, `5×` bid/spend circuit breaker auto-opening a Human Unblock Card, guaranteed exploration impression floor, and offline CRM vs bot form-fill detection).
 
 ## Runtime Surface
 

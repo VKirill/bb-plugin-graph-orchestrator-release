@@ -261,7 +261,7 @@ describe("m2-m3 composed server host and UI end-to-end", () => {
         .prepare("SELECT id FROM _bb_migrations ORDER BY id ASC")
         .all() as Array<{ id: number }>;
       const migrationIds = migrationRows.map((row) => row.id);
-      expect(migrationIds).toEqual(Array.from({ length: 83 }, (_unused, index) => index));
+      expect(migrationIds).toEqual(Array.from({ length: 89 }, (_unused, index) => index));
       expect(migrationIds.slice(0, 25)).toEqual(Array.from({ length: 25 }, (_unused, index) => index));
 
       const registeredNames = env.host.harness.inspection.registrations.agentTools.map((tool) => tool.name);
@@ -291,6 +291,8 @@ describe("m2-m3 composed server host and UI end-to-end", () => {
         "graph_orchestrator_dreamer_digest",
         "graph_orchestrator_m8_portfolio",
         "graph_orchestrator_m8_kpi",
+        "graph_orchestrator_m9_resolve_capability",
+        "graph_orchestrator_m9_unblock_card",
       ]);
 
       const unrelatedResolution = await env.host.harness.behavior.resolveAgentConfiguration(

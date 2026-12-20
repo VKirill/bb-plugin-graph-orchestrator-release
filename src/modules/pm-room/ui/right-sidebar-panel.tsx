@@ -35,6 +35,7 @@ import type {
   DreamerGetDigestOutput,
   PlaybookRecord,
 } from "@/src/contracts/playbook-dreamer-schemas";
+import type { M9OverviewOutput } from "@/src/contracts/m9-growth-packs-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
 
 export const GRAPH_ORCHESTRATOR_SIDEBAR_TAB_ID = "graph-orchestrator-panel";
@@ -822,7 +823,158 @@ function ProjectTab(props: {
       </section>
 
       <MorningDigestCard projectId={props.projectId} />
+      <GrowthUnblockCard projectId={props.projectId} />
     </div>
+  );
+}
+
+function GrowthUnblockCard(props: { projectId: string | null }): React.JSX.Element | null {
+  const rpc = useRpc<typeof rpcContract>();
+  const [overview, setOverview] = useState<M9OverviewOutput | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const mountedRef = useMountedRef();
+
+  const refresh = useCallback(async () => {
+    try {
+      const loaded = await rpc.call(
+        "m9GetOverview",
+        props.projectId === null ? {} : { projectId: props.projectId },
+      );
+      if (mountedRef.current) {
+        setOverview(loaded);
+        setError("");
+      }
+    } catch {
+      // Ignore transient load errors.
+    }
+  }, [mountedRef, props.projectId, rpc]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const handleRealtime = useCallback((payload: unknown) => {
+    if (typeof payload === "object" && payload !== null) {
+      const type = (payload as { type?: unknown }).type;
+      if (type === "growth.forge.updated" || type === "growth.unblock.updated") {
+        void refresh();
+      }
+    }
+  }, [refresh]);
+  useRealtime("graph-orchestrator", handleRealtime);
+
+  const resolveCard = useCallback(async (cardId: string, decision: "resolved" | "cancelled") => {
+    setBusyId(cardId);
+    setError("");
+    try {
+      await rpc.call("m9ResolveUnblockCard", { cardId, decision });
+      await refresh();
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(errorMessage(err, "Не удалось закрыть карточку разблокировки."));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setBusyId(null);
+      }
+    }
+  }, [mountedRef, refresh, rpc]);
+
+  const decideForge = useCallback(async (artifactId: string, decision: "activate" | "reject") => {
+    setBusyId(artifactId);
+    setError("");
+    try {
+      await rpc.call("m9DecideForgeArtifact", { artifactId, decision });
+      await refresh();
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(errorMessage(err, "Не удалось обновить инструмент Forge."));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setBusyId(null);
+      }
+    }
+  }, [mountedRef, refresh, rpc]);
+
+  const openCards = overview?.openUnblockCards ?? [];
+  const pendingForge = (overview?.forgeArtifacts ?? []).filter((item) => item.status === "sandbox_passed");
+  if (openCards.length === 0 && pendingForge.length === 0) {
+    return null;
+  }
+
+  return (
+    <section className="go-sidebar-card" aria-label="Разблокировки и новые инструменты">
+      <div className="go-sidebar-card-head">
+        <div>
+          <h3>Требуется решение</h3>
+          <p>Разблокировки входов/лимитов и активация новых инструментов.</p>
+        </div>
+        <span className="go-sidebar-count">{openCards.length + pendingForge.length}</span>
+      </div>
+      {error !== "" ? <div className="go-sidebar-error" role="alert">{error}</div> : null}
+      <div className="go-sidebar-work-list">
+        {openCards.map((card) => (
+          <article key={card.cardId} className="go-sidebar-work-card">
+            <div className="go-sidebar-work-head">
+              <div>
+                <strong>{card.title}</strong>
+                <span>{card.platform} · {card.kind}</span>
+              </div>
+            </div>
+            <p className="go-sidebar-muted">{card.instructions}</p>
+            <div className="go-sidebar-work-btns">
+              <button
+                type="button"
+                className="go-sidebar-primary-btn"
+                disabled={busyId !== null}
+                onClick={() => void resolveCard(card.cardId, "resolved")}
+              >
+                Разблокировано
+              </button>
+              <button
+                type="button"
+                className="go-sidebar-mini-btn"
+                disabled={busyId !== null}
+                onClick={() => void resolveCard(card.cardId, "cancelled")}
+              >
+                Отменить
+              </button>
+            </div>
+          </article>
+        ))}
+        {pendingForge.map((artifact) => (
+          <article key={artifact.artifactId} className="go-sidebar-work-card">
+            <div className="go-sidebar-work-head">
+              <div>
+                <strong>{artifact.title}</strong>
+                <span>Forge · {artifact.kind} · тесты и проверка секретов пройдены</span>
+              </div>
+            </div>
+            <p className="go-sidebar-muted">{artifact.summary}</p>
+            <div className="go-sidebar-work-btns">
+              <button
+                type="button"
+                className="go-sidebar-primary-btn"
+                disabled={busyId !== null}
+                onClick={() => void decideForge(artifact.artifactId, "activate")}
+              >
+                Активировать
+              </button>
+              <button
+                type="button"
+                className="go-sidebar-mini-btn"
+                disabled={busyId !== null}
+                onClick={() => void decideForge(artifact.artifactId, "reject")}
+              >
+                Отклонить
+              </button>
+            </div>
+          </article>
+        ))}
+      </div>
+    </section>
   );
 }
 
