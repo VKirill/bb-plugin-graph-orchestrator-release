@@ -159,6 +159,7 @@ export const handoffStartPipelineOutputSchema = z.strictObject({
   ok: z.boolean(),
   reasonCode: z.string().min(1),
   pipeline: handoffPipelineRecordSchema.nullable(),
+  previewDirective: z.string().min(1).optional(),
 });
 export type HandoffStartPipelineOutput = z.input<typeof handoffStartPipelineOutputSchema>;
 export type HandoffStartPipelineOutputInput = z.input<typeof handoffStartPipelineOutputSchema>;
@@ -172,9 +173,34 @@ export type HandoffGetStatusCallInput = z.input<typeof handoffGetStatusInputSche
 export const handoffGetStatusOutputSchema = z.strictObject({
   pipeline: handoffPipelineRecordSchema.nullable(),
   stageThreads: z.array(handoffStageThreadRecordSchema),
+  previewDirective: z.string().min(1).optional(),
 });
 export type HandoffGetStatusOutput = z.input<typeof handoffGetStatusOutputSchema>;
 export type HandoffGetStatusOutputInput = z.input<typeof handoffGetStatusOutputSchema>;
+
+export const handoffSidebarThreadBadgeSchema = z.strictObject({
+  runId: z.string().min(1),
+  title: z.string().min(1),
+  routeKind: handoffRouteKindSchema,
+  workType: handoffWorkTypeSchema,
+  stage: handoffStageSchema,
+  status: handoffPipelineStatusSchema,
+  role: z.string().min(1).nullable(),
+  isStageThread: z.boolean(),
+});
+export type HandoffSidebarThreadBadge = z.infer<typeof handoffSidebarThreadBadgeSchema>;
+
+export const handoffSidebarThreadStatusesInputSchema = z.strictObject({
+  keys: z.array(z.string().min(1)).max(250),
+});
+export type HandoffSidebarThreadStatusesInput = z.infer<typeof handoffSidebarThreadStatusesInputSchema>;
+export type HandoffSidebarThreadStatusesCallInput = z.input<typeof handoffSidebarThreadStatusesInputSchema>;
+
+export const handoffSidebarThreadStatusesOutputSchema = z.record(
+  z.string().min(1),
+  handoffSidebarThreadBadgeSchema.nullable(),
+);
+export type HandoffSidebarThreadStatusesOutput = z.input<typeof handoffSidebarThreadStatusesOutputSchema>;
 
 export const handoffListPipelinesInputSchema = z.strictObject({
   projectId: z.string().min(1).max(160).optional(),

@@ -281,7 +281,7 @@ describe("m6 review-gate composed server and host end-to-end", () => {
         "graph_orchestrator_review_stage0",
         "graph_orchestrator_review_verdict",
       ]));
-      expect(Object.keys(rpcContract)).toHaveLength(58);
+      expect(Object.keys(rpcContract)).toHaveLength(59);
       expect(Object.keys(rpcContract)).toEqual(expect.arrayContaining([
         "reviewRunStage0",
         "reviewPlanModelInversion",

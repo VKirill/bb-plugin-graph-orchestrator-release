@@ -1,0 +1,204 @@
+import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from "@get-bb/plugin-sdk";
+import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
+import type { HandoffDriverService } from "../services/handoff-driver-service";
+
+export interface HandoffCliDeps {
+  handoffDriverService: HandoffDriverService;
+  coreBridgeService: CoreBridgeService;
+  getStatusSnapshot: (signal: AbortSignal) => Promise<{
+    pluginVersion: string;
+    runtimeMode: string;
+    connectedHosts: number;
+  }>;
+  getConfiguredModelCount: () => Promise<number>;
+}
+
+function formatStageLine(stage: {
+  stageKey: string;
+  role: string;
+  providerId: string | null;
+  model: string | null;
+  status: string;
+  verdict: string | null;
+  blockers: readonly string[];
+}): string {
+  const modelText = [stage.providerId, stage.model].filter((part): part is string => part !== null && part !== "").join("/") || "default";
+  const verdictText = stage.verdict === null ? "" : " verdict=" + stage.verdict;
+  const blockerText = stage.blockers.length > 0 ? " blockers=" + String(stage.blockers.length) : "";
+  return "  - " + stage.stageKey + " [" + stage.role + " · " + modelText + "] " + stage.status + verdictText + blockerText;
+}
+
+export function registerHandoffCli(bb: BbPluginApi, deps: HandoffCliDeps): void {
+  if (typeof bb.cli?.register !== "function") {
+    return;
+  }
+
+  bb.cli.register(
+    defineCli({
+      name: "graph-orchestrator",
+      summary: "Inspect and control Graph Orchestrator autonomous handoff pipelines",
+      description: "Query live Graph Orchestrator runtime status, list pipelines, inspect stage threads, or pause/resume an active handoff.",
+      commands: {
+        status: cliCommand({
+          summary: "Show plugin version, BB runtime mode, hosts, active pipelines, and configured models",
+          options: {
+            json: { type: "boolean", description: "Output JSON" },
+          },
+          async run({ options }, ctx) {
+            const endOp = deps.coreBridgeService.beginOperation("cli.graph-orchestrator.status");
+            try {
+              const signal = ctx.signal ?? new AbortController().signal;
+              const [snapshot, configuredModels] = await Promise.all([
+                deps.getStatusSnapshot(signal),
+                deps.getConfiguredModelCount(),
+              ]);
+              const active = deps.handoffDriverService.listPipelines({ limit: 50 }).filter(
+                (pipeline) => pipeline.status === "running" || pipeline.status === "awaiting_human" || pipeline.status === "paused",
+              );
+              const payload = {
+                pluginVersion: snapshot.pluginVersion,
+                runtimeMode: snapshot.runtimeMode,
+                connectedHosts: snapshot.connectedHosts,
+                configuredGlobalModels: configuredModels,
+                activePipelines: active.length,
+              };
+              if (options.json) {
+                return { exitCode: 0, stdout: JSON.stringify(payload, null, 2) + "\n" };
+              }
+              const lines = [
+                "graph-orchestrator@" + snapshot.pluginVersion + " (" + snapshot.runtimeMode + ")",
+                "hosts: " + String(snapshot.connectedHosts) +
+                  " | global models: " + String(configuredModels) +
+                  " | active pipelines: " + String(active.length),
+              ];
+              return { exitCode: 0, stdout: lines.join("\n") + "\n" };
+            } finally {
+              endOp();
+            }
+          },
+        }),
+
+        list: cliCommand({
+          summary: "List recent autonomous handoff pipelines",
+          options: {
+            project: { type: "string", description: "Filter by BB project ID" },
+            status: {
+              type: "enum",
+              values: ["running", "awaiting_human", "paused", "completed", "failed"] as const,
+              description: "Filter by pipeline status",
+            },
+            limit: { type: "integer", min: 1, max: 200, default: 20, description: "Maximum number of pipelines to show (1-200)" },
+            json: { type: "boolean", description: "Output JSON" },
+          },
+          run({ options }) {
+            const endOp = deps.coreBridgeService.beginOperation("cli.graph-orchestrator.list");
+            try {
+              const limit = options.limit ?? 20;
+              const pipelines = deps.handoffDriverService.listPipelines({
+                ...(options.project === undefined ? {} : { projectId: options.project }),
+                ...(options.status === undefined ? {} : { status: options.status }),
+                limit,
+              });
+              if (options.json) {
+                return { exitCode: 0, stdout: JSON.stringify({ pipelines }, null, 2) + "\n" };
+              }
+              if (pipelines.length === 0) {
+                return { exitCode: 0, stdout: "No handoff pipelines found.\n" };
+              }
+              const lines = pipelines.map((pipeline) =>
+                pipeline.runId + " | " + pipeline.status + " | " + pipeline.stage +
+                " | " + pipeline.routeKind + "/" + (pipeline.workType ?? "backend") +
+                " | " + pipeline.title,
+              );
+              return { exitCode: 0, stdout: lines.join("\n") + "\n" };
+            } finally {
+              endOp();
+            }
+          },
+        }),
+
+        inspect: cliCommand({
+          summary: "Inspect a single handoff pipeline and its stage threads",
+          options: {
+            json: { type: "boolean", description: "Output JSON" },
+          },
+          positionals: [{ name: "runId", description: "Handoff run ID", required: true }] as const,
+          run({ options, positionals }) {
+            const endOp = deps.coreBridgeService.beginOperation("cli.graph-orchestrator.inspect");
+            try {
+              const runId = positionals.runId;
+              const detail = deps.handoffDriverService.getStatus({ runId });
+              if (detail.pipeline === null) {
+                throw new PluginCliError("Pipeline not found: " + runId, {
+                  code: "pipeline_not_found",
+                  hint: "Run `bb graph-orchestrator list` to see available run IDs.",
+                });
+              }
+              if (options.json) {
+                return { exitCode: 0, stdout: JSON.stringify(detail, null, 2) + "\n" };
+              }
+              const pipeline = detail.pipeline;
+              const lines = [
+                pipeline.title + " (" + pipeline.runId + ")",
+                "status=" + pipeline.status + " stage=" + pipeline.stage +
+                  " route=" + pipeline.routeKind + "/" + (pipeline.workType ?? "backend") +
+                  " fixRound=" + String(pipeline.fixRound) + "/" + String(pipeline.maxFixRounds),
+                ...(detail.previewDirective === undefined ? [] : ["directive: " + detail.previewDirective]),
+                ...detail.stageThreads.map(formatStageLine),
+              ];
+              return { exitCode: 0, stdout: lines.join("\n") + "\n" };
+            } finally {
+              endOp();
+            }
+          },
+        }),
+
+        pause: cliCommand({
+          summary: "Pause a running handoff pipeline",
+          positionals: [{ name: "runId", description: "Handoff run ID", required: true }] as const,
+          async run({ positionals }) {
+            const endOp = deps.coreBridgeService.beginOperation("cli.graph-orchestrator.pause");
+            try {
+              const runId = positionals.runId;
+              const result = await deps.handoffDriverService.pauseOrResume({
+                runId,
+                action: "pause",
+              });
+              if (!result.ok) {
+                throw new PluginCliError("Could not pause pipeline: " + result.reasonCode, {
+                  code: result.reasonCode,
+                });
+              }
+              return { exitCode: 0, stdout: "Paused " + runId + " (" + result.reasonCode + ")\n" };
+            } finally {
+              endOp();
+            }
+          },
+        }),
+
+        resume: cliCommand({
+          summary: "Resume a paused handoff pipeline",
+          positionals: [{ name: "runId", description: "Handoff run ID", required: true }] as const,
+          async run({ positionals }) {
+            const endOp = deps.coreBridgeService.beginOperation("cli.graph-orchestrator.resume");
+            try {
+              const runId = positionals.runId;
+              const result = await deps.handoffDriverService.pauseOrResume({
+                runId,
+                action: "resume",
+              });
+              if (!result.ok) {
+                throw new PluginCliError("Could not resume pipeline: " + result.reasonCode, {
+                  code: result.reasonCode,
+                });
+              }
+              return { exitCode: 0, stdout: "Resumed " + runId + " (" + result.reasonCode + ")\n" };
+            } finally {
+              endOp();
+            }
+          },
+        }),
+      },
+    }),
+  );
+}

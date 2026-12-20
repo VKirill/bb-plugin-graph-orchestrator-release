@@ -1,20 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import {
+  experimental_Icon as BbIcon,
+  useBbNavigate,
+  useRealtime,
+  useRpc,
+} from "@get-bb/plugin-sdk/app";
 import type { PluginMessageDirectiveProps } from "@get-bb/plugin-sdk/app";
 import { z } from "zod";
 import type { DagRunDetail } from "@/src/contracts/dag-schemas";
-import type { DiscoveryBriefRecord, QualityLoopMode } from "@/src/contracts/pm-schemas";
-import type { m4RpcContract } from "@/src/contracts/rpc";
 import type {
-  ChairmanScopeTiers,
-  CouncilGateStage,
-  CouncilSessionSummary,
-  SpecCriticVerdictStatus,
-  SpecDocumentRecord,
-  SpecForkRecord,
-  SpecGetRunArtifactsOutput,
-  TddLockStatus,
-} from "@/src/contracts/spec-schemas";
+  HandoffPipelineRecord,
+  HandoffPipelineStatus,
+  HandoffStage,
+  HandoffStageThreadRecord,
+  HandoffWorkType,
+} from "@/src/contracts/handoff-schemas";
+import type { DiscoveryBriefRecord, QualityLoopMode } from "@/src/contracts/pm-schemas";
+import type { rpcContract } from "@/src/contracts/rpc";
+import type { SpecGetRunArtifactsOutput } from "@/src/contracts/spec-schemas";
 
 const directiveAttributesSchema = z.object({
   run: z.string().min(1).optional(),
@@ -22,644 +25,612 @@ const directiveAttributesSchema = z.object({
   quality: z.enum(["blockers-only", "zero-bug-hunt"]).optional(),
 });
 
-const PIPELINE_STAGES = [
-  {
-    id: "discovery",
-    label: "Discovery G1",
-    subtitle: "Brief, appetite, and No-Gos approved before planning.",
-  },
-  {
-    id: "spec",
-    label: "Spec & Council G2",
-    subtitle: "Stratified council seals the executable spec and ADRs.",
-  },
-  {
-    id: "smart-dfa",
-    label: "SMART/DFA G3",
-    subtitle: "SMART DAG mutations pass Agentproof policy checks.",
-  },
-  {
-    id: "critic",
-    label: "Plan Critic G4",
-    subtitle: "Cross-family critic rejects bloat before execution.",
-  },
-  {
-    id: "tdd",
-    label: "TDD Lock",
-    subtitle: "Fail-first tests are red on the pre-change workspace.",
-  },
-  {
-    id: "execution",
-    label: "Execution",
-    subtitle: "Waves run only after the required gates are green.",
-  },
-] as const;
-
-type PipelineStageId = (typeof PIPELINE_STAGES)[number]["id"];
 type StepState = "done" | "active" | "pending" | "blocked";
 
-const SPEC_REALTIME_REFRESH_KINDS: ReadonlySet<string> = new Set([
-  "spec.council.completed",
-  "spec.tdd.started",
-  "spec.tdd.verified",
-  "spec.tdd.failed",
-  "spec.doc.failed",
-  "spec.doc.generated",
-  "spec.critic.submitted",
-  "spec.dag.forked",
-]);
+const LEGACY_PIPELINE_STAGES = [
+  { id: "discovery", label: "Бриф G1", subtitle: "Цель, ограничения и варианты A/B/C" },
+  { id: "spec", label: "Спецификация G2", subtitle: "План, архитектура и критерии проверки" },
+  { id: "smart-dfa", label: "Проверка графа G3", subtitle: "Зависимости и правила безопасности" },
+  { id: "critic", label: "Критик плана G4", subtitle: "Холодная проверка на лишнюю сложность" },
+  { id: "tdd", label: "TDD-замок", subtitle: "Тест падает до правок и фиксирует цель" },
+  { id: "execution", label: "Исполнение", subtitle: "Волны задач и финальная проверка" },
+] as const;
+
+const ROUTE_LABELS: Record<string, string> = {
+  feature: "Функция",
+  fix: "Исправление",
+  docs: "Документы",
+  research: "Исследование",
+};
+
+const WORK_TYPE_LABELS: Record<HandoffWorkType, string> = {
+  backend: "Backend",
+  "frontend-design": "Дизайн / UI",
+  "content-post": "Пост / Текст",
+  "marketing-ads": "Маркетинг",
+  "research-docs": "Исследование",
+};
+
+const STATUS_LABELS: Record<HandoffPipelineStatus, string> = {
+  running: "Работает",
+  awaiting_human: "Ждёт решения",
+  paused: "Пауза",
+  completed: "Готово",
+  failed: "Ошибка",
+};
+
+const STEP_STATE_LABELS: Record<StepState, string> = {
+  done: "готово",
+  active: "в работе",
+  pending: "ждёт",
+  blocked: "внимание",
+};
+
+interface LiveStageRow {
+  stage: HandoffStage;
+  label: string;
+  state: StepState;
+  modelText: string | null;
+  detail: string | null;
+}
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message !== "" ? error.message : fallback;
 }
 
-function payloadRecords(payload: unknown): readonly Record<string, unknown>[] {
-  if (typeof payload !== "object" || payload === null) {
-    return [];
+function useOptionalNavigate(): ReturnType<typeof useBbNavigate> | null {
+  try {
+    return useBbNavigate();
+  } catch {
+    return null;
   }
-  const root = payload as Record<string, unknown>;
-  const records = [root];
-  for (const field of ["payload", "data"] as const) {
-    const nested = root[field];
-    if (typeof nested === "object" && nested !== null) {
-      records.push(nested as Record<string, unknown>);
-    }
-  }
-  return records;
-}
-
-function readPayloadId(payload: unknown, key: "runId" | "briefId"): string | null {
-  for (const record of payloadRecords(payload)) {
-    const value = record[key];
-    if (typeof value === "string" && value !== "") {
-      return value;
-    }
-  }
-  return null;
-}
-
-function payloadEventKind(payload: unknown): string | null {
-  for (const record of payloadRecords(payload)) {
-    for (const field of ["kind", "type", "event"] as const) {
-      const value = record[field];
-      if (typeof value === "string" && value !== "") {
-        return value;
-      }
-    }
-  }
-  return null;
-}
-
-function isSpecRealtimeRefreshEvent(payload: unknown): boolean {
-  const kind = payloadEventKind(payload);
-  return kind !== null && (
-    SPEC_REALTIME_REFRESH_KINDS.has(kind) ||
-    kind.startsWith("spec.") ||
-    kind.startsWith("spec-")
-  );
-}
-
-function realtimeMatches(payload: unknown, runId: string | undefined, briefId: string | undefined): boolean {
-  const payloadRunId = readPayloadId(payload, "runId");
-  const payloadBriefId = readPayloadId(payload, "briefId");
-  return (
-    (runId !== undefined && payloadRunId === runId) ||
-    (briefId !== undefined && payloadBriefId === briefId) ||
-    (runId !== undefined && payloadRunId === null && isSpecRealtimeRefreshEvent(payload))
-  );
-}
-
-function isNewerCouncilSession(candidate: CouncilSessionSummary, current: CouncilSessionSummary): boolean {
-  if (candidate.updatedAt !== current.updatedAt) {
-    return candidate.updatedAt > current.updatedAt;
-  }
-  if (candidate.createdAt !== current.createdAt) {
-    return candidate.createdAt > current.createdAt;
-  }
-  return candidate.sessionId > current.sessionId;
-}
-
-function latestCouncilSession(
-  sessions: readonly CouncilSessionSummary[],
-): CouncilSessionSummary | null {
-  let latest: CouncilSessionSummary | null = null;
-  for (const session of sessions) {
-    if (latest === null || isNewerCouncilSession(session, latest)) {
-      latest = session;
-    }
-  }
-  return latest;
-}
-
-function latestGateSession(
-  sessions: readonly CouncilSessionSummary[],
-  gateStage: CouncilGateStage,
-): CouncilSessionSummary | null {
-  let latest: CouncilSessionSummary | null = null;
-  for (const session of sessions) {
-    if (session.gateStage !== gateStage) {
-      continue;
-    }
-    if (latest === null || isNewerCouncilSession(session, latest)) {
-      latest = session;
-    }
-  }
-  return latest;
-}
-
-function latestCouncilSynthesis(
-  sessions: readonly CouncilSessionSummary[],
-): ChairmanScopeTiers | null {
-  let latest: CouncilSessionSummary | null = null;
-  for (const session of sessions) {
-    if (session.synthesis === null) {
-      continue;
-    }
-    if (latest === null || isNewerCouncilSession(session, latest)) {
-      latest = session;
-    }
-  }
-  return latest?.synthesis ?? null;
-}
-
-function artifactCouncilSessions(
-  artifacts: SpecGetRunArtifactsOutput,
-): readonly CouncilSessionSummary[] {
-  return artifacts.latestCouncilSessions ?? artifacts.sessions;
-}
-
-function artifactLatestFork(artifacts: SpecGetRunArtifactsOutput): SpecForkRecord | null {
-  return artifacts.latestFork ?? (artifacts.forks[artifacts.forks.length - 1] ?? null);
-}
-
-function chairmanDecisionSummary(
-  synthesis: ChairmanScopeTiers,
-  scopeTier: SpecDocumentRecord["scopeTier"] | undefined,
-): string {
-  if (scopeTier === "S2_V1") {
-    return synthesis.s2V1.summary;
-  }
-  if (scopeTier === "S3_FULL") {
-    return synthesis.s3FullDod.summary;
-  }
-  return synthesis.s1Mvp.summary;
-}
-
-function pipelineStepStates(
-  run: DagRunDetail | null,
-  brief: DiscoveryBriefRecord | null,
-  artifacts: SpecGetRunArtifactsOutput | null,
-  specVerificationUnavailable: boolean,
-): StepState[] {
-  const spec = artifacts?.latestSpec ?? null;
-  const gateStatus = artifacts?.gateStatus ?? null;
-  const featureRoute = run?.summary.routeKind === "feature" || (run === null && brief?.routeKind === "feature");
-  const featureGateUnavailable = featureRoute && (specVerificationUnavailable || gateStatus === null);
-  const councilSessions = artifacts === null ? [] : artifactCouncilSessions(artifacts);
-  const latestFork = artifacts === null ? null : artifactLatestFork(artifacts);
-  const g2Session = latestGateSession(councilSessions, "G2_spec");
-  const g3Session = latestGateSession(councilSessions, "G3_dag");
-  const g4Session = latestGateSession(councilSessions, "G4_critic");
-  const discoveryDone = run !== null || brief?.status === "approved";
-  const g2Done = gateStatus?.g2SpecReady ?? spec !== null;
-  const g3Done = gateStatus?.g3DfaPassed ?? (
-    artifacts !== null && (latestFork !== null || g3Session?.status === "completed")
-  );
-  const g4Done = gateStatus?.g4CriticApproved ?? spec?.criticVerdict === "approved";
-  const tddDone = gateStatus?.tddRedConfirmed ?? spec?.tddLockStatus === "red_confirmed";
-
-  const discoveryState: StepState = discoveryDone ? "done" : brief !== null ? "active" : "pending";
-  const specState: StepState = g2Done
-    ? "done"
-    : g2Session?.status === "failed"
-      ? "blocked"
-      : g2Session?.status === "running" || discoveryDone
-        ? "active"
-        : "pending";
-  const g3State: StepState = g3Done
-    ? "done"
-    : g3Session?.status === "failed"
-      ? "blocked"
-      : g3Session?.status === "running" || g2Done
-        ? "active"
-        : "pending";
-  const g4State: StepState = g4Done
-    ? "done"
-    : spec?.criticVerdict === "rejected" || g4Session?.status === "failed"
-      ? "blocked"
-      : g4Session?.status === "running" || g3Done
-        ? "active"
-        : "pending";
-  const tddState: StepState = tddDone
-    ? "done"
-    : spec?.tddLockStatus === "green_violation" || spec?.tddLockStatus === "error"
-      ? "blocked"
-      : g4Done
-        ? "active"
-        : "pending";
-
-  let executionState: StepState = "pending";
-  if (run !== null) {
-    if (featureGateUnavailable) {
-      executionState = "blocked";
-    } else if (run.summary.status === "completed") {
-      executionState = "done";
-    } else if (run.summary.status === "failed" || run.summary.status === "cancelled") {
-      executionState = "blocked";
-    } else if (gateStatus !== null) {
-      executionState = gateStatus.executionUnlocked ? "active" : "pending";
-    } else {
-      const fastPath = run.summary.routeKind !== "feature";
-      const hasExecutionEvidence = run.summary.contractVersion > 0 || run.summary.nodeCount > 0 || run.summary.closedNodeCount > 0;
-      executionState = fastPath && hasExecutionEvidence ? "active" : "pending";
-    }
-  }
-
-  return [discoveryState, specState, g3State, g4State, tddState, executionState];
 }
 
 function shortId(value: string): string {
-  return value.length <= 14 ? value : value.slice(0, 8) + "…" + value.slice(-4);
+  return value.length <= 16 ? value : value.slice(0, 14) + "…";
 }
 
-function specShaBadgeClass(ready: boolean): string {
-  return ready
-    ? "go-badge go-pipeline-step-gate go-pipeline-step-gate-pass"
-    : "go-badge go-pipeline-step-gate go-pipeline-step-gate-pending";
+function formatModelLabel(stageThreads: readonly HandoffStageThreadRecord[]): string | null {
+  if (stageThreads.length === 0) {
+    return null;
+  }
+  const latest = stageThreads[stageThreads.length - 1]!;
+  if (latest.role === "deterministic-ai-slop" || latest.role === "stage0-verify") {
+    return "локальная проверка";
+  }
+  const models = [...new Set(
+    stageThreads
+      .map((item) => item.model ?? item.providerId)
+      .filter((value): value is string => value !== null && value !== ""),
+  )];
+  if (models.length === 0) {
+    return null;
+  }
+  if (models.length === 1) {
+    return stageThreads.length > 1 ? models[0]! + " ×" + String(stageThreads.length) : models[0]!;
+  }
+  return models.slice(0, 2).join(" / ");
 }
 
-function booleanGateBadgeClass(passed: boolean): string {
-  return passed
-    ? "go-badge go-pipeline-step-gate go-pipeline-step-gate-pass"
-    : "go-badge go-pipeline-step-gate go-pipeline-step-gate-pending";
+function stageOrderForPipeline(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+): readonly { stage: HandoffStage; label: string }[] {
+  const workType = pipeline.workType ?? "backend";
+  if (workType === "content-post") {
+    const hasRevise = pipeline.fixRound > 0 || stageThreads.some((item) => item.stage === "content_revise");
+    return [
+      { stage: "content_draft", label: "Черновик текста" },
+      { stage: "content_voice_review", label: "Проверка голоса" },
+      ...(hasRevise ? [{ stage: "content_revise" as const, label: "Редактура текста" }] : []),
+      { stage: "content_ai_detect", label: "Фильтр текста" },
+      { stage: "done", label: "Готовый пост" },
+    ];
+  }
+  if (pipeline.routeKind === "research") {
+    return [
+      { stage: "wave_exec", label: "Исследование" },
+      { stage: "done", label: "Итог" },
+    ];
+  }
+  const hasFixer = pipeline.fixRound > 0 || stageThreads.some((item) => item.stage === "fixer");
+  const needsStage0 = pipeline.routeKind !== "docs" && workType !== "research-docs" && workType !== "marketing-ads";
+  if (pipeline.routeKind === "feature") {
+    return [
+      { stage: "spec_architect", label: "Архитектура и план" },
+      { stage: "plan_critic", label: "Проверка плана" },
+      { stage: "wave_exec", label: "Исполнение волн" },
+      ...(needsStage0 ? [{ stage: "stage0_verify" as const, label: "Проверка сборки" }] : []),
+      { stage: "review_fanout", label: "Холодное ревью" },
+      ...(hasFixer ? [{ stage: "fixer" as const, label: "Исправление замечаний" }] : []),
+      { stage: "merge_judge", label: "Решение о слиянии" },
+    ];
+  }
+  return [
+    { stage: "wave_exec", label: "Выполнение задачи" },
+    ...(needsStage0 ? [{ stage: "stage0_verify" as const, label: "Проверка сборки" }] : []),
+    { stage: "review_fanout", label: "Холодное ревью" },
+    ...(hasFixer ? [{ stage: "fixer" as const, label: "Исправление замечаний" }] : []),
+    { stage: "merge_judge", label: "Решение о слиянии" },
+  ];
 }
 
-function criticBadgeClass(verdict: SpecCriticVerdictStatus): string {
-  if (verdict === "approved") {
-    return "go-badge go-pipeline-step-gate go-pipeline-step-gate-pass";
-  }
-  if (verdict === "rejected") {
-    return "go-badge go-pipeline-step-gate go-pipeline-step-gate-fail";
-  }
-  return "go-badge go-pipeline-step-gate go-pipeline-step-gate-pending";
-}
+function buildLiveStageRows(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+): LiveStageRow[] {
+  const ordered = stageOrderForPipeline(pipeline, stageThreads);
+  const currentIndex = ordered.findIndex((item) => item.stage === pipeline.stage);
 
-function tddBadgeClass(status: TddLockStatus): string {
-  if (status === "red_confirmed") {
-    return "go-badge go-pipeline-step-gate go-pipeline-step-gate-pass";
-  }
-  if (status === "green_violation" || status === "error") {
-    return "go-badge go-pipeline-step-gate go-pipeline-step-gate-fail";
-  }
-  return "go-badge go-pipeline-step-gate go-pipeline-step-gate-pending";
-}
+  return ordered.map((item, index) => {
+    const matching = stageThreads.filter((record) => record.stage === item.stage);
+    const latest = matching.length > 0 ? matching[matching.length - 1]! : null;
+    const isCurrent = item.stage === pipeline.stage;
 
-function StageGateBadges({
-  stageId,
-  spec,
-  gateStatus,
-  verificationUnavailable,
-}: {
-  stageId: PipelineStageId;
-  spec: SpecDocumentRecord | null;
-  gateStatus: SpecGetRunArtifactsOutput["gateStatus"] | undefined;
-  verificationUnavailable: boolean;
-}): React.JSX.Element | null {
-  if (stageId === "spec") {
-    const ready = gateStatus?.g2SpecReady ?? spec !== null;
-    return (
-      <span className="go-pipeline-step-gates">
-        <span className={specShaBadgeClass(ready)}>
-          G2 Spec SHA{" "}
-          {!ready || spec === null ? "pending" : <code className="go-mono" title={spec.specSha256}>{spec.specSha256.slice(0, 12)}</code>}
-        </span>
-      </span>
-    );
-  }
-  if (stageId === "smart-dfa" && gateStatus !== undefined) {
-    return (
-      <span className="go-pipeline-step-gates">
-        <span className={booleanGateBadgeClass(gateStatus.g3DfaPassed)}>
-          G3 DFA {gateStatus.g3DfaPassed ? "passed" : "pending"}
-        </span>
-      </span>
-    );
-  }
-  if (stageId === "critic") {
-    const verdict: SpecCriticVerdictStatus = gateStatus !== undefined
-      ? gateStatus.g4CriticApproved
-        ? "approved"
-        : spec?.criticVerdict === "rejected"
-          ? "rejected"
-          : "pending"
-      : spec?.criticVerdict ?? "pending";
-    return (
-      <span className="go-pipeline-step-gates">
-        <span className={criticBadgeClass(verdict)}>G4 Critic {verdict}</span>
-      </span>
-    );
-  }
-  if (stageId === "tdd") {
-    const status: TddLockStatus = gateStatus !== undefined
-      ? gateStatus.tddRedConfirmed
-        ? "red_confirmed"
-        : spec?.tddLockStatus === "green_violation" || spec?.tddLockStatus === "error"
-          ? spec.tddLockStatus
-          : "pending"
-      : spec?.tddLockStatus ?? "pending";
-    return (
-      <span className="go-pipeline-step-gates">
-        <span className={tddBadgeClass(status)}>TDD {status}</span>
-      </span>
-    );
-  }
-  if (stageId === "execution") {
-    if (verificationUnavailable) {
-      return (
-        <span className="go-pipeline-step-gates">
-          <span className="go-badge go-pipeline-step-gate go-pipeline-step-gate-fail">
-            Verification unavailable
-          </span>
-        </span>
-      );
+    let state: StepState = "pending";
+    if (pipeline.status === "completed" || item.stage === "done" && pipeline.stage === "done") {
+      state = "done";
+    } else if (isCurrent) {
+      if (pipeline.status === "failed") {
+        state = "blocked";
+      } else if (pipeline.status === "awaiting_human" || pipeline.status === "paused") {
+        state = "blocked";
+      } else {
+        state = "active";
+      }
+    } else if (currentIndex >= 0 && index < currentIndex) {
+      state = "done";
+    } else if (matching.some((record) => record.status === "completed")) {
+      state = matching.some((record) => record.status === "running") ? "active" : "done";
     }
-    if (gateStatus !== undefined) {
-      return (
-        <span className="go-pipeline-step-gates">
-          <span className={booleanGateBadgeClass(gateStatus.executionUnlocked)}>
-            Execution {gateStatus.executionUnlocked ? "unlocked" : "locked"}
-          </span>
-        </span>
-      );
+
+    let detail: string | null = null;
+    if (latest !== null) {
+      if (latest.blockers.length > 0) {
+        detail = "замечаний: " + String(latest.blockers.length);
+      } else if (matching.length > 1 && (item.stage === "content_voice_review" || item.stage === "content_revise" || item.stage === "fixer")) {
+        detail = "круг " + String(matching.length);
+      } else if (item.stage === "wave_exec" && pipeline.waveTasks.length > 0) {
+        const doneCount = matching.filter((record) => record.status === "completed" && record.verdict === "pass").length;
+        detail = String(doneCount) + "/" + String(pipeline.waveTasks.length) + " задач";
+      }
     }
+
+    return {
+      stage: item.stage,
+      label: item.label,
+      state,
+      modelText: formatModelLabel(matching),
+      detail,
+    };
+  });
+}
+
+function activeStageThreadForPipeline(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+): HandoffStageThreadRecord | null {
+  const running = stageThreads.find((item) => item.status === "running");
+  if (running !== undefined) {
+    return running;
+  }
+  for (let index = stageThreads.length - 1; index >= 0; index -= 1) {
+    const candidate = stageThreads[index]!;
+    if (candidate.threadId.startsWith("thr_") && !candidate.threadId.startsWith("synthetic:")) {
+      return candidate;
+    }
+  }
+  if (pipeline.parentThreadId !== null && pipeline.parentThreadId.startsWith("thr_")) {
+    return null;
   }
   return null;
 }
 
+function legacyStepStates(
+  run: DagRunDetail | null,
+  brief: DiscoveryBriefRecord | null,
+  specArtifacts: SpecGetRunArtifactsOutput | null,
+): StepState[] {
+  const discoveryDone = brief?.status === "approved" || run !== null;
+  const discoveryState: StepState = discoveryDone ? "done" : brief !== null ? "active" : "pending";
+  const routeKind = run?.summary.routeKind ?? brief?.routeKind ?? null;
+  const gate = specArtifacts?.gateStatus;
+
+  if (routeKind !== "feature") {
+    const execState: StepState = run === null
+      ? "pending"
+      : run.summary.status === "completed"
+        ? "done"
+        : run.summary.status === "failed" || run.summary.status === "cancelled"
+          ? "blocked"
+          : "active";
+    const passthrough: StepState = run !== null ? "done" : "pending";
+    return [discoveryState, passthrough, passthrough, passthrough, passthrough, execState];
+  }
+
+  const specState: StepState = gate?.g2SpecReady ? "done" : discoveryDone ? "active" : "pending";
+  const dfaState: StepState = gate?.g3DfaPassed ? "done" : gate?.g2SpecReady ? "active" : "pending";
+  const criticState: StepState = gate?.g4CriticApproved
+    ? "done"
+    : gate?.g3DfaPassed
+      ? "active"
+      : "pending";
+  const tddState: StepState = gate?.tddRedConfirmed ? "done" : gate?.g4CriticApproved ? "active" : "pending";
+  const execState: StepState = run?.summary.status === "completed"
+    ? "done"
+    : gate?.executionUnlocked
+      ? "active"
+      : "pending";
+  return [discoveryState, specState, dfaState, criticState, tddState, execState];
+}
+
+function isRelevantRealtimeEvent(payload: unknown, runId: string | undefined, briefId: string | undefined): boolean {
+  if (typeof payload !== "object" || payload === null) {
+    return false;
+  }
+  const record = payload as Record<string, unknown>;
+  const type = typeof record.type === "string" ? record.type : typeof record.kind === "string" ? record.kind : "";
+  if (
+    type.startsWith("handoff.") ||
+    type.startsWith("exec.") ||
+    type.startsWith("review.") ||
+    type.startsWith("spec.") ||
+    type === "brief-updated" ||
+    type === "g1-approved"
+  ) {
+    const payloadRunId = typeof record.runId === "string" ? record.runId : null;
+    const payloadBriefId = typeof record.briefId === "string" ? record.briefId : null;
+    if (payloadRunId !== null && runId !== undefined && payloadRunId !== runId) {
+      return false;
+    }
+    if (payloadBriefId !== null && briefId !== undefined && payloadBriefId !== briefId) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): React.JSX.Element {
-  const rpc = useRpc<typeof m4RpcContract>();
-  const parsed = useMemo(() => directiveAttributesSchema.safeParse(props.attributes), [props.attributes]);
-  const hasTarget = parsed.success && (parsed.data.run !== undefined || parsed.data.brief !== undefined);
-  const runId = parsed.success ? parsed.data.run : undefined;
-  const briefId = parsed.success ? parsed.data.brief : undefined;
-  const qualityLoop: QualityLoopMode | null = parsed.success ? (parsed.data.quality ?? null) : null;
-  const [run, setRun] = useState<DagRunDetail | null>(null);
+  const rpc = useRpc<typeof rpcContract>();
+  const navigate = useOptionalNavigate();
+  const parsedAttributes = useMemo(
+    () => directiveAttributesSchema.safeParse(props.attributes),
+    [props.attributes],
+  );
+  const runId = parsedAttributes.success ? parsedAttributes.data.run : undefined;
+  const briefId = parsedAttributes.success ? parsedAttributes.data.brief : undefined;
+  const qualityAttr: QualityLoopMode | undefined = parsedAttributes.success ? parsedAttributes.data.quality : undefined;
+
+  const [handoffPipeline, setHandoffPipeline] = useState<HandoffPipelineRecord | null>(null);
+  const [stageThreads, setStageThreads] = useState<HandoffStageThreadRecord[]>([]);
+  const [dagRun, setDagRun] = useState<DagRunDetail | null>(null);
   const [brief, setBrief] = useState<DiscoveryBriefRecord | null>(null);
   const [specArtifacts, setSpecArtifacts] = useState<SpecGetRunArtifactsOutput | null>(null);
   const [specArtifactsError, setSpecArtifactsError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [busyAction, setBusyAction] = useState(false);
   const [error, setError] = useState("");
-  const [fileNotice, setFileNotice] = useState("");
-  const [composerQualityLoop, setComposerQualityLoop] = useState<QualityLoopMode | null>(null);
+  const [notice, setNotice] = useState("");
   const requestRef = useRef(0);
+  const mountedRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const refresh = useCallback(async () => {
-    if (!hasTarget) {
+    if (!parsedAttributes.success || (runId === undefined && briefId === undefined)) {
       return;
     }
     const requestId = ++requestRef.current;
     setLoading(true);
     setError("");
-    const errors: string[] = [];
-    let nextRun: DagRunDetail | null = null;
-    let nextBrief: DiscoveryBriefRecord | null = null;
-    let nextSpecArtifacts: SpecGetRunArtifactsOutput | null = null;
-    let nextSpecArtifactsError = "";
-    if (runId !== undefined) {
-      try {
-        nextRun = await rpc.call("getRun", { runId });
-      } catch (err) {
-        const message = errorMessage(err, "Failed to load the DAG run.");
-        errors.push(message);
-        console.warn("[GraphOrchDirectiveCard.rpc]", { action: "getRun", message });
-      }
-    }
-    if (briefId !== undefined) {
-      try {
-        const briefs = await rpc.call("pmListDiscoveryBriefs", {});
-        nextBrief = briefs.find((candidate) => candidate.briefId === briefId) ?? null;
-      } catch (err) {
-        const message = errorMessage(err, "Failed to load the discovery brief.");
-        errors.push(message);
-        console.warn("[GraphOrchDirectiveCard.rpc]", { action: "pmListDiscoveryBriefs", message });
-      }
-    }
-    if (runId !== undefined) {
-      try {
-        nextSpecArtifacts = await rpc.call("specGetRunArtifacts", { runId, limit: 50 });
-      } catch (err) {
-        nextSpecArtifactsError = errorMessage(err, "Spec artifacts are unavailable.");
-        console.warn("[GraphOrchDirectiveCard.rpc]", {
-          action: "specGetRunArtifacts",
-          message: nextSpecArtifactsError,
-        });
-      }
-    }
-    let nextComposerQualityLoop: QualityLoopMode | null = null;
+    setSpecArtifactsError("");
     try {
-      const prefs = await rpc.call("pmGetComposerPrefs", { threadId: props.message.threadId });
-      nextComposerQualityLoop = prefs.qualityLoopMode;
+      let specErr = "";
+      const [handoffResult, runResult, briefResult, specResult] = await Promise.all([
+        runId === undefined
+          ? Promise.resolve(null)
+          : rpc.call("handoffGetStatus", { runId }).catch(() => null),
+        runId === undefined
+          ? Promise.resolve(null)
+          : rpc.call("getRun", { runId }).catch(() => null),
+        briefId === undefined
+          ? Promise.resolve(null)
+          : rpc.call("pmListDiscoveryBriefs", {}).then((list) => list.find((item) => item.briefId === briefId) ?? null).catch(() => null),
+        runId === undefined
+          ? Promise.resolve(null)
+          : rpc.call("specGetRunArtifacts", { runId, limit: 50 }).catch((err: unknown) => {
+            specErr = errorMessage(err, "Spec verification unavailable.");
+            return null;
+          }),
+      ]);
+
+      if (!mountedRef.current || requestId !== requestRef.current) {
+        return;
+      }
+      setHandoffPipeline(handoffResult?.pipeline ?? null);
+      setStageThreads(handoffResult?.stageThreads ?? []);
+      setDagRun(runResult);
+      setBrief(briefResult);
+      setSpecArtifacts(specResult);
+      setSpecArtifactsError(specErr);
     } catch (err) {
-      console.warn("[GraphOrchDirectiveCard.rpc]", {
-        action: "pmGetComposerPrefs",
-        message: errorMessage(err, "Failed to load composer quality loop."),
-      });
+      if (mountedRef.current && requestId === requestRef.current) {
+        setError(errorMessage(err, "Не удалось обновить карточку оркестратора."));
+      }
+    } finally {
+      if (mountedRef.current && requestId === requestRef.current) {
+        setLoading(false);
+      }
     }
-    if (requestId === requestRef.current) {
-      setRun(nextRun);
-      setBrief(nextBrief);
-      setSpecArtifacts(nextSpecArtifacts);
-      setSpecArtifactsError(nextSpecArtifactsError);
-      setComposerQualityLoop(nextComposerQualityLoop);
-      setError(errors.join(" "));
-      setLoading(false);
-    }
-  }, [briefId, hasTarget, props.message.threadId, rpc, runId]);
+  }, [briefId, parsedAttributes.success, rpc, runId]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
-  const handleRealtime = useCallback(
-    (payload: unknown) => {
-      if (realtimeMatches(payload, runId, briefId)) {
-        void refresh();
-      }
-    },
-    [briefId, refresh, runId],
-  );
+  const handleRealtime = useCallback((payload: unknown) => {
+    if (isRelevantRealtimeEvent(payload, runId, briefId)) {
+      void refresh();
+    }
+  }, [briefId, refresh, runId]);
   useRealtime("graph-orchestrator", handleRealtime);
 
-  if (!hasTarget) {
+  const runPipelineControl = useCallback(async (action: "pause" | "resume" | "advance") => {
+    if (handoffPipeline === null || busyAction) {
+      return;
+    }
+    setBusyAction(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await rpc.call("handoffPauseOrResume", {
+        runId: handoffPipeline.runId,
+        action,
+      });
+      if (!result.ok) {
+        setError("Не удалось выполнить действие: " + result.reasonCode);
+      } else {
+        setNotice(
+          action === "pause"
+            ? "Работа поставлена на паузу."
+            : action === "resume"
+              ? "Работа продолжена."
+              : "Задача подтверждена и завершена.",
+        );
+      }
+      await refresh();
+    } catch (err) {
+      setError(errorMessage(err, "Ошибка управления пайплайном."));
+    } finally {
+      setBusyAction(false);
+    }
+  }, [busyAction, handoffPipeline, refresh, rpc]);
+
+  if (!parsedAttributes.success || (runId === undefined && briefId === undefined)) {
     return (
-      <span className="go-badge go-directive-fallback" title={props.source}>
-        Graph Orchestrator handoff unavailable
-      </span>
+      <div className="go-directive-card go-live-card" data-message-id={props.message.id} role="region" aria-label="Карточка граф-оркестратора">
+        <div className="go-live-card-head">
+          <div className="go-live-card-brand">
+            <span className="go-live-card-mark" aria-hidden="true">
+              <BbIcon name="Layers" className="go-sidebar-inline-icon" />
+            </span>
+            <div className="go-live-card-titles">
+              <span className="go-live-card-kicker">Граф-оркестратор</span>
+              <strong className="go-live-card-title">Graph Orchestrator handoff unavailable</strong>
+            </div>
+          </div>
+        </div>
+        <p className="go-sidebar-muted">Директива не содержит корректного идентификатора запуска или брифа.</p>
+      </div>
     );
   }
 
-  const openWorkspacePath = (path: string): void => {
-    setFileNotice("");
-    if (props.openWorkspaceFile === null) {
-      setFileNotice("Workspace file preview is unavailable for this message.");
-      return;
-    }
-    const accepted = props.openWorkspaceFile(path);
-    if (!accepted) {
-      setFileNotice("BB could not open " + path + " in the workspace viewer.");
-    }
-  };
+  if (handoffPipeline !== null) {
+    const rows = buildLiveStageRows(handoffPipeline, stageThreads);
+    const activeThread = activeStageThreadForPipeline(handoffPipeline, stageThreads);
+    const workType = handoffPipeline.workType ?? "backend";
+    const routeLabel = workType === "content-post"
+      ? WORK_TYPE_LABELS["content-post"]
+      : ROUTE_LABELS[handoffPipeline.routeKind] ?? handoffPipeline.routeKind;
+    const statusLabel = STATUS_LABELS[handoffPipeline.status];
+    const canPauseOrResume = handoffPipeline.status === "running" || handoffPipeline.status === "paused";
+    const canAdvance = handoffPipeline.status === "awaiting_human";
 
-  const routeKind = run?.summary.routeKind ?? brief?.routeKind ?? null;
-  const specVerificationUnavailable = runId !== undefined &&
+    return (
+      <div className="go-directive-card go-live-card" data-message-id={props.message.id} role="region" aria-label="Живая карточка граф-оркестратора">
+        <div className="go-live-card-head">
+          <div className="go-live-card-brand">
+            <span className="go-live-card-mark" aria-hidden="true">
+              <BbIcon name="Layers" className="go-sidebar-inline-icon" />
+            </span>
+            <div className="go-live-card-titles">
+              <span className="go-live-card-kicker">Граф · Автономная работа</span>
+              <strong className="go-live-card-title">{handoffPipeline.title}</strong>
+            </div>
+          </div>
+          <div className="go-live-card-pills">
+            <span className="go-live-pill">{routeLabel}</span>
+            <span className={"go-live-pill go-live-pill-" + handoffPipeline.status}>{statusLabel}</span>
+          </div>
+        </div>
+
+        {error !== "" ? <div className="go-sidebar-error" role="alert">{error}</div> : null}
+        {notice !== "" ? <div className="go-sidebar-notice" role="status">{notice}</div> : null}
+        {handoffPipeline.error !== null ? <div className="go-sidebar-error" role="alert">{handoffPipeline.error}</div> : null}
+
+        <ol className="go-live-steps" aria-label="Этапы работы">
+          {rows.map((row, index) => (
+            <li key={row.stage} className={"go-live-step go-live-step-" + row.state}>
+              <span className="go-live-step-dot" aria-hidden="true">
+                {row.state === "done" ? "✓" : row.state === "active" ? "●" : row.state === "blocked" ? "!" : String(index + 1)}
+              </span>
+              <div className="go-live-step-main">
+                <span className="go-live-step-label">{row.label}</span>
+                {row.modelText !== null || row.detail !== null ? (
+                  <span className="go-live-step-meta">
+                    {[row.modelText, row.detail].filter((part): part is string => part !== null).join(" · ")}
+                  </span>
+                ) : null}
+              </div>
+              <span className={"go-live-step-state go-live-step-state-" + row.state}>
+                {STEP_STATE_LABELS[row.state]}
+              </span>
+            </li>
+          ))}
+        </ol>
+
+        <div className="go-live-card-foot">
+          <div className="go-live-card-actions">
+            {activeThread !== null && navigate !== null ? (
+              <button
+                type="button"
+                className="go-live-btn go-live-btn-primary"
+                onClick={() => navigate.toThread(activeThread.threadId, { split: true })}
+              >
+                Открыть чат этапа
+              </button>
+            ) : null}
+            {canAdvance ? (
+              <button
+                type="button"
+                className="go-live-btn go-live-btn-primary"
+                disabled={busyAction}
+                onClick={() => void runPipelineControl("advance")}
+              >
+                {busyAction ? "Завершаем…" : "Подтвердить и завершить"}
+              </button>
+            ) : null}
+            {canPauseOrResume ? (
+              <button
+                type="button"
+                className="go-live-btn"
+                disabled={busyAction}
+                onClick={() => void runPipelineControl(handoffPipeline.status === "paused" ? "resume" : "pause")}
+              >
+                {handoffPipeline.status === "paused" ? "Продолжить" : "Пауза"}
+              </button>
+            ) : null}
+            {navigate !== null ? (
+              <button
+                type="button"
+                className="go-live-btn"
+                onClick={() => navigate.toPluginPanel("graph-orchestrator")}
+              >
+                Полная панель
+              </button>
+            ) : null}
+          </div>
+          <span className="go-live-card-id" title={handoffPipeline.runId}>
+            {loading ? "обновляем…" : shortId(handoffPipeline.runId)}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  // Fallback card for G1 discovery briefs or DAG runs without an autonomous handoff pipeline
+  const routeKind = dagRun?.summary.routeKind ?? brief?.routeKind ?? null;
+  const specVerificationUnavailable =
+    runId !== undefined &&
     routeKind === "feature" &&
     (specArtifactsError !== "" || specArtifacts?.gateStatus === undefined);
-  const states = pipelineStepStates(run, brief, specArtifacts, specVerificationUnavailable);
-  const latestSpec = specArtifacts?.latestSpec ?? null;
-  const councilSessions = specArtifacts === null ? [] : artifactCouncilSessions(specArtifacts);
-  const latestCouncil = latestCouncilSession(councilSessions);
-  const chairmanSynthesis = latestCouncilSynthesis(councilSessions);
-  const chairmanSummary = chairmanSynthesis === null
-    ? null
-    : chairmanDecisionSummary(chairmanSynthesis, latestSpec?.scopeTier);
-  const latestFork = specArtifacts === null ? null : artifactLatestFork(specArtifacts);
-  const totalCouncilSessions = specArtifacts?.totals?.sessions ?? councilSessions.length;
+  const legacyStates = legacyStepStates(dagRun, brief, specArtifacts);
+  if (specVerificationUnavailable) {
+    legacyStates[5] = "blocked";
+  }
+  const allCouncilSessions = specArtifacts === null
+    ? []
+    : [...(specArtifacts.latestCouncilSessions ?? []), ...specArtifacts.sessions];
+  const latestCouncil = allCouncilSessions.reduce<(typeof allCouncilSessions)[number] | null>(
+    (best, candidate) => (best === null || candidate.updatedAt > best.updatedAt || (candidate.updatedAt === best.updatedAt && candidate.sessionId > best.sessionId) ? candidate : best),
+    null,
+  );
+  const latestFork = specArtifacts?.latestFork ?? specArtifacts?.forks[specArtifacts.forks.length - 1] ?? null;
+  const totalSessions = specArtifacts?.totals?.sessions ?? specArtifacts?.sessions.length ?? 0;
   const totalForks = specArtifacts?.totals?.forks ?? specArtifacts?.forks.length ?? 0;
-  const title = run?.summary.title ?? brief?.title ?? "Graph Orchestrator handoff";
-  const qualityLabel = qualityLoop ?? composerQualityLoop ?? "default quality loop";
-  const briefBasePath = briefId === undefined ? null : ".orchestrator/discovery/" + briefId;
-  const briefMarkdownPath = briefBasePath === null ? null : briefBasePath + "/01-discovery-brief.md";
-  const sketchPath = briefBasePath === null ? null : briefBasePath + "/sketch.html";
+  const title = dagRun?.summary.title ?? brief?.title ?? "Запуск граф-оркестратора";
+  const qualityLabel = qualityAttr === "zero-bug-hunt" ? "Без багов" : "Только блокеры";
 
   return (
-    <article className="go-directive-card" data-message-id={props.message.id} aria-label="Graph Orchestrator live handoff">
-      <header className="go-directive-head">
-        <div>
-          <p className="go-directive-kicker">Live handoff</p>
-          <h3 className="go-directive-title">{title}</h3>
+    <div className="go-directive-card go-live-card" data-message-id={props.message.id} role="region" aria-label="Карточка граф-оркестратора">
+      <div className="go-live-card-head">
+        <div className="go-live-card-brand">
+          <span className="go-live-card-mark" aria-hidden="true">
+            <BbIcon name="Layers" className="go-sidebar-inline-icon" />
+          </span>
+          <div className="go-live-card-titles">
+            <span className="go-live-card-kicker">Граф · Согласование и план</span>
+            <strong className="go-live-card-title">{title}</strong>
+          </div>
         </div>
-        <div className="go-badge-row">
-          {routeKind !== null ? (
-            <span className={"go-badge go-badge-route-" + routeKind}>{routeKind}</span>
-          ) : (
-            <span className="go-badge">route pending</span>
-          )}
-          <span className="go-badge go-badge-quality">{qualityLabel}</span>
+        <div className="go-live-card-pills">
+          <span className="go-live-pill">{routeKind === null ? "Маршрут уточняется" : (ROUTE_LABELS[routeKind] ?? routeKind)}</span>
+          <span className="go-live-pill">{qualityLabel}</span>
+          {specVerificationUnavailable ? <span className="go-live-pill go-live-pill-failed">Verification unavailable</span> : null}
         </div>
-      </header>
+      </div>
 
-      {error !== "" ? (
-        <div className="go-error" role="alert">
-          {error}
-        </div>
-      ) : null}
+      {error !== "" ? <div className="go-sidebar-error" role="alert">{error}</div> : null}
 
-      <ol className="go-pipeline-step-list" aria-label="Orchestrator pipeline progress">
-        {PIPELINE_STAGES.map((stage, index) => {
-          const state = states[index];
+      <ol className="go-live-steps" aria-label="Этапы подготовки">
+        {LEGACY_PIPELINE_STAGES.map((stage, index) => {
+          const state = legacyStates[index] ?? "pending";
           return (
-            <li key={stage.id} className={"go-pipeline-step go-pipeline-step-" + state}>
-              <span className="go-pipeline-step-marker" aria-hidden="true">
-                {state === "done" ? "✓" : index + 1}
+            <li key={stage.id} className={"go-live-step go-pipeline-step go-live-step-" + state + " go-pipeline-step-" + state}>
+              <span className="go-live-step-dot" aria-hidden="true">
+                {state === "done" ? "✓" : state === "active" ? "●" : state === "blocked" ? "!" : String(index + 1)}
               </span>
-              <div className="go-pipeline-step-copy">
-                <div className="go-pipeline-step-head">
-                  <strong className="go-pipeline-step-title">{stage.label}</strong>
-                  <span className="go-pipeline-step-state">{state}</span>
-                </div>
-                <span className="go-pipeline-step-subtitle">{stage.subtitle}</span>
-                <StageGateBadges
-                  stageId={stage.id}
-                  spec={latestSpec}
-                  gateStatus={specArtifacts?.gateStatus}
-                  verificationUnavailable={stage.id === "execution" && specVerificationUnavailable}
-                />
+              <div className="go-live-step-main">
+                <span className="go-live-step-label">{stage.label}</span>
+                <span className="go-live-step-meta">{stage.subtitle}</span>
               </div>
+              <span className={"go-live-step-state go-live-step-state-" + state}>
+                {STEP_STATE_LABELS[state]}
+              </span>
             </li>
           );
         })}
       </ol>
 
-      <dl className="go-directive-meta">
-        {runId !== undefined ? (
-          <div>
-            <dt>Run</dt>
-            <dd>
-              <code className="go-mono" title={runId}>{shortId(runId)}</code>
-              {run !== null ? <span> · {run.summary.closedNodeCount}/{run.summary.nodeCount} nodes closed</span> : null}
-            </dd>
-          </div>
-        ) : null}
-        {briefId !== undefined ? (
-          <div>
-            <dt>Brief</dt>
-            <dd>
-              <code className="go-mono" title={briefId}>{shortId(briefId)}</code>
-              {brief !== null ? <span> · {brief.status}</span> : null}
-            </dd>
-          </div>
-        ) : null}
-        {latestCouncil !== null ? (
-          <div>
-            <dt>Council</dt>
-            <dd>
-              <code className="go-mono" title={latestCouncil.sessionId}>{shortId(latestCouncil.sessionId)}</code>
-              <span> · {latestCouncil.gateStage} · {latestCouncil.status} · {totalCouncilSessions} sessions</span>
-              {chairmanSynthesis !== null ? (
-                <span>
-                  {" "}· Chairman: {chairmanSummary} ({chairmanSynthesis.s1Mvp.promiseIds.length}/
-                  {chairmanSynthesis.s2V1.promiseIds.length}/{chairmanSynthesis.s3FullDod.promiseIds.length} promises,{" "}
-                  {chairmanSynthesis.noGos.length} No-Gos)
-                </span>
-              ) : null}
-            </dd>
-          </div>
-        ) : null}
-        {latestFork !== null ? (
-          <div>
-            <dt>Fork</dt>
-            <dd>
-              <code className="go-mono" title={latestFork.forkId}>{shortId(latestFork.forkId)}</code>
-              <span> · {latestFork.mutationOp} · seq {latestFork.forkedAtSeq}</span>{" "}
-              <code className="go-mono" title={latestFork.resultingContractSha}>
-                {latestFork.resultingContractSha.slice(0, 12)}
-              </code>
-              <span> · {totalForks} forks</span>
-            </dd>
-          </div>
-        ) : null}
-      </dl>
-
-      {loading ? <p className="go-loading">Refreshing live handoff…</p> : null}
-      {!loading && runId !== undefined && run === null && error === "" ? (
-        <p className="go-empty">The run is not available yet; the card will refresh when BB publishes it.</p>
+      {latestCouncil !== null || latestFork !== null ? (
+        <div className="go-sidebar-muted">
+          {latestCouncil !== null ? (
+            <span>
+              Council: {latestCouncil.sessionId} · {totalSessions} sessions
+            </span>
+          ) : null}
+          {latestCouncil !== null && latestFork !== null ? <span> · </span> : null}
+          {latestFork !== null ? (
+            <span>
+              Fork: {latestFork.forkId} · seq {latestFork.forkedAtSeq} · {totalForks} forks
+            </span>
+          ) : null}
+        </div>
       ) : null}
 
-      <div className="go-directive-actions">
-        {briefMarkdownPath !== null ? (
-          <button
-            type="button"
-            className="go-btn go-btn-primary"
-            onClick={() => openWorkspacePath(briefMarkdownPath)}
-          >
-            Open Discovery Brief
+      <div className="go-live-card-foot">
+        <div className="go-live-card-actions">
+          <button type="button" className="go-live-btn" disabled={loading} onClick={() => void refresh()}>
+            {loading ? "Обновляем…" : "Обновить"}
           </button>
-        ) : (
-          <button type="button" className="go-btn go-btn-primary" onClick={() => void refresh()} disabled={loading}>
-            Refresh Live Card
-          </button>
-        )}
-        {sketchPath !== null ? (
-          <button type="button" className="go-btn" onClick={() => openWorkspacePath(sketchPath)}>
-            Open Screen Sketch
-          </button>
+          {navigate !== null ? (
+            <button type="button" className="go-live-btn go-live-btn-primary" onClick={() => navigate.toPluginPanel("graph-orchestrator")}>
+              Открыть панель
+            </button>
+          ) : null}
+        </div>
+        {runId !== undefined ? (
+          <span className="go-live-card-id" title={runId}>{shortId(runId)}</span>
+        ) : briefId !== undefined ? (
+          <span className="go-live-card-id" title={briefId}>{shortId(briefId)}</span>
         ) : null}
       </div>
-      {fileNotice !== "" ? (
-        <p className="go-inline-error" role="alert">
-          {fileNotice}
-        </p>
-      ) : null}
-    </article>
+    </div>
   );
 }

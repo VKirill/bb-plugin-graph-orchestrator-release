@@ -324,7 +324,7 @@ describe("m7 sleep-distiller composed server and host end-to-end", () => {
         "graph_orchestrator_distiller_record_event",
         "graph_orchestrator_distiller_run_cycle",
       ]));
-      expect(Object.keys(rpcContract)).toHaveLength(58);
+      expect(Object.keys(rpcContract)).toHaveLength(59);
       expect(Object.keys(rpcContract)).toEqual(expect.arrayContaining([
         "distillerRecordEvent",
         "distillerEvaluateCandidate",

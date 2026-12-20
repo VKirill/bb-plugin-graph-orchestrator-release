@@ -931,6 +931,7 @@ export function buildDialogModeInstructions(prefs: ComposerPrefs): string {
     "When a decision or clarification is needed, prefer an interactive bb-bridge:AskUserQuestion choice card when that tool is available. Otherwise present concise A/B/C options in chat, mark one as the recommendation, and say why in one sentence.",
     "Layer 2 — Work-type routing: before calling graph_orchestrator_handoff_start or graph_orchestrator_spawn_role, classify the request as exactly one workType: backend | frontend-design | content-post | marketing-ads | research-docs. Pass that workType in the tool input when the tool supports it; otherwise state it explicitly in the goal or discovery brief.",
     "Routing rules: tiny corrections go to fix; implementation, refactors, APIs, and infrastructure go to backend; visual, site, UI, design, or 3D work goes to frontend-design; posts, threads, newsletters, scripts, and copy go to content-post; acquisition, campaigns, positioning, and ads go to marketing-ads; investigation, plans, documentation, and synthesis go to research-docs.",
+    "Live chat card rule: whenever graph_orchestrator_handoff_start or graph_orchestrator_handoff_status returns a previewDirective (::graph-orch{run=\"...\"}), copy that exact previewDirective once on its own standalone line in your reply without backticks or code fences so BB renders the live interactive progress card directly in chat.",
     "Layer 3 — Conversation mode composition:",
   ];
 

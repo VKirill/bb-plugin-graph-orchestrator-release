@@ -6,6 +6,8 @@ import {
   handoffListPipelinesOutputSchema,
   handoffPauseOrResumeInputSchema,
   handoffPauseOrResumeOutputSchema,
+  handoffSidebarThreadStatusesInputSchema,
+  handoffSidebarThreadStatusesOutputSchema,
   handoffStartPipelineInputSchema,
   handoffStartPipelineOutputSchema,
 } from "@/src/contracts/handoff-schemas";
@@ -31,6 +33,10 @@ export const handoffRpcEndpoints = {
     input: handoffPauseOrResumeInputSchema,
     output: handoffPauseOrResumeOutputSchema,
   },
+  handoffSidebarThreadStatuses: {
+    input: handoffSidebarThreadStatusesInputSchema,
+    output: handoffSidebarThreadStatusesOutputSchema,
+  },
 } as const;
 
 export const handoffRpcContract = defineRpcContract(handoffRpcEndpoints);
@@ -40,7 +46,7 @@ type FullHandoffRpcHandlers = ExperimentalPluginRpcHandlersWithContext<HandoffRp
 
 export type HandoffRpcHandlers = Pick<
   FullHandoffRpcHandlers,
-  "handoffStartPipeline" | "handoffGetStatus" | "handoffListPipelines" | "handoffPauseOrResume"
+  "handoffStartPipeline" | "handoffGetStatus" | "handoffListPipelines" | "handoffPauseOrResume" | "handoffSidebarThreadStatuses"
 >;
 
 export interface HandoffRpcHandlersDeps {
@@ -157,6 +163,26 @@ export function createHandoffRpcHandlers(deps: HandoffRpcHandlersDeps): HandoffR
           caller,
           runId: input.runId,
           action: input.action,
+          code: errorCode(error),
+        });
+        throw error;
+      } finally {
+        endOp();
+      }
+    },
+
+    handoffSidebarThreadStatuses(input, ctx) {
+      const caller = extractVkCaller(ctx);
+      const endOp = coreBridgeService.beginOperation("rpc.handoffSidebarThreadStatuses");
+      try {
+        logger.debug("rpc", "RPC handoffSidebarThreadStatuses called", {
+          caller,
+          keyCount: input.keys.length,
+        });
+        return handoffDriverService.getSidebarThreadStatuses(input);
+      } catch (error) {
+        logger.error("rpc", "RPC handoffSidebarThreadStatuses failed", {
+          caller,
           code: errorCode(error),
         });
         throw error;

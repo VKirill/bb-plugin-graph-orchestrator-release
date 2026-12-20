@@ -709,7 +709,7 @@ describe("m4 spec-planner composed server host and UI end-to-end", () => {
       expect(env.host.harness.inspection.registrations.agentTools.map(tool => tool.name)).toEqual([
         ...ALL_PLUGIN_TOOL_NAMES,
       ]);
-      expect(Object.keys(rpcContract)).toHaveLength(58);
+      expect(Object.keys(rpcContract)).toHaveLength(59);
       expect(Object.keys(rpcContract)).toEqual(expect.arrayContaining([
         "specRunCouncil",
         "specGenerateDoc",

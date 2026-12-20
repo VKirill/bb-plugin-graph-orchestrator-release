@@ -3,12 +3,14 @@ import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import {
   handoffPipelineRecordSchema,
+  handoffSidebarThreadBadgeSchema,
   handoffStageThreadRecordSchema,
   type HandoffMergeLane,
   type HandoffPipelineRecord,
   type HandoffPipelineStatus,
   type HandoffQualityLoopMode,
   type HandoffRouteKind,
+  type HandoffSidebarThreadBadge,
   type HandoffStage,
   type HandoffStageThreadRecord,
   type HandoffStageThreadStatus,
@@ -117,6 +119,7 @@ export interface HandoffSqliteRepo {
   findStageThreadByThreadId(threadId: string): HandoffStageThreadRecord | null;
   listStageThreads(pipelineId: string): HandoffStageThreadRecord[];
   completeStageThread(input: CompleteHandoffStageThreadInput): HandoffStageThreadRecord | null;
+  getSidebarBadgesByThreadIds(threadIds: readonly string[]): Record<string, HandoffSidebarThreadBadge | null>;
 }
 
 interface HandoffPipelineRow {
@@ -511,6 +514,97 @@ export function createHandoffSqliteRepo(
     return findStageThreadByThreadId(input.threadId);
   }
 
+  function getSidebarBadgesByThreadIds(
+    threadIds: readonly string[],
+  ): Record<string, HandoffSidebarThreadBadge | null> {
+    const result: Record<string, HandoffSidebarThreadBadge | null> = {};
+    const uniqueIds: string[] = [];
+    for (const rawId of threadIds) {
+      const trimmed = rawId.trim();
+      if (trimmed !== "" && !(trimmed in result)) {
+        result[trimmed] = null;
+        uniqueIds.push(trimmed);
+      }
+    }
+    if (uniqueIds.length === 0) {
+      return result;
+    }
+
+    const database = ensureDb();
+    const placeholders = uniqueIds.map(() => "?").join(", ");
+
+    // 1. Direct stage threads (worker/reviewer/editor child threads)
+    interface StageJoinRow {
+      thread_id: string;
+      role: string;
+      run_id: string;
+      title: string;
+      route_kind: string;
+      work_type: string;
+      stage: string;
+      status: string;
+      updated_at: number;
+    }
+    const stageRows = database
+      .prepare(
+        "SELECT st.thread_id, st.role, p.run_id, p.title, p.route_kind, p.work_type, st.stage, p.status, p.updated_at " +
+          "FROM handoff_stage_threads st JOIN handoff_pipelines p ON p.pipeline_id = st.pipeline_id " +
+          "WHERE st.thread_id IN (" + placeholders + ") ORDER BY p.updated_at DESC",
+      )
+      .all(...uniqueIds) as StageJoinRow[];
+
+    for (const row of stageRows) {
+      if (result[row.thread_id] === null) {
+        result[row.thread_id] = handoffSidebarThreadBadgeSchema.parse({
+          runId: row.run_id,
+          title: row.title,
+          routeKind: row.route_kind,
+          workType: row.work_type,
+          stage: row.stage,
+          status: row.status,
+          role: row.role,
+          isStageThread: true,
+        });
+      }
+    }
+
+    // 2. Parent threads (owner conversation threads owning a pipeline; active pipelines take precedence)
+    interface ParentPipelineRow {
+      parent_thread_id: string;
+      run_id: string;
+      title: string;
+      route_kind: string;
+      work_type: string;
+      stage: string;
+      status: string;
+      updated_at: number;
+    }
+    const parentRows = database
+      .prepare(
+        "SELECT parent_thread_id, run_id, title, route_kind, work_type, stage, status, updated_at " +
+          "FROM handoff_pipelines WHERE parent_thread_id IN (" + placeholders + ") " +
+          "ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'awaiting_human' THEN 1 WHEN 'paused' THEN 2 ELSE 3 END ASC, updated_at DESC",
+      )
+      .all(...uniqueIds) as ParentPipelineRow[];
+
+    for (const row of parentRows) {
+      if (result[row.parent_thread_id] === null) {
+        result[row.parent_thread_id] = handoffSidebarThreadBadgeSchema.parse({
+          runId: row.run_id,
+          title: row.title,
+          routeKind: row.route_kind,
+          workType: row.work_type,
+          stage: row.stage,
+          status: row.status,
+          role: null,
+          isStageThread: false,
+        });
+      }
+    }
+
+    return result;
+  }
+
   return {
     migrate,
     createPipeline,
@@ -522,5 +616,6 @@ export function createHandoffSqliteRepo(
     findStageThreadByThreadId,
     listStageThreads,
     completeStageThread,
+    getSidebarBadgesByThreadIds,
   };
 }

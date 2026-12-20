@@ -4,6 +4,7 @@ import {
   GRAPH_ORCHESTRATOR_NEW_THREAD_ACTION_ID,
   GRAPH_ORCHESTRATOR_SIDEBAR_TAB_ID,
   GraphOrchDirectiveCard,
+  GraphThreadRowBadge,
   NewThreadRightSidebarPanel,
   OrchestratorSettingsSection,
   PM_COMPOSER_POPUP_ID,
@@ -11,6 +12,7 @@ import {
   PmComposerControls,
   PmComposerControlsPopup,
   ThreadRightSidebarPanel,
+  useGraphThreadRowStatuses,
   usePendingDecisionsBadge,
 } from "./src/modules/pm-room/ui";
 import "./app.css";
@@ -53,6 +55,14 @@ export default definePluginApp(app => {
     ],
   });
   app.slots.messageDirective({ id: "graph-orch", component: GraphOrchDirectiveCard });
+  if (typeof app.slots.experimental_threadRowMetadata === "function") {
+    app.slots.experimental_threadRowMetadata({
+      id: "graph-orchestrator-handoff-status",
+      order: 25,
+      useData: useGraphThreadRowStatuses,
+      component: GraphThreadRowBadge,
+    });
+  }
   app.slots.pendingInteraction({ id: "pm-discovery-choice", component: PmAbcInteractionForm });
   app.slots.settingsSection({
     id: "graph-orchestrator-settings",

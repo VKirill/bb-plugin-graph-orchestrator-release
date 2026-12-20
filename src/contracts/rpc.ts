@@ -56,6 +56,8 @@ import {
   handoffListPipelinesOutputSchema,
   handoffPauseOrResumeInputSchema,
   handoffPauseOrResumeOutputSchema,
+  handoffSidebarThreadStatusesInputSchema,
+  handoffSidebarThreadStatusesOutputSchema,
   handoffStartPipelineInputSchema,
   handoffStartPipelineOutputSchema,
 } from "./handoff-schemas";
@@ -299,6 +301,10 @@ export const handoffRpcEndpoints = {
   handoffPauseOrResume: {
     input: handoffPauseOrResumeInputSchema,
     output: handoffPauseOrResumeOutputSchema,
+  },
+  handoffSidebarThreadStatuses: {
+    input: handoffSidebarThreadStatusesInputSchema,
+    output: handoffSidebarThreadStatusesOutputSchema,
   },
 } as const;
 

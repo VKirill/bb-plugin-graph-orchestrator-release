@@ -1360,6 +1360,22 @@ function progressContentAiDetect(
   }
   const scoreText = "AI-slop score " + String(outcome.score) + "/100 (threshold " + String(outcome.threshold) + ")";
   if (outcome.passed) {
+    const voiceRecord = findStageThread(stageThreads, contentVoiceReviewStageKey(pipeline.fixRound));
+    const unresolvedVoiceBlockers = voiceRecord === null ? [] : contentVoiceBlockers(voiceRecord);
+    if (unresolvedVoiceBlockers.length > 0) {
+      return [
+        {
+          type: "mark_status",
+          status: "awaiting_human",
+        },
+        notifyAction(
+          pipeline,
+          "warn",
+          "Content post passed AI-Detect, but editorial review still has unresolved notes",
+          scoreText + "; remaining voice-review blockers after max revision rounds: " + unresolvedVoiceBlockers.join("; "),
+        ),
+      ];
+    }
     const draftPreview = singleLinePreview(outcome.draftText, 500);
     return completePipelineActions(
       pipeline,
@@ -1465,6 +1481,11 @@ export function planNextHandoffTransition(
   }
 
   return finish(progressPipeline({ ...pipeline, status: "running" }, overlaidThreads, event));
+}
+
+export function buildHandoffPreviewDirective(runId: string): string {
+  const safeRunId = runId.replaceAll("\"", "");
+  return "::graph-orch{run=\"" + safeRunId + "\"}";
 }
 
 export function buildStagePrompt(

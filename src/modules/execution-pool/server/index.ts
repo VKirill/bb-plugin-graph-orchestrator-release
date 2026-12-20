@@ -74,3 +74,7 @@ export {
   type HandoffToolName,
   type HandoffToolsDeps,
 } from "./handlers/handoff-tools";
+export {
+  registerHandoffCli,
+  type HandoffCliDeps,
+} from "./handlers/handoff-cli";

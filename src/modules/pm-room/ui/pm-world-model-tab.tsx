@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useBbContext, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import { Markdown, useBbContext, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import type {
   DiscoveryBriefRecord,
   GroundingReport,
@@ -705,15 +705,15 @@ export function PmWorldModelTab(): React.JSX.Element {
         <section className="go-world-grid" aria-label="World model documents">
           <div className="go-card">
             <h3 className="go-section-title">PRODUCT-MAP.md</h3>
-            <pre className="go-mono go-world-markdown">{worldModel.productMapMarkdown}</pre>
+            <Markdown content={worldModel.productMapMarkdown || "_Empty_"} className="go-world-markdown-view" />
           </div>
           <div className="go-card">
             <h3 className="go-section-title">ARCHITECTURE.md</h3>
-            <pre className="go-mono go-world-markdown">{worldModel.architectureMarkdown}</pre>
+            <Markdown content={worldModel.architectureMarkdown || "_Empty_"} className="go-world-markdown-view" />
           </div>
           <div className="go-card">
             <h3 className="go-section-title">IN-FLIGHT.md</h3>
-            <pre className="go-mono go-world-markdown">{worldModel.inFlightMarkdown}</pre>
+            <Markdown content={worldModel.inFlightMarkdown || "_Empty_"} className="go-world-markdown-view" />
           </div>
           <div className="go-card">
             <h3 className="go-section-title">Decisions &amp; Constraints</h3>

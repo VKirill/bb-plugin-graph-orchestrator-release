@@ -11,6 +11,7 @@ export {
   ThreadRightSidebarPanel,
 } from "./right-sidebar-panel";
 export { GraphOrchDirectiveCard } from "./graph-orch-directive-card";
+export { GraphThreadRowBadge, useGraphThreadRowStatuses } from "./thread-row-handoff-badge";
 export { PmAbcInteractionForm } from "./pm-abc-interaction-form";
 export { OrchestratorSettingsSection } from "./orchestrator-settings-section";
 export { PmWorldModelTab } from "./pm-world-model-tab";

@@ -1,7 +1,16 @@
 import type { PoolSchedulerLimits } from "@/src/contracts/execution-schemas";
 import { rpcContract } from "@/src/contracts/rpc";
 import { CORE_BRIDGE_MIGRATION_STATEMENTS, createCoreBridgeService, type LifecycleDrainOptions, type LifecycleHandler } from "@/src/modules/core-bridge/server";
-import { DAG_SQLITE_MIGRATION_STATEMENTS, DAG_TOOL_NAMES, createDagRpcHandlers, createDagRunService, createDagSqliteRepo, createHostClientRepo, registerDagTools } from "@/src/modules/dag-engine/server";
+import {
+  DAG_SQLITE_MIGRATION_STATEMENTS,
+  DAG_TOOL_NAMES,
+  buildOrchestratorStatus,
+  createDagRpcHandlers,
+  createDagRunService,
+  createDagSqliteRepo,
+  createHostClientRepo,
+  registerDagTools,
+} from "@/src/modules/dag-engine/server";
 import {
   EXECUTION_POOL_MIGRATION_STATEMENTS,
   EXECUTION_POOL_TOOL_NAMES,
@@ -15,6 +24,7 @@ import {
   createHandoffRpcHandlers,
   createHandoffSqliteRepo,
   registerExecutionTools,
+  registerHandoffCli,
   registerHandoffTools,
 } from "@/src/modules/execution-pool/server";
 import {
@@ -366,6 +376,15 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
   registerSpecTools(bb, { specPlannerService, coreBridgeService });
   registerExecutionTools(bb, { executionPoolService, coreBridgeService });
   registerHandoffTools(bb, { handoffDriverService, coreBridgeService });
+  registerHandoffCli(bb, {
+    handoffDriverService,
+    coreBridgeService,
+    getStatusSnapshot: (signal) => buildOrchestratorStatus(bb, signal, { coreBridgeService, dagRunService }),
+    getConfiguredModelCount: async () => {
+      const settings = await settingsService.getSettings();
+      return Object.values(settings.roleModels).filter((binding) => binding !== null).length;
+    },
+  });
   registerReviewTools(bb, { reviewGateService, coreBridgeService });
   registerDistillerTools(bb, { distillerService, coreBridgeService });
   coreBridgeService.scheduleIsolatedJob({

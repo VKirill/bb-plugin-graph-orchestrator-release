@@ -2,6 +2,7 @@ import {
   handoffGetStatusInputSchema,
   handoffListPipelinesInputSchema,
   handoffPauseOrResumeInputSchema,
+  handoffSidebarThreadStatusesInputSchema,
   handoffStartPipelineInputSchema,
   type HandoffGetStatusCallInput,
   type HandoffGetStatusOutput,
@@ -10,12 +11,15 @@ import {
   type HandoffPauseOrResumeCallInput,
   type HandoffPauseOrResumeOutput,
   type HandoffPipelineRecord,
+  type HandoffSidebarThreadStatusesCallInput,
+  type HandoffSidebarThreadStatusesOutput,
   type HandoffStartPipelineCallInput,
   type HandoffStartPipelineOutput,
   type HandoffWaveTask,
 } from "@/src/contracts/handoff-schemas";
 import {
   analyzeAiSlopRisk,
+  buildHandoffPreviewDirective,
   extractStructuredHandoffVerdict,
   initialHandoffStageForRoute,
   planNextHandoffTransition,
@@ -70,6 +74,7 @@ export interface HandoffDriverService {
   getStatus(input: HandoffGetStatusCallInput): HandoffGetStatusOutput;
   listPipelines(input?: HandoffListPipelinesCallInput): HandoffListPipelinesOutput;
   pauseOrResume(input: HandoffPauseOrResumeCallInput): Promise<HandoffPauseOrResumeOutput>;
+  getSidebarThreadStatuses(input: HandoffSidebarThreadStatusesCallInput): HandoffSidebarThreadStatusesOutput;
 }
 
 const DEFAULT_MAX_PARALLEL_WORKERS = 3;
@@ -467,10 +472,12 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
         runId: pipeline.runId,
         routeKind: pipeline.routeKind,
       });
+      const current = handoffRepo.getPipelineById(pipeline.pipelineId);
       return {
         ok: true,
         reasonCode: "started",
-        pipeline: handoffRepo.getPipelineById(pipeline.pipelineId),
+        pipeline: current,
+        previewDirective: buildHandoffPreviewDirective(pipeline.runId),
       };
     });
   }
@@ -561,7 +568,15 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
     return {
       pipeline,
       stageThreads: pipeline === null ? [] : handoffRepo.listStageThreads(pipeline.pipelineId),
+      ...(pipeline === null ? {} : { previewDirective: buildHandoffPreviewDirective(pipeline.runId) }),
     };
+  }
+
+  function getSidebarThreadStatuses(
+    input: HandoffSidebarThreadStatusesCallInput,
+  ): HandoffSidebarThreadStatusesOutput {
+    const parsed = handoffSidebarThreadStatusesInputSchema.parse(input);
+    return handoffRepo.getSidebarBadgesByThreadIds(parsed.keys);
   }
 
   function listPipelines(input?: HandoffListPipelinesCallInput): HandoffListPipelinesOutput {
@@ -645,5 +660,6 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
     getStatus,
     listPipelines,
     pauseOrResume,
+    getSidebarThreadStatuses,
   };
 }

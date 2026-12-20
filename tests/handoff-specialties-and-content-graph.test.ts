@@ -538,11 +538,58 @@ describe("2026-2027 hierarchical stage prompts", () => {
       });
       expect(started.ok).toBe(true);
       expect(started.pipeline?.workType).toBe("frontend-design");
+      expect(started.previewDirective).toBe("::graph-orch{run=\"run-frontend-inherit\"}");
       expect(harness.spawns).toHaveLength(1);
       expect(harness.spawns[0]?.["modelRole"]).toBe("frontend-worker");
+
+      const status = harness.driver.getStatus({ runId: "run-frontend-inherit" });
+      expect(status.previewDirective).toBe("::graph-orch{run=\"run-frontend-inherit\"}");
+
+      const stageThreadId = harness.spawns[0]!.threadId;
+      const sidebarBadges = harness.driver.getSidebarThreadStatuses({
+        keys: [stageThreadId, "thr-unrelated"],
+      });
+      expect(sidebarBadges[stageThreadId]).toMatchObject({
+        runId: "run-frontend-inherit",
+        workType: "frontend-design",
+        stage: "wave_exec",
+        status: "running",
+        isStageThread: true,
+      });
+      expect(sidebarBadges["thr-unrelated"]).toBeNull();
     } finally {
       await harness.host.harness.dispose();
       rmSync(harness.dataDir, { recursive: true, force: true });
     }
+  });
+
+  it("routes to awaiting_human when AI-Detect passes at maxFixRounds but voice review still has blockers", () => {
+    const pipeline = makePipeline({
+      routeKind: "docs",
+      workType: "content-post",
+      stage: "content_ai_detect",
+      fixRound: 2,
+      maxFixRounds: 2,
+    });
+    const unresolvedVoice = makeStageThread({
+      stage: "content_voice_review",
+      stageKey: "content_voice_review:r2",
+      threadId: "thr-content-voice-r2",
+      modelRole: "content-editor",
+      verdict: "fail",
+      blockers: ["final sentence still overstates isolation"],
+    });
+    const actions = planNextHandoffTransition(pipeline, [unresolvedVoice], {
+      type: "content_ai_detect.completed",
+      stageKey: "content_ai_detect:r2",
+      score: 12,
+      threshold: 35,
+      passed: true,
+      flags: [],
+      draftText: "Короткий пост для Threads.",
+    });
+    expect(markActions(actions)[0]).toMatchObject({ status: "awaiting_human" });
+    const notice = actions.find(action => action.type === "notify_parent");
+    expect(notice?.type === "notify_parent" ? notice.body : "").toContain("final sentence still overstates isolation");
   });
 });
