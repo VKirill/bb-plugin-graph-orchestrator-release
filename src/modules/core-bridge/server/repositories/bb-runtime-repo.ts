@@ -214,6 +214,7 @@ export interface BbRuntimeRepo {
   resolveThreadWorkspace(params: ResolveThreadWorkspaceParams): Promise<ResolvedThreadWorkspace>;
   updateThreadPluginMetadata(params: UpdateThreadPluginMetadataParams): Promise<boolean>;
   probeEnvCatalogKeys(params: ProbeEnvCatalogKeysParams): Promise<Record<string, EnvCatalogKeyStatus>>;
+  getEnvCatalogSecret(name: string, signal?: AbortSignal): Promise<string | null>;
 }
 
 function safeRead<T>(read: () => T): T | undefined {
@@ -628,10 +629,48 @@ export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOpti
     const vkSpawnKeyed = asFn(threads["experimental_vkSpawnKeyed"]);
     if (vkSpawnKeyed !== undefined) {
       const spawnOptions = params.spawnResult.spawnOptions as unknown as Record<string, unknown>;
-      const raw = await vkSpawnKeyed({ key: params.threadKey, ...spawnOptions });
+      const rawProjectId = params.projectId ?? spawnOptions["projectId"];
+      const projectId = typeof rawProjectId === "string" ? rawProjectId.trim() : "";
+      const rawEnvironmentId = params.environmentId ?? spawnOptions["environmentId"];
+      const environment: Parameters<BbPluginApi["sdk"]["threads"]["spawn"]>[0]["environment"] =
+        typeof rawEnvironmentId === "string" && rawEnvironmentId.trim() !== ""
+          ? { type: "reuse", environmentId: rawEnvironmentId.trim() }
+          : { type: "project-default" };
+      const metadata = asRecord(spawnOptions["metadata"]) ?? {};
+      const title = typeof spawnOptions["title"] === "string" ? spawnOptions["title"] : undefined;
+      const prompt = typeof spawnOptions["prompt"] === "string" ? spawnOptions["prompt"] : "";
+      const vkRequiredPolicy = spawnOptions["experimental_vkRequiredSessionPolicy"];
+      const vkQuietChild = spawnOptions["experimental_vkQuietChild"];
+      const vkPayload: Record<string, unknown> = {
+        key: params.threadKey,
+        ...(projectId !== "" ? { projectId } : {}),
+        environment,
+        prompt,
+        ...(title !== undefined ? { title } : {}),
+        pluginMetadata: {
+          ...metadata,
+          threadKey: params.threadKey,
+          role: params.role,
+          policyEnforcement: params.spawnResult.policyEnforcement,
+          ...(vkQuietChild === true ? { experimental_vkQuietChild: true } : {}),
+        },
+        ...(vkRequiredPolicy !== undefined ? { experimental_vkRequiredSessionPolicy: vkRequiredPolicy } : {}),
+      };
+      const raw = await vkSpawnKeyed(vkPayload);
       const extracted = extractThreadId(raw);
       if (extracted === null) {
         throw new Error("experimental_vkSpawnKeyed returned no thread id");
+      }
+      try {
+        saveThreadKey({
+          threadKey: params.threadKey,
+          threadId: extracted.threadId,
+          role: params.role,
+          policyEnforcement: params.spawnResult.policyEnforcement,
+          createdAt: Date.now(),
+        });
+      } catch {
+        // Non-fatal: VK key registry already holds ownership.
       }
       return {
         threadId: extracted.threadId,
@@ -895,8 +934,17 @@ export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOpti
     const background = asRecord(safeRead(() => bb.background));
     const vkSchedule = asFn(background?.["experimental_vkSchedule"]);
     if (vkSchedule !== undefined) {
+      const vkRun = async (ctx?: { signal?: AbortSignal }): Promise<void> => {
+        const signal = ctx?.signal ?? new AbortController().signal;
+        await params.run(signal);
+      };
+      const vkOptions: { isolated: boolean; timeoutMs?: number } = {
+        isolated: true,
+        ...(params.timeoutMs !== undefined ? { timeoutMs: params.timeoutMs } : {}),
+      };
       try {
-        vkSchedule({ name: params.name, cron: params.cron, timeoutMs: params.timeoutMs, run: params.run });
+        // Real BB 0.52-vk signature: experimental_vkSchedule(name, cron, fn, options).
+        vkSchedule(params.name, params.cron, vkRun, vkOptions);
         return { via: "vk-schedule" };
       } catch {
         // Fall through to the stock schedule below.
@@ -1173,6 +1221,33 @@ export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOpti
     }
   }
 
+  const envCatalogSecretOutputSchema = z.object({
+    value: z.string().nullable().optional(),
+  });
+
+  async function getEnvCatalogSecret(name: string, signal?: AbortSignal): Promise<string | null> {
+    if (name.trim() === "") {
+      return null;
+    }
+    const sdk = safeRead(() => bb.sdk);
+    const plugins = sdk?.plugins;
+    if (plugins === undefined || typeof plugins.callRpc !== "function") {
+      return null;
+    }
+    try {
+      const output = await plugins.callRpc({
+        pluginId: "env-catalog",
+        method: "env_get_value",
+        input: { name },
+        outputSchema: envCatalogSecretOutputSchema,
+        signal,
+      });
+      return typeof output.value === "string" && output.value !== "" ? output.value : null;
+    } catch {
+      return null;
+    }
+  }
+
   function registerDisposeHook(fn: () => void | Promise<void>): void {
     const onDispose = safeRead(() => bb.onDispose);
     if (typeof onDispose !== "function") {
@@ -1209,5 +1284,6 @@ export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOpti
     resolveThreadWorkspace,
     updateThreadPluginMetadata,
     probeEnvCatalogKeys,
+    getEnvCatalogSecret,
   };
 }

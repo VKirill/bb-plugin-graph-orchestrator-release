@@ -641,7 +641,7 @@ describe("execution-pool SQLite migration and service integration", () => {
     const env = createExecutionIntegrationEnv();
     try {
       createRun(env, "run-rpc-tools");
-      expect(Object.keys(execRpcContract)).toHaveLength(8);
+      expect(Object.keys(execRpcContract)).toHaveLength(9);
       expect(env.host.harness.inspection.registrations.agentTools.map(tool => tool.name)).toEqual([
         ...EXECUTION_POOL_TOOL_NAMES,
       ]);

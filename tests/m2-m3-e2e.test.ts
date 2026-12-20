@@ -277,6 +277,7 @@ describe("m2-m3 composed server host and UI end-to-end", () => {
         "graph_orchestrator_spec_verify",
         "graph_orchestrator_exec_dispatch",
         "graph_orchestrator_exec_watchdog",
+        "graph_orchestrator_spawn_role",
         "graph_orchestrator_review_stage0",
         "graph_orchestrator_review_verdict",
         "graph_orchestrator_distiller_record_event",

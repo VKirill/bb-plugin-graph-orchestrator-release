@@ -186,7 +186,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
         instructions: [
           "Graph Orchestrator AI-PM & Pipeline mode is active for this thread.",
           `Active preferences: route=${prefs.routeOverride}, qualityLoop=${prefs.qualityLoopMode}, appetite=${prefs.appetitePreset}.`,
-          "Follow the gated workflow: (1) ground the repo with graph_orchestrator_pm_ground and check memory via graph_orchestrator_memory_search; (2) for feature work, propose 3 concrete A/B/C options with appetite and No-Gos via graph_orchestrator_pm_propose_brief (never self-approve G1); (3) emit ::graph-orch{run=\"<runId>\" brief=\"<briefId>\"} on milestones so BB renders the live status card; (4) respect route locks (docs blocks code edits, research is read-only) and record lessons via graph_orchestrator_distiller_record_event.",
+          "Follow the gated workflow: (1) ground the repo with graph_orchestrator_pm_ground and check memory via graph_orchestrator_memory_search; (2) for feature work, propose 3 concrete A/B/C options with appetite and No-Gos via graph_orchestrator_pm_propose_brief (never self-approve G1); (3) after G1 approval, spawn isolated role threads (code-worker, critic, docs-writer) via graph_orchestrator_spawn_role to run Council/Spec/TDD/Execution/Review; (4) emit ::graph-orch{run=\"<runId>\" brief=\"<briefId>\"} on milestones so BB renders the live status card; (5) respect route locks (docs blocks code edits, research is read-only) and record lessons via graph_orchestrator_distiller_record_event.",
         ].join("\n"),
       };
     },
@@ -212,6 +212,45 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
   registerExecutionTools(bb, { executionPoolService, coreBridgeService });
   registerReviewTools(bb, { reviewGateService, coreBridgeService });
   registerDistillerTools(bb, { distillerService, coreBridgeService });
+  coreBridgeService.scheduleIsolatedJob({
+    name: "watchdog-24x7",
+    cron: "*/2 * * * *",
+    timeoutMs: 30000,
+    run: () => {
+      const activeRuns = dagRunService.listRuns({ status: "active" });
+      for (const run of activeRuns) {
+        try {
+          executionPoolService.runWatchdogTick({ runId: run.runId });
+        } catch (error) {
+          logger.warn("schedule", "Watchdog tick skipped for run", {
+            runId: run.runId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    },
+  });
+  coreBridgeService.scheduleIsolatedJob({
+    name: "sleep-distiller-nightly",
+    cron: "0 3 * * *",
+    timeoutMs: 60000,
+    run: async () => {
+      const settings = await settingsService.getSettings();
+      if (!settings.nightlyDistillerEnabled) {
+        return;
+      }
+      const activeRuns = dagRunService.listRuns();
+      const projectIds = [...new Set(activeRuns.map((run) => run.projectId))];
+      for (const projectId of projectIds) {
+        const overview = distillerService.getOverview({ projectId });
+        logger.debug("schedule", "Nightly distiller snapshot inspected", {
+          projectId,
+          eventCount: overview.events.length,
+          candidateCount: overview.candidates.length,
+        });
+      }
+    },
+  });
   logger.info("startup", "Graph Orchestrator server composition registered", {
     migrationCount: ALL_MIGRATION_STATEMENTS.length,
     rpcEndpointCount: Object.keys(rpcContract).length,

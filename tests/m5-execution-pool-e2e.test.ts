@@ -173,11 +173,11 @@ describe("m5 execution-pool composed server and host end-to-end", () => {
         .all() as Array<{ id: number }>;
       expect(migrationRows.map(row => row.id)).toEqual(Array.from({ length: 64 }, (_unused, index) => index));
 
-      expect(ALL_PLUGIN_TOOL_NAMES).toHaveLength(14);
+      expect(ALL_PLUGIN_TOOL_NAMES).toHaveLength(15);
       expect(env.host.harness.inspection.registrations.agentTools.map(tool => tool.name)).toEqual([
         ...ALL_PLUGIN_TOOL_NAMES,
       ]);
-      expect(Object.keys(rpcContract)).toHaveLength(50);
+      expect(Object.keys(rpcContract)).toHaveLength(51);
       expect(Object.keys(rpcContract)).toEqual(expect.arrayContaining([
         "execDispatchNode",
         "execHeartbeat",

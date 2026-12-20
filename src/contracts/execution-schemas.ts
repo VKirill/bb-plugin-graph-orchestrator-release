@@ -363,3 +363,27 @@ export const execGetPoolStatusOutputSchema = z.strictObject({
 });
 export type ExecGetPoolStatusOutput = z.infer<typeof execGetPoolStatusOutputSchema>;
 export type ExecGetPoolStatusOutputInput = z.input<typeof execGetPoolStatusOutputSchema>;
+
+export const execSpawnRoleThreadInputSchema = z.strictObject({
+  projectId: z.string().min(1),
+  environmentId: z.string().min(1).optional(),
+  role: z.enum(["pm-readonly", "research-readonly", "docs-writer", "code-worker", "critic"]),
+  threadKey: z.string().min(1).max(120),
+  title: z.string().min(1).max(200),
+  prompt: z.string().min(1).max(32000),
+  runId: z.string().min(1).optional(),
+  nodeId: z.string().min(1).optional(),
+});
+export type ExecSpawnRoleThreadInput = z.infer<typeof execSpawnRoleThreadInputSchema>;
+export type ExecSpawnRoleThreadCallInput = z.input<typeof execSpawnRoleThreadInputSchema>;
+
+export const execSpawnRoleThreadOutputSchema = z.strictObject({
+  ok: z.boolean(),
+  threadId: z.string().min(1),
+  reused: z.boolean(),
+  role: z.enum(["pm-readonly", "research-readonly", "docs-writer", "code-worker", "critic"]),
+  policyEnforcement: z.enum(["vk-enforced", "stock-advisory"]),
+  via: z.enum(["vk-spawn-keyed", "stock-sqlite-key"]),
+});
+export type ExecSpawnRoleThreadOutput = z.infer<typeof execSpawnRoleThreadOutputSchema>;
+export type ExecSpawnRoleThreadOutputInput = z.input<typeof execSpawnRoleThreadOutputSchema>;

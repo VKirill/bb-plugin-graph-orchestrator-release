@@ -273,7 +273,7 @@ describe("m6 review-gate composed server and host end-to-end", () => {
         Array.from({ length: 64 }, (_unused, index) => index),
       );
 
-      expect(ALL_PLUGIN_TOOL_NAMES).toHaveLength(14);
+      expect(ALL_PLUGIN_TOOL_NAMES).toHaveLength(15);
       expect(env.host.harness.inspection.registrations.agentTools.map(tool => tool.name)).toEqual([
         ...ALL_PLUGIN_TOOL_NAMES,
       ]);
@@ -281,7 +281,7 @@ describe("m6 review-gate composed server and host end-to-end", () => {
         "graph_orchestrator_review_stage0",
         "graph_orchestrator_review_verdict",
       ]));
-      expect(Object.keys(rpcContract)).toHaveLength(50);
+      expect(Object.keys(rpcContract)).toHaveLength(51);
       expect(Object.keys(rpcContract)).toEqual(expect.arrayContaining([
         "reviewRunStage0",
         "reviewPlanModelInversion",

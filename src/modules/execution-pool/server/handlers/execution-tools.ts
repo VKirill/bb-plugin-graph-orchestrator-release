@@ -1,6 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   execDispatchNodeToolInputSchema,
+  execSpawnRoleThreadInputSchema,
   execWatchdogTickToolInputSchema,
 } from "@/src/contracts/execution-schemas";
 import { extractVkCaller } from "@/src/modules/core-bridge";
@@ -11,6 +12,7 @@ import type { ExecutionPoolService } from "../services/execution-pool-service";
 export const EXECUTION_POOL_TOOL_NAMES = [
   "graph_orchestrator_exec_dispatch",
   "graph_orchestrator_exec_watchdog",
+  "graph_orchestrator_spawn_role",
 ] as const;
 
 export type ExecutionPoolToolName = (typeof EXECUTION_POOL_TOOL_NAMES)[number];
@@ -75,6 +77,35 @@ export function registerExecutionTools(bb: BbPluginApi, deps: ExecutionToolsDeps
         logger.error("tool", "Tool graph_orchestrator_exec_watchdog failed", {
           caller,
           runId: params.runId,
+          code: errorCode(error),
+        });
+        throw error;
+      } finally {
+        endOp();
+      }
+    },
+  });
+
+  bb.agents.registerTool({
+    name: "graph_orchestrator_spawn_role",
+    description: "Spawn or reuse an isolated role-scoped BB worker thread (pm-readonly, research-readonly, docs-writer, code-worker, or critic) bound to a project and optional run/node.",
+    parameters: execSpawnRoleThreadInputSchema,
+    async execute(params, ctx) {
+      const caller = extractVkCaller(ctx);
+      const endOp = coreBridgeService.beginOperation("tool:graph_orchestrator_spawn_role");
+      try {
+        logger.debug("tool", "Tool graph_orchestrator_spawn_role called", {
+          caller,
+          role: params.role,
+          threadKey: params.threadKey,
+          projectId: params.projectId,
+        });
+        return JSON.stringify(await executionPoolService.spawnRoleThread(params));
+      } catch (error) {
+        logger.error("tool", "Tool graph_orchestrator_spawn_role failed", {
+          caller,
+          role: params.role,
+          threadKey: params.threadKey,
           code: errorCode(error),
         });
         throw error;

@@ -17,6 +17,7 @@ export type ExecutionRpcHandlers = Pick<
   | "execSubmitSpecDelta"
   | "execResolveSpecDelta"
   | "execGetPoolStatus"
+  | "execSpawnRoleThread"
 >;
 
 export interface ExecutionRpcHandlersDeps {
@@ -206,6 +207,30 @@ export function createExecutionRpcHandlers(deps: ExecutionRpcHandlersDeps): Exec
         logger.error("rpc", "RPC execGetPoolStatus failed", {
           caller,
           runId: input.runId,
+          code: errorCode(error),
+        });
+        throw error;
+      } finally {
+        endOp();
+      }
+    },
+
+    async execSpawnRoleThread(input, ctx) {
+      const caller = extractVkCaller(ctx);
+      const endOp = coreBridgeService.beginOperation("rpc.execSpawnRoleThread");
+      try {
+        logger.debug("rpc", "RPC execSpawnRoleThread called", {
+          caller,
+          role: input.role,
+          threadKey: input.threadKey,
+          projectId: input.projectId,
+        });
+        return await executionPoolService.spawnRoleThread(input);
+      } catch (error) {
+        logger.error("rpc", "RPC execSpawnRoleThread failed", {
+          caller,
+          role: input.role,
+          threadKey: input.threadKey,
           code: errorCode(error),
         });
         throw error;

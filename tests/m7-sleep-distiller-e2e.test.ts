@@ -316,7 +316,7 @@ describe("m7 sleep-distiller composed server and host end-to-end", () => {
         "distiller_regime_runs",
       ]));
 
-      expect(ALL_PLUGIN_TOOL_NAMES).toHaveLength(14);
+      expect(ALL_PLUGIN_TOOL_NAMES).toHaveLength(15);
       expect(env.host.harness.inspection.registrations.agentTools.map(tool => tool.name)).toEqual([
         ...ALL_PLUGIN_TOOL_NAMES,
       ]);
@@ -324,7 +324,7 @@ describe("m7 sleep-distiller composed server and host end-to-end", () => {
         "graph_orchestrator_distiller_record_event",
         "graph_orchestrator_distiller_run_cycle",
       ]));
-      expect(Object.keys(rpcContract)).toHaveLength(50);
+      expect(Object.keys(rpcContract)).toHaveLength(51);
       expect(Object.keys(rpcContract)).toEqual(expect.arrayContaining([
         "distillerRecordEvent",
         "distillerEvaluateCandidate",

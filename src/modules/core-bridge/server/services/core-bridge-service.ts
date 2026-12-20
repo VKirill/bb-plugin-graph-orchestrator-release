@@ -97,6 +97,7 @@ export interface CoreBridgeService {
   resolveThreadWorkspace(params: ResolveThreadWorkspaceParams): Promise<ResolvedThreadWorkspace>;
   updateThreadPluginMetadata(params: UpdateThreadPluginMetadataParams): Promise<boolean>;
   probeEnvCatalogKeys(params: ProbeEnvCatalogKeysParams): Promise<Record<string, EnvCatalogKeyStatus>>;
+  getEnvCatalogSecret(name: string, signal?: AbortSignal): Promise<string | null>;
   beginOperation(label: string): () => void;
   activeOperationCount(): number;
   drainActiveOperations(timeoutMs?: number): Promise<DrainActiveOperationsResult>;
@@ -322,6 +323,10 @@ export function createCoreBridgeService(
 
     probeEnvCatalogKeys(params: ProbeEnvCatalogKeysParams): Promise<Record<string, EnvCatalogKeyStatus>> {
       return runTrackedOperation("probeEnvCatalogKeys", () => repo.probeEnvCatalogKeys(params));
+    },
+
+    getEnvCatalogSecret(name: string, signal?: AbortSignal): Promise<string | null> {
+      return runTrackedOperation("getEnvCatalogSecret", () => repo.getEnvCatalogSecret(name, signal));
     },
 
     beginOperation,

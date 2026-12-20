@@ -13,6 +13,7 @@ export interface CodeIntelProbeParams {
   gitnexusUrl: string;
   query: string;
   bearerTokenEnvName?: string;
+  bearerToken?: string;
   signal?: AbortSignal;
 }
 
@@ -102,6 +103,10 @@ function collectEndpointHints(payload: unknown): { valid: boolean; symbols: stri
   }
 
   if (isRecord(result)) {
+    const serverInfo = isRecord(result["serverInfo"]) ? result["serverInfo"] : null;
+    if (serverInfo !== null) {
+      pushHint(summaryHints, serverInfo["name"]);
+    }
     for (const key of ["symbols", "matches", "nodes", "results"] as const) {
       const entries = result[key];
       if (!Array.isArray(entries)) {
@@ -175,6 +180,54 @@ export function createCodeIntelRepo(options?: CodeIntelRepoOptions): CodeIntelRe
   const timeoutMs = resolveTimeoutMs(options?.timeoutMs);
   const fetchFn = options?.fetchFn ?? fetch;
 
+  async function parseMcpResponsePayload(response: Response, timeoutMsBudget: number): Promise<unknown> {
+    const contentType = typeof response.headers?.get === "function"
+      ? (response.headers.get("content-type") ?? "").toLowerCase()
+      : "";
+    if (contentType.includes("text/event-stream") && typeof response.text === "function") {
+      const rawText = await raceWithTimeout(Promise.resolve().then(() => response.text()), timeoutMsBudget);
+      if (typeof rawText !== "string") {
+        return null;
+      }
+      for (const line of rawText.split(/\r?\n/)) {
+        if (!line.startsWith("data:")) {
+          continue;
+        }
+        const jsonPart = line.slice(5).trim();
+        if (jsonPart === "") {
+          continue;
+        }
+        try {
+          return JSON.parse(jsonPart) as unknown;
+        } catch {
+          continue;
+        }
+      }
+      return null;
+    }
+    if (typeof response.json === "function") {
+      const parsed = await raceWithTimeout(Promise.resolve().then(() => response.json()), timeoutMsBudget);
+      if (parsed !== null) {
+        return parsed;
+      }
+    }
+    if (typeof response.text === "function") {
+      const rawText = await raceWithTimeout(Promise.resolve().then(() => response.text()), timeoutMsBudget);
+      if (typeof rawText === "string") {
+        for (const line of rawText.split(/\r?\n/)) {
+          if (line.startsWith("data:")) {
+            try {
+              return JSON.parse(line.slice(5).trim()) as unknown;
+            } catch {
+              continue;
+            }
+          }
+        }
+      }
+    }
+    return null;
+  }
+
   async function probeEndpoint(
     url: string,
     authorizationHeader: string | null,
@@ -186,45 +239,60 @@ export function createCodeIntelRepo(options?: CodeIntelRepoOptions): CodeIntelRe
       ...(outerSignal !== undefined ? [outerSignal] : []),
     ]);
     const headers: Record<string, string> = {
-      "accept": "application/json",
+      "accept": "application/json, text/event-stream",
       "content-type": "application/json",
     };
     if (authorizationHeader !== null) {
       headers["authorization"] = authorizationHeader;
     }
-    try {
-      const fetchPromise = Promise.resolve().then(() => fetchFn(url, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
-        signal,
-      }));
-      const response = await raceWithTimeout(fetchPromise, timeoutMs);
-      if (response === null) {
-        return { available: false, symbols: [], summaryHints: [] };
+    const rpcPayloads = [
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "bb-plugin-graph-orchestrator", version: "0.2.0" },
+        },
+      },
+      { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+    ];
+    for (const rpcBody of rpcPayloads) {
+      try {
+        const fetchPromise = Promise.resolve().then(() => fetchFn(url, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(rpcBody),
+          signal,
+        }));
+        const response = await raceWithTimeout(fetchPromise, timeoutMs);
+        if (response === null) {
+          continue;
+        }
+        const responseOk = typeof response.ok === "boolean"
+          ? response.ok
+          : response.status >= 200 && response.status < 300;
+        if (!responseOk) {
+          continue;
+        }
+        const payload = await parseMcpResponsePayload(response, timeoutMs);
+        if (payload === null) {
+          continue;
+        }
+        const hints = collectEndpointHints(payload);
+        if (hints.valid) {
+          return {
+            available: true,
+            symbols: redactSecretValues(hints.symbols, bearerToken),
+            summaryHints: redactSecretValues(hints.summaryHints, bearerToken),
+          };
+        }
+      } catch {
+        continue;
       }
-      const responseOk = typeof response.ok === "boolean"
-        ? response.ok
-        : response.status >= 200 && response.status < 300;
-      if (!responseOk) {
-        return { available: false, symbols: [], summaryHints: [] };
-      }
-      const payload = await raceWithTimeout(
-        Promise.resolve().then(() => response.json()),
-        timeoutMs,
-      );
-      if (payload === null) {
-        return { available: false, symbols: [], summaryHints: [] };
-      }
-      const hints = collectEndpointHints(payload);
-      return {
-        available: hints.valid,
-        symbols: redactSecretValues(hints.symbols, bearerToken),
-        summaryHints: redactSecretValues(hints.summaryHints, bearerToken),
-      };
-    } catch {
-      return { available: false, symbols: [], summaryHints: [] };
     }
+    return { available: false, symbols: [], summaryHints: [] };
   }
 
   return {
@@ -240,10 +308,13 @@ export function createCodeIntelRepo(options?: CodeIntelRepoOptions): CodeIntelRe
       }
 
       const startedAt = Date.now();
-      const bearerToken = typeof params.bearerTokenEnvName === "string" && params.bearerTokenEnvName !== ""
+      const envToken = typeof params.bearerTokenEnvName === "string" && params.bearerTokenEnvName !== ""
         ? process.env[params.bearerTokenEnvName]
         : undefined;
-      const secretToRedact = typeof bearerToken === "string" && bearerToken !== "" ? bearerToken : null;
+      const resolvedToken = typeof params.bearerToken === "string" && params.bearerToken !== ""
+        ? params.bearerToken
+        : envToken;
+      const secretToRedact = typeof resolvedToken === "string" && resolvedToken !== "" ? resolvedToken : null;
       const authorizationHeader = secretToRedact === null ? null : "Bearer " + secretToRedact;
       const [repowise, gitnexus] = await Promise.all([
         probeEndpoint(params.repowiseUrl, authorizationHeader, secretToRedact, params.signal),

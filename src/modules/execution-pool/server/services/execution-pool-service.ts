@@ -4,6 +4,7 @@ import {
   execHeartbeatInputSchema,
   execReportArtifactConsumptionInputSchema,
   execResolveSpecDeltaInputSchema,
+  execSpawnRoleThreadInputSchema,
   execSubmitSpecDeltaInputSchema,
   execTaintContainmentInputSchema,
   execWatchdogTickInputSchema,
@@ -17,6 +18,8 @@ import {
   type ExecReportArtifactConsumptionOutput,
   type ExecResolveSpecDeltaCallInput,
   type ExecResolveSpecDeltaOutput,
+  type ExecSpawnRoleThreadCallInput,
+  type ExecSpawnRoleThreadOutput,
   type ExecSubmitSpecDeltaCallInput,
   type ExecSubmitSpecDeltaOutput,
   type ExecTaintContainmentCallInput,
@@ -74,6 +77,7 @@ export interface ExecutionPoolService {
     options?: { caller?: VkCallerInfo },
   ): ExecResolveSpecDeltaOutput;
   getPoolStatus(input: ExecGetPoolStatusCallInput): ExecGetPoolStatusOutput;
+  spawnRoleThread(input: ExecSpawnRoleThreadCallInput): Promise<ExecSpawnRoleThreadOutput>;
   runZeroLeakWorker(
     input: RunZeroLeakWorkerHostCallInput,
     callOptions: ExecutionHostCallOptions,
@@ -487,6 +491,40 @@ export function createExecutionPoolService(deps: ExecutionPoolServiceDeps): Exec
     return sqliteRepo.getPoolSnapshot(parsed.runId, serverLimits);
   }
 
+  async function spawnRoleThread(input: ExecSpawnRoleThreadCallInput): Promise<ExecSpawnRoleThreadOutput> {
+    const parsed = execSpawnRoleThreadInputSchema.parse(input);
+    const extraMetadata: Record<string, unknown> = {
+      ...(parsed.runId !== undefined ? { runId: parsed.runId } : {}),
+      ...(parsed.nodeId !== undefined ? { nodeId: parsed.nodeId } : {}),
+    };
+    const outcome = await coreBridgeService.spawnRoleThread({
+      projectId: parsed.projectId,
+      ...(parsed.environmentId !== undefined ? { environmentId: parsed.environmentId } : {}),
+      role: parsed.role,
+      threadKey: parsed.threadKey,
+      title: parsed.title,
+      prompt: parsed.prompt,
+      extraMetadata,
+    });
+    coreBridgeService.publishRealtime("graph-orchestrator", {
+      type: "exec.role_thread.spawned",
+      role: parsed.role,
+      threadKey: parsed.threadKey,
+      threadId: outcome.threadId,
+      reused: outcome.reused,
+      ...(parsed.runId !== undefined ? { runId: parsed.runId } : {}),
+      ...(parsed.nodeId !== undefined ? { nodeId: parsed.nodeId } : {}),
+    });
+    return {
+      ok: true,
+      threadId: outcome.threadId,
+      reused: outcome.reused,
+      role: parsed.role,
+      policyEnforcement: outcome.policyEnforcement,
+      via: outcome.via,
+    };
+  }
+
   return {
     dispatchNode,
     heartbeatOrComplete,
@@ -496,6 +534,7 @@ export function createExecutionPoolService(deps: ExecutionPoolServiceDeps): Exec
     submitSpecDelta,
     resolveSpecDelta,
     getPoolStatus,
+    spawnRoleThread,
     runZeroLeakWorker(input, callOptions) {
       return hostCaller.runZeroLeakWorker(input, callOptions);
     },

@@ -303,12 +303,16 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     const bearerTokenEnvName = settings.envCatalogBindings.includes("MCP_MESH_TOKEN")
       ? "MCP_MESH_TOKEN"
       : undefined;
+    const resolvedBearerToken = bearerTokenEnvName === undefined
+      ? null
+      : await coreBridgeService.getEnvCatalogSecret(bearerTokenEnvName, signal);
     const [codeIntel, inspection] = await Promise.all([
       codeIntelRepo.probeAndQueryCodeIntel({
         repowiseUrl: settings.repowiseUrl,
         gitnexusUrl: settings.gitnexusUrl,
         query,
         ...(bearerTokenEnvName === undefined ? {} : { bearerTokenEnvName }),
+        ...(resolvedBearerToken === null ? {} : { bearerToken: resolvedBearerToken }),
         signal,
       }),
       callHost.inspectRepoGrounding({
