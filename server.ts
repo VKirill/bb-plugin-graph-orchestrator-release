@@ -315,9 +315,26 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
           };
         }
         if (diffCheck.exitCode === 0) {
+          let diffExcerpt = "";
+          try {
+            const diffOut = await executionHostClientRepo.runZeroLeakWorker(
+              {
+                workspaceRoot,
+                argv: ["git", "diff", "--unified=2", "--no-color"],
+                timeoutMs: 15000,
+              },
+              { hostId, timeoutMs: 20000 },
+            );
+            const rawDiff = diffOut.stdoutSnippet.trim();
+            if (rawDiff !== "") {
+              diffExcerpt = "\nObserved git diff excerpt:\n" + rawDiff.slice(0, 2400);
+            }
+          } catch {
+            // Diff excerpt is best-effort context for cold critics.
+          }
           return {
             ok: true,
-            summary: "Stage-0 Zero-Leak host check passed (git diff --check exit 0 on " + hostId + ").",
+            summary: "Stage-0 Zero-Leak host check passed (git diff --check exit 0 on " + hostId + ")." + diffExcerpt,
           };
         }
         const combined = (diffCheck.stdoutSnippet + "\n" + diffCheck.stderrSnippet).trim();
