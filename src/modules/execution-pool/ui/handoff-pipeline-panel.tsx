@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import { ModelDisplayChip, resolveModelDisplay, useOptionalProviderCatalog } from "@/src/modules/pm-room/ui";
 import {
   handoffGetStatusInputSchema,
   handoffGetStatusOutputSchema,
@@ -122,6 +123,7 @@ function formatTimestamp(timestamp: number | null): string {
 }
 
 function StageThreadTable({ stageThreads }: { stageThreads: readonly HandoffStageThreadRecord[] }): React.JSX.Element {
+  const providers = useOptionalProviderCatalog();
   return (
     <section className="go-card go-exec-section" aria-label="Autonomous handoff child threads">
       <div className="go-card-head-row">
@@ -163,8 +165,14 @@ function StageThreadTable({ stageThreads }: { stageThreads: readonly HandoffStag
                   <td><code className="go-mono">{thread.modelRole}</code></td>
                   <td>
                     <div className="go-exec-cell-stack">
-                      <code className="go-mono">{thread.providerId ?? "provider default"}</code>
-                      <span className="go-exec-cell-subtle">{thread.model ?? "model default"}</span>
+                      {(() => {
+                        const entry = resolveModelDisplay(thread, providers);
+                        return entry !== null ? (
+                          <ModelDisplayChip entry={entry} showCount={false} />
+                        ) : (
+                          <span className="go-exec-cell-subtle">по умолчанию</span>
+                        );
+                      })()}
                     </div>
                   </td>
                   <td><span className={threadStatusBadgeClass(thread.status)}>{thread.status}</span></td>

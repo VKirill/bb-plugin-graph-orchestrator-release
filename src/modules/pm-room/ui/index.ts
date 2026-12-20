@@ -11,6 +11,15 @@ export {
   ThreadRightSidebarPanel,
 } from "./right-sidebar-panel";
 export { GraphOrchDirectiveCard } from "./graph-orch-directive-card";
+export {
+  ModelDisplayChip,
+  humanizeModelId,
+  inferProviderIdFromModel,
+  resolveModelDisplay,
+  resolveStageModelEntries,
+  useOptionalProviderCatalog,
+  type ModelDisplayEntry,
+} from "./model-display";
 export { GraphThreadRowBadge, useGraphThreadRowStatuses } from "./thread-row-handoff-badge";
 export { PmAbcInteractionForm } from "./pm-abc-interaction-form";
 export { OrchestratorSettingsSection } from "./orchestrator-settings-section";

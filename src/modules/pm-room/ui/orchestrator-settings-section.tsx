@@ -14,6 +14,7 @@ import {
   type SettingsGetOutput,
 } from "@/src/contracts/pm-schemas";
 import type { OrchestratorStatus, VkCapabilities, rpcContract } from "@/src/contracts/rpc";
+import { ModelDisplayChip, resolveModelDisplay } from "./model-display";
 
 type SettingsTabId = "roles" | "quality" | "memory" | "bb-core";
 
@@ -166,9 +167,16 @@ function RoleModelRow(props: RoleModelRowProps): React.JSX.Element {
       <div className="go-role-row-head">
         <div>
           <strong>{ROLE_LABELS[props.roleId] ?? props.roleId}</strong>
-          <p className="go-muted">
-            <code className="go-mono">{binding.providerId}</code> · <code className="go-mono">{binding.model}</code>
-          </p>
+          <div className="go-muted">
+            {(() => {
+              const entry = resolveModelDisplay(binding, providerOptions);
+              return entry !== null ? (
+                <ModelDisplayChip entry={entry} compact showCount={false} />
+              ) : (
+                <span>{binding.model}</span>
+              );
+            })()}
+          </div>
         </div>
         <button
           type="button"

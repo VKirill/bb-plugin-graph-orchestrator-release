@@ -18,6 +18,12 @@ import type {
 import type { DiscoveryBriefRecord, QualityLoopMode } from "@/src/contracts/pm-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
 import type { SpecGetRunArtifactsOutput } from "@/src/contracts/spec-schemas";
+import {
+  ModelDisplayChip,
+  resolveStageModelEntries,
+  useOptionalProviderCatalog,
+  type ModelDisplayEntry,
+} from "./model-display";
 
 const directiveAttributesSchema = z.object({
   run: z.string().min(1).optional(),
@@ -70,7 +76,7 @@ interface LiveStageRow {
   stage: HandoffStage;
   label: string;
   state: StepState;
-  modelText: string | null;
+  modelEntries: readonly ModelDisplayEntry[];
   detail: string | null;
 }
 
@@ -88,32 +94,6 @@ function useOptionalNavigate(): ReturnType<typeof useBbNavigate> | null {
 
 function shortId(value: string): string {
   return value.length <= 16 ? value : value.slice(0, 14) + "…";
-}
-
-function formatModelLabel(stageThreads: readonly HandoffStageThreadRecord[]): string | null {
-  if (stageThreads.length === 0) {
-    return null;
-  }
-  const latest = stageThreads[stageThreads.length - 1]!;
-  if (
-    latest.role === "host" ||
-    latest.modelRole === "deterministic-ai-slop" ||
-    latest.modelRole === "stage0-zero-llm"
-  ) {
-    return "локальная проверка";
-  }
-  const models = [...new Set(
-    stageThreads
-      .map((item) => item.model ?? item.providerId)
-      .filter((value): value is string => value !== null && value !== ""),
-  )];
-  if (models.length === 0) {
-    return null;
-  }
-  if (models.length === 1) {
-    return stageThreads.length > 1 ? models[0]! + " ×" + String(stageThreads.length) : models[0]!;
-  }
-  return models.slice(0, 2).join(" / ");
 }
 
 function stageOrderForPipeline(
@@ -162,6 +142,7 @@ function stageOrderForPipeline(
 function buildLiveStageRows(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
+  providers: ReturnType<typeof useOptionalProviderCatalog>,
 ): LiveStageRow[] {
   const ordered = stageOrderForPipeline(pipeline, stageThreads);
   const currentIndex = ordered.findIndex((item) => item.stage === pipeline.stage);
@@ -204,7 +185,7 @@ function buildLiveStageRows(
       stage: item.stage,
       label: item.label,
       state,
-      modelText: formatModelLabel(matching),
+      modelEntries: resolveStageModelEntries(matching, providers),
       detail,
     };
   });
@@ -308,6 +289,7 @@ function isRelevantRealtimeEvent(payload: unknown, runId: string | undefined, br
 export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): React.JSX.Element {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useOptionalNavigate();
+  const providers = useOptionalProviderCatalog();
   const parsedAttributes = useMemo(
     () => directiveAttributesSchema.safeParse(props.attributes),
     [props.attributes],
@@ -446,7 +428,7 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
   }
 
   if (handoffPipeline !== null) {
-    const rows = buildLiveStageRows(handoffPipeline, stageThreads);
+    const rows = buildLiveStageRows(handoffPipeline, stageThreads, providers);
     const activeThread = activeStageThreadForPipeline(handoffPipeline, stageThreads);
     const workType = handoffPipeline.workType ?? "backend";
     const routeLabel = workType === "content-post"
@@ -486,9 +468,17 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
               </span>
               <div className="go-live-step-main">
                 <span className="go-live-step-label">{row.label}</span>
-                {row.modelText !== null || row.detail !== null ? (
+                {row.modelEntries.length > 0 || row.detail !== null ? (
                   <span className="go-live-step-meta">
-                    {[row.modelText, row.detail].filter((part): part is string => part !== null).join(" · ")}
+                    {row.modelEntries.slice(0, 3).map((entry) => (
+                      <ModelDisplayChip key={entry.key} entry={entry} compact />
+                    ))}
+                    {row.detail !== null ? (
+                      <span className="go-live-step-detail">
+                        {row.modelEntries.length > 0 ? "· " : ""}
+                        {row.detail}
+                      </span>
+                    ) : null}
                   </span>
                 ) : null}
               </div>

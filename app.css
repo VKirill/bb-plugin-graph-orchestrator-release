@@ -5437,10 +5437,56 @@
 }
 
 .go-live-step-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+  margin-top: 2px;
   color: var(--go-lc-muted);
   font-size: 0.72rem;
   line-height: 1.3;
   overflow-wrap: anywhere;
+}
+
+.go-live-step-detail {
+  color: var(--go-lc-muted);
+  font-size: 0.72rem;
+  line-height: 1.3;
+}
+
+.go-model-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--go-lc-ink, var(--go-fg-token));
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.25;
+}
+
+.go-model-chip-compact {
+  font-size: 0.72rem;
+  color: color-mix(in srgb, var(--go-lc-ink, var(--go-fg-token)) 86%, var(--go-lc-muted, var(--go-muted-token)));
+}
+
+.go-model-chip-local {
+  color: var(--go-lc-muted, var(--go-muted-token));
+  font-weight: 450;
+}
+
+.go-model-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+}
+
+.go-model-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .go-live-step-state {

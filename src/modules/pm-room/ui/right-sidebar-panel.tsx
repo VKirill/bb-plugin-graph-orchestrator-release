@@ -37,6 +37,7 @@ import type {
 } from "@/src/contracts/playbook-dreamer-schemas";
 import type { M9OverviewOutput } from "@/src/contracts/m9-growth-packs-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
+import { ModelDisplayChip, resolveModelDisplay } from "./model-display";
 
 export const GRAPH_ORCHESTRATOR_SIDEBAR_TAB_ID = "graph-orchestrator-panel";
 export const GRAPH_ORCHESTRATOR_NEW_THREAD_ACTION_ID = "graph-orchestrator-new-thread";
@@ -996,26 +997,17 @@ function activeStageThread(stageThreads: readonly HandoffStageThreadRecord[]): H
   );
 }
 
-function stageModelBadge(stageThread: HandoffStageThreadRecord | null): string {
-  if (stageThread === null) {
-    return "модель уточняется";
-  }
-  if (stageThread.role === "host" || stageThread.modelRole === "deterministic-ai-slop" || stageThread.modelRole === "stage0-zero-llm") {
-    return "локальная проверка";
-  }
-  const parts = [stageThread.providerId, stageThread.model].filter((part): part is string => part !== null && part !== "");
-  return parts.length === 0 ? "модель уточняется" : parts.join(" · ");
-}
-
 function PipelineCard(props: {
   pipeline: HandoffPipelineRecord;
   stageThreads: readonly HandoffStageThreadRecord[];
+  providers: ReturnType<typeof experimental_useProviders>["providers"];
   busy: boolean;
   onOpenThread?: (threadId: string) => void;
   onPauseOrResume(pipeline: HandoffPipelineRecord): void;
 }): React.JSX.Element {
   const pipeline = props.pipeline;
   const stageThread = activeStageThread(props.stageThreads);
+  const modelEntry = stageThread === null ? null : resolveModelDisplay(stageThread, props.providers);
   const canPause = pipeline.status === "running" || pipeline.status === "awaiting_human" || pipeline.status === "paused";
   return (
     <article className="go-sidebar-work-card">
@@ -1045,7 +1037,9 @@ function PipelineCard(props: {
       <div className="go-sidebar-model-badges" aria-label="Активная модель">
         <span className="go-sidebar-chip">{ROUTE_LABELS[pipeline.routeKind]}</span>
         <span className="go-sidebar-chip">{stageThread?.role ?? "роль уточняется"}</span>
-        <span className="go-sidebar-chip">{stageModelBadge(stageThread)}</span>
+        <span className="go-sidebar-chip">
+          {modelEntry !== null ? <ModelDisplayChip entry={modelEntry} compact showCount={false} /> : "модель уточняется"}
+        </span>
       </div>
       {pipeline.error !== null ? <p className="go-sidebar-error">{pipeline.error}</p> : null}
     </article>
@@ -1059,6 +1053,7 @@ function WorkTab(props: {
 }): React.JSX.Element {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useOptionalNavigate();
+  const providersState = useOptionalProviders();
   const work = useActiveWork(props.projectId);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
@@ -1160,6 +1155,7 @@ function WorkTab(props: {
             key={pipeline.pipelineId}
             pipeline={pipeline}
             stageThreads={work.stageThreadsByRun[pipeline.runId] ?? []}
+            providers={providersState.providers}
             busy={busyKey === pipeline.runId}
             onOpenThread={navigate === null ? undefined : openThread}
             onPauseOrResume={(item) => void pauseOrResume(item)}
@@ -1302,7 +1298,12 @@ function SidebarRolePickerRow(props: {
         </button>
       ) : (
         <div className="go-sidebar-model-fallback">
-          <code>{props.binding.providerId} · {props.binding.model} · {props.binding.reasoningLevel}</code>
+          {(() => {
+            const fallbackEntry = resolveModelDisplay(props.binding, providers);
+            return fallbackEntry !== null
+              ? <ModelDisplayChip entry={fallbackEntry} showCount={false} />
+              : <span>{props.binding.model}</span>;
+          })()}
           {providersReady && !bindingProviderKnown ? (
             <button
               type="button"
