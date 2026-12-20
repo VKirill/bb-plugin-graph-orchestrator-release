@@ -96,6 +96,8 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
 
   const nowFn = options?.nowFn ?? (() => Date.now());
   const coreBridgeService = createCoreBridgeService(bb);
+  const settingsKvRepo = createSettingsKvRepo({ coreBridgeService });
+  const settingsService = createSettingsService({ settingsKvRepo, coreBridgeService });
   const executionPoolSqliteRepo = createExecutionPoolSqliteRepo(bb, {
     ...(options?.nowFn === undefined ? {} : { nowFn: options.nowFn }),
   });
@@ -104,6 +106,10 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     sqliteRepo: executionPoolSqliteRepo,
     hostCaller: executionHostClientRepo,
     coreBridgeService,
+    resolveRoleModelBinding: async (roleKey) => {
+      const settings = await settingsService.getSettings();
+      return settings.roleModels[roleKey] ?? null;
+    },
     ...(options?.nowFn === undefined ? {} : { nowFn: options.nowFn }),
     ...(options?.defaultLimits === undefined ? {} : { defaultLimits: options.defaultLimits }),
   });
@@ -139,8 +145,6 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     nowFn,
   });
   const pmSqliteRepo = createPmSqliteRepo(bb);
-  const settingsKvRepo = createSettingsKvRepo({ coreBridgeService });
-  const settingsService = createSettingsService({ settingsKvRepo, coreBridgeService });
   const codeIntelRepo = createCodeIntelRepo();
   const pmHostClientRepo = createPmHostClientRepo(bb);
   const pmRoomService = createPmRoomService({
@@ -186,7 +190,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
         instructions: [
           "Graph Orchestrator AI-PM & Pipeline mode is active for this thread.",
           `Active preferences: route=${prefs.routeOverride}, qualityLoop=${prefs.qualityLoopMode}, appetite=${prefs.appetitePreset}.`,
-          "Follow the gated workflow: (1) ground the repo with graph_orchestrator_pm_ground and check memory via graph_orchestrator_memory_search; (2) for feature work, propose 3 concrete A/B/C options with appetite and No-Gos via graph_orchestrator_pm_propose_brief (never self-approve G1); (3) after G1 approval, spawn isolated role threads (code-worker, critic, docs-writer) via graph_orchestrator_spawn_role to run Council/Spec/TDD/Execution/Review; (4) emit ::graph-orch{run=\"<runId>\" brief=\"<briefId>\"} on milestones so BB renders the live status card; (5) respect route locks (docs blocks code edits, research is read-only) and record lessons via graph_orchestrator_distiller_record_event.",
+          "Follow the gated workflow: (1) ground the repo with graph_orchestrator_pm_ground and check memory via graph_orchestrator_memory_search; (2) for feature work, propose 3 concrete A/B/C options with appetite and No-Gos via graph_orchestrator_pm_propose_brief (never self-approve G1); (3) after G1 approval, spawn isolated role threads via graph_orchestrator_spawn_role with matching modelRole (spec-architect, plan-critic, code-worker, fixer, fixer-strong, spec-critic, code-critic, security-critic, visual-critic) so each stage runs on its configured provider/model; (4) emit ::graph-orch{run=\"<runId>\" brief=\"<briefId>\"} on milestones so BB renders the live status card; (5) respect route locks (docs blocks code edits, research is read-only) and record lessons via graph_orchestrator_distiller_record_event.",
         ].join("\n"),
       };
     },

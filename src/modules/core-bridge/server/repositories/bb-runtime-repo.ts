@@ -77,6 +77,10 @@ export interface SpawnKeyedThreadParams {
   spawnResult: RoleSpawnResult;
   projectId?: string;
   environmentId?: string;
+  providerId?: string;
+  model?: string;
+  reasoningLevel?: string;
+  serviceTier?: string;
 }
 
 export interface SpawnKeyedThreadResult {
@@ -684,11 +688,27 @@ function isVkRequiredPolicyUnsupportedError(error: unknown): boolean {
   );
 }
 
+function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<string, unknown> {
+  const providerId = params.providerId?.trim();
+  const model = params.model?.trim();
+  const reasoningLevel = params.reasoningLevel?.trim();
+  const serviceTier = params.serviceTier?.trim();
+  return {
+    ...(providerId !== undefined && providerId !== "" ? { providerId } : {}),
+    ...(model !== undefined && model !== "" && model !== "default" ? { model } : {}),
+    ...(reasoningLevel !== undefined && reasoningLevel !== "" && reasoningLevel !== "default"
+      ? { reasoningLevel }
+      : {}),
+    ...(serviceTier !== undefined && serviceTier !== "" && serviceTier !== "default" ? { serviceTier } : {}),
+  };
+}
+
   async function spawnKeyedThread(params: SpawnKeyedThreadParams): Promise<SpawnKeyedThreadResult> {
     const threads = readThreadsArea(bb);
     if (threads === undefined) {
       throw new Error("BB SDK threads area is unavailable (SDK not bound)");
     }
+    const modelExecutionFields = buildModelExecutionFields(params);
     const vkSpawnKeyed = asFn(threads["experimental_vkSpawnKeyed"]);
     if (vkSpawnKeyed !== undefined) {
       const spawnOptions = params.spawnResult.spawnOptions as unknown as Record<string, unknown>;
@@ -709,6 +729,7 @@ function isVkRequiredPolicyUnsupportedError(error: unknown): boolean {
       const buildVkPayload = (includePolicy: boolean): Record<string, unknown> => ({
         key: params.threadKey,
         ...(projectId !== "" ? { projectId } : {}),
+        ...modelExecutionFields,
         environment,
         prompt,
         ...(title !== undefined ? { title } : {}),
@@ -834,6 +855,7 @@ function isVkRequiredPolicyUnsupportedError(error: unknown): boolean {
     const prompt = typeof spawnOptions["prompt"] === "string" ? spawnOptions["prompt"] : "";
     const cleanArgs: Parameters<BbPluginApi["sdk"]["threads"]["spawn"]>[0] = {
       projectId,
+      ...modelExecutionFields,
       environment,
       prompt,
       ...(title !== undefined ? { title } : {}),

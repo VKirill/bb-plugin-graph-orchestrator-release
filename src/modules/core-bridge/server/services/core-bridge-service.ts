@@ -58,6 +58,10 @@ export interface SpawnRoleThreadParams {
   prompt: string;
   projectId?: string;
   environmentId?: string;
+  providerId?: string;
+  model?: string;
+  reasoningLevel?: string;
+  serviceTier?: string;
   extraMetadata?: Record<string, unknown>;
 }
 
@@ -219,6 +223,10 @@ export function createCoreBridgeService(
         spawnResult,
         projectId: params.projectId,
         environmentId: params.environmentId,
+        providerId: params.providerId,
+        model: params.model,
+        reasoningLevel: params.reasoningLevel,
+        serviceTier: params.serviceTier,
       });
       logger.info("spawnRoleThread", "Role thread spawned", {
         threadKey: params.threadKey,

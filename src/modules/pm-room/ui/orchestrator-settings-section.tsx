@@ -29,24 +29,28 @@ const SETTINGS_TABS: readonly { id: SettingsTabId; label: string }[] = [
 
 const STANDARD_ROLE_IDS = [
   "pm-readonly",
-  "spec-planner",
+  "spec-architect",
   "plan-critic",
   "code-worker",
-  "stage0-robot",
-  "review-ray",
-  "verify-finder",
-  "merge-judge",
+  "fixer",
+  "fixer-strong",
+  "spec-critic",
+  "code-critic",
+  "security-critic",
+  "visual-critic",
 ] as const;
 
 const ROLE_LABELS: Record<string, string> = {
-  "pm-readonly": "AI-PM / Architect",
-  "spec-planner": "Spec & Wave Planner",
-  "plan-critic": "Blind Plan Critic",
+  "pm-readonly": "AI-PM / Explore",
+  "spec-architect": "Architect & Spec Planner",
+  "plan-critic": "Blind Plan Critic (G4)",
   "code-worker": "Wave Code Worker",
-  "stage0-robot": "Stage-0 Robot",
-  "review-ray": "Cold Review Ray",
-  "verify-finder": "Verify-the-Finder",
-  "merge-judge": "Merge Judge",
+  fixer: "Fast Fixer",
+  "fixer-strong": "Strong Fixer (Escalation)",
+  "spec-critic": "Plan Verifier (Verify vs Plan)",
+  "code-critic": "Code Reviewer (Cold Ray)",
+  "security-critic": "Security Reviewer",
+  "visual-critic": "Visual & UI Verifier",
 };
 
 const VK_HOOK_KEYS: readonly (keyof VkCapabilities)[] = [

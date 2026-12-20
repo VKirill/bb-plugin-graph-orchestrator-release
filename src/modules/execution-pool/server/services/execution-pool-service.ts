@@ -54,10 +54,18 @@ import {
   type ExecutionPoolSqliteRepo,
 } from "../repositories/execution-pool-sqlite-repo";
 
+export interface ResolvedRoleModelBinding {
+  providerId: string;
+  model: string;
+  reasoningLevel?: string;
+  serviceTier?: string;
+}
+
 export interface ExecutionPoolServiceDeps {
   sqliteRepo: ExecutionPoolSqliteRepo;
   hostCaller: ExecutionHostCaller;
   coreBridgeService: CoreBridgeService;
+  resolveRoleModelBinding?: (roleKey: string) => Promise<ResolvedRoleModelBinding | null>;
   nowFn?: () => number;
   defaultLimits?: Partial<PoolSchedulerLimits>;
   logger?: StructuredLogger;
@@ -493,9 +501,21 @@ export function createExecutionPoolService(deps: ExecutionPoolServiceDeps): Exec
 
   async function spawnRoleThread(input: ExecSpawnRoleThreadCallInput): Promise<ExecSpawnRoleThreadOutput> {
     const parsed = execSpawnRoleThreadInputSchema.parse(input);
+    const modelRole = parsed.modelRole ?? parsed.role;
+    const configuredBinding =
+      deps.resolveRoleModelBinding === undefined
+        ? null
+        : await deps.resolveRoleModelBinding(modelRole).catch(() => null);
+    const providerId = parsed.providerId ?? configuredBinding?.providerId;
+    const model = parsed.model ?? configuredBinding?.model;
+    const reasoningLevel = parsed.reasoningLevel ?? configuredBinding?.reasoningLevel;
+    const serviceTier = parsed.serviceTier ?? configuredBinding?.serviceTier;
     const extraMetadata: Record<string, unknown> = {
+      modelRole,
       ...(parsed.runId !== undefined ? { runId: parsed.runId } : {}),
       ...(parsed.nodeId !== undefined ? { nodeId: parsed.nodeId } : {}),
+      ...(providerId !== undefined ? { providerId } : {}),
+      ...(model !== undefined ? { model } : {}),
     };
     const outcome = await coreBridgeService.spawnRoleThread({
       projectId: parsed.projectId,
@@ -504,14 +524,21 @@ export function createExecutionPoolService(deps: ExecutionPoolServiceDeps): Exec
       threadKey: parsed.threadKey,
       title: parsed.title,
       prompt: parsed.prompt,
+      ...(providerId !== undefined ? { providerId } : {}),
+      ...(model !== undefined ? { model } : {}),
+      ...(reasoningLevel !== undefined ? { reasoningLevel } : {}),
+      ...(serviceTier !== undefined ? { serviceTier } : {}),
       extraMetadata,
     });
     coreBridgeService.publishRealtime("graph-orchestrator", {
       type: "exec.role_thread.spawned",
       role: parsed.role,
+      modelRole,
       threadKey: parsed.threadKey,
       threadId: outcome.threadId,
       reused: outcome.reused,
+      ...(providerId !== undefined ? { providerId } : {}),
+      ...(model !== undefined ? { model } : {}),
       ...(parsed.runId !== undefined ? { runId: parsed.runId } : {}),
       ...(parsed.nodeId !== undefined ? { nodeId: parsed.nodeId } : {}),
     });
@@ -520,6 +547,10 @@ export function createExecutionPoolService(deps: ExecutionPoolServiceDeps): Exec
       threadId: outcome.threadId,
       reused: outcome.reused,
       role: parsed.role,
+      modelRole,
+      ...(providerId !== undefined ? { providerId } : {}),
+      ...(model !== undefined ? { model } : {}),
+      ...(reasoningLevel !== undefined ? { reasoningLevel } : {}),
       policyEnforcement: outcome.policyEnforcement,
       via: outcome.via,
     };

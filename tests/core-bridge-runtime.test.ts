@@ -322,11 +322,17 @@ describe("core-bridge vk-fork-0.52 runtime", () => {
         role: "code-worker",
         title: "VK worker",
         prompt: "Do the slice.",
+        providerId: "devin",
+        model: "swe-2-1-medium",
+        reasoningLevel: "high",
       });
       expect(spawned.policyEnforcement).toBe("vk-enforced");
       expect(spawned.via).toBe("vk-spawn-keyed");
       expect(calls.spawns).toHaveLength(1);
       expect(calls.spawns[0]?.[0]).toMatchObject({
+        providerId: "devin",
+        model: "swe-2-1-medium",
+        reasoningLevel: "high",
         experimental_vkRequiredSessionPolicy: {
           version: 1,
           policy: {
