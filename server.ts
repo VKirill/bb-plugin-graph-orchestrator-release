@@ -33,6 +33,8 @@ import {
   MEMORY_HUB_BITEMPORAL_MIGRATION_STATEMENTS,
   MEMORY_HUB_MIGRATION_STATEMENTS,
   MEMORY_TOOL_NAMES,
+  PLAYBOOK_DREAMER_MIGRATION_STATEMENTS,
+  PLAYBOOK_DREAMER_TOOL_NAMES,
   createDistillerHostClientRepo,
   createDistillerRpcHandlers,
   createDistillerService,
@@ -41,8 +43,12 @@ import {
   createMemoryHubService,
   createMemoryRpcHandlers,
   createMemorySqliteRepo,
+  createPlaybookDreamerRpcHandlers,
+  createPlaybookDreamerService,
+  createPlaybookDreamerSqliteRepo,
   registerDistillerTools,
   registerMemoryTools,
+  registerPlaybookDreamerTools,
 } from "@/src/modules/memory-hub/server";
 import { buildDialogModeInstructions } from "@/src/modules/pm-room";
 import {
@@ -74,6 +80,7 @@ export const ALL_PLUGIN_TOOL_NAMES = [
   ...HANDOFF_TOOL_NAMES,
   ...REVIEW_GATE_TOOL_NAMES,
   ...DISTILLER_TOOL_NAMES,
+  ...PLAYBOOK_DREAMER_TOOL_NAMES,
 ] as const;
 export const ALL_MIGRATION_STATEMENTS = [
   ...CORE_BRIDGE_MIGRATION_STATEMENTS,
@@ -86,6 +93,7 @@ export const ALL_MIGRATION_STATEMENTS = [
   ...REVIEW_GATE_MIGRATION_STATEMENTS,
   ...DISTILLER_MIGRATION_STATEMENTS,
   ...HANDOFF_MIGRATION_STATEMENTS,
+  ...PLAYBOOK_DREAMER_MIGRATION_STATEMENTS,
 ] as const;
 const logger = createLogger("GraphOrchestratorServer");
 let activeLifecycleHandler: LifecycleHandler | null = null;
@@ -200,6 +208,15 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     distillerSqliteRepo,
     hostCaller: distillerHostClientRepo,
     coreBridgeService,
+    nowFn,
+  });
+  const playbookDreamerSqliteRepo = createPlaybookDreamerSqliteRepo(bb, { nowFn });
+  playbookDreamerSqliteRepo.ensureSeeded();
+  const playbookDreamerService = createPlaybookDreamerService({
+    bb,
+    repo: playbookDreamerSqliteRepo,
+    coreBridgeService,
+    distillerService,
     nowFn,
   });
   const pmSqliteRepo = createPmSqliteRepo(bb);
@@ -369,6 +386,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     ...createHandoffRpcHandlers({ handoffDriverService, coreBridgeService }),
     ...createReviewRpcHandlers({ reviewGateService, coreBridgeService }),
     ...createDistillerRpcHandlers({ distillerService, coreBridgeService }),
+    ...createPlaybookDreamerRpcHandlers({ service: playbookDreamerService, coreBridgeService }),
   });
   registerDagTools(bb, { coreBridgeService, dagRunService });
   registerMemoryTools(bb, { memoryHubService, coreBridgeService });
@@ -384,9 +402,11 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
       const settings = await settingsService.getSettings();
       return Object.values(settings.roleModels).filter((binding) => binding !== null).length;
     },
+    playbookDreamer: playbookDreamerService,
   });
   registerReviewTools(bb, { reviewGateService, coreBridgeService });
   registerDistillerTools(bb, { distillerService, coreBridgeService });
+  registerPlaybookDreamerTools(bb, { service: playbookDreamerService, coreBridgeService });
   coreBridgeService.scheduleIsolatedJob({
     name: "watchdog-24x7",
     cron: "*/2 * * * *",
@@ -414,6 +434,11 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
       if (!settings.nightlyDistillerEnabled) {
         return;
       }
+      await playbookDreamerService.runNocturnalDream({
+        trigger: "nightly_cron",
+        lookbackHours: 24,
+        maxThreads: 30,
+      });
       const activeRuns = dagRunService.listRuns();
       const projectIds = [...new Set(activeRuns.map((run) => run.projectId))];
       for (const projectId of projectIds) {

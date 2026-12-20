@@ -88,3 +88,27 @@ export {
   type DistillerToolName,
   type DistillerToolsDeps,
 } from "./handlers/distiller-tools";
+export {
+  PLAYBOOK_DREAMER_MIGRATION_STATEMENTS,
+  createPlaybookDreamerSqliteRepo,
+  type PlaybookDreamerSqliteRepo,
+  type PlaybookDreamerSqliteRepoOptions,
+} from "./repositories/playbook-dreamer-sqlite-repo";
+export {
+  createPlaybookDreamerService,
+  type PlaybookDreamerService,
+  type PlaybookDreamerServiceDeps,
+} from "./services/playbook-dreamer-service";
+export {
+  createPlaybookDreamerRpcHandlers,
+  playbookDreamerRpcContract,
+  playbookDreamerRpcEndpoints,
+  type PlaybookDreamerRpcDeps,
+  type PlaybookDreamerRpcHandlers,
+} from "./handlers/playbook-dreamer-rpc";
+export {
+  PLAYBOOK_DREAMER_TOOL_NAMES,
+  registerPlaybookDreamerTools,
+  type PlaybookDreamerToolName,
+  type PlaybookDreamerToolsDeps,
+} from "./handlers/playbook-dreamer-tools";

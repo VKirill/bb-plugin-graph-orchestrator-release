@@ -31,6 +31,10 @@ import type {
   RoleModelBinding,
   SettingsGetOutput,
 } from "@/src/contracts/pm-schemas";
+import type {
+  DreamerGetDigestOutput,
+  PlaybookRecord,
+} from "@/src/contracts/playbook-dreamer-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
 
 export const GRAPH_ORCHESTRATOR_SIDEBAR_TAB_ID = "graph-orchestrator-panel";
@@ -454,6 +458,270 @@ function WikiFileChips(props: {
   );
 }
 
+function MorningDigestCard(props: { projectId: string | null }): React.JSX.Element {
+  const rpc = useRpc<typeof rpcContract>();
+  const [digest, setDigest] = useState<DreamerGetDigestOutput | null>(null);
+  const [running, setRunning] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const mountedRef = useMountedRef();
+
+  const refresh = useCallback(async () => {
+    try {
+      const loaded = await rpc.call("dreamerGetDigest", { limit: 6 });
+      if (mountedRef.current) {
+        setDigest(loaded);
+        setError("");
+      }
+    } catch {
+      // Ignore transient digest load errors when panel initializes.
+    }
+  }, [mountedRef, rpc]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const handleRealtime = useCallback((payload: unknown) => {
+    if (typeof payload === "object" && payload !== null) {
+      const type = (payload as { type?: unknown }).type;
+      if (type === "dreamer.digest.updated") {
+        void refresh();
+      }
+    }
+  }, [refresh]);
+  useRealtime("graph-orchestrator", handleRealtime);
+
+  const runDreamNow = useCallback(async () => {
+    setRunning(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await rpc.call("dreamerRunNow", {
+        trigger: "manual",
+        ...(props.projectId === null ? {} : { projectId: props.projectId }),
+        lookbackHours: 48,
+        maxThreads: 25,
+      });
+      if (mountedRef.current) {
+        setNotice(res.run.summary + " · новых предложений: " + String(res.newProposals.length));
+      }
+      await refresh();
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(errorMessage(err, "Не удалось запустить разбор чатов."));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setRunning(false);
+      }
+    }
+  }, [mountedRef, props.projectId, refresh, rpc]);
+
+  const decide = useCallback(async (proposalId: string, decision: "accept" | "reject") => {
+    setBusyId(proposalId);
+    setError("");
+    setNotice("");
+    try {
+      const res = await rpc.call("dreamerDecideProposal", { proposalId, decision });
+      if (!res.ok) {
+        setError("Не удалось сохранить решение: " + res.reasonCode);
+      } else {
+        setNotice(decision === "accept" ? "Предложение принято и применено." : "Предложение отклонено.");
+      }
+      await refresh();
+    } catch (err) {
+      setError(errorMessage(err, "Ошибка сохранения решения."));
+    } finally {
+      setBusyId(null);
+    }
+  }, [refresh, rpc]);
+
+  const pending = (digest?.proposals ?? []).filter((item) => item.status === "pending").slice(0, 4);
+
+  return (
+    <section className="go-sidebar-card" aria-label="Утренняя сводка ночного разбора">
+      <div className="go-sidebar-card-head">
+        <div>
+          <h3>Утренняя сводка</h3>
+          <p>
+            Вкус: +{digest?.tasteCounts.approved ?? 0} / −{digest?.tasteCounts.rejected ?? 0} (окно 15/15)
+          </p>
+        </div>
+        <span className="go-sidebar-count">{digest?.pendingCount ?? 0}</span>
+      </div>
+      {digest?.latestRun ? <p className="go-sidebar-muted">{digest.latestRun.summary}</p> : null}
+      {notice !== "" ? <p className="go-sidebar-notice" role="status">{notice}</p> : null}
+      {error !== "" ? <div className="go-sidebar-error" role="alert">{error}</div> : null}
+      {pending.length === 0 ? (
+        <p className="go-sidebar-muted">Новых предложений пока нет. Разбор идёт автоматически в 03:00.</p>
+      ) : (
+        <div className="go-sidebar-stack">
+          {pending.map((item) => (
+            <article className="go-sidebar-work-card" key={item.proposalId}>
+              <div className="go-sidebar-work-head">
+                <div>
+                  <strong>{item.title}</strong>
+                  <span>{item.summary}</span>
+                </div>
+              </div>
+              <div className="go-sidebar-work-btns">
+                <button
+                  type="button"
+                  className="go-sidebar-small-btn"
+                  disabled={busyId === item.proposalId}
+                  onClick={() => void decide(item.proposalId, "accept")}
+                >
+                  Принять
+                </button>
+                <button
+                  type="button"
+                  className="go-sidebar-small-btn"
+                  disabled={busyId === item.proposalId}
+                  onClick={() => void decide(item.proposalId, "reject")}
+                >
+                  Отклонить
+                </button>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+      <button type="button" className="go-sidebar-secondary-btn" disabled={running} onClick={() => void runDreamNow()}>
+        <BbIcon name="Sparkles" className="go-sidebar-inline-icon" aria-hidden="true" />
+        <span>{running ? "Разбираем чаты…" : "Разобрать чаты сейчас"}</span>
+      </button>
+    </section>
+  );
+}
+
+function PlaybooksCard(): React.JSX.Element {
+  const rpc = useRpc<typeof rpcContract>();
+  const [playbooks, setPlaybooks] = useState<PlaybookRecord[]>([]);
+  const [creating, setCreating] = useState(false);
+  const [slug, setSlug] = useState("");
+  const [title, setTitle] = useState("");
+  const [domain, setDomain] = useState("marketing");
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const mountedRef = useMountedRef();
+
+  const refresh = useCallback(async () => {
+    try {
+      const loaded = await rpc.call("playbookList", { status: "active" });
+      if (mountedRef.current) {
+        setPlaybooks(loaded);
+      }
+    } catch {
+      // Ignore transient playbook load errors.
+    }
+  }, [mountedRef, rpc]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const handleRealtime = useCallback((payload: unknown) => {
+    if (typeof payload === "object" && payload !== null && (payload as { type?: unknown }).type === "playbooks.updated") {
+      void refresh();
+    }
+  }, [refresh]);
+  useRealtime("graph-orchestrator", handleRealtime);
+
+  const createCustom = useCallback(async () => {
+    const cleanSlug = slug.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+    const cleanTitle = title.trim();
+    if (cleanSlug.length < 2 || cleanTitle === "") {
+      setError("Укажите латинский код (например, reels-pack) и название.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await rpc.call("playbookUpsert", {
+        slug: cleanSlug,
+        title: cleanTitle,
+        description: "Пользовательский сценарий для направления " + domain + ".",
+        domain: domain.trim() || "general",
+        routeKind: "docs",
+        baseWorkType: "content-post",
+        triggerKeywords: [cleanSlug, domain.trim() || "general"],
+        source: "owner",
+        status: "active",
+        stages: [
+          {
+            stageId: "execute",
+            label: "Выполнение",
+            role: "docs-writer",
+            modelRole: "content-writer",
+            promptTemplate: "Follow the custom playbook " + cleanTitle + " cleanly.",
+            requiredSkills: [],
+            gates: ["voice_review"],
+          },
+        ],
+      });
+      setSlug("");
+      setTitle("");
+      setCreating(false);
+      setNotice("Сценарий «" + cleanTitle + "» добавлен.");
+      await refresh();
+    } catch (err) {
+      setError(errorMessage(err, "Не удалось сохранить сценарий."));
+    } finally {
+      setSaving(false);
+    }
+  }, [domain, refresh, rpc, slug, title]);
+
+  return (
+    <section className="go-sidebar-card" aria-label="Сценарии-плейбуки">
+      <div className="go-sidebar-card-head">
+        <div>
+          <h3>Сценарии-плейбуки</h3>
+          <p>Открытый реестр маршрутов без лимита.</p>
+        </div>
+        <span className="go-sidebar-count">{playbooks.length}</span>
+      </div>
+      {notice !== "" ? <p className="go-sidebar-notice" role="status">{notice}</p> : null}
+      {error !== "" ? <div className="go-sidebar-error" role="alert">{error}</div> : null}
+      <div className="go-sidebar-model-table">
+        {playbooks.slice(0, 8).map((pb) => (
+          <div className="go-sidebar-model-row" key={pb.playbookId}>
+            <div className="go-sidebar-model-head">
+              <div>
+                <strong>{pb.title}</strong>
+                <span>{pb.slug} · {pb.domain}</span>
+              </div>
+              <span className="go-sidebar-chip">{pb.stages.length} ш.</span>
+            </div>
+          </div>
+        ))}
+      </div>
+      {creating ? (
+        <div className="go-sidebar-form">
+          <input type="text" value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="Код, например: reels-pack" />
+          <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Название сценария" />
+          <input type="text" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="Направление (marketing, reels, ads)" />
+          <div className="go-sidebar-work-btns">
+            <button type="button" className="go-sidebar-primary-btn" disabled={saving} onClick={() => void createCustom()}>
+              {saving ? "Сохраняем…" : "Сохранить"}
+            </button>
+            <button type="button" className="go-sidebar-small-btn" onClick={() => setCreating(false)}>
+              Отмена
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button type="button" className="go-sidebar-secondary-btn" onClick={() => setCreating(true)}>
+          + Добавить сценарий
+        </button>
+      )}
+    </section>
+  );
+}
+
 function ProjectTab(props: {
   projectId: string | null;
   passport: PmGetProjectPassportOutput | null;
@@ -552,6 +820,8 @@ function ProjectTab(props: {
           </button>
         </div>
       </section>
+
+      <MorningDigestCard projectId={props.projectId} />
     </div>
   );
 }
@@ -1132,6 +1402,8 @@ function PlanTab(props: {
           </button>
         </div>
       </section>
+
+      <PlaybooksCard />
     </div>
   );
 }

@@ -30,6 +30,21 @@ import {
   distillerVerifyIdentityManifestOutputSchema,
 } from "./distiller-schemas";
 import {
+  dreamerDecideProposalInputSchema,
+  dreamerDecideProposalOutputSchema,
+  dreamerGetDigestInputSchema,
+  dreamerGetDigestOutputSchema,
+  dreamerListTasteInputSchema,
+  dreamerListTasteOutputSchema,
+  dreamerRunNowInputSchema,
+  dreamerRunNowOutputSchema,
+  playbookListInputSchema,
+  playbookListOutputSchema,
+  playbookRecordSchema,
+  playbookSetStatusInputSchema,
+  playbookUpsertInputSchema,
+} from "./playbook-dreamer-schemas";
+import {
   execDispatchNodeInputSchema,
   execDispatchNodeOutputSchema,
   execGetPoolStatusInputSchema,
@@ -455,12 +470,44 @@ const m4RpcEndpoints = {
 export const m4RpcContract = defineRpcContract(m4RpcEndpoints);
 export type M4RpcContract = typeof m4RpcContract;
 
+export const playbookDreamerRpcEndpoints = {
+  playbookList: {
+    input: playbookListInputSchema,
+    output: playbookListOutputSchema,
+  },
+  playbookUpsert: {
+    input: playbookUpsertInputSchema,
+    output: playbookRecordSchema,
+  },
+  playbookSetStatus: {
+    input: playbookSetStatusInputSchema,
+    output: playbookRecordSchema.nullable(),
+  },
+  dreamerRunNow: {
+    input: dreamerRunNowInputSchema,
+    output: dreamerRunNowOutputSchema,
+  },
+  dreamerGetDigest: {
+    input: dreamerGetDigestInputSchema,
+    output: dreamerGetDigestOutputSchema,
+  },
+  dreamerDecideProposal: {
+    input: dreamerDecideProposalInputSchema,
+    output: dreamerDecideProposalOutputSchema,
+  },
+  dreamerListTaste: {
+    input: dreamerListTasteInputSchema,
+    output: dreamerListTasteOutputSchema,
+  },
+} as const;
+
 export const rpcContract = defineRpcContract({
   ...m4RpcEndpoints,
   ...execRpcEndpoints,
   ...handoffRpcEndpoints,
   ...reviewRpcEndpoints,
   ...distillerRpcEndpoints,
+  ...playbookDreamerRpcEndpoints,
 });
 
 export type RpcContract = typeof rpcContract;

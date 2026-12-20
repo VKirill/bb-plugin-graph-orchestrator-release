@@ -291,7 +291,7 @@ describe("m7 sleep-distiller composed server and host end-to-end", () => {
   it("boots with 64 append-only migrations, 14 tools, 50 RPCs, 17 host methods, and a SQLite-free host bundle", async () => {
     const env = createComposedEnv();
     try {
-      expect(ALL_MIGRATION_STATEMENTS).toHaveLength(70);
+      expect(ALL_MIGRATION_STATEMENTS).toHaveLength(77);
       const database = env.host.bb.storage.database();
       expect(database.name).not.toBe(":memory:");
       expect(database.name).toContain(tmpdir());
@@ -299,7 +299,7 @@ describe("m7 sleep-distiller composed server and host end-to-end", () => {
         .prepare("SELECT id FROM _bb_migrations ORDER BY id ASC")
         .all() as Array<{ id: number }>;
       expect(migrationRows.map(row => row.id)).toEqual(
-        Array.from({ length: 70 }, (_unused, index) => index),
+        Array.from({ length: 77 }, (_unused, index) => index),
       );
       const tableNames = database
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
@@ -316,7 +316,7 @@ describe("m7 sleep-distiller composed server and host end-to-end", () => {
         "distiller_regime_runs",
       ]));
 
-      expect(ALL_PLUGIN_TOOL_NAMES).toHaveLength(20);
+      expect(ALL_PLUGIN_TOOL_NAMES).toHaveLength(22);
       expect(env.host.harness.inspection.registrations.agentTools.map(tool => tool.name)).toEqual([
         ...ALL_PLUGIN_TOOL_NAMES,
       ]);
@@ -324,7 +324,7 @@ describe("m7 sleep-distiller composed server and host end-to-end", () => {
         "graph_orchestrator_distiller_record_event",
         "graph_orchestrator_distiller_run_cycle",
       ]));
-      expect(Object.keys(rpcContract)).toHaveLength(59);
+      expect(Object.keys(rpcContract)).toHaveLength(66);
       expect(Object.keys(rpcContract)).toEqual(expect.arrayContaining([
         "distillerRecordEvent",
         "distillerEvaluateCandidate",

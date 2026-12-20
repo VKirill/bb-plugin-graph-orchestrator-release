@@ -11,6 +11,19 @@ export interface HandoffCliDeps {
     connectedHosts: number;
   }>;
   getConfiguredModelCount: () => Promise<number>;
+  playbookDreamer?: {
+    listPlaybooks(): readonly { slug: string; title: string; domain: string; routeKind: string; baseWorkType: string; status: string }[];
+    runNocturnalDream(input?: { trigger?: "nightly_cron" | "manual"; lookbackHours?: number }): Promise<{
+      run: { dreamRunId: string; scannedThreadCount: number; pushbackCount: number; goldenCount: number; proposalsCreated: number; summary: string };
+      newProposals: readonly { proposalId: string; kind: string; title: string; summary: string }[];
+    }>;
+    getMorningDigest(input?: { limit?: number }): {
+      latestRun: { dreamRunId: string; summary: string; completedAt: number } | null;
+      pendingCount: number;
+      proposals: readonly { proposalId: string; kind: string; status: string; title: string; summary: string }[];
+      tasteCounts: { approved: number; rejected: number };
+    };
+  };
 }
 
 function formatStageLine(stage: {
@@ -193,6 +206,90 @@ export function registerHandoffCli(bb: BbPluginApi, deps: HandoffCliDeps): void 
                 });
               }
               return { exitCode: 0, stdout: "Resumed " + runId + " (" + result.reasonCode + ")\n" };
+            } finally {
+              endOp();
+            }
+          },
+        }),
+
+        playbooks: cliCommand({
+          summary: "List active workflow playbooks",
+          options: {
+            json: { type: "boolean", description: "Output JSON" },
+          },
+          run({ options }) {
+            const endOp = deps.coreBridgeService.beginOperation("cli.graph-orchestrator.playbooks");
+            try {
+              const items = deps.playbookDreamer?.listPlaybooks() ?? [];
+              if (options.json) {
+                return { exitCode: 0, stdout: JSON.stringify({ playbooks: items }, null, 2) + "\n" };
+              }
+              if (items.length === 0) {
+                return { exitCode: 0, stdout: "No playbooks configured.\n" };
+              }
+              const lines = items.map((pb) =>
+                pb.slug + " | " + pb.domain + " | " + pb.routeKind + "/" + pb.baseWorkType + " | " + pb.status + " | " + pb.title,
+              );
+              return { exitCode: 0, stdout: lines.join("\n") + "\n" };
+            } finally {
+              endOp();
+            }
+          },
+        }),
+
+        dream: cliCommand({
+          summary: "Run Nocturnal Dreamer scan over recent BB threads now",
+          options: {
+            hours: { type: "integer", min: 1, max: 168, default: 48, description: "Lookback window in hours (1-168)" },
+            json: { type: "boolean", description: "Output JSON" },
+          },
+          async run({ options }) {
+            const endOp = deps.coreBridgeService.beginOperation("cli.graph-orchestrator.dream");
+            try {
+              if (deps.playbookDreamer === undefined) {
+                throw new PluginCliError("Nocturnal Dreamer is unavailable.", { code: "dreamer_unavailable" });
+              }
+              const result = await deps.playbookDreamer.runNocturnalDream({
+                trigger: "manual",
+                lookbackHours: options.hours ?? 48,
+              });
+              if (options.json) {
+                return { exitCode: 0, stdout: JSON.stringify(result, null, 2) + "\n" };
+              }
+              const lines = [
+                result.run.summary,
+                "new proposals: " + String(result.newProposals.length),
+                ...result.newProposals.map((prop) => "  - [" + prop.kind + "] " + prop.title + " (" + prop.proposalId + ")"),
+              ];
+              return { exitCode: 0, stdout: lines.join("\n") + "\n" };
+            } finally {
+              endOp();
+            }
+          },
+        }),
+
+        digest: cliCommand({
+          summary: "Show Nocturnal Dreamer morning digest and taste counts",
+          options: {
+            json: { type: "boolean", description: "Output JSON" },
+          },
+          run({ options }) {
+            const endOp = deps.coreBridgeService.beginOperation("cli.graph-orchestrator.digest");
+            try {
+              if (deps.playbookDreamer === undefined) {
+                throw new PluginCliError("Nocturnal Dreamer is unavailable.", { code: "dreamer_unavailable" });
+              }
+              const digest = deps.playbookDreamer.getMorningDigest({ limit: 20 });
+              if (options.json) {
+                return { exitCode: 0, stdout: JSON.stringify(digest, null, 2) + "\n" };
+              }
+              const lines = [
+                "pending proposals: " + String(digest.pendingCount) +
+                  " | taste window: +" + String(digest.tasteCounts.approved) + "/-" + String(digest.tasteCounts.rejected),
+                ...(digest.latestRun === null ? ["no dream runs yet"] : ["latest run: " + digest.latestRun.summary]),
+                ...digest.proposals.map((prop) => "  - [" + prop.status + " · " + prop.kind + "] " + prop.title + " (" + prop.proposalId + ")"),
+              ];
+              return { exitCode: 0, stdout: lines.join("\n") + "\n" };
             } finally {
               endOp();
             }

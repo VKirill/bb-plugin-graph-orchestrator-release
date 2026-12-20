@@ -1,4 +1,17 @@
 export {
+  BUILTIN_STARTER_PLAYBOOKS,
+  MAX_TASTE_EXEMPLARS_PER_POLARITY,
+  analyzeThreadTranscriptForDream,
+  matchPlaybookForGoal,
+  parsePlaybookYaml,
+  redactDreamerText,
+  serializePlaybookYaml,
+  trimTasteWindow,
+  type DreamSignalDraft,
+  type DreamThreadAnalysis,
+} from "./models/playbooks-and-dreamer";
+
+export {
   WikiFrontmatterParseError,
   computeGitBlobSha1FromBytes,
   evaluateWikiPageDrift,
