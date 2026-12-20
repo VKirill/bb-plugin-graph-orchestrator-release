@@ -26,6 +26,7 @@ import type {
 } from "@/src/contracts/handoff-schemas";
 import type {
   DiscoveryBriefRecord,
+  GitDeliverySettings,
   OrchestratorSettings,
   PmGetProjectPassportOutput,
   RoleModelBinding,
@@ -1437,6 +1438,128 @@ function ModelsTab(): React.JSX.Element {
             <button type="button" aria-label="Увеличить число исполнителей" disabled={saving || workers >= 32} onClick={() => void savePatch({ maxParallelWorkers: Math.min(32, workers + 1) })}>+</button>
           </div>
         </div>
+        {(() => {
+          const gitDelivery: GitDeliverySettings = settings.gitDelivery ?? {
+            worktreeIsolation: "managed-worktree",
+            branchStrategy: "feature-branch",
+            branchPrefix: "feat/",
+            baseBranch: "main",
+            autoCommit: true,
+            deliveryTarget: "open-pr",
+            prAutoComment: true,
+            prDraft: false,
+            autoCleanupWorktree: true,
+            deleteBranchAfterMerge: true,
+          };
+          const updateGit = (patch: Partial<GitDeliverySettings>) => {
+            void savePatch({ gitDelivery: { ...gitDelivery, ...patch } });
+          };
+          return (
+            <details className="go-sidebar-card go-sidebar-disclosure">
+              <summary className="go-sidebar-disclosure-summary">
+                <div>
+                  <h3>Git, GitHub и Worktree</h3>
+                  <span>
+                    {gitDelivery.worktreeIsolation === "managed-worktree" ? "Worktree BB" : "Общая папка"}
+                    {" · "}
+                    {gitDelivery.deliveryTarget === "merge-to-main-and-push"
+                      ? `Слияние в ${gitDelivery.baseBranch}`
+                      : gitDelivery.deliveryTarget === "open-pr"
+                        ? "Pull Request"
+                        : gitDelivery.deliveryTarget === "push-branch"
+                          ? "Пуш ветки"
+                          : "Только коммит"}
+                  </span>
+                </div>
+                <BbIcon name="ChevronDown" className="go-sidebar-chevron" aria-hidden="true" />
+              </summary>
+              <div className="go-sidebar-model-table go-sidebar-disclosure-body">
+                <div className="go-sidebar-toggle-row" role="group" aria-label="Изоляция worktree">
+                  <button
+                    type="button"
+                    className={gitDelivery.worktreeIsolation === "managed-worktree" ? "go-sidebar-toggle go-sidebar-toggle-on" : "go-sidebar-toggle"}
+                    aria-pressed={gitDelivery.worktreeIsolation === "managed-worktree"}
+                    disabled={saving}
+                    onClick={() => updateGit({ worktreeIsolation: "managed-worktree" })}
+                  >
+                    Отдельный Worktree
+                  </button>
+                  <button
+                    type="button"
+                    className={gitDelivery.worktreeIsolation === "shared-checkout" ? "go-sidebar-toggle go-sidebar-toggle-on" : "go-sidebar-toggle"}
+                    aria-pressed={gitDelivery.worktreeIsolation === "shared-checkout"}
+                    disabled={saving}
+                    onClick={() => updateGit({ worktreeIsolation: "shared-checkout" })}
+                  >
+                    Общая папка
+                  </button>
+                </div>
+
+                <label className="go-sidebar-field">
+                  <span>Куда доставлять после проверки</span>
+                  <select
+                    value={gitDelivery.deliveryTarget}
+                    disabled={saving}
+                    onChange={(event) => updateGit({ deliveryTarget: event.target.value as GitDeliverySettings["deliveryTarget"] })}
+                  >
+                    <option value="open-pr">Пуш + Pull Request в GitHub</option>
+                    <option value="merge-to-main-and-push">Слить в {gitDelivery.baseBranch} и запушить (авто-прод)</option>
+                    <option value="push-branch">Только пуш ветки</option>
+                    <option value="commit-only">Только локальный коммит</option>
+                  </select>
+                </label>
+
+                <label className="go-sidebar-field">
+                  <span>Префикс веток и основная ветка</span>
+                  <div className="go-sidebar-toggle-row">
+                    <input
+                      type="text"
+                      value={gitDelivery.branchPrefix}
+                      disabled={saving}
+                      aria-label="Префикс веток"
+                      onChange={(event) => updateGit({ branchPrefix: event.target.value || "feat/" })}
+                    />
+                    <input
+                      type="text"
+                      value={gitDelivery.baseBranch}
+                      disabled={saving}
+                      aria-label="Основная ветка"
+                      onChange={(event) => updateGit({ baseBranch: event.target.value || "main" })}
+                    />
+                  </div>
+                </label>
+
+                <label className="go-sidebar-check">
+                  <input
+                    type="checkbox"
+                    checked={gitDelivery.autoCleanupWorktree}
+                    disabled={saving}
+                    onChange={(event) => updateGit({ autoCleanupWorktree: event.target.checked })}
+                  />
+                  <span>Удалять Worktree после пуша или слияния</span>
+                </label>
+                <label className="go-sidebar-check">
+                  <input
+                    type="checkbox"
+                    checked={gitDelivery.prAutoComment}
+                    disabled={saving}
+                    onChange={(event) => updateGit({ prAutoComment: event.target.checked })}
+                  />
+                  <span>Оставлять комментарий с отчётом в PR</span>
+                </label>
+                <label className="go-sidebar-check">
+                  <input
+                    type="checkbox"
+                    checked={gitDelivery.deleteBranchAfterMerge}
+                    disabled={saving}
+                    onChange={(event) => updateGit({ deleteBranchAfterMerge: event.target.checked })}
+                  />
+                  <span>Удалять ветку после слияния в {gitDelivery.baseBranch}</span>
+                </label>
+              </div>
+            </details>
+          );
+        })()}
         {navigate !== null ? (
           <button
             type="button"

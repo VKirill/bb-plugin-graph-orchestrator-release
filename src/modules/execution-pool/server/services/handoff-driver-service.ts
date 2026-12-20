@@ -13,6 +13,7 @@ import {
   type HandoffPipelineRecord,
   type HandoffSidebarThreadStatusesCallInput,
   type HandoffSidebarThreadStatusesOutput,
+  type HandoffStageThreadRecord,
   type HandoffStartPipelineCallInput,
   type HandoffStartPipelineOutput,
   type HandoffWaveTask,
@@ -24,8 +25,10 @@ import {
   initialHandoffStageForRoute,
   planNextHandoffTransition,
   type AiSlopAnalysisResult,
+  type GitDeliveryReceipt,
   type HandoffPlannerAction,
   type HandoffPlannerEvent,
+  type ManagedWorktreeMetadata,
 } from "@/src/modules/execution-pool";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
@@ -62,6 +65,20 @@ export interface HandoffDriverServiceDeps {
   runStage0Check?: (input: HandoffStage0CheckInput) => Promise<HandoffStage0CheckResult> | HandoffStage0CheckResult;
   resolveProjectContext?: (pipeline: HandoffPipelineRecord) => Promise<string | null>;
   runContentAiDetect?: (text: string) => Promise<AiSlopAnalysisResult>;
+  provisionWorktree?: (input: {
+    pipelineId: string;
+    runId: string;
+    projectId: string;
+    routeKind: HandoffPipelineRecord["routeKind"];
+    workType?: HandoffPipelineRecord["workType"];
+    title: string;
+    baseWorkspaceRoot: string | null;
+    hostId: string | null;
+  }) => Promise<ManagedWorktreeMetadata | null>;
+  deliverAndCleanup?: (input: {
+    pipeline: HandoffPipelineRecord;
+    stageThreads: readonly HandoffStageThreadRecord[];
+  }) => Promise<GitDeliveryReceipt>;
   getSettings?: () => Promise<HandoffDriverSettings> | HandoffDriverSettings;
   nowFn?: () => number;
   logger?: StructuredLogger;
@@ -388,13 +405,58 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
     actions: readonly HandoffPlannerAction[],
   ): Promise<void> {
     let pipeline = initialPipeline;
+    let deliverySummarySuffix = "";
     for (const action of actions) {
       if (action.type === "mark_status") {
+        if (action.status === "completed" && deps.deliverAndCleanup !== undefined) {
+          try {
+            const receipt = await deps.deliverAndCleanup({
+              pipeline,
+              stageThreads: handoffRepo.listStageThreads(pipeline.pipelineId),
+            });
+            if (!receipt.skipped) {
+              deliverySummarySuffix = " | " + receipt.summary;
+              if (!receipt.ok) {
+                pipeline = await executeMarkStatus(pipeline, {
+                  type: "mark_status",
+                  status: "awaiting_human",
+                  error: receipt.summary,
+                });
+                await executeNotifyParent(pipeline, {
+                  type: "notify_parent",
+                  level: "warn",
+                  title: "Git delivery needs attention",
+                  body: receipt.summary,
+                });
+                return;
+              }
+            }
+          } catch (error) {
+            const msg = "Git delivery exception: " + normalizeError(error);
+            pipeline = await executeMarkStatus(pipeline, {
+              type: "mark_status",
+              status: "awaiting_human",
+              error: msg,
+            });
+            await executeNotifyParent(pipeline, {
+              type: "notify_parent",
+              level: "warn",
+              title: "Git delivery needs attention",
+              body: msg,
+            });
+            return;
+          }
+        }
         pipeline = await executeMarkStatus(pipeline, action);
       } else if (action.type === "spawn_threads") {
         await executeSpawnThreads(pipeline, action);
       } else if (action.type === "notify_parent") {
-        await executeNotifyParent(pipeline, action);
+        await executeNotifyParent(
+          pipeline,
+          deliverySummarySuffix !== ""
+            ? { ...action, body: action.body + deliverySummarySuffix }
+            : action,
+        );
       } else if (action.type === "run_content_ai_detect") {
         await executeRunContentAiDetect(pipeline, action);
       } else {
@@ -461,7 +523,7 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
         });
       }
     }
-    const pipeline = handoffRepo.createPipeline({
+    let pipeline = handoffRepo.createPipeline({
       runId: parsed.runId,
       projectId: parsed.projectId,
       environmentId: resolvedEnvironmentId,
@@ -486,6 +548,37 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
       stage: initialHandoffStageForRoute(parsed.routeKind, parsed.workType),
       waveTasks: parsed.waveTasks ?? [],
     });
+    // When caller did not pin an explicit environmentId, provision a native BB git-worktree if policy enables it.
+    if (parsed.environmentId === undefined && deps.provisionWorktree !== undefined) {
+      try {
+        const worktree = await deps.provisionWorktree({
+          pipelineId: pipeline.pipelineId,
+          runId: pipeline.runId,
+          projectId: pipeline.projectId,
+          routeKind: pipeline.routeKind,
+          workType: pipeline.workType,
+          title: pipeline.title,
+          baseWorkspaceRoot: resolvedWorkspaceRoot,
+          hostId: resolvedHostId,
+        });
+        if (worktree !== null) {
+          const updated = handoffRepo.updatePipelineEnvironment({
+            pipelineId: pipeline.pipelineId,
+            environmentId: worktree.managedEnvironmentId,
+            workspaceRoot: worktree.worktreePath,
+            ...(worktree.hostId !== null ? { hostId: worktree.hostId } : {}),
+          });
+          if (updated !== null) {
+            pipeline = updated;
+          }
+        }
+      } catch (error) {
+        logger.warn("startPipeline", "Managed worktree provisioning failed; continuing on resolved checkout", {
+          pipelineId: pipeline.pipelineId,
+          error: normalizeError(error),
+        });
+      }
+    }
     publishPipelineUpdated(pipeline.pipelineId);
     return enqueuePipelineOp(pipeline.pipelineId, async () => {
       await planAndExecute(pipeline.pipelineId, { type: "pipeline.started" });

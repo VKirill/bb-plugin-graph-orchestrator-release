@@ -108,6 +108,13 @@ export interface ListHandoffPipelinesInput {
   limit?: number;
 }
 
+export interface UpdateHandoffPipelineEnvironmentInput {
+  pipelineId: string;
+  environmentId: string | null;
+  workspaceRoot: string | null;
+  hostId?: string | null;
+}
+
 export interface HandoffSqliteRepo {
   migrate(): void;
   createPipeline(input: CreateHandoffPipelineInput): HandoffPipelineRecord;
@@ -115,6 +122,7 @@ export interface HandoffSqliteRepo {
   getPipelineById(pipelineId: string): HandoffPipelineRecord | null;
   listPipelines(input?: ListHandoffPipelinesInput): HandoffPipelineRecord[];
   updatePipelineState(input: UpdateHandoffPipelineStateInput): HandoffPipelineRecord | null;
+  updatePipelineEnvironment(input: UpdateHandoffPipelineEnvironmentInput): HandoffPipelineRecord | null;
   insertStageThreadSync(input: InsertHandoffStageThreadInput): HandoffStageThreadRecord;
   findStageThreadByThreadId(threadId: string): HandoffStageThreadRecord | null;
   listStageThreads(pipelineId: string): HandoffStageThreadRecord[];
@@ -605,6 +613,26 @@ export function createHandoffSqliteRepo(
     return result;
   }
 
+  function updatePipelineEnvironment(
+    input: UpdateHandoffPipelineEnvironmentInput,
+  ): HandoffPipelineRecord | null {
+    const database = ensureDb();
+    const existing = readPipelineRow(database, "pipeline_id", input.pipelineId);
+    if (existing === null) {
+      return null;
+    }
+    const now = nowFn();
+    const nextHostId = input.hostId === undefined ? existing.host_id : input.hostId;
+    database
+      .prepare(
+        "UPDATE handoff_pipelines SET environment_id = ?, workspace_root = ?, host_id = ?, updated_at = ? " +
+          "WHERE pipeline_id = ?",
+      )
+      .run(input.environmentId, input.workspaceRoot, nextHostId, now, input.pipelineId);
+    const updated = readPipelineRow(database, "pipeline_id", input.pipelineId);
+    return updated === null ? null : toPipelineRecord(updated);
+  }
+
   return {
     migrate,
     createPipeline,
@@ -612,6 +640,7 @@ export function createHandoffSqliteRepo(
     getPipelineById,
     listPipelines,
     updatePipelineState,
+    updatePipelineEnvironment,
     insertStageThreadSync,
     findStageThreadByThreadId,
     listStageThreads,

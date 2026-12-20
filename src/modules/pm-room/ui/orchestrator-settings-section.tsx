@@ -8,6 +8,7 @@ import {
 import type { ExperimentalProviderModelPickerValue } from "@get-bb/plugin-sdk/app";
 import {
   orchestratorSettingsSchema,
+  type GitDeliverySettings,
   type OrchestratorSettings,
   type QualityLoopMode,
   type RoleModelBinding,
@@ -16,7 +17,20 @@ import {
 import type { OrchestratorStatus, VkCapabilities, rpcContract } from "@/src/contracts/rpc";
 import { ModelDisplayChip, resolveModelDisplay } from "./model-display";
 
-type SettingsTabId = "roles" | "quality" | "memory" | "bb-core";
+type SettingsTabId = "roles" | "quality" | "git-github" | "memory" | "bb-core";
+
+const DEFAULT_GIT_DELIVERY_UI: GitDeliverySettings = {
+  worktreeIsolation: "managed-worktree",
+  branchStrategy: "feature-branch",
+  branchPrefix: "feat/",
+  baseBranch: "main",
+  autoCommit: true,
+  deliveryTarget: "open-pr",
+  prAutoComment: true,
+  prDraft: false,
+  autoCleanupWorktree: true,
+  deleteBranchAfterMerge: true,
+};
 
 type ProvidersState = ReturnType<typeof experimental_useProviders>;
 
@@ -25,6 +39,7 @@ const ProviderModelPicker = experimental_ProviderModelPicker;
 const SETTINGS_TABS: readonly { id: SettingsTabId; label: string }[] = [
   { id: "roles", label: "Roles & Models" },
   { id: "quality", label: "Quality Loops & Slop-Free Zones" },
+  { id: "git-github", label: "Git, GitHub & Worktrees" },
   { id: "memory", label: "Memory & Env-Catalog Keys" },
   { id: "bb-core", label: "BB Core & VK Hooks" },
 ];
@@ -625,6 +640,155 @@ export function OrchestratorSettingsSection(): React.JSX.Element {
             <span className="go-muted">One glob or repository path pattern per line.</span>
           </div>
         </div>
+      </div>
+
+      <div
+        role="tabpanel"
+        id="go-settings-panel-git-github"
+        aria-labelledby="go-settings-tab-git-github"
+        hidden={activeTab !== "git-github"}
+        className="go-settings-panel"
+      >
+        {(() => {
+          const gitDelivery: GitDeliverySettings = settings.gitDelivery ?? DEFAULT_GIT_DELIVERY_UI;
+          const patchGit = (patch: Partial<GitDeliverySettings>) => {
+            patchSettings({ gitDelivery: { ...gitDelivery, ...patch } });
+          };
+          return (
+            <div className="go-settings-grid">
+              <div className="go-field">
+                <label htmlFor="go-git-worktree-isolation">Worktree isolation (BB native)</label>
+                <select
+                  id="go-git-worktree-isolation"
+                  value={gitDelivery.worktreeIsolation}
+                  disabled={disabled}
+                  onChange={(event) =>
+                    patchGit({
+                      worktreeIsolation: event.target.value as GitDeliverySettings["worktreeIsolation"],
+                    })
+                  }
+                >
+                  <option value="managed-worktree">BB managed git-worktree per run (recommended)</option>
+                  <option value="shared-checkout">Shared project checkout</option>
+                </select>
+                <span className="go-muted">Isolates feature/fix branches in BB worktrees so main stays clean.</span>
+              </div>
+
+              <div className="go-field">
+                <label htmlFor="go-git-delivery-target">Post-green delivery action</label>
+                <select
+                  id="go-git-delivery-target"
+                  value={gitDelivery.deliveryTarget}
+                  disabled={disabled}
+                  onChange={(event) =>
+                    patchGit({
+                      deliveryTarget: event.target.value as GitDeliverySettings["deliveryTarget"],
+                    })
+                  }
+                >
+                  <option value="open-pr">Push branch + open GitHub Pull Request</option>
+                  <option value="merge-to-main-and-push">Merge to base branch & push (triggers CI/prod deploy)</option>
+                  <option value="push-branch">Push feature branch only</option>
+                  <option value="commit-only">Local commit only (keep worktree)</option>
+                </select>
+              </div>
+
+              <div className="go-field">
+                <label htmlFor="go-git-branch-strategy">Branch strategy</label>
+                <select
+                  id="go-git-branch-strategy"
+                  value={gitDelivery.branchStrategy}
+                  disabled={disabled}
+                  onChange={(event) =>
+                    patchGit({
+                      branchStrategy: event.target.value as GitDeliverySettings["branchStrategy"],
+                    })
+                  }
+                >
+                  <option value="feature-branch">Auto-create feature branch</option>
+                  <option value="current-branch">Commit on current branch</option>
+                </select>
+              </div>
+
+              <div className="go-field">
+                <label htmlFor="go-git-branch-prefix">Branch prefix</label>
+                <input
+                  id="go-git-branch-prefix"
+                  type="text"
+                  value={gitDelivery.branchPrefix}
+                  disabled={disabled}
+                  onChange={(event) => patchGit({ branchPrefix: event.target.value || "feat/" })}
+                />
+              </div>
+
+              <div className="go-field">
+                <label htmlFor="go-git-base-branch">Base / production branch</label>
+                <input
+                  id="go-git-base-branch"
+                  type="text"
+                  value={gitDelivery.baseBranch}
+                  disabled={disabled}
+                  onChange={(event) => patchGit({ baseBranch: event.target.value || "main" })}
+                />
+              </div>
+
+              <div className="go-checkbox-row">
+                <input
+                  id="go-git-auto-commit"
+                  type="checkbox"
+                  checked={gitDelivery.autoCommit}
+                  disabled={disabled}
+                  onChange={(event) => patchGit({ autoCommit: event.target.checked })}
+                />
+                <label htmlFor="go-git-auto-commit">Auto-commit verified changes (Conventional Commits)</label>
+              </div>
+
+              <div className="go-checkbox-row">
+                <input
+                  id="go-git-pr-comment"
+                  type="checkbox"
+                  checked={gitDelivery.prAutoComment}
+                  disabled={disabled}
+                  onChange={(event) => patchGit({ prAutoComment: event.target.checked })}
+                />
+                <label htmlFor="go-git-pr-comment">Post structured Evidence Card comment on GitHub PR</label>
+              </div>
+
+              <div className="go-checkbox-row">
+                <input
+                  id="go-git-pr-draft"
+                  type="checkbox"
+                  checked={gitDelivery.prDraft}
+                  disabled={disabled}
+                  onChange={(event) => patchGit({ prDraft: event.target.checked })}
+                />
+                <label htmlFor="go-git-pr-draft">Create Pull Requests as Draft</label>
+              </div>
+
+              <div className="go-checkbox-row">
+                <input
+                  id="go-git-auto-cleanup-worktree"
+                  type="checkbox"
+                  checked={gitDelivery.autoCleanupWorktree}
+                  disabled={disabled}
+                  onChange={(event) => patchGit({ autoCleanupWorktree: event.target.checked })}
+                />
+                <label htmlFor="go-git-auto-cleanup-worktree">Auto-delete BB worktree after push or merge to base branch</label>
+              </div>
+
+              <div className="go-checkbox-row">
+                <input
+                  id="go-git-delete-branch"
+                  type="checkbox"
+                  checked={gitDelivery.deleteBranchAfterMerge}
+                  disabled={disabled}
+                  onChange={(event) => patchGit({ deleteBranchAfterMerge: event.target.checked })}
+                />
+                <label htmlFor="go-git-delete-branch">Delete merged feature branch after landing on base branch</label>
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       <div

@@ -1,7 +1,9 @@
 import {
   composerPrefsSchema,
+  gitDeliverySettingsSchema,
   orchestratorSettingsSchema,
   type ComposerPrefs,
+  type GitDeliverySettings,
   type OrchestratorSettings,
   type SettingsGetOutput,
 } from "@/src/contracts/pm-schemas";
@@ -18,6 +20,19 @@ export const DEFAULT_COMPOSER_PREFS: ComposerPrefs = {
   dialogMode: "standard",
   grillMeEnabled: false,
   ideasEnabled: false,
+};
+
+export const DEFAULT_GIT_DELIVERY_SETTINGS: GitDeliverySettings = {
+  worktreeIsolation: "managed-worktree",
+  branchStrategy: "feature-branch",
+  branchPrefix: "feat/",
+  baseBranch: "main",
+  autoCommit: true,
+  deliveryTarget: "open-pr",
+  prAutoComment: true,
+  prDraft: false,
+  autoCleanupWorktree: true,
+  deleteBranchAfterMerge: true,
 };
 
 export const DEFAULT_ORCHESTRATOR_SETTINGS: OrchestratorSettings = {
@@ -51,6 +66,7 @@ export const DEFAULT_ORCHESTRATOR_SETTINGS: OrchestratorSettings = {
   repowiseUrl: "http://127.0.0.1:7339/mcp",
   gitnexusUrl: "http://127.0.0.1:7340/mcp",
   envCatalogBindings: ["MCP_MESH_TOKEN", "NVIDIA_NIM_API_KEY", "OPENROUTER_API_KEY", "AI_DETECT_API_KEY"],
+  gitDelivery: { ...DEFAULT_GIT_DELIVERY_SETTINGS },
 };
 
 export interface SettingsServiceOptions {
@@ -97,7 +113,7 @@ const COMPOSER_PREFS_FIELDS = Object.keys(composerPrefsSchema.shape) as Composer
 export function parseResilientOrchestratorSettings(raw: unknown): OrchestratorSettings {
   const source = asFieldObject(raw);
   const defaults = defaultOrchestratorSettings();
-  const output: Record<OrchestratorSettingsField, unknown> = { ...defaults };
+  const output: Partial<Record<OrchestratorSettingsField, unknown>> = { ...defaults };
 
   for (const field of ORCHESTRATOR_SETTINGS_FIELDS) {
     let candidate: unknown = source[field];
@@ -110,6 +126,16 @@ export function parseResilientOrchestratorSettings(raw: unknown): OrchestratorSe
         ...cloneJsonValue(defaults.roleModels),
         ...(parsed.data as OrchestratorSettings["roleModels"]),
       };
+    } else if (field === "gitDelivery") {
+      const rawGit = asFieldObject(candidate);
+      const mergedGit: Record<string, unknown> = { ...DEFAULT_GIT_DELIVERY_SETTINGS };
+      for (const gitField of Object.keys(gitDeliverySettingsSchema.shape) as (keyof GitDeliverySettings)[]) {
+        const gitParsed = gitDeliverySettingsSchema.shape[gitField].safeParse(rawGit[gitField]);
+        if (gitParsed.success) {
+          mergedGit[gitField] = gitParsed.data;
+        }
+      }
+      output[field] = mergedGit as GitDeliverySettings;
     } else {
       output[field] = parsed.success ? parsed.data : cloneJsonValue(defaults[field]);
     }

@@ -37,6 +37,7 @@ import {
   createExecutionPoolService,
   createExecutionPoolSqliteRepo,
   createExecutionRpcHandlers,
+  createGitDeliveryService,
   createHandoffDriverService,
   createHandoffRpcHandlers,
   createHandoffSqliteRepo,
@@ -201,6 +202,32 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     ...(options?.defaultLimits === undefined ? {} : { defaultLimits: options.defaultLimits }),
   });
   const handoffSqliteRepo = createHandoffSqliteRepo(bb, { nowFn });
+  const gitDeliveryService = createGitDeliveryService({
+    coreBridgeService,
+    hostCaller: executionHostClientRepo,
+    getGitDeliverySettings: async () => {
+      const s = await settingsService.getSettings();
+      return s.gitDelivery ?? {
+        worktreeIsolation: "managed-worktree",
+        branchStrategy: "feature-branch",
+        branchPrefix: "feat/",
+        baseBranch: "main",
+        autoCommit: true,
+        deliveryTarget: "open-pr",
+        prAutoComment: true,
+        prDraft: false,
+        autoCleanupWorktree: true,
+        deleteBranchAfterMerge: true,
+      };
+    },
+    listActiveManagedEnvironmentIds: () => {
+      const active = handoffSqliteRepo.listPipelines({ limit: 200 }).filter(
+        (p) => p.status === "running" || p.status === "awaiting_human" || p.status === "paused",
+      );
+      return new Set(active.map((p) => p.environmentId).filter((id): id is string => id !== null));
+    },
+    nowFn,
+  });
   const reviewGateSqliteRepo = createReviewGateSqliteRepo(bb, { nowFn });
   const reviewHostClientRepo = createReviewHostClientRepo(bb);
   const reviewGateService = createReviewGateService({
@@ -463,6 +490,8 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
       const joined = sections.join("\n\n").trim();
       return joined === "" ? null : joined.slice(0, 3200);
     },
+    provisionWorktree: (input) => gitDeliveryService.provisionWorktree(input),
+    deliverAndCleanup: (input) => gitDeliveryService.deliverAndCleanup(input),
     nowFn,
   });
   const specHostClientRepo = createSpecHostClientRepo(bb);
@@ -606,6 +635,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     playbookDreamer: playbookDreamerService,
     creativePortfolio: creativePortfolioService,
     growthPacks: growthPacksService,
+    gitDelivery: gitDeliveryService,
   });
   registerReviewTools(bb, { reviewGateService, coreBridgeService });
   registerDistillerTools(bb, { distillerService, coreBridgeService });

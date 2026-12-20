@@ -40,6 +40,19 @@ export interface HandoffCliDeps {
       recentSocialTopicsCount: number;
     };
   };
+  gitDelivery?: {
+    cleanupStaleWorktrees(options?: {
+      projectId?: string;
+      hostId?: string;
+      dryRun?: boolean;
+    }): Promise<{
+      scanned: number;
+      cleaned: number;
+      keptActive: number;
+      cleanedEnvironmentIds: string[];
+      errors: string[];
+    }>;
+  };
 }
 
 function formatStageLine(stage: {
@@ -369,6 +382,41 @@ export function registerHandoffCli(bb: BbPluginApi, deps: HandoffCliDeps): void 
                   " | 14d social topics: " + String(overview.recentSocialTopicsCount),
                 ...overview.openUnblockCards.map((c) => "  ! [UNBLOCK · " + c.platform + "/" + c.kind + "] " + c.title + " (" + c.cardId + ")"),
                 ...overview.forgeArtifacts.slice(0, 10).map((f) => "  - [" + f.status + " · " + f.kind + "] " + f.slug + ": " + f.title),
+              ];
+              return { exitCode: 0, stdout: lines.join("\n") + "\n" };
+            } finally {
+              endOp();
+            }
+          },
+        }),
+
+        "cleanup-worktrees": cliCommand({
+          summary: "Remove finished or orphaned Graph Orchestrator BB git-worktrees (keeps active runs intact)",
+          options: {
+            project: { type: "string", description: "Filter by project ID" },
+            "dry-run": { type: "boolean", description: "Report stale worktrees without deleting them" },
+            json: { type: "boolean", description: "Output JSON" },
+          },
+          async run({ options }) {
+            const endOp = deps.coreBridgeService.beginOperation("cli.graph-orchestrator.cleanup-worktrees");
+            try {
+              if (deps.gitDelivery === undefined) {
+                throw new PluginCliError("Git delivery worktree manager is unavailable.", { code: "git_delivery_unavailable" });
+              }
+              const result = await deps.gitDelivery.cleanupStaleWorktrees({
+                ...(options.project === undefined ? {} : { projectId: options.project }),
+                dryRun: options["dry-run"] === true,
+              });
+              if (options.json) {
+                return { exitCode: 0, stdout: JSON.stringify(result, null, 2) + "\n" };
+              }
+              const lines = [
+                (options["dry-run"] ? "[dry-run] " : "") +
+                  "scanned: " + String(result.scanned) +
+                  " | cleaned: " + String(result.cleaned) +
+                  " | kept active: " + String(result.keptActive),
+                ...result.cleanedEnvironmentIds.map((id) => "  - cleaned " + id),
+                ...result.errors.map((err) => "  ! error: " + err),
               ];
               return { exitCode: 0, stdout: lines.join("\n") + "\n" };
             } finally {

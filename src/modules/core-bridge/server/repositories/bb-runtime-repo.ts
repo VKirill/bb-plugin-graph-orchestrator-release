@@ -194,6 +194,52 @@ export interface ProbeEnvCatalogKeysParams {
   signal?: AbortSignal;
 }
 
+export interface CreateManagedWorktreeParams {
+  projectId: string;
+  hostId?: string;
+  branchName: string;
+  name: string;
+  signal?: AbortSignal;
+}
+
+export interface CreateManagedWorktreeResult {
+  ok: boolean;
+  environmentId: string | null;
+  workspacePath: string | null;
+  hostId: string | null;
+  branchName: string | null;
+  error?: string;
+}
+
+export interface CleanupManagedWorktreeParams {
+  environmentId: string;
+  signal?: AbortSignal;
+}
+
+export interface CleanupManagedWorktreeResult {
+  ok: boolean;
+  archivedThreads: number;
+  deleted: boolean;
+  error?: string;
+}
+
+export interface ManagedWorktreeSummary {
+  environmentId: string;
+  projectId: string | null;
+  hostId: string | null;
+  path: string | null;
+  branchName: string | null;
+  name: string | null;
+  status: string;
+}
+
+export interface ListManagedWorktreesParams {
+  projectId?: string;
+  hostId?: string;
+  limit?: number;
+  signal?: AbortSignal;
+}
+
 export interface BbRuntimeRepoOptions {
   logger?: StructuredLogger;
 }
@@ -226,6 +272,9 @@ export interface BbRuntimeRepo {
     options?: RequestUserInputOptions,
   ): Promise<RequestUserInputResult<TValue>>;
   resolveThreadWorkspace(params: ResolveThreadWorkspaceParams): Promise<ResolvedThreadWorkspace>;
+  createManagedWorktree(params: CreateManagedWorktreeParams): Promise<CreateManagedWorktreeResult>;
+  cleanupManagedWorktree(params: CleanupManagedWorktreeParams): Promise<CleanupManagedWorktreeResult>;
+  listManagedWorktrees(params?: ListManagedWorktreesParams): Promise<ManagedWorktreeSummary[]>;
   updateThreadPluginMetadata(params: UpdateThreadPluginMetadataParams): Promise<boolean>;
   probeEnvCatalogKeys(params: ProbeEnvCatalogKeysParams): Promise<Record<string, EnvCatalogKeyStatus>>;
   getEnvCatalogSecret(name: string, signal?: AbortSignal): Promise<string | null>;
@@ -1415,6 +1464,193 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     }
   }
 
+  async function createManagedWorktree(
+    params: CreateManagedWorktreeParams,
+  ): Promise<CreateManagedWorktreeResult> {
+    const sdk = safeRead(() => bb.sdk);
+    const environments = sdk?.environments;
+    const createFn = asFn(asRecord(environments)?.["experimental_create"]);
+    if (createFn === undefined) {
+      return {
+        ok: false,
+        environmentId: null,
+        workspacePath: null,
+        hostId: null,
+        branchName: null,
+        error: "BB SDK environments.experimental_create is unavailable",
+      };
+    }
+    try {
+      const created = await createFn({
+        projectId: params.projectId,
+        ...(params.hostId !== undefined && params.hostId.trim() !== "" ? { hostId: params.hostId.trim() } : {}),
+        provider: {
+          id: "git-worktree",
+          inputs: {
+            branch: { kind: "named", name: params.branchName },
+            folders: [],
+          },
+        },
+        name: params.name,
+        hold: "user",
+        wait: true,
+        ...(params.signal === undefined ? {} : { signal: params.signal }),
+      });
+      const rec = asRecord(created);
+      const envId = typeof rec?.["id"] === "string" && rec["id"].trim() !== "" ? rec["id"].trim() : null;
+      const envPath = typeof rec?.["path"] === "string" && rec["path"].trim() !== "" ? rec["path"].trim() : null;
+      const envHostId = typeof rec?.["hostId"] === "string" && rec["hostId"].trim() !== "" ? rec["hostId"].trim() : null;
+      const envBranch = typeof rec?.["branchName"] === "string" && rec["branchName"].trim() !== ""
+        ? rec["branchName"].trim()
+        : params.branchName;
+      if (envId === null || envPath === null) {
+        return {
+          ok: false,
+          environmentId: envId,
+          workspacePath: envPath,
+          hostId: envHostId,
+          branchName: envBranch,
+          error: "Managed worktree created without id or path",
+        };
+      }
+      logger.info("createManagedWorktree", "Native BB git-worktree provisioned", {
+        projectId: params.projectId,
+        environmentId: envId,
+        branchName: envBranch,
+        hostId: envHostId,
+      });
+      return {
+        ok: true,
+        environmentId: envId,
+        workspacePath: envPath,
+        hostId: envHostId,
+        branchName: envBranch,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logger.warn("createManagedWorktree", "Native BB git-worktree provisioning unavailable; using checkout fallback", {
+        projectId: params.projectId,
+        branchName: params.branchName,
+        error: message,
+      });
+      return {
+        ok: false,
+        environmentId: null,
+        workspacePath: null,
+        hostId: null,
+        branchName: null,
+        error: message,
+      };
+    }
+  }
+
+  async function cleanupManagedWorktree(
+    params: CleanupManagedWorktreeParams,
+  ): Promise<CleanupManagedWorktreeResult> {
+    const sdk = safeRead(() => bb.sdk);
+    const environments = sdk?.environments;
+    if (environments === undefined) {
+      return {
+        ok: false,
+        archivedThreads: 0,
+        deleted: false,
+        error: "BB SDK environments area is unavailable",
+      };
+    }
+    let archivedThreads = 0;
+    const envRecord = asRecord(environments);
+    const archiveFn = asFn(envRecord?.["archiveThreads"]);
+    if (archiveFn !== undefined) {
+      try {
+        const res = await archiveFn({ environmentId: params.environmentId });
+        const rec = asRecord(res);
+        if (typeof rec?.["archivedCount"] === "number") {
+          archivedThreads = rec["archivedCount"];
+        } else if (Array.isArray(rec?.["archivedThreadIds"])) {
+          archivedThreads = rec["archivedThreadIds"].length;
+        }
+      } catch (error) {
+        logger.debug("cleanupManagedWorktree", "Archive threads before worktree delete skipped", {
+          environmentId: params.environmentId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    const deleteFn = asFn(envRecord?.["delete"]);
+    const cleanupFn = asFn(envRecord?.["experimental_cleanup"]);
+    let lastError: string | undefined;
+    if (deleteFn !== undefined) {
+      try {
+        await deleteFn({ environmentId: params.environmentId });
+        logger.info("cleanupManagedWorktree", "Managed BB worktree deleted cleanly", {
+          environmentId: params.environmentId,
+          archivedThreads,
+        });
+        return { ok: true, archivedThreads, deleted: true };
+      } catch (error) {
+        lastError = error instanceof Error ? error.message : String(error);
+      }
+    }
+    if (cleanupFn !== undefined) {
+      try {
+        await cleanupFn({ environmentId: params.environmentId, recover: true });
+        logger.info("cleanupManagedWorktree", "Managed BB worktree cleaned via experimental_cleanup", {
+          environmentId: params.environmentId,
+          archivedThreads,
+        });
+        return { ok: true, archivedThreads, deleted: true };
+      } catch (error) {
+        lastError = error instanceof Error ? error.message : String(error);
+      }
+    }
+    return {
+      ok: false,
+      archivedThreads,
+      deleted: false,
+      error: lastError ?? "BB SDK environments.delete is unavailable",
+    };
+  }
+
+  async function listManagedWorktrees(
+    params?: ListManagedWorktreesParams,
+  ): Promise<ManagedWorktreeSummary[]> {
+    const sdk = safeRead(() => bb.sdk);
+    const environments = sdk?.environments;
+    const listFn = asFn(asRecord(environments)?.["list"]);
+    if (listFn === undefined) {
+      return [];
+    }
+    try {
+      const rows = await listFn({
+        environmentProviderId: "git-worktree",
+        ...(params?.projectId !== undefined ? { projectId: params.projectId } : {}),
+        ...(params?.hostId !== undefined ? { hostId: params.hostId } : {}),
+        limit: params?.limit ?? 50,
+        ...(params?.signal === undefined ? {} : { signal: params.signal }),
+      });
+      if (!Array.isArray(rows)) {
+        return [];
+      }
+      return rows
+        .map((item) => asRecord(item))
+        .filter((rec): rec is Record<string, unknown> => rec !== undefined && typeof rec["id"] === "string")
+        .map((rec) => ({
+          environmentId: String(rec["id"]),
+          projectId: typeof rec["projectId"] === "string" ? rec["projectId"] : null,
+          hostId: typeof rec["hostId"] === "string" ? rec["hostId"] : null,
+          path: typeof rec["path"] === "string" ? rec["path"] : null,
+          branchName: typeof rec["branchName"] === "string" ? rec["branchName"] : null,
+          name: typeof rec["name"] === "string" ? rec["name"] : null,
+          status: typeof rec["status"] === "string" ? rec["status"] : "unknown",
+        }));
+    } catch (error) {
+      logger.warn("listManagedWorktrees", "Failed to list managed worktrees", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return [];
+    }
+  }
+
   function registerDisposeHook(fn: () => void | Promise<void>): void {
     const onDispose = safeRead(() => bb.onDispose);
     if (typeof onDispose !== "function") {
@@ -1449,6 +1685,9 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     publishRealtime,
     requestUserInput,
     resolveThreadWorkspace,
+    createManagedWorktree,
+    cleanupManagedWorktree,
+    listManagedWorktrees,
     updateThreadPluginMetadata,
     probeEnvCatalogKeys,
     getEnvCatalogSecret,

@@ -217,6 +217,34 @@ export const freePoolGatewaySchema = z.strictObject({
 });
 export type FreePoolGateway = z.infer<typeof freePoolGatewaySchema>;
 
+export const worktreeIsolationModeSchema = z.enum(["managed-worktree", "shared-checkout"]);
+export type WorktreeIsolationMode = z.infer<typeof worktreeIsolationModeSchema>;
+
+export const gitBranchStrategySchema = z.enum(["feature-branch", "current-branch"]);
+export type GitBranchStrategy = z.infer<typeof gitBranchStrategySchema>;
+
+export const gitDeliveryTargetSchema = z.enum([
+  "commit-only",
+  "push-branch",
+  "open-pr",
+  "merge-to-main-and-push",
+]);
+export type GitDeliveryTarget = z.infer<typeof gitDeliveryTargetSchema>;
+
+export const gitDeliverySettingsSchema = z.strictObject({
+  worktreeIsolation: worktreeIsolationModeSchema.default("managed-worktree"),
+  branchStrategy: gitBranchStrategySchema.default("feature-branch"),
+  branchPrefix: z.string().min(1).max(32).default("feat/"),
+  baseBranch: z.string().min(1).max(80).default("main"),
+  autoCommit: z.boolean().default(true),
+  deliveryTarget: gitDeliveryTargetSchema.default("open-pr"),
+  prAutoComment: z.boolean().default(true),
+  prDraft: z.boolean().default(false),
+  autoCleanupWorktree: z.boolean().default(true),
+  deleteBranchAfterMerge: z.boolean().default(true),
+});
+export type GitDeliverySettings = z.infer<typeof gitDeliverySettingsSchema>;
+
 export const orchestratorSettingsSchema = z.strictObject({
   roleModels: z.record(z.string().min(1), roleModelBindingSchema.nullable()),
   freePoolGateways: z.array(freePoolGatewaySchema),
@@ -233,6 +261,7 @@ export const orchestratorSettingsSchema = z.strictObject({
   repowiseUrl: z.string().min(1),
   gitnexusUrl: z.string().min(1),
   envCatalogBindings: z.array(z.string().min(1)),
+  gitDelivery: gitDeliverySettingsSchema.optional(),
 });
 export type OrchestratorSettings = z.infer<typeof orchestratorSettingsSchema>;
 

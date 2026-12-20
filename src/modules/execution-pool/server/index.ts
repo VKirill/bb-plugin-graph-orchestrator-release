@@ -31,6 +31,14 @@ export {
   type ExecutionPoolServiceDeps,
 } from "./services/execution-pool-service";
 export {
+  createGitDeliveryService,
+  type CleanupStaleWorktreesResult,
+  type DeliverPipelineInput,
+  type GitDeliveryService,
+  type GitDeliveryServiceDeps,
+  type ProvisionWorktreeInput,
+} from "./services/git-delivery-service";
+export {
   createExecutionRpcHandlers,
   type ExecutionRpcHandlers,
   type ExecutionRpcHandlersDeps,

@@ -10,7 +10,13 @@ import { createLogger, type StructuredLogger } from "../../../../shared/logger";
 import {
   createBbRuntimeRepo,
   type BbRuntimeRepo,
+  type CleanupManagedWorktreeParams,
+  type CleanupManagedWorktreeResult,
+  type CreateManagedWorktreeParams,
+  type CreateManagedWorktreeResult,
   type EnvCatalogKeyStatus,
+  type ListManagedWorktreesParams,
+  type ManagedWorktreeSummary,
   type ProbeEnvCatalogKeysParams,
   type RegisterIsolatedScheduleResult,
   type RegisterSessionPoliciesOptions,
@@ -101,6 +107,9 @@ export interface CoreBridgeService {
     options?: RequestUserInputOptions,
   ): Promise<RequestUserInputResult<TValue>>;
   resolveThreadWorkspace(params: ResolveThreadWorkspaceParams): Promise<ResolvedThreadWorkspace>;
+  createManagedWorktree(params: CreateManagedWorktreeParams): Promise<CreateManagedWorktreeResult>;
+  cleanupManagedWorktree(params: CleanupManagedWorktreeParams): Promise<CleanupManagedWorktreeResult>;
+  listManagedWorktrees(params?: ListManagedWorktreesParams): Promise<ManagedWorktreeSummary[]>;
   updateThreadPluginMetadata(params: UpdateThreadPluginMetadataParams): Promise<boolean>;
   probeEnvCatalogKeys(params: ProbeEnvCatalogKeysParams): Promise<Record<string, EnvCatalogKeyStatus>>;
   getEnvCatalogSecret(name: string, signal?: AbortSignal): Promise<string | null>;
@@ -327,6 +336,18 @@ export function createCoreBridgeService(
 
     resolveThreadWorkspace(params: ResolveThreadWorkspaceParams): Promise<ResolvedThreadWorkspace> {
       return runTrackedOperation("resolveThreadWorkspace", () => repo.resolveThreadWorkspace(params));
+    },
+
+    createManagedWorktree(params: CreateManagedWorktreeParams): Promise<CreateManagedWorktreeResult> {
+      return runTrackedOperation("createManagedWorktree", () => repo.createManagedWorktree(params));
+    },
+
+    cleanupManagedWorktree(params: CleanupManagedWorktreeParams): Promise<CleanupManagedWorktreeResult> {
+      return runTrackedOperation("cleanupManagedWorktree", () => repo.cleanupManagedWorktree(params));
+    },
+
+    listManagedWorktrees(params?: ListManagedWorktreesParams): Promise<ManagedWorktreeSummary[]> {
+      return runTrackedOperation("listManagedWorktrees", () => repo.listManagedWorktrees(params));
     },
 
     updateThreadPluginMetadata(params: UpdateThreadPluginMetadataParams): Promise<boolean> {

@@ -17,6 +17,7 @@ export {
 } from "./repositories/settings-kv-repo";
 export {
   DEFAULT_COMPOSER_PREFS,
+  DEFAULT_GIT_DELIVERY_SETTINGS,
   DEFAULT_ORCHESTRATOR_SETTINGS,
   createSettingsService,
   parseResilientComposerPrefs,
