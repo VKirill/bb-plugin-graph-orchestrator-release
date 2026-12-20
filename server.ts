@@ -380,10 +380,14 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
           "marketing-ads": "paid-ads",
           "research-docs": "research",
         };
-        const tasteDomain = matchedPlaybook?.domain ?? domainMap[pipeline.workType ?? "backend"];
-        const taste = playbookDreamerService.listTasteExemplars(
-          tasteDomain === undefined ? {} : { domain: tasteDomain },
+        const workDomain = domainMap[pipeline.workType ?? "backend"];
+        const primaryDomain = matchedPlaybook?.domain ?? workDomain;
+        let taste = playbookDreamerService.listTasteExemplars(
+          primaryDomain === undefined ? {} : { domain: primaryDomain },
         );
+        if (taste.length === 0 && workDomain !== undefined && workDomain !== primaryDomain) {
+          taste = playbookDreamerService.listTasteExemplars({ domain: workDomain });
+        }
         const approved = taste.filter((item) => item.polarity === "approved").slice(0, 3);
         const rejected = taste.filter((item) => item.polarity === "rejected").slice(0, 3);
         if (approved.length > 0 || rejected.length > 0) {

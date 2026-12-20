@@ -277,6 +277,24 @@ describe("v0.5.0 playbooks & nocturnal dreamer SQLite integration", () => {
       expect(res.run.pushbackCount).toBe(1);
       expect(res.run.goldenCount).toBe(1);
       expect(res.newProposals).toHaveLength(2);
+
+      // Opening task prompts (no preceding assistant turn) and @Handoff kickoffs never become false pushbacks
+      const openingOnly = analyzeThreadTranscriptForDream(
+        {
+          threadId: "thr_kickoff",
+          projectId: "proj_a",
+          title: "Fix bug",
+          updatedAt: nowMs,
+          turns: [
+            { role: "user", text: "Цель: устранить подтверждённый сбой и ошибку при запуске" },
+            { role: "assistant", text: "Готово, исправил сбой." },
+            { role: "user", text: "@Handoff Запустить план про ошибку сохранения" },
+          ],
+        },
+        [],
+      );
+      expect(openingOnly.pushbacks).toHaveLength(0);
+      expect(openingOnly.proposals).toHaveLength(0);
     } finally {
       await host.harness.dispose();
       rmSync(dataDir, { recursive: true, force: true });

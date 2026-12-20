@@ -395,6 +395,8 @@ function stableHashKey(input: string): string {
   return (hash >>> 0).toString(36);
 }
 
+const TASK_KICKOFF_PREFIX_RE = /^(?:@handoff\b|\/aif-|цель:\s|задача:\s|проведи\s+одно\s+независимое)/i;
+
 export function analyzeThreadTranscriptForDream(
   thread: DreamerThreadSample,
   existingPlaybooks: readonly PlaybookRecord[],
@@ -409,12 +411,16 @@ export function analyzeThreadTranscriptForDream(
       continue;
     }
     const text = turn.text.trim();
-    if (text.length < 4) {
+    if (text.length < 4 || TASK_KICKOFF_PREFIX_RE.test(text)) {
       continue;
     }
     const prevAssistant = index > 0 && thread.turns[index - 1]?.role === "assistant"
       ? thread.turns[index - 1]!.text
       : "";
+    // A user turn without a preceding assistant turn is an opening task prompt, not feedback on agent output.
+    if (prevAssistant.trim() === "") {
+      continue;
+    }
     const domain = inferDomainFromText(thread.title + " " + text + " " + prevAssistant.slice(0, 300));
 
     const isPushback = PUSHBACK_PATTERNS.some((pattern) => pattern.test(text));
