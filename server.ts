@@ -2,6 +2,14 @@ import type { PoolSchedulerLimits } from "@/src/contracts/execution-schemas";
 import { rpcContract } from "@/src/contracts/rpc";
 import { CORE_BRIDGE_MIGRATION_STATEMENTS, createCoreBridgeService, type LifecycleDrainOptions, type LifecycleHandler } from "@/src/modules/core-bridge/server";
 import {
+  M8_PORTFOLIO_MIGRATION_STATEMENTS,
+  M8_PORTFOLIO_TOOL_NAMES,
+  createCreativePortfolioService,
+  createPortfolioRpcHandlers,
+  createPortfolioSqliteRepo,
+  registerPortfolioTools,
+} from "@/src/modules/creative-portfolio/server";
+import {
   DAG_SQLITE_MIGRATION_STATEMENTS,
   DAG_TOOL_NAMES,
   buildOrchestratorStatus,
@@ -81,6 +89,7 @@ export const ALL_PLUGIN_TOOL_NAMES = [
   ...REVIEW_GATE_TOOL_NAMES,
   ...DISTILLER_TOOL_NAMES,
   ...PLAYBOOK_DREAMER_TOOL_NAMES,
+  ...M8_PORTFOLIO_TOOL_NAMES,
 ] as const;
 export const ALL_MIGRATION_STATEMENTS = [
   ...CORE_BRIDGE_MIGRATION_STATEMENTS,
@@ -94,6 +103,7 @@ export const ALL_MIGRATION_STATEMENTS = [
   ...DISTILLER_MIGRATION_STATEMENTS,
   ...HANDOFF_MIGRATION_STATEMENTS,
   ...PLAYBOOK_DREAMER_MIGRATION_STATEMENTS,
+  ...M8_PORTFOLIO_MIGRATION_STATEMENTS,
 ] as const;
 const logger = createLogger("GraphOrchestratorServer");
 let activeLifecycleHandler: LifecycleHandler | null = null;
@@ -218,6 +228,10 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     coreBridgeService,
     distillerService,
     nowFn,
+  });
+  const portfolioSqliteRepo = createPortfolioSqliteRepo(bb, { nowFn });
+  const creativePortfolioService = createCreativePortfolioService({
+    repo: portfolioSqliteRepo,
   });
   const pmSqliteRepo = createPmSqliteRepo(bb);
   const codeIntelRepo = createCodeIntelRepo();
@@ -387,6 +401,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     ...createReviewRpcHandlers({ reviewGateService, coreBridgeService }),
     ...createDistillerRpcHandlers({ distillerService, coreBridgeService }),
     ...createPlaybookDreamerRpcHandlers({ service: playbookDreamerService, coreBridgeService }),
+    ...createPortfolioRpcHandlers({ service: creativePortfolioService, coreBridgeService }),
   });
   registerDagTools(bb, { coreBridgeService, dagRunService });
   registerMemoryTools(bb, { memoryHubService, coreBridgeService });
@@ -403,10 +418,12 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
       return Object.values(settings.roleModels).filter((binding) => binding !== null).length;
     },
     playbookDreamer: playbookDreamerService,
+    creativePortfolio: creativePortfolioService,
   });
   registerReviewTools(bb, { reviewGateService, coreBridgeService });
   registerDistillerTools(bb, { distillerService, coreBridgeService });
   registerPlaybookDreamerTools(bb, { service: playbookDreamerService, coreBridgeService });
+  registerPortfolioTools(bb, { service: creativePortfolioService, coreBridgeService });
   coreBridgeService.scheduleIsolatedJob({
     name: "watchdog-24x7",
     cron: "*/2 * * * *",

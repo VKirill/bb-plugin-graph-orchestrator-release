@@ -122,12 +122,13 @@ async function scanLiveBbThreads(
     return [];
   }
 
-  const listedObj = (typeof listedRaw === "object" && listedRaw !== null ? listedRaw : {}) as Record<string, unknown>;
-  const rawThreads = Array.isArray(listedObj.threads)
-    ? listedObj.threads
-    : Array.isArray(listedObj.items)
-      ? listedObj.items
-      : [];
+  const rawThreads = Array.isArray(listedRaw)
+    ? listedRaw
+    : Array.isArray((listedRaw as Record<string, unknown> | null)?.threads)
+      ? ((listedRaw as Record<string, unknown>).threads as unknown[])
+      : Array.isArray((listedRaw as Record<string, unknown> | null)?.items)
+        ? ((listedRaw as Record<string, unknown>).items as unknown[])
+        : [];
 
   const samples: DreamerThreadSample[] = [];
   for (const rawThread of rawThreads) {
@@ -137,7 +138,11 @@ async function scanLiveBbThreads(
     const rec = rawThread as Record<string, unknown>;
     const threadId = typeof rec.id === "string" ? rec.id : "";
     const projectId = typeof rec.projectId === "string" && rec.projectId !== "" ? rec.projectId : "global";
-    const title = typeof rec.title === "string" && rec.title !== "" ? rec.title : "Untitled thread";
+    const title = typeof rec.title === "string" && rec.title !== ""
+      ? rec.title
+      : typeof rec.titleFallback === "string" && rec.titleFallback !== ""
+        ? rec.titleFallback
+        : "Untitled thread";
     const updatedAt = typeof rec.updatedAt === "number" ? rec.updatedAt : options.nowMs;
     if (threadId === "" || updatedAt < cutoffMs) {
       continue;
@@ -146,7 +151,7 @@ async function scanLiveBbThreads(
     let turns: DreamerTranscriptTurn[] = [];
     if (typeof sdkThreads.timeline === "function") {
       try {
-        const timelineRaw = await sdkThreads.timeline({ threadId, limit: 24 });
+        const timelineRaw = await sdkThreads.timeline({ threadId, segmentLimit: 20 });
         turns = extractTurnsFromTimelinePayload(timelineRaw);
       } catch {
         turns = [];

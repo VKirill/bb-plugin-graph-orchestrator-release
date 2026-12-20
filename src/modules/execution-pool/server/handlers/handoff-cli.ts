@@ -24,6 +24,14 @@ export interface HandoffCliDeps {
       tasteCounts: { approved: number; rejected: number };
     };
   };
+  creativePortfolio?: {
+    getOverview(input?: { projectId?: string }): {
+      contracts: readonly { contractId: string; domain: string; title: string; status: string }[];
+      promotedGenes: readonly { geneId: string; component: string; pathology: string; zScore: number }[];
+      totalVariants: number;
+      totalKpiObservations: number;
+    };
+  };
 }
 
 function formatStageLine(stage: {
@@ -288,6 +296,38 @@ export function registerHandoffCli(bb: BbPluginApi, deps: HandoffCliDeps): void 
                   " | taste window: +" + String(digest.tasteCounts.approved) + "/-" + String(digest.tasteCounts.rejected),
                 ...(digest.latestRun === null ? ["no dream runs yet"] : ["latest run: " + digest.latestRun.summary]),
                 ...digest.proposals.map((prop) => "  - [" + prop.status + " · " + prop.kind + "] " + prop.title + " (" + prop.proposalId + ")"),
+              ];
+              return { exitCode: 0, stdout: lines.join("\n") + "\n" };
+            } finally {
+              endOp();
+            }
+          },
+        }),
+
+        m8: cliCommand({
+          summary: "Show M8 Creative Portfolio contracts, promoted harness genes, and delayed-KPI counts",
+          options: {
+            project: { type: "string", description: "Filter by project ID" },
+            json: { type: "boolean", description: "Output JSON" },
+          },
+          run({ options }) {
+            const endOp = deps.coreBridgeService.beginOperation("cli.graph-orchestrator.m8");
+            try {
+              if (deps.creativePortfolio === undefined) {
+                throw new PluginCliError("Creative Portfolio M8 engine is unavailable.", { code: "m8_unavailable" });
+              }
+              const overview = deps.creativePortfolio.getOverview(
+                options.project === undefined ? {} : { projectId: options.project },
+              );
+              if (options.json) {
+                return { exitCode: 0, stdout: JSON.stringify(overview, null, 2) + "\n" };
+              }
+              const lines = [
+                "contracts: " + String(overview.contracts.length) +
+                  " | variants: " + String(overview.totalVariants) +
+                  " | promoted genes: " + String(overview.promotedGenes.length) +
+                  " | kpi obs: " + String(overview.totalKpiObservations),
+                ...overview.contracts.map((c) => "  - [" + c.status + " · " + c.domain + "] " + c.title + " (" + c.contractId + ")"),
               ];
               return { exitCode: 0, stdout: lines.join("\n") + "\n" };
             } finally {

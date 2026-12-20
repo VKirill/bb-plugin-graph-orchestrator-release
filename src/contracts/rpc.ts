@@ -30,6 +30,20 @@ import {
   distillerVerifyIdentityManifestOutputSchema,
 } from "./distiller-schemas";
 import {
+  delayedKpiRecordInputSchema,
+  goalContractInputSchema,
+  goalContractRecordSchema,
+  harnessGeneRecordSchema,
+  harnessGeneRegisterInputSchema,
+  impatientBanditEvaluationSchema,
+  m8OverviewInputSchema,
+  m8OverviewOutputSchema,
+  portfolioEvaluateInputSchema,
+  portfolioEvaluateOutputSchema,
+  proctorJudgeInputSchema,
+  proctorJudgeOutputSchema,
+} from "./m8-portfolio-schemas";
+import {
   dreamerDecideProposalInputSchema,
   dreamerDecideProposalOutputSchema,
   dreamerGetDigestInputSchema,
@@ -501,6 +515,33 @@ export const playbookDreamerRpcEndpoints = {
   },
 } as const;
 
+export const m8PortfolioRpcEndpoints = {
+  m8CreateGoalContract: {
+    input: goalContractInputSchema,
+    output: goalContractRecordSchema,
+  },
+  m8EvaluatePortfolio: {
+    input: portfolioEvaluateInputSchema,
+    output: portfolioEvaluateOutputSchema,
+  },
+  m8RunProctorAndJudge: {
+    input: proctorJudgeInputSchema,
+    output: proctorJudgeOutputSchema,
+  },
+  m8RegisterHarnessGene: {
+    input: harnessGeneRegisterInputSchema,
+    output: harnessGeneRecordSchema,
+  },
+  m8RecordDelayedKpi: {
+    input: delayedKpiRecordInputSchema,
+    output: impatientBanditEvaluationSchema,
+  },
+  m8GetOverview: {
+    input: m8OverviewInputSchema,
+    output: m8OverviewOutputSchema,
+  },
+} as const;
+
 export const rpcContract = defineRpcContract({
   ...m4RpcEndpoints,
   ...execRpcEndpoints,
@@ -508,6 +549,7 @@ export const rpcContract = defineRpcContract({
   ...reviewRpcEndpoints,
   ...distillerRpcEndpoints,
   ...playbookDreamerRpcEndpoints,
+  ...m8PortfolioRpcEndpoints,
 });
 
 export type RpcContract = typeof rpcContract;
