@@ -5,9 +5,12 @@ import {
   approveDiscoveryBriefInputSchema,
   discoveryBriefDraftInputSchema,
   pmApproveDiscoveryBriefInputSchema,
+  pmGetProjectPassportInputSchema,
   pmGetWorldModelInputSchema,
   pmGroundProjectInputSchema,
+  pmOnboardProjectInputSchema,
   pmRequestAbcChoiceInputSchema,
+  pmSaveIdeaOrMilestoneInputSchema,
   type ApproveDiscoveryBriefOutput,
   type DiscoveryBriefCore,
   type DiscoveryBriefDraftInput,
@@ -16,22 +19,32 @@ import {
   type GroundingReport,
   type GroundingTier,
   type InspectRepoGroundingHostOutput,
+  type PmGetProjectPassportOutput,
+  type PmOnboardProjectOutput,
   type PmRequestAbcChoiceOutput,
+  type PmSaveIdeaOrMilestoneOutput,
   type WorldModelSnapshot,
 } from "@/src/contracts/pm-schemas";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import type { DagRunService } from "@/src/modules/dag-engine/server";
 import type { MemoryHubService } from "@/src/modules/memory-hub/server";
 import {
+  ONBOARDING_WIKI_PATHS,
   analyzeBrownfieldGrounding,
+  appendIdeaMarkdown,
+  appendRoadmapMilestoneMarkdown,
   buildDagRunHandoffFromBrief,
   buildGreenfieldWorldModelSeed,
+  buildProjectPassport,
   classifyProjectMode,
   computeDiscoveryBriefSha,
   evaluateDiscoveryGateG1,
+  generateOnboardingArtifacts,
   parseAdrSummary,
+  parseIdeasList,
   parseInFlightMarkdown,
   parseProductMapMarkdown,
+  parseRoadmapMilestones,
   renderDiscoveryBriefMarkdown,
   renderHtmlScreenSketch,
   renderInFlightMarkdown,
@@ -45,6 +58,18 @@ import type { PmSqliteRepo } from "../repositories/pm-sqlite-repo";
 import type { SettingsService } from "./settings-service";
 
 export type PmGetWorldModelServiceInput = z.input<typeof pmGetWorldModelInputSchema> & {
+  signal?: AbortSignal;
+};
+
+export type PmGetProjectPassportServiceInput = z.input<typeof pmGetProjectPassportInputSchema> & {
+  signal?: AbortSignal;
+};
+
+export type PmOnboardProjectServiceInput = z.input<typeof pmOnboardProjectInputSchema> & {
+  signal?: AbortSignal;
+};
+
+export type PmSaveIdeaOrMilestoneServiceInput = z.input<typeof pmSaveIdeaOrMilestoneInputSchema> & {
   signal?: AbortSignal;
 };
 
@@ -74,6 +99,9 @@ export interface PmRoomServiceOptions {
 
 export interface PmRoomService {
   getWorldModel(input: PmGetWorldModelServiceInput): Promise<WorldModelSnapshot>;
+  getProjectPassport(input: PmGetProjectPassportServiceInput): Promise<PmGetProjectPassportOutput>;
+  onboardProject(input: PmOnboardProjectServiceInput): Promise<PmOnboardProjectOutput>;
+  saveIdeaOrMilestone(input: PmSaveIdeaOrMilestoneServiceInput): Promise<PmSaveIdeaOrMilestoneOutput>;
   groundProject(input: PmGroundProjectServiceInput): Promise<GroundingReport>;
   saveDiscoveryDraft(
     rawInput: Record<string, unknown> | DiscoveryBriefDraftInput,
@@ -253,6 +281,248 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       target,
       signal: input.signal,
     });
+  }
+
+  function disconnectedProjectPassport(projectId: string): PmGetProjectPassportOutput {
+    return buildProjectPassport({
+      projectId,
+      connected: false,
+      mode: "unknown",
+      workspaceRoot: null,
+      hostId: null,
+    });
+  }
+
+  function passportModeFromInspection(inspection: InspectRepoGroundingHostOutput): "greenfield" | "brownfield" {
+    const declared = inspection.architectureMarkdown?.match(/^-\s*Mode:\s*(greenfield|brownfield)\s*$/im)?.[1];
+    if (declared === "greenfield" || declared === "brownfield") {
+      return declared;
+    }
+    return classifyProjectMode({
+      hasSourceFiles: inspection.hasSourceFiles,
+      hasPackageOrBuildManifest: inspection.hasPackageOrBuildManifest,
+      productMapExists: inspection.productMapMarkdown !== null,
+    });
+  }
+
+  async function inspectPassportTarget(params: {
+    projectId: string;
+    target: ResolvedWorkspaceTarget;
+    signal?: AbortSignal;
+  }): Promise<PmGetProjectPassportOutput> {
+    if (params.target.workspaceRoot === null || params.target.hostId === null) {
+      return disconnectedProjectPassport(params.projectId);
+    }
+    const hostId = params.target.hostId;
+    let inspection: InspectRepoGroundingHostOutput;
+    try {
+      inspection = await callHost.inspectRepoGrounding({
+        workspaceRoot: params.target.workspaceRoot,
+        maxFiles: 500,
+        astGrepCandidates: [],
+        disableAstGrep: true,
+      }, { hostId, signal: params.signal });
+    } catch (error) {
+      logger.warn("getProjectPassport", "Project passport grounding failed gracefully", {
+        projectId: params.projectId,
+        code: errorCode(error),
+      });
+      return disconnectedProjectPassport(params.projectId);
+    }
+    const mode = passportModeFromInspection(inspection);
+    return buildProjectPassport({
+      projectId: params.projectId,
+      connected: true,
+      mode,
+      workspaceRoot: inspection.canonicalWorkspaceRoot,
+      hostId,
+      inspection,
+    });
+  }
+
+  async function getProjectPassport(input: PmGetProjectPassportServiceInput): Promise<PmGetProjectPassportOutput> {
+    const { signal, ...schemaPayload } = input;
+    const parsed = pmGetProjectPassportInputSchema.parse(schemaPayload);
+    const target = await resolveWorkspaceTarget({ ...parsed, signal });
+    return inspectPassportTarget({
+      projectId: parsed.projectId,
+      target,
+      ...(signal === undefined ? {} : { signal }),
+    });
+  }
+
+  async function syncOnboardedWikiBestEffort(params: {
+    projectId: string;
+    workspaceRoot: string;
+    hostId: string;
+    signal?: AbortSignal;
+  }): Promise<void> {
+    try {
+      await memoryHubService.syncProjectWiki({
+        projectId: params.projectId,
+        workspaceRoot: params.workspaceRoot,
+        hostId: params.hostId,
+        ...(params.signal === undefined ? {} : { signal: params.signal }),
+      });
+    } catch (error) {
+      logger.warn("onboardProject", "Project wiki memory synchronization failed best-effort", {
+        projectId: params.projectId,
+        code: errorCode(error),
+      });
+    }
+  }
+
+  async function onboardProject(input: PmOnboardProjectServiceInput): Promise<PmOnboardProjectOutput> {
+    const { signal, ...schemaPayload } = input;
+    const parsed = pmOnboardProjectInputSchema.parse(schemaPayload);
+    const target = await resolveWorkspaceTarget({ ...parsed, signal });
+    if (target.workspaceRoot === null || target.hostId === null) {
+      throw new Error("Cannot onboard project because no workspace is bound to the project or thread.");
+    }
+    const hostId = target.hostId;
+    const inspection = await callHost.inspectRepoGrounding({
+      workspaceRoot: target.workspaceRoot,
+      maxFiles: 500,
+      astGrepCandidates: [],
+      disableAstGrep: true,
+    }, { hostId, signal });
+    const mode = classifyProjectMode({
+      hasSourceFiles: inspection.hasSourceFiles,
+      hasPackageOrBuildManifest: inspection.hasPackageOrBuildManifest,
+      productMapExists: inspection.productMapMarkdown !== null,
+    });
+    const artifacts = generateOnboardingArtifacts({
+      projectId: parsed.projectId,
+      ...(parsed.productTitle === undefined ? {} : { productTitle: parsed.productTitle }),
+      primaryGoal: parsed.primaryGoal,
+      mode,
+      detectedStacks: inspection.detectedStacks,
+      entryPoints: inspection.entryPoints,
+      targetArchitecture: parsed.targetArchitecture ?? null,
+      ...(parsed.stranglerRules === undefined ? {} : { stranglerRules: parsed.stranglerRules }),
+      ...(parsed.noGos === undefined ? {} : { noGos: parsed.noGos }),
+      importAiFactory: parsed.importAiFactory,
+      ...(parsed.initialMilestones === undefined ? {} : { initialMilestones: parsed.initialMilestones }),
+      inspection,
+      nowMs: nowFn(),
+    });
+    const writeResult = await callHost.writePmPlanningArtifacts({
+      workspaceRoot: target.workspaceRoot,
+      files: artifacts.files,
+    }, { hostId, signal });
+    if (!writeResult.ok) {
+      throw new Error("Failed to write onboarding wiki artifacts: " + (writeResult.reasonCode ?? "unknown"));
+    }
+    const canonicalWorkspaceRoot = writeResult.canonicalWorkspaceRoot ?? inspection.canonicalWorkspaceRoot;
+    await syncOnboardedWikiBestEffort({
+      projectId: parsed.projectId,
+      workspaceRoot: canonicalWorkspaceRoot,
+      hostId,
+      ...(signal === undefined ? {} : { signal }),
+    });
+    const onboardingAdrRelPath = ONBOARDING_WIKI_PATHS.decisionsDir + "/ADR-0001-architecture.md";
+    const adrCount = inspection.adrFiles.filter((file) => file.relPath !== onboardingAdrRelPath).length + 1;
+    const passport = buildProjectPassport({
+      projectId: parsed.projectId,
+      connected: true,
+      mode,
+      workspaceRoot: canonicalWorkspaceRoot,
+      hostId,
+      detectedStacks: inspection.detectedStacks,
+      entryPoints: inspection.entryPoints,
+      productMapMarkdown: artifacts.productMapMarkdown,
+      architectureMarkdown: artifacts.architectureMarkdown,
+      roadmapMarkdown: artifacts.roadmapMarkdown,
+      ideasMarkdown: artifacts.ideasMarkdown,
+      aiFactoryDescriptionMarkdown: inspection.aiFactoryDescriptionMarkdown,
+      aiFactoryArchitectureMarkdown: inspection.aiFactoryArchitectureMarkdown,
+      aiFactoryRoadmapMarkdown: inspection.aiFactoryRoadmapMarkdown,
+      adrCount,
+    });
+    logger.info("onboardProject", "Project onboarding artifacts written", {
+      projectId: parsed.projectId,
+      mode,
+      importedFromAiFactory: artifacts.importedFromAiFactory,
+      writtenFileCount: writeResult.writtenFiles.length,
+    });
+    return {
+      ok: true,
+      mode,
+      importedFromAiFactory: artifacts.importedFromAiFactory,
+      workspaceRoot: canonicalWorkspaceRoot,
+      hostId,
+      writtenFiles: writeResult.writtenFiles.map((file) => file.relPath),
+      passport,
+    };
+  }
+
+  function ideaStatusFromInput(status: PmSaveIdeaOrMilestoneServiceInput["status"]): "backlog" | "promoted" | "archived" {
+    if (status === "done") {
+      return "promoted";
+    }
+    return "backlog";
+  }
+
+  function milestoneStatusFromInput(status: PmSaveIdeaOrMilestoneServiceInput["status"]): "pending" | "in_progress" | "done" {
+    if (status === "in_progress" || status === "done") {
+      return status;
+    }
+    return "pending";
+  }
+
+  async function saveIdeaOrMilestone(input: PmSaveIdeaOrMilestoneServiceInput): Promise<PmSaveIdeaOrMilestoneOutput> {
+    const { signal, ...schemaPayload } = input;
+    const parsed = pmSaveIdeaOrMilestoneInputSchema.parse(schemaPayload);
+    const target = await resolveWorkspaceTarget({ ...parsed, signal });
+    if (target.workspaceRoot === null || target.hostId === null) {
+      throw new Error("Cannot save an idea or milestone because no workspace is bound to the project or thread.");
+    }
+    const hostId = target.hostId;
+    const inspection = await callHost.inspectRepoGrounding({
+      workspaceRoot: target.workspaceRoot,
+      maxFiles: 500,
+      astGrepCandidates: [],
+      disableAstGrep: true,
+    }, { hostId, signal });
+    const nowMs = nowFn();
+    const relPath = parsed.kind === "idea" ? ONBOARDING_WIKI_PATHS.ideas : ONBOARDING_WIKI_PATHS.roadmap;
+    const content = parsed.kind === "idea"
+      ? appendIdeaMarkdown(inspection.ideasMarkdown, {
+        title: parsed.title,
+        ...(parsed.summary === undefined ? {} : { summary: parsed.summary }),
+        status: ideaStatusFromInput(parsed.status),
+        projectId: parsed.projectId,
+        nowMs,
+      })
+      : appendRoadmapMilestoneMarkdown(inspection.roadmapMarkdown, {
+        title: parsed.title,
+        ...(parsed.summary === undefined ? {} : { summary: parsed.summary }),
+        status: milestoneStatusFromInput(parsed.status),
+        projectId: parsed.projectId,
+        nowMs,
+      });
+    const writeResult = await callHost.writePmPlanningArtifacts({
+      workspaceRoot: target.workspaceRoot,
+      files: [{ relPath, content }],
+    }, { hostId, signal });
+    if (!writeResult.ok) {
+      throw new Error("Failed to write " + parsed.kind + " artifact: " + (writeResult.reasonCode ?? "unknown"));
+    }
+    const totalCount = parsed.kind === "idea"
+      ? parseIdeasList(content).length
+      : parseRoadmapMilestones(content).length;
+    logger.info("saveIdeaOrMilestone", "Planning inbox artifact appended", {
+      projectId: parsed.projectId,
+      kind: parsed.kind,
+      relPath,
+      totalCount,
+    });
+    return {
+      ok: true,
+      kind: parsed.kind,
+      relPath,
+      totalCount,
+    };
   }
 
   function collectActiveDagNodes(projectId: string): { runId: string; nodeId: string; ownsPaths: readonly string[] }[] {
@@ -859,6 +1129,9 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
 
   return {
     getWorldModel,
+    getProjectPassport,
+    onboardProject,
+    saveIdeaOrMilestone,
     groundProject,
     saveDiscoveryDraft,
     requestAbcChoice,

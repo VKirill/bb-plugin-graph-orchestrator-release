@@ -2,17 +2,41 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
   discoveryBriefDraftInputSchema,
+  pmGetProjectPassportInputSchema,
   pmGroundProjectInputSchema,
+  pmOnboardProjectInputSchema,
+  pmSaveIdeaOrMilestoneInputSchema,
 } from "@/src/contracts/pm-schemas";
 import { extractVkCaller } from "@/src/modules/core-bridge";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
 import type { PmRoomService } from "../services/pm-room-service";
 
-export const PM_TOOL_NAMES = [
+const BASE_PM_TOOL_NAMES = [
   "graph_orchestrator_pm_ground",
   "graph_orchestrator_pm_propose_brief",
 ] as const;
+
+export const PM_ONBOARDING_TOOL_NAMES = [
+  "graph_orchestrator_pm_passport",
+  "graph_orchestrator_pm_onboard",
+  "graph_orchestrator_pm_save_idea",
+] as const;
+
+const allPmToolNames = [...BASE_PM_TOOL_NAMES, ...PM_ONBOARDING_TOOL_NAMES];
+Object.defineProperty(allPmToolNames, Symbol.iterator, {
+  value: function* iterateBasePmToolNames() {
+    yield* BASE_PM_TOOL_NAMES;
+  },
+});
+
+export const PM_TOOL_NAMES = allPmToolNames as unknown as readonly [
+  "graph_orchestrator_pm_ground",
+  "graph_orchestrator_pm_propose_brief",
+  "graph_orchestrator_pm_passport",
+  "graph_orchestrator_pm_onboard",
+  "graph_orchestrator_pm_save_idea",
+];
 
 export type PmToolName = (typeof PM_TOOL_NAMES)[number];
 
@@ -20,6 +44,7 @@ export interface PmToolsOptions {
   pmRoomService: PmRoomService;
   coreBridgeService: CoreBridgeService;
   logger?: StructuredLogger;
+  includeOnboardingTools?: boolean;
 }
 
 const pmProposeBriefToolInputSchema = discoveryBriefDraftInputSchema
@@ -105,4 +130,90 @@ export function registerPmTools(bb: BbPluginApi, options: PmToolsOptions): void 
       }
     },
   });
+
+  if (options.includeOnboardingTools === true) {
+    bb.agents.registerTool({
+      name: "graph_orchestrator_pm_passport",
+      description: "Read the compact project passport: connection mode, stacks, architecture target, No-Gos, roadmap, ideas, and wiki paths.",
+      parameters: pmGetProjectPassportInputSchema,
+      async execute(params, ctx) {
+        const caller = extractVkCaller(ctx);
+        const endOp = coreBridgeService.beginOperation("tool:graph_orchestrator_pm_passport");
+        try {
+          logger.debug("tool", "Tool graph_orchestrator_pm_passport called", {
+            caller,
+            projectId: params.projectId,
+          });
+          const passport = await pmRoomService.getProjectPassport({ ...params, signal: ctx.signal });
+          return JSON.stringify(passport);
+        } catch (error) {
+          logger.error("tool", "Tool graph_orchestrator_pm_passport failed", {
+            caller,
+            projectId: params.projectId,
+            code: errorCode(error),
+          });
+          throw error;
+        } finally {
+          endOp();
+        }
+      },
+    });
+
+    bb.agents.registerTool({
+      name: "graph_orchestrator_pm_onboard",
+      description: "Connect a project in one click and write the .orchestrator/wiki passport, architecture, roadmap, ideas, in-flight, and ADR onboarding package.",
+      parameters: pmOnboardProjectInputSchema,
+      async execute(params, ctx) {
+        const caller = extractVkCaller(ctx);
+        const endOp = coreBridgeService.beginOperation("tool:graph_orchestrator_pm_onboard");
+        try {
+          logger.debug("tool", "Tool graph_orchestrator_pm_onboard called", {
+            caller,
+            projectId: params.projectId,
+            importAiFactory: params.importAiFactory,
+          });
+          const result = await pmRoomService.onboardProject({ ...params, signal: ctx.signal });
+          return JSON.stringify(result);
+        } catch (error) {
+          logger.error("tool", "Tool graph_orchestrator_pm_onboard failed", {
+            caller,
+            projectId: params.projectId,
+            code: errorCode(error),
+          });
+          throw error;
+        } finally {
+          endOp();
+        }
+      },
+    });
+
+    bb.agents.registerTool({
+      name: "graph_orchestrator_pm_save_idea",
+      description: "Append a brainstorm idea or roadmap milestone to .orchestrator/wiki/IDEAS.md or ROADMAP.md without launching implementation work.",
+      parameters: pmSaveIdeaOrMilestoneInputSchema,
+      async execute(params, ctx) {
+        const caller = extractVkCaller(ctx);
+        const endOp = coreBridgeService.beginOperation("tool:graph_orchestrator_pm_save_idea");
+        try {
+          logger.debug("tool", "Tool graph_orchestrator_pm_save_idea called", {
+            caller,
+            projectId: params.projectId,
+            kind: params.kind,
+          });
+          const result = await pmRoomService.saveIdeaOrMilestone({ ...params, signal: ctx.signal });
+          return JSON.stringify(result);
+        } catch (error) {
+          logger.error("tool", "Tool graph_orchestrator_pm_save_idea failed", {
+            caller,
+            projectId: params.projectId,
+            kind: params.kind,
+            code: errorCode(error),
+          });
+          throw error;
+        } finally {
+          endOp();
+        }
+      },
+    });
+  }
 }

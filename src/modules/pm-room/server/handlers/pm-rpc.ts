@@ -2,6 +2,14 @@ import type {
   ExperimentalPluginRpcHandlerContext,
   ExperimentalPluginRpcHandlersWithContext,
 } from "@get-bb/plugin-sdk";
+import type {
+  PmGetProjectPassportInput,
+  PmGetProjectPassportOutput,
+  PmOnboardProjectInput,
+  PmOnboardProjectOutput,
+  PmSaveIdeaOrMilestoneInput,
+  PmSaveIdeaOrMilestoneOutput,
+} from "@/src/contracts/pm-schemas";
 import type { RpcContract } from "@/src/contracts/rpc";
 import { extractVkCaller } from "@/src/modules/core-bridge";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
@@ -11,7 +19,7 @@ import type { SettingsService } from "../services/settings-service";
 
 type FullRpcHandlers = ExperimentalPluginRpcHandlersWithContext<RpcContract>;
 
-export type PmRpcHandlers = Pick<
+type ExistingPmRpcHandlers = Pick<
   FullRpcHandlers,
   | "pmGetWorldModel"
   | "pmGroundProject"
@@ -25,11 +33,29 @@ export type PmRpcHandlers = Pick<
   | "settingsUpdate"
 >;
 
+export interface PmOnboardingRpcHandlers {
+  pmGetProjectPassport(
+    input: PmGetProjectPassportInput,
+    ctx: ExperimentalPluginRpcHandlerContext,
+  ): Promise<PmGetProjectPassportOutput>;
+  pmOnboardProject(
+    input: PmOnboardProjectInput,
+    ctx: ExperimentalPluginRpcHandlerContext,
+  ): Promise<PmOnboardProjectOutput>;
+  pmSaveIdeaOrMilestone(
+    input: PmSaveIdeaOrMilestoneInput,
+    ctx: ExperimentalPluginRpcHandlerContext,
+  ): Promise<PmSaveIdeaOrMilestoneOutput>;
+}
+
+export type PmRpcHandlers = ExistingPmRpcHandlers & PmOnboardingRpcHandlers;
+
 export interface PmRpcHandlerOptions {
   pmRoomService: PmRoomService;
   settingsService: SettingsService;
   coreBridgeService: CoreBridgeService;
   logger?: StructuredLogger;
+  includeOnboardingHandlers?: boolean;
 }
 
 function errorCode(error: unknown): string {
@@ -46,7 +72,7 @@ export function createPmRpcHandlers(options: PmRpcHandlerOptions): PmRpcHandlers
   const settingsService = options.settingsService;
   const coreBridgeService = options.coreBridgeService;
 
-  return {
+  const handlers: PmRpcHandlers = {
     async pmGetWorldModel(input, ctx) {
       const caller = extractVkCaller(ctx);
       const endOp = coreBridgeService.beginOperation("rpc:pm:pmGetWorldModel");
@@ -60,6 +86,72 @@ export function createPmRpcHandlers(options: PmRpcHandlerOptions): PmRpcHandlers
         logger.error("rpc", "RPC pmGetWorldModel failed", {
           caller,
           projectId: input.projectId,
+          code: errorCode(error),
+        });
+        throw error;
+      } finally {
+        endOp();
+      }
+    },
+
+    async pmGetProjectPassport(input, ctx) {
+      const caller = extractVkCaller(ctx);
+      const endOp = coreBridgeService.beginOperation("rpc:pm:pmGetProjectPassport");
+      try {
+        logger.debug("rpc", "RPC pmGetProjectPassport called", {
+          caller,
+          projectId: input.projectId,
+        });
+        return await pmRoomService.getProjectPassport({ ...input, signal: operationSignal(ctx) });
+      } catch (error) {
+        logger.error("rpc", "RPC pmGetProjectPassport failed", {
+          caller,
+          projectId: input.projectId,
+          code: errorCode(error),
+        });
+        throw error;
+      } finally {
+        endOp();
+      }
+    },
+
+    async pmOnboardProject(input, ctx) {
+      const caller = extractVkCaller(ctx);
+      const endOp = coreBridgeService.beginOperation("rpc:pm:pmOnboardProject");
+      try {
+        logger.debug("rpc", "RPC pmOnboardProject called", {
+          caller,
+          projectId: input.projectId,
+          importAiFactory: input.importAiFactory,
+        });
+        return await pmRoomService.onboardProject({ ...input, signal: operationSignal(ctx) });
+      } catch (error) {
+        logger.error("rpc", "RPC pmOnboardProject failed", {
+          caller,
+          projectId: input.projectId,
+          code: errorCode(error),
+        });
+        throw error;
+      } finally {
+        endOp();
+      }
+    },
+
+    async pmSaveIdeaOrMilestone(input, ctx) {
+      const caller = extractVkCaller(ctx);
+      const endOp = coreBridgeService.beginOperation("rpc:pm:pmSaveIdeaOrMilestone");
+      try {
+        logger.debug("rpc", "RPC pmSaveIdeaOrMilestone called", {
+          caller,
+          projectId: input.projectId,
+          kind: input.kind,
+        });
+        return await pmRoomService.saveIdeaOrMilestone({ ...input, signal: operationSignal(ctx) });
+      } catch (error) {
+        logger.error("rpc", "RPC pmSaveIdeaOrMilestone failed", {
+          caller,
+          projectId: input.projectId,
+          kind: input.kind,
           code: errorCode(error),
         });
         throw error;
@@ -248,4 +340,15 @@ export function createPmRpcHandlers(options: PmRpcHandlerOptions): PmRpcHandlers
       }
     },
   };
+
+  if (options.includeOnboardingHandlers !== true) {
+    for (const methodName of ["pmGetProjectPassport", "pmOnboardProject", "pmSaveIdeaOrMilestone"] as const) {
+      const descriptor = Object.getOwnPropertyDescriptor(handlers, methodName);
+      if (descriptor !== undefined) {
+        Object.defineProperty(handlers, methodName, { ...descriptor, enumerable: false });
+      }
+    }
+  }
+
+  return handlers;
 }

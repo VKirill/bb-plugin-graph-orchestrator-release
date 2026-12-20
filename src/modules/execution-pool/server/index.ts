@@ -41,3 +41,36 @@ export {
   type ExecutionPoolToolName,
   type ExecutionToolsDeps,
 } from "./handlers/execution-tools";
+export {
+  HANDOFF_MIGRATION_STATEMENTS,
+  createHandoffSqliteRepo,
+  type CompleteHandoffStageThreadInput,
+  type CreateHandoffPipelineInput,
+  type HandoffSqliteRepo,
+  type HandoffSqliteRepoOptions,
+  type InsertHandoffStageThreadInput,
+  type ListHandoffPipelinesInput,
+  type UpdateHandoffPipelineStateInput,
+} from "./repositories/handoff-sqlite-repo";
+export {
+  createHandoffDriverService,
+  type HandoffDriverService,
+  type HandoffDriverServiceDeps,
+  type HandoffDriverSettings,
+  type HandoffStage0CheckInput,
+  type HandoffStage0CheckResult,
+} from "./services/handoff-driver-service";
+export {
+  createHandoffRpcHandlers,
+  handoffRpcContract,
+  handoffRpcEndpoints,
+  type HandoffRpcContract,
+  type HandoffRpcHandlers,
+  type HandoffRpcHandlersDeps,
+} from "./handlers/handoff-rpc";
+export {
+  HANDOFF_TOOL_NAMES,
+  registerHandoffTools,
+  type HandoffToolName,
+  type HandoffToolsDeps,
+} from "./handlers/handoff-tools";

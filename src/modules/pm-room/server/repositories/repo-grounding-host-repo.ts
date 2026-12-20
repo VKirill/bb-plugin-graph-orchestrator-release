@@ -365,9 +365,62 @@ function readWorkspaceBytes(canonicalRoot: string, relPath: string, maxBytes?: n
   }
 }
 
-function readWorkspaceTextFile(canonicalRoot: string, relPath: string): string | null {
-  const bytes = readWorkspaceBytes(canonicalRoot, relPath);
-  return bytes === null ? null : bytes.toString("utf8");
+function resolveContainedPath(canonicalRoot: string, relPath: string): {
+  fullPath: string;
+  isFile: boolean;
+  isDirectory: boolean;
+} | null {
+  const slashNormalized = relPath.replace(/\\/g, "/");
+  if (
+    slashNormalized.trim() === "" ||
+    path.isAbsolute(relPath) ||
+    path.isAbsolute(slashNormalized) ||
+    slashNormalized.startsWith("/") ||
+    /^[A-Za-z]:/.test(slashNormalized)
+  ) {
+    return null;
+  }
+  const segments = slashNormalized.split("/").filter((segment) => segment.length > 0);
+  if (segments.length === 0 || segments.some((segment) => segment === "." || segment === "..")) {
+    return null;
+  }
+  let currentPath = canonicalRoot;
+  let leafStat = null;
+  for (let index = 0; index < segments.length; index += 1) {
+    currentPath = path.join(currentPath, segments[index] as string);
+    try {
+      leafStat = lstatSync(currentPath);
+    } catch {
+      return null;
+    }
+    if (leafStat.isSymbolicLink()) {
+      return null;
+    }
+    const isLeaf = index === segments.length - 1;
+    if (!isLeaf && !leafStat.isDirectory()) {
+      return null;
+    }
+  }
+  if (leafStat === null || !isPathWithinRoot(canonicalRoot, currentPath)) {
+    return null;
+  }
+  return {
+    fullPath: currentPath,
+    isFile: leafStat.isFile(),
+    isDirectory: leafStat.isDirectory(),
+  };
+}
+
+function readContainedMarkdownFile(canonicalRoot: string, relPath: string): string | null {
+  const contained = resolveContainedPath(canonicalRoot, relPath);
+  if (contained === null || !contained.isFile) {
+    return null;
+  }
+  try {
+    return readFileSync(contained.fullPath, "utf8");
+  } catch {
+    return null;
+  }
 }
 
 function collectPackageStacks(canonicalRoot: string, file: WalkedRepoFile, stacks: Set<string>): void {
@@ -474,14 +527,24 @@ function readWikiGroundingFiles(canonicalRoot: string): {
   productMapMarkdown: string | null;
   architectureMarkdown: string | null;
   inFlightMarkdown: string | null;
+  roadmapMarkdown: string | null;
+  ideasMarkdown: string | null;
+  aiFactoryDescriptionMarkdown: string | null;
+  aiFactoryArchitectureMarkdown: string | null;
+  aiFactoryRoadmapMarkdown: string | null;
   adrFiles: RepoGroundingAdrFile[];
 } {
-  const productMapMarkdown = readWorkspaceTextFile(canonicalRoot, ".orchestrator/wiki/PRODUCT-MAP.md");
-  const architectureMarkdown = readWorkspaceTextFile(canonicalRoot, ".orchestrator/wiki/ARCHITECTURE.md");
-  const inFlightMarkdown = readWorkspaceTextFile(canonicalRoot, ".orchestrator/wiki/IN-FLIGHT.md");
+  const productMapMarkdown = readContainedMarkdownFile(canonicalRoot, ".orchestrator/wiki/PRODUCT-MAP.md");
+  const architectureMarkdown = readContainedMarkdownFile(canonicalRoot, ".orchestrator/wiki/ARCHITECTURE.md");
+  const inFlightMarkdown = readContainedMarkdownFile(canonicalRoot, ".orchestrator/wiki/IN-FLIGHT.md");
+  const roadmapMarkdown = readContainedMarkdownFile(canonicalRoot, ".orchestrator/wiki/ROADMAP.md");
+  const ideasMarkdown = readContainedMarkdownFile(canonicalRoot, ".orchestrator/wiki/IDEAS.md");
+  const aiFactoryDescriptionMarkdown = readContainedMarkdownFile(canonicalRoot, ".ai-factory/DESCRIPTION.md");
+  const aiFactoryArchitectureMarkdown = readContainedMarkdownFile(canonicalRoot, ".ai-factory/ARCHITECTURE.md");
+  const aiFactoryRoadmapMarkdown = readContainedMarkdownFile(canonicalRoot, ".ai-factory/ROADMAP.md");
   const adrFiles: RepoGroundingAdrFile[] = [];
-  const decisionsPath = resolveExistingWorkspacePath(canonicalRoot, ".orchestrator/wiki/DECISIONS");
-  if (decisionsPath.status === "ok" && decisionsPath.isDirectory) {
+  const decisionsPath = resolveContainedPath(canonicalRoot, ".orchestrator/wiki/DECISIONS");
+  if (decisionsPath !== null && decisionsPath.isDirectory) {
     let entries: Array<{ name: string }> = [];
     try {
       entries = readdirSync(decisionsPath.fullPath, { withFileTypes: true }).sort((left, right) =>
@@ -495,13 +558,23 @@ function readWikiGroundingFiles(canonicalRoot: string): {
         continue;
       }
       const relPath = ".orchestrator/wiki/DECISIONS/" + entry.name;
-      const content = readWorkspaceTextFile(canonicalRoot, relPath);
+      const content = readContainedMarkdownFile(canonicalRoot, relPath);
       if (content !== null) {
         adrFiles.push({ relPath, content });
       }
     }
   }
-  return { productMapMarkdown, architectureMarkdown, inFlightMarkdown, adrFiles };
+  return {
+    productMapMarkdown,
+    architectureMarkdown,
+    inFlightMarkdown,
+    roadmapMarkdown,
+    ideasMarkdown,
+    aiFactoryDescriptionMarkdown,
+    aiFactoryArchitectureMarkdown,
+    aiFactoryRoadmapMarkdown,
+    adrFiles,
+  };
 }
 
 function executableCandidateExists(candidate: string): boolean {
@@ -632,6 +705,11 @@ function emptyGroundingOutput(workspaceRoot: string): InspectRepoGroundingHostOu
     architectureMarkdown: null,
     inFlightMarkdown: null,
     adrFiles: [],
+    roadmapMarkdown: null,
+    ideasMarkdown: null,
+    aiFactoryDescriptionMarkdown: null,
+    aiFactoryArchitectureMarkdown: null,
+    aiFactoryRoadmapMarkdown: null,
   };
 }
 

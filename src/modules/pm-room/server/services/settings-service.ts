@@ -15,6 +15,7 @@ export const DEFAULT_COMPOSER_PREFS: ComposerPrefs = {
   routeOverride: "auto",
   qualityLoopMode: "blockers-only",
   appetitePreset: "medium",
+  dialogMode: "standard",
 };
 
 export const DEFAULT_ORCHESTRATOR_SETTINGS: OrchestratorSettings = {
@@ -102,16 +103,25 @@ export function parseResilientOrchestratorSettings(raw: unknown): OrchestratorSe
   return output as OrchestratorSettings;
 }
 
+function canonicalComposerPrefs(prefs: ComposerPrefs): ComposerPrefs {
+  if (prefs.dialogMode === undefined || prefs.dialogMode === "standard") {
+    const withoutDialogMode = { ...prefs };
+    delete withoutDialogMode.dialogMode;
+    return withoutDialogMode;
+  }
+  return { ...prefs };
+}
+
 export function parseResilientComposerPrefs(raw: unknown): ComposerPrefs {
   const source = asFieldObject(raw);
   const defaults = defaultComposerPrefs();
-  const output: Record<ComposerPrefsField, unknown> = { ...defaults };
+  const output: Partial<Record<ComposerPrefsField, unknown>> = { ...defaults };
 
   for (const field of COMPOSER_PREFS_FIELDS) {
     const parsed = composerPrefsSchema.shape[field].safeParse(source[field]);
     output[field] = parsed.success ? parsed.data : cloneJsonValue(defaults[field]);
   }
-  return output as ComposerPrefs;
+  return canonicalComposerPrefs(output as ComposerPrefs);
 }
 
 function sameJsonValue(left: unknown, right: unknown): boolean {
@@ -171,7 +181,7 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
     prefs: ComposerPrefs,
     signal?: AbortSignal,
   ): Promise<ComposerPrefs> {
-    const validated = composerPrefsSchema.parse(prefs);
+    const validated = canonicalComposerPrefs(composerPrefsSchema.parse(prefs));
     await settingsKvRepo.writeComposerPrefs(threadId, validated, signal);
     if (threadId !== null) {
       explicitThreadPrefs.set(threadId, validated);

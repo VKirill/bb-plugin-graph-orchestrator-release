@@ -1,0 +1,949 @@
+import type {
+  ComposerPrefs,
+  IdeaEntrySummary,
+  InspectRepoGroundingHostOutput,
+  PmGetProjectPassportOutput,
+  RoadmapMilestoneSummary,
+  TargetArchitecturePattern,
+} from "@/src/contracts/pm-schemas";
+import type { WikiProvenance } from "@/src/contracts/memory-schemas";
+import { serializeWikiMarkdownPage } from "@/src/modules/memory-hub";
+import {
+  WORLD_MODEL_PATHS,
+  parseProductMapMarkdown,
+  renderInFlightMarkdown,
+  renderProductMapMarkdown,
+} from "./world-model";
+
+export const ONBOARDING_WIKI_PATHS = {
+  ...WORLD_MODEL_PATHS,
+  roadmap: ".orchestrator/wiki/ROADMAP.md",
+  ideas: ".orchestrator/wiki/IDEAS.md",
+} as const;
+
+export interface OnboardingArtifactFile {
+  relPath: string;
+  content: string;
+}
+
+export interface GenerateOnboardingArtifactsParams {
+  projectId: string;
+  productTitle?: string;
+  primaryGoal: string;
+  mode: "greenfield" | "brownfield";
+  detectedStacks?: readonly string[];
+  entryPoints?: readonly string[];
+  targetArchitecture?: TargetArchitecturePattern | string | null;
+  stranglerRules?: readonly string[];
+  noGos?: readonly string[];
+  importAiFactory?: boolean;
+  initialMilestones?: readonly string[];
+  existingRoadmapMarkdown?: string | null;
+  existingIdeasMarkdown?: string | null;
+  existingInFlightMarkdown?: string | null;
+  aiFactoryDescriptionMarkdown?: string | null;
+  aiFactoryArchitectureMarkdown?: string | null;
+  aiFactoryRoadmapMarkdown?: string | null;
+  inspection?: InspectRepoGroundingHostOutput;
+  nowMs?: number;
+}
+
+export interface GeneratedOnboardingArtifacts {
+  files: OnboardingArtifactFile[];
+  productMapMarkdown: string;
+  architectureMarkdown: string;
+  roadmapMarkdown: string;
+  ideasMarkdown: string;
+  inFlightMarkdown: string;
+  adrMarkdown: string;
+  importedFromAiFactory: boolean;
+}
+
+export interface BuildProjectPassportParams {
+  projectId: string;
+  connected?: boolean;
+  mode?: "greenfield" | "brownfield" | "unknown";
+  workspaceRoot?: string | null;
+  hostId?: string | null;
+  detectedStacks?: readonly string[];
+  entryPoints?: readonly string[];
+  productMapMarkdown?: string | null;
+  architectureMarkdown?: string | null;
+  roadmapMarkdown?: string | null;
+  ideasMarkdown?: string | null;
+  aiFactoryDescriptionMarkdown?: string | null;
+  aiFactoryArchitectureMarkdown?: string | null;
+  aiFactoryRoadmapMarkdown?: string | null;
+  adrCount?: number;
+  inspection?: InspectRepoGroundingHostOutput;
+}
+
+export interface IdeaAppendInput {
+  title: string;
+  summary?: string;
+  status?: IdeaEntrySummary["status"];
+  createdAt?: string;
+  projectId?: string;
+  nowMs?: number;
+}
+
+export interface MilestoneAppendInput {
+  title: string;
+  summary?: string;
+  status?: RoadmapMilestoneSummary["status"];
+  projectId?: string;
+  nowMs?: number;
+}
+
+const DEFAULT_SUMMARY_CHARS = 280;
+const IMPORT_EXCERPT_CHARS = 1600;
+
+function normalizeMarkdown(markdown: string): string {
+  return markdown.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+}
+
+function stripLeadingFrontmatter(markdown: string): string {
+  const normalized = normalizeMarkdown(markdown);
+  const lines = normalized.split("\n");
+  if (lines[0] !== "---") {
+    return normalized;
+  }
+  for (let index = 1; index < lines.length; index += 1) {
+    if (lines[index] === "---") {
+      return lines.slice(index + 1).join("\n");
+    }
+  }
+  return normalized;
+}
+
+function stripMarkdownInline(text: string): string {
+  return text
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/[`*_]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function truncateAtWord(text: string, maxChars: number): string {
+  if (text.length <= maxChars) {
+    return text;
+  }
+  const slice = text.slice(0, Math.max(0, maxChars - 1));
+  const lastSpace = slice.lastIndexOf(" ");
+  const compact = (lastSpace >= Math.floor(maxChars * 0.55) ? slice.slice(0, lastSpace) : slice).trimEnd();
+  return compact + "…";
+}
+
+function markdownBodyExcerpt(markdown: string | null, maxChars = IMPORT_EXCERPT_CHARS): string {
+  if (markdown === null) {
+    return "";
+  }
+  const body = stripLeadingFrontmatter(markdown)
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("<!--"))
+    .join("\n")
+    .trim();
+  return truncateAtWord(body, maxChars);
+}
+
+export function extractMarkdownSummary(markdown: string | null, maxChars = DEFAULT_SUMMARY_CHARS): string {
+  if (markdown === null) {
+    return "";
+  }
+  const lines = stripLeadingFrontmatter(markdown).split("\n");
+  const collected: string[] = [];
+  let started = false;
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (line === "" || line.startsWith("<!--")) {
+      if (started) {
+        break;
+      }
+      continue;
+    }
+    if (/^#{1,6}\s+/.test(line)) {
+      if (started) {
+        break;
+      }
+      continue;
+    }
+    const cleaned = stripMarkdownInline(line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, ""));
+    if (cleaned === "") {
+      continue;
+    }
+    collected.push(cleaned);
+    started = true;
+  }
+  return truncateAtWord(collected.join(" "), Math.max(1, maxChars));
+}
+
+function normalizeArchitecturePatternLabel(value: string): string | null {
+  const compact = value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  if (compact.includes("structured modules")) {
+    return "structured-modules";
+  }
+  if (compact.includes("feature sliced")) {
+    return "feature-sliced";
+  }
+  if (compact.includes("clean hexagonal") || compact.includes("hexagonal")) {
+    return "clean-hexagonal";
+  }
+  if (compact.includes("modular monolith")) {
+    return "modular-monolith";
+  }
+  if (compact.includes("keep existing")) {
+    return "keep-existing";
+  }
+  return null;
+}
+
+export function extractTargetArchitecture(architectureMarkdown: string | null): string | null {
+  if (architectureMarkdown === null) {
+    return null;
+  }
+  const body = stripLeadingFrontmatter(architectureMarkdown);
+  const explicit = body.match(/target architecture(?: pattern)?\s*(?:is|:|-)\s*[*_`]*([^\n*_`]+)/i);
+  if (explicit?.[1] !== undefined) {
+    const normalized = normalizeArchitecturePatternLabel(explicit[1]);
+    if (normalized !== null) {
+      return normalized;
+    }
+    const cleaned = stripMarkdownInline(explicit[1]).replace(/[.;].*$/, "").trim();
+    if (cleaned !== "") {
+      return cleaned;
+    }
+  }
+  const targetSection = body.match(/target architecture[\s\S]{0,700}/i)?.[0] ?? body.slice(0, 1200);
+  return normalizeArchitecturePatternLabel(targetSection);
+}
+
+function cleanMilestoneTitle(rawText: string): string {
+  let text = stripMarkdownInline(rawText);
+  text = text.replace(/^((?:M|MS|milestone)[\s_-]*\d+)\s*[:\-–—]?\s*/i, "");
+  text = text.replace(/\s+[—–-]\s+.*$/, "");
+  text = text.replace(/\s+\((?:in progress|in_progress|active|done|complete|completed)\)\s*$/i, "");
+  text = text.replace(/\s+\((?:status|created)(?::|\s).*$/i, "");
+  return text.trim() || "Untitled milestone";
+}
+
+function milestoneStatus(marker: string, text: string): RoadmapMilestoneSummary["status"] {
+  const normalizedMarker = marker.toLowerCase();
+  if (normalizedMarker === "x") {
+    return "done";
+  }
+  if (normalizedMarker === "~" || normalizedMarker === "-" || normalizedMarker === ">") {
+    return "in_progress";
+  }
+  if (/\b(?:in progress|in_progress|active)\b/i.test(text)) {
+    return "in_progress";
+  }
+  if (/\b(?:done|complete|completed)\b/i.test(text)) {
+    return "done";
+  }
+  return "pending";
+}
+
+function extractMilestoneId(text: string, fallbackIndex: number): string {
+  const match = text.match(/\b(?:M|MS|milestone)[\s_-]*(\d+)\b/i);
+  if (match?.[1] !== undefined) {
+    return "M" + String(Number(match[1]));
+  }
+  return "M" + String(fallbackIndex + 1);
+}
+
+function parseRoadmapCheckboxLine(line: string): { marker: string; text: string } | null {
+  const match = line.match(/^\s*[-*+]\s+\[([^\]])\]\s+(.+?)\s*$/);
+  if (!match) {
+    return null;
+  }
+  return { marker: match[1] as string, text: match[2] as string };
+}
+
+function linesInLevelTwoSection(lines: readonly string[], sectionName: string): string[] {
+  const headingPattern = new RegExp("^##\\s+" + sectionName + "\\s*$", "i");
+  const headingIndex = lines.findIndex((line) => headingPattern.test(line.trim()));
+  if (headingIndex < 0) {
+    return [...lines];
+  }
+  let sectionEnd = lines.length;
+  for (let index = headingIndex + 1; index < lines.length; index += 1) {
+    if (/^##\s+/.test((lines[index] as string).trim())) {
+      sectionEnd = index;
+      break;
+    }
+  }
+  return lines.slice(headingIndex + 1, sectionEnd);
+}
+
+export function parseRoadmapMilestones(markdown: string | null): RoadmapMilestoneSummary[] {
+  if (markdown === null) {
+    return [];
+  }
+  const lines = linesInLevelTwoSection(stripLeadingFrontmatter(markdown).split("\n"), "Milestones");
+  const milestones: RoadmapMilestoneSummary[] = [];
+  const seen = new Set<string>();
+  for (const line of lines) {
+    const parsedLine = parseRoadmapCheckboxLine(line);
+    if (parsedLine === null) {
+      continue;
+    }
+    const id = extractMilestoneId(parsedLine.text, milestones.length);
+    if (seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    milestones.push({
+      id,
+      title: cleanMilestoneTitle(parsedLine.text),
+      status: milestoneStatus(parsedLine.marker, parsedLine.text),
+      rawLine: line.trim(),
+    });
+  }
+  return milestones;
+}
+
+function parseIdeaStatus(text: string): IdeaEntrySummary["status"] {
+  const explicit = text.match(/^\[(backlog|promoted|archived)\]\s*/i)?.[1]?.toLowerCase();
+  if (explicit === "promoted" || explicit === "archived") {
+    return explicit;
+  }
+  return "backlog";
+}
+
+function extractIdeaId(text: string, fallbackIndex: number): string {
+  const match = text.match(/\bIDEA[\s_-]*(\d+)\b/i);
+  if (match?.[1] !== undefined) {
+    return "IDEA-" + String(Number(match[1])).padStart(4, "0");
+  }
+  return "IDEA-" + String(fallbackIndex + 1).padStart(4, "0");
+}
+
+function extractIdeaCreatedAt(text: string): string | undefined {
+  const match = text.match(/(?:created(?:\s*at)?\s*:\s*)([0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[^\s)]+)?)/i);
+  return match?.[1];
+}
+
+function cleanIdeaTitle(rawText: string): string {
+  let text = rawText.replace(/^\[(?:backlog|promoted|archived| |x|X)\]\s*/i, "");
+  text = stripMarkdownInline(text);
+  text = text.replace(/^IDEA[\s_-]*\d+\s*[:\-–—]?\s*/i, "");
+  text = text.replace(/\s+[—–-]\s+.*$/, "");
+  text = text.replace(/\s*\(created(?:\s*at)?\s*:.*$/i, "");
+  text = text.replace(/\s*_?created(?:\s*at)?\s*:.*$/i, "");
+  return text.trim() || "Untitled idea";
+}
+
+export function parseIdeasList(markdown: string | null): IdeaEntrySummary[] {
+  if (markdown === null) {
+    return [];
+  }
+  const bodyLines = stripLeadingFrontmatter(markdown).split("\n");
+  const hasIdeasSection = bodyLines.some((line) => /^##\s+Ideas\s*$/i.test(line.trim()));
+  const lines = linesInLevelTwoSection(bodyLines, "Ideas");
+  const ideas: IdeaEntrySummary[] = [];
+  const seen = new Set<string>();
+  for (const line of lines) {
+    const bullet = line.match(/^\s*[-*+]\s+(.+?)\s*$/);
+    if (!bullet) {
+      continue;
+    }
+    const text = bullet[1] as string;
+    if (/^No ideas captured yet/i.test(stripMarkdownInline(text))) {
+      continue;
+    }
+    if (!hasIdeasSection && !/\bIDEA[\s_-]*\d+\b/i.test(text) && !/^\[(?:backlog|promoted|archived| |x|X)\]/i.test(text)) {
+      continue;
+    }
+    const id = extractIdeaId(text, ideas.length);
+    if (seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    const createdAt = extractIdeaCreatedAt(text);
+    ideas.push({
+      id,
+      title: cleanIdeaTitle(text),
+      status: parseIdeaStatus(text),
+      ...(createdAt === undefined ? {} : { createdAt }),
+    });
+  }
+  return ideas;
+}
+
+function makeProvenance(projectId: string, nowMs: number): WikiProvenance {
+  return {
+    sourceRun: "pm-room:onboarding",
+    fetchedAt: nowMs,
+    projectScope: projectId,
+    authorKind: "pm",
+    rawTracePtr: "pm-room://onboarding",
+    version: 1,
+    invalidationRule: {
+      gitBlobShas: {},
+      maxAgeDays: null,
+    },
+  };
+}
+
+function serializeOnboardingPage(params: {
+  projectId: string;
+  canonicalSuffix: string;
+  title: string;
+  relPath: string;
+  entityType: "project" | "decision";
+  bodyMarkdown: string;
+  nowMs: number;
+  scopePaths?: readonly string[];
+}): string {
+  return serializeWikiMarkdownPage({
+    canonicalId: "project:" + params.projectId + ":" + params.canonicalSuffix,
+    title: params.title,
+    relPath: params.relPath,
+    entityType: params.entityType,
+    scopePaths: [...(params.scopePaths ?? [])],
+    supersedes: null,
+    provenance: makeProvenance(params.projectId, params.nowMs),
+    bodyMarkdown: params.bodyMarkdown,
+  });
+}
+
+function listOrPlaceholder(items: readonly string[], placeholder: string): string {
+  return items.length === 0 ? placeholder : items.map((item) => "- " + item).join("\n");
+}
+
+function targetArchitectureLabel(pattern: string): string {
+  const normalized = normalizeArchitecturePatternLabel(pattern) ?? pattern;
+  switch (normalized) {
+    case "structured-modules":
+      return "Structured Modules";
+    case "feature-sliced":
+      return "Feature-Sliced";
+    case "clean-hexagonal":
+      return "Clean / Hexagonal";
+    case "modular-monolith":
+      return "Modular Monolith";
+    case "keep-existing":
+      return "Keep Existing";
+    default:
+      return pattern;
+  }
+}
+
+function normalizeTargetArchitecture(pattern: string | null | undefined, mode: "greenfield" | "brownfield"): string {
+  if (pattern !== null && pattern !== undefined && pattern.trim() !== "") {
+    return normalizeArchitecturePatternLabel(pattern) ?? pattern.trim();
+  }
+  return mode === "brownfield" ? "keep-existing" : "structured-modules";
+}
+
+function defaultStranglerRules(pattern: string): string[] {
+  if (pattern === "keep-existing") {
+    return [
+      "Keep the existing architecture as the reference boundary and introduce new seams only where they reduce risk.",
+      "Legacy files migrate opportunistically when touched; never pause product work for a big-bang rewrite.",
+      "Every migrated slice keeps behavior covered by a regression or characterization test.",
+    ];
+  }
+  return [
+    "All new code follows the target architecture pattern from its first commit.",
+    "Legacy files migrate opportunistically when touched; never pause product work for a big-bang rewrite.",
+    "New code must not deepen dependencies on legacy internals when a port, adapter, or module boundary can own the seam.",
+    "Every migrated slice keeps behavior covered by a regression or characterization test.",
+  ];
+}
+
+function renderImportedExcerpt(title: string, markdown: string | null): string {
+  const excerpt = markdownBodyExcerpt(markdown);
+  if (excerpt === "") {
+    return "";
+  }
+  return "\n## " + title + "\n\n" + excerpt + "\n";
+}
+
+function renderArchitectureBody(params: {
+  productTitle: string;
+  primaryGoal: string;
+  mode: "greenfield" | "brownfield";
+  detectedStacks: readonly string[];
+  entryPoints: readonly string[];
+  targetArchitecture: string;
+  stranglerRules: readonly string[];
+  noGos: readonly string[];
+  aiFactoryArchitectureMarkdown: string | null;
+}): string {
+  const label = targetArchitectureLabel(params.targetArchitecture);
+  return [
+    "# Architecture: " + params.productTitle,
+    "",
+    "## Primary Goal",
+    "",
+    params.primaryGoal,
+    "",
+    "## Repository Reality",
+    "",
+    "- Mode: " + params.mode,
+    "- Detected stacks: " + (params.detectedStacks.length === 0 ? "none detected" : params.detectedStacks.join(", ")),
+    "- Entry points: " + (params.entryPoints.length === 0 ? "none detected" : params.entryPoints.join(", ")),
+    "",
+    "## Target Architecture & Strangler Fig Migration Rules",
+    "",
+    "Target architecture: **" + label + "** (`" + params.targetArchitecture + "`).",
+    "",
+    "All new code follows the chosen target architecture. Legacy files migrate opportunistically when they are touched; the project must not attempt a risky big-bang rewrite.",
+    "",
+    ...params.stranglerRules.map((rule) => "- " + rule),
+    "",
+    "## No-Gos",
+    "",
+    listOrPlaceholder(params.noGos, "_No No-Gos recorded yet._"),
+    "",
+    renderImportedExcerpt("Imported `.ai-factory` Architecture Excerpt", params.aiFactoryArchitectureMarkdown),
+  ].join("\n").replace(/\n{4,}/g, "\n\n\n");
+}
+
+function milestoneLine(title: string, index: number, status: RoadmapMilestoneSummary["status"] = "pending"): string {
+  const cleanTitle = stripMarkdownInline(title).replace(/^M\s*\d+\s*[:\-–—]?\s*/i, "").trim();
+  const marker = status === "done" ? "x" : status === "in_progress" ? "~" : " ";
+  return "- [" + marker + "] **M" + String(index + 1) + ": " + (cleanTitle === "" ? title : cleanTitle) + "**";
+}
+
+function mergeMilestoneLines(
+  existingMarkdown: string | null,
+  initialMilestones: readonly string[],
+  importedMarkdown: string | null = null,
+): string[] {
+  const existingMilestones = parseRoadmapMilestones(existingMarkdown);
+  const lines = existingMilestones.map((milestone) => milestone.rawLine);
+  const existingTitles = new Set(existingMilestones.map((milestone) => milestone.title.toLowerCase()));
+  const existingIds = existingMilestones.map((milestone) => milestone.id);
+  const usedNumericIds = new Set(
+    existingIds
+      .map((id) => id.match(/^M(\d+)$/i)?.[1])
+      .filter((value): value is string => value !== undefined)
+      .map((value) => Number(value)),
+  );
+  let nextIndex = nextNumericId(existingIds, "M") - 1;
+  const normalizedMilestoneTitle = (title: string): string =>
+    stripMarkdownInline(title).replace(/^M\s*\d+\s*[:\-–—]?\s*/i, "").trim().toLowerCase();
+  const rememberTitle = (normalizedTitle: string): void => {
+    if (normalizedTitle !== "") {
+      existingTitles.add(normalizedTitle);
+    }
+  };
+  const appendCanonicalMilestone = (title: string, status: RoadmapMilestoneSummary["status"], normalizedTitle: string): void => {
+    lines.push(milestoneLine(title, nextIndex, status));
+    usedNumericIds.add(nextIndex + 1);
+    rememberTitle(normalizedTitle);
+    nextIndex += 1;
+  };
+  for (const milestone of parseRoadmapMilestones(importedMarkdown)) {
+    const normalizedTitle = normalizedMilestoneTitle(milestone.title);
+    if (normalizedTitle !== "" && existingTitles.has(normalizedTitle)) {
+      continue;
+    }
+    const numericId = Number(milestone.id.slice(1));
+    if (Number.isInteger(numericId) && numericId > 0 && !usedNumericIds.has(numericId)) {
+      lines.push(milestone.rawLine);
+      usedNumericIds.add(numericId);
+      rememberTitle(normalizedTitle);
+      nextIndex = Math.max(nextIndex, numericId);
+      continue;
+    }
+    appendCanonicalMilestone(milestone.title, milestone.status, normalizedTitle);
+  }
+  for (const title of initialMilestones) {
+    const normalizedTitle = normalizedMilestoneTitle(title);
+    if (normalizedTitle !== "" && existingTitles.has(normalizedTitle)) {
+      continue;
+    }
+    appendCanonicalMilestone(title, "pending", normalizedTitle);
+  }
+  return lines;
+}
+
+function renderRoadmapBody(params: {
+  productTitle: string;
+  mode: "greenfield" | "brownfield";
+  milestoneLines: readonly string[];
+  aiFactoryRoadmapMarkdown: string | null;
+}): string {
+  const modeLine = params.mode === "greenfield"
+    ? "Wave 0 must prove a walking skeleton before broad parallel execution."
+    : "Brownfield work follows the Strangler Fig rules: new slices use the target architecture while legacy code migrates opportunistically.";
+  return [
+    "# Roadmap: " + params.productTitle,
+    "",
+    modeLine,
+    "",
+    "## Milestones",
+    "",
+    params.milestoneLines.length === 0 ? "_No milestones recorded yet._" : params.milestoneLines.join("\n"),
+    "",
+    renderImportedExcerpt("Imported `.ai-factory` Roadmap Excerpt", params.aiFactoryRoadmapMarkdown),
+  ].join("\n").replace(/\n{4,}/g, "\n\n\n");
+}
+
+function renderIdeasBody(productTitle: string, existingIdeasMarkdown: string | null): string {
+  const ideas = parseIdeasList(existingIdeasMarkdown);
+  const lines = ideas.map((idea) => {
+    const createdAt = idea.createdAt === undefined ? "" : " _(created: " + idea.createdAt + ")_";
+    return "- [" + idea.status + "] **" + idea.id + ":** " + idea.title + createdAt;
+  });
+  return [
+    "# Ideas: " + productTitle,
+    "",
+    "Promising brainstorm options are captured here before they become roadmap milestones or discovery briefs.",
+    "",
+    "## Ideas",
+    "",
+    lines.length === 0 ? "_No ideas captured yet._" : lines.join("\n"),
+    "",
+  ].join("\n");
+}
+
+function renderAdrBody(params: {
+  productTitle: string;
+  primaryGoal: string;
+  mode: "greenfield" | "brownfield";
+  targetArchitecture: string;
+  stranglerRules: readonly string[];
+}): string {
+  const label = targetArchitectureLabel(params.targetArchitecture);
+  return [
+    "# ADR-0001: Project architecture",
+    "",
+    "- Status: accepted",
+    "",
+    "## Context",
+    "",
+    params.productTitle + " is connected as a " + params.mode + " project. Primary goal: " + params.primaryGoal,
+    "",
+    "## Decision",
+    "",
+    "Adopt **" + label + "** (`" + params.targetArchitecture + "`) as the target architecture for new work.",
+    "",
+    "## Consequences",
+    "",
+    ...params.stranglerRules.map((rule) => "- " + rule),
+    "",
+  ].join("\n");
+}
+
+export function generateOnboardingArtifacts(params: GenerateOnboardingArtifactsParams): GeneratedOnboardingArtifacts {
+  const nowMs = params.nowMs ?? 0;
+  const inspection = params.inspection;
+  const productTitle = params.productTitle ?? "Project " + params.projectId;
+  const detectedStacks = [...(params.detectedStacks ?? inspection?.detectedStacks ?? [])];
+  const entryPoints = [...(params.entryPoints ?? inspection?.entryPoints ?? [])];
+  const targetArchitecture = normalizeTargetArchitecture(params.targetArchitecture, params.mode);
+  const stranglerRules = [...(params.stranglerRules ?? defaultStranglerRules(targetArchitecture))];
+  const noGos = [...(params.noGos ?? [])];
+  const importAiFactory = params.importAiFactory !== false;
+  const aiFactoryDescription = importAiFactory ? params.aiFactoryDescriptionMarkdown ?? inspection?.aiFactoryDescriptionMarkdown ?? null : null;
+  const aiFactoryArchitecture = importAiFactory ? params.aiFactoryArchitectureMarkdown ?? inspection?.aiFactoryArchitectureMarkdown ?? null : null;
+  const aiFactoryRoadmap = importAiFactory ? params.aiFactoryRoadmapMarkdown ?? inspection?.aiFactoryRoadmapMarkdown ?? null : null;
+  const existingRoadmap = params.existingRoadmapMarkdown ?? inspection?.roadmapMarkdown ?? null;
+  const existingIdeas = params.existingIdeasMarkdown ?? inspection?.ideasMarkdown ?? null;
+  const initialMilestones = params.initialMilestones ?? (params.mode === "greenfield"
+    ? ["Prove the walking skeleton end to end"]
+    : ["Pilot the target architecture on one vertical slice"]);
+  const milestoneLines = mergeMilestoneLines(existingRoadmap, initialMilestones, aiFactoryRoadmap);
+  const importedFromAiFactory = [aiFactoryDescription, aiFactoryArchitecture, aiFactoryRoadmap].some((markdown) => markdown !== null);
+
+  let productMapMarkdown = renderProductMapMarkdown({
+    projectId: params.projectId,
+    productTitle,
+    primaryGoal: params.primaryGoal,
+    noGos,
+    nowMs,
+    sourceRun: "pm-room:onboarding",
+  });
+  const importedDescription = renderImportedExcerpt("Imported `.ai-factory` Description Excerpt", aiFactoryDescription);
+  if (importedDescription !== "") {
+    productMapMarkdown = productMapMarkdown.trimEnd() + "\n" + importedDescription;
+  }
+
+  const architectureMarkdown = serializeOnboardingPage({
+    projectId: params.projectId,
+    canonicalSuffix: "architecture",
+    title: "Architecture: " + productTitle,
+    relPath: ONBOARDING_WIKI_PATHS.architecture,
+    entityType: "project",
+    bodyMarkdown: renderArchitectureBody({
+      productTitle,
+      primaryGoal: params.primaryGoal,
+      mode: params.mode,
+      detectedStacks,
+      entryPoints,
+      targetArchitecture,
+      stranglerRules,
+      noGos,
+      aiFactoryArchitectureMarkdown: aiFactoryArchitecture,
+    }),
+    nowMs,
+    scopePaths: entryPoints,
+  });
+  const roadmapMarkdown = serializeOnboardingPage({
+    projectId: params.projectId,
+    canonicalSuffix: "roadmap",
+    title: "Roadmap: " + productTitle,
+    relPath: ONBOARDING_WIKI_PATHS.roadmap,
+    entityType: "project",
+    bodyMarkdown: renderRoadmapBody({
+      productTitle,
+      mode: params.mode,
+      milestoneLines,
+      aiFactoryRoadmapMarkdown: aiFactoryRoadmap,
+    }),
+    nowMs,
+  });
+  const ideasMarkdown = serializeOnboardingPage({
+    projectId: params.projectId,
+    canonicalSuffix: "ideas",
+    title: "Ideas: " + productTitle,
+    relPath: ONBOARDING_WIKI_PATHS.ideas,
+    entityType: "project",
+    bodyMarkdown: renderIdeasBody(productTitle, existingIdeas),
+    nowMs,
+  });
+  const inFlightMarkdown = params.existingInFlightMarkdown ?? inspection?.inFlightMarkdown ?? renderInFlightMarkdown([], {
+    projectId: params.projectId,
+    nowMs,
+  });
+  const adrRelPath = ONBOARDING_WIKI_PATHS.decisionsDir + "/ADR-0001-architecture.md";
+  const adrMarkdown = serializeOnboardingPage({
+    projectId: params.projectId,
+    canonicalSuffix: "decision-adr-0001-architecture",
+    title: "ADR-0001: Project architecture",
+    relPath: adrRelPath,
+    entityType: "decision",
+    bodyMarkdown: renderAdrBody({
+      productTitle,
+      primaryGoal: params.primaryGoal,
+      mode: params.mode,
+      targetArchitecture,
+      stranglerRules,
+    }),
+    nowMs,
+  });
+
+  const files = [
+    { relPath: ONBOARDING_WIKI_PATHS.productMap, content: productMapMarkdown },
+    { relPath: ONBOARDING_WIKI_PATHS.architecture, content: architectureMarkdown },
+    { relPath: ONBOARDING_WIKI_PATHS.roadmap, content: roadmapMarkdown },
+    { relPath: ONBOARDING_WIKI_PATHS.ideas, content: ideasMarkdown },
+    { relPath: ONBOARDING_WIKI_PATHS.inFlight, content: inFlightMarkdown },
+    { relPath: adrRelPath, content: adrMarkdown },
+  ];
+
+  return {
+    files,
+    productMapMarkdown,
+    architectureMarkdown,
+    roadmapMarkdown,
+    ideasMarkdown,
+    inFlightMarkdown,
+    adrMarkdown,
+    importedFromAiFactory,
+  };
+}
+
+function trimBlankLines(lines: readonly string[]): string[] {
+  const output = [...lines];
+  while (output.length > 0 && output[0]?.trim() === "") {
+    output.shift();
+  }
+  while (output.length > 0 && output[output.length - 1]?.trim() === "") {
+    output.pop();
+  }
+  return output;
+}
+
+function appendSectionEntry(
+  markdown: string,
+  entryLine: string,
+  placeholderPattern: RegExp,
+  sectionHeadingPattern: RegExp,
+): string {
+  const lines = normalizeMarkdown(markdown).trimEnd().split("\n");
+  const headingIndex = lines.findIndex((line) => sectionHeadingPattern.test(line));
+  if (headingIndex < 0) {
+    return lines.join("\n").replace(placeholderPattern, "").trimEnd() + "\n" + entryLine + "\n";
+  }
+  let sectionEnd = lines.length;
+  for (let index = headingIndex + 1; index < lines.length; index += 1) {
+    if (/^##\s+/.test(lines[index] as string)) {
+      sectionEnd = index;
+      break;
+    }
+  }
+  const sectionLines = trimBlankLines(lines.slice(headingIndex + 1, sectionEnd))
+    .filter((line) => !placeholderPattern.test(line));
+  const merged = [
+    ...lines.slice(0, headingIndex + 1),
+    "",
+    ...sectionLines,
+    entryLine,
+    "",
+    ...lines.slice(sectionEnd),
+  ];
+  return merged.join("\n").replace(/\n{4,}/g, "\n\n\n").trimEnd() + "\n";
+}
+
+function nextNumericId(ids: readonly string[], prefix: "M" | "IDEA"): number {
+  let max = 0;
+  const pattern = prefix === "M" ? /^M(\d+)$/i : /^IDEA-(\d+)$/i;
+  for (const id of ids) {
+    const match = id.match(pattern);
+    if (match?.[1] !== undefined) {
+      max = Math.max(max, Number(match[1]));
+    }
+  }
+  return max + 1;
+}
+
+function fallbackWikiPage(params: {
+  projectId: string;
+  title: string;
+  relPath: string;
+  bodyMarkdown: string;
+  nowMs: number;
+}): string {
+  return serializeOnboardingPage({
+    projectId: params.projectId,
+    canonicalSuffix: params.relPath.endsWith("IDEAS.md") ? "ideas" : "roadmap",
+    title: params.title,
+    relPath: params.relPath,
+    entityType: "project",
+    bodyMarkdown: params.bodyMarkdown,
+    nowMs: params.nowMs,
+  });
+}
+
+function isoDateFromMs(nowMs: number | undefined): string {
+  return new Date(nowMs ?? Date.now()).toISOString().slice(0, 10);
+}
+
+export function appendIdeaMarkdown(existingMarkdown: string | null, entry: IdeaAppendInput): string {
+  const base = existingMarkdown ?? fallbackWikiPage({
+    projectId: entry.projectId ?? "unknown-project",
+    title: "Ideas",
+    relPath: ONBOARDING_WIKI_PATHS.ideas,
+    bodyMarkdown: "# Ideas\n\n## Ideas\n\n",
+    nowMs: entry.nowMs ?? 0,
+  });
+  const existingIdeas = parseIdeasList(base);
+  const id = "IDEA-" + String(nextNumericId(existingIdeas.map((idea) => idea.id), "IDEA")).padStart(4, "0");
+  const status = entry.status ?? "backlog";
+  const createdAt = entry.createdAt ?? isoDateFromMs(entry.nowMs);
+  const summary = entry.summary === undefined || entry.summary.trim() === "" ? "" : " — " + stripMarkdownInline(entry.summary);
+  const line = "- [" + status + "] **" + id + ":** " + stripMarkdownInline(entry.title) + summary + " _(created: " + createdAt + ")_";
+  return appendSectionEntry(base, line, /^\s*_No ideas captured yet\._\s*$/, /^##\s+Ideas\s*$/i);
+}
+
+export function appendRoadmapMilestoneMarkdown(existingMarkdown: string | null, entry: MilestoneAppendInput): string {
+  const base = existingMarkdown ?? fallbackWikiPage({
+    projectId: entry.projectId ?? "unknown-project",
+    title: "Roadmap",
+    relPath: ONBOARDING_WIKI_PATHS.roadmap,
+    bodyMarkdown: "# Roadmap\n\n## Milestones\n\n",
+    nowMs: entry.nowMs ?? 0,
+  });
+  const existingMilestones = parseRoadmapMilestones(base);
+  const numericId = nextNumericId(existingMilestones.map((milestone) => milestone.id), "M");
+  const status = entry.status ?? "pending";
+  const marker = status === "done" ? "x" : status === "in_progress" ? "~" : " ";
+  const title = stripMarkdownInline(entry.title).replace(/^M\s*\d+\s*[:\-–—]?\s*/i, "");
+  const summary = entry.summary === undefined || entry.summary.trim() === "" ? "" : " — " + stripMarkdownInline(entry.summary);
+  const line = "- [" + marker + "] **M" + String(numericId) + ": " + title + "**" + summary;
+  return appendSectionEntry(base, line, /^\s*_No milestones recorded yet\._\s*$/, /^##\s+Milestones\s*$/i);
+}
+
+function inferPassportMode(params: BuildProjectPassportParams, connected: boolean): "greenfield" | "brownfield" | "unknown" {
+  if (!connected) {
+    return "unknown";
+  }
+  const architectureMarkdown = params.architectureMarkdown ?? params.inspection?.architectureMarkdown ?? null;
+  const declared = architectureMarkdown?.match(/^-\s*Mode:\s*(greenfield|brownfield)\s*$/im)?.[1];
+  if (declared === "greenfield" || declared === "brownfield") {
+    return declared;
+  }
+  const inspection = params.inspection;
+  if (inspection !== undefined) {
+    if (!inspection.hasSourceFiles && inspection.productMapMarkdown === null) {
+      return "greenfield";
+    }
+    return "brownfield";
+  }
+  return "unknown";
+}
+
+export function buildProjectPassport(params: BuildProjectPassportParams): PmGetProjectPassportOutput {
+  const inspection = params.inspection;
+  const productMapMarkdown = params.productMapMarkdown ?? inspection?.productMapMarkdown ?? null;
+  const architectureMarkdown = params.architectureMarkdown ?? inspection?.architectureMarkdown ?? null;
+  const roadmapMarkdown = params.roadmapMarkdown ?? inspection?.roadmapMarkdown ?? null;
+  const ideasMarkdown = params.ideasMarkdown ?? inspection?.ideasMarkdown ?? null;
+  const aiFactoryDescription = params.aiFactoryDescriptionMarkdown ?? inspection?.aiFactoryDescriptionMarkdown ?? null;
+  const aiFactoryArchitecture = params.aiFactoryArchitectureMarkdown ?? inspection?.aiFactoryArchitectureMarkdown ?? null;
+  const aiFactoryRoadmap = params.aiFactoryRoadmapMarkdown ?? inspection?.aiFactoryRoadmapMarkdown ?? null;
+  const parsedProductMap = parseProductMapMarkdown(productMapMarkdown ?? "");
+  const roadmapSource = roadmapMarkdown ?? aiFactoryRoadmap;
+  const roadmapMilestones = parseRoadmapMilestones(roadmapSource);
+  const workspaceRoot = params.workspaceRoot ?? inspection?.canonicalWorkspaceRoot ?? null;
+  const connected = params.connected ?? workspaceRoot !== null;
+
+  return {
+    projectId: params.projectId,
+    connected,
+    mode: params.mode ?? inferPassportMode(params, connected),
+    workspaceRoot: connected ? workspaceRoot : null,
+    hostId: connected ? params.hostId ?? null : null,
+    detectedStacks: [...(params.detectedStacks ?? inspection?.detectedStacks ?? [])],
+    entryPoints: [...(params.entryPoints ?? inspection?.entryPoints ?? [])],
+    productSummary: extractMarkdownSummary(productMapMarkdown) || extractMarkdownSummary(aiFactoryDescription),
+    architectureSummary: extractMarkdownSummary(architectureMarkdown) || extractMarkdownSummary(aiFactoryArchitecture),
+    targetArchitecture: extractTargetArchitecture(architectureMarkdown) ?? extractTargetArchitecture(aiFactoryArchitecture),
+    noGos: parsedProductMap.noGos,
+    adrCount: params.adrCount ?? inspection?.adrFiles.length ?? 0,
+    roadmapMilestones,
+    ideasCount: parseIdeasList(ideasMarkdown).length,
+    hasAiFactory: [aiFactoryDescription, aiFactoryArchitecture, aiFactoryRoadmap].some((markdown) => markdown !== null),
+    wikiPaths: {
+      productMap: ONBOARDING_WIKI_PATHS.productMap,
+      architecture: ONBOARDING_WIKI_PATHS.architecture,
+      roadmap: ONBOARDING_WIKI_PATHS.roadmap,
+      ideas: ONBOARDING_WIKI_PATHS.ideas,
+      inFlight: ONBOARDING_WIKI_PATHS.inFlight,
+    },
+  };
+}
+
+export function buildDialogModeInstructions(prefs: ComposerPrefs): string {
+  const base = [
+    "Graph Orchestrator dialog mode: " + (prefs.dialogMode ?? "standard") + ".",
+    "Active composer preferences: participation=" + prefs.participationMode + ", route=" + prefs.routeOverride + ", qualityLoop=" + prefs.qualityLoopMode + ", appetite=" + prefs.appetitePreset + ".",
+  ];
+  const dialogMode = prefs.dialogMode ?? "standard";
+  if (dialogMode === "grill-me") {
+    base.push(
+      "Run a strict iterative interview before any G1 discovery brief: ask only 1-2 high-leverage questions per turn, offer concrete answer options whenever useful, and wait for the owner's answer.",
+      "Do not write code, spawn coders, or propose implementation detail prematurely. First resolve the problem, users, constraints, No-Gos, appetite, and success criteria; only then draft the G1 brief.",
+    );
+  } else if (dialogMode === "brainstorm") {
+    base.push(
+      "Explore the solution space as divergent A/B/C options with explicit trade-offs, risk, appetite, and reversibility.",
+      "Do not launch coders or implementation runs in this mode. When an option is promising but not ready for delivery, save it with graph_orchestrator_pm_save_idea so it lands in .orchestrator/wiki/IDEAS.md.",
+    );
+  } else if (dialogMode === "roadmap") {
+    base.push(
+      "Read .orchestrator/wiki/ROADMAP.md before recommending work. Recommend the next milestone with its dependencies, approximate size, and why it is the correct next slice.",
+      "Prefer unfinished milestones over new scope, call out blocked dependencies, and save genuinely new ideas instead of silently expanding the roadmap.",
+    );
+  } else {
+    base.push(
+      "Use the standard gated workflow: ground the repository, clarify only material unknowns, draft A/B/C discovery options when needed, and never self-approve the owner's G1 gate.",
+    );
+  }
+  return base.join("\n");
+}

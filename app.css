@@ -879,7 +879,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  width: min(400px, calc(100vw - 32px));
+  width: min(440px, calc(100vw - 32px));
   max-width: 100%;
   padding: 12px;
   color: var(--go-fg-token);
@@ -1011,6 +1011,133 @@
 .go-composer-status {
   min-height: 1em;
   font-size: 0.72rem;
+}
+
+.go-cockpit-passport {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--go-border-token);
+  border-radius: 10px;
+  background: var(--go-well-token);
+  overflow: hidden;
+}
+
+.go-cockpit-passport-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 7px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.go-cockpit-status {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border: 1px solid var(--go-border-token);
+  border-radius: 999px;
+  background: var(--go-card-token);
+  color: var(--go-muted-token);
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1.35;
+  text-transform: capitalize;
+  white-space: nowrap;
+}
+
+.go-cockpit-status-connected {
+  border-color: var(--go-success-fg-token);
+  background: var(--go-success-bg-token);
+  color: var(--go-success-fg-token);
+}
+
+.go-cockpit-stack {
+  flex: 1 1 120px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--go-muted-token);
+  font-size: 0.7rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.go-cockpit-mini-btn {
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  width: auto;
+  min-width: max-content;
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid var(--go-accent-token);
+  border-radius: 7px;
+  background: var(--go-info-bg-token);
+  color: var(--go-info-fg-token);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.69rem;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.go-cockpit-mini-btn:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.go-cockpit-passport-details {
+  min-width: 0;
+  color: var(--go-muted-token);
+  font-size: 0.7rem;
+}
+
+.go-cockpit-passport-details summary {
+  cursor: pointer;
+  color: var(--go-info-fg-token);
+  font-weight: 700;
+}
+
+.go-cockpit-passport-grid {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 8px;
+  min-width: 0;
+  padding-top: 5px;
+}
+
+.go-cockpit-passport-grid span {
+  color: var(--go-muted-token);
+}
+
+.go-cockpit-passport-grid strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--go-fg-token);
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.go-cockpit-quick-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.go-cockpit-quick-row .go-chip {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .go-inline-error {
@@ -1524,6 +1651,100 @@
   overflow-wrap: anywhere;
 }
 
+.go-onboarding-card,
+.go-planning-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.go-onboarding-card .go-card-head-row,
+.go-planning-card .go-card-head-row {
+  align-items: flex-start;
+}
+
+.go-onboarding-card .go-card-head-row p,
+.go-planning-card .go-card-head-row p {
+  margin: 3px 0 0;
+}
+
+.go-passport-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.go-passport-strip span {
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 1px solid var(--go-border-token);
+  border-radius: 999px;
+  background: var(--go-card-token);
+  color: var(--go-muted-token);
+  font-size: 0.72rem;
+  overflow-wrap: anywhere;
+}
+
+.go-onboarding-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.go-onboarding-actions .go-checkbox-row {
+  margin: 0;
+  color: var(--go-muted-token);
+  font-size: 0.8rem;
+}
+
+.go-planning-form {
+  display: grid;
+  grid-template-columns: minmax(82px, 0.45fr) minmax(0, 1.2fr) minmax(0, 1.35fr) max-content;
+  gap: 9px;
+  align-items: end;
+  min-width: 0;
+}
+
+.go-planning-kind {
+  min-width: 82px;
+}
+
+.go-planning-save {
+  align-self: end;
+  white-space: nowrap;
+}
+
+.go-roadmap-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.go-roadmap-preview li {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--go-border-token);
+  border-radius: 8px;
+  background: var(--go-card-token);
+  font-size: 0.78rem;
+}
+
+.go-roadmap-preview li span:nth-child(2) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .go-controls-form {
   display: flex;
   flex-direction: column;
@@ -1685,6 +1906,22 @@
   .go-chip-group {
     border-radius: 12px;
     flex-wrap: wrap;
+  }
+
+  .go-planning-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .go-planning-save {
+    justify-self: stretch;
+  }
+
+  .go-roadmap-preview li {
+    grid-template-columns: max-content minmax(0, 1fr);
+  }
+
+  .go-roadmap-preview li .go-muted {
+    grid-column: 2;
   }
 }
 

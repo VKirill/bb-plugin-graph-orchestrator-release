@@ -1,0 +1,547 @@
+import {
+  handoffGetStatusInputSchema,
+  handoffListPipelinesInputSchema,
+  handoffPauseOrResumeInputSchema,
+  handoffStartPipelineInputSchema,
+  type HandoffGetStatusCallInput,
+  type HandoffGetStatusOutput,
+  type HandoffListPipelinesCallInput,
+  type HandoffListPipelinesOutput,
+  type HandoffPauseOrResumeCallInput,
+  type HandoffPauseOrResumeOutput,
+  type HandoffPipelineRecord,
+  type HandoffStartPipelineCallInput,
+  type HandoffStartPipelineOutput,
+  type HandoffWaveTask,
+} from "@/src/contracts/handoff-schemas";
+import {
+  extractStructuredHandoffVerdict,
+  initialHandoffStageForRoute,
+  planNextHandoffTransition,
+  type HandoffPlannerAction,
+} from "@/src/modules/execution-pool";
+import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
+import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import type { HandoffSqliteRepo } from "../repositories/handoff-sqlite-repo";
+import type { ExecutionPoolService } from "./execution-pool-service";
+
+export interface HandoffDriverSettings {
+  maxParallelWorkers?: number;
+  autoEscalateFailures?: number;
+  maxFixRoundsBlockers?: number;
+  maxFixRoundsZeroBug?: number;
+  allowGreenAutoAdvance?: boolean;
+}
+
+export interface HandoffStage0CheckInput {
+  pipeline: HandoffPipelineRecord;
+  stageKey: string;
+  waveIndex: number;
+  round: number;
+}
+
+export interface HandoffStage0CheckResult {
+  ok: boolean;
+  summary?: string;
+  blockers?: string[];
+  error?: string;
+}
+
+export interface HandoffDriverServiceDeps {
+  handoffRepo: HandoffSqliteRepo;
+  executionPoolService: Pick<ExecutionPoolService, "spawnRoleThread">;
+  coreBridgeService: Pick<CoreBridgeService, "notifyThread" | "publishRealtime">;
+  runStage0Check?: (input: HandoffStage0CheckInput) => Promise<HandoffStage0CheckResult> | HandoffStage0CheckResult;
+  getSettings?: () => Promise<HandoffDriverSettings> | HandoffDriverSettings;
+  nowFn?: () => number;
+  logger?: StructuredLogger;
+}
+
+export interface HandoffDriverService {
+  startPipeline(input: HandoffStartPipelineCallInput): Promise<HandoffStartPipelineOutput>;
+  handleThreadIdle(input: { threadId: string; lastAssistantText: string | null }): Promise<void>;
+  handleThreadFailed(input: { threadId: string; error: string | null }): Promise<void>;
+  handleThreadArchived(input: { threadId: string }): Promise<void>;
+  getStatus(input: HandoffGetStatusCallInput): HandoffGetStatusOutput;
+  listPipelines(input?: HandoffListPipelinesCallInput): HandoffListPipelinesOutput;
+  pauseOrResume(input: HandoffPauseOrResumeCallInput): Promise<HandoffPauseOrResumeOutput>;
+}
+
+const DEFAULT_MAX_PARALLEL_WORKERS = 3;
+const DEFAULT_AUTO_ESCALATE_FAILURES = 2;
+const DEFAULT_MAX_FIX_ROUNDS_BLOCKERS = 2;
+const DEFAULT_MAX_FIX_ROUNDS_ZERO_BUG = 5;
+
+function boundedTitle(value: string): string {
+  return value.length <= 200 ? value : value.slice(0, 197) + "...";
+}
+
+function boundedPrompt(value: string): string {
+  return value.length <= 32000 ? value : value.slice(0, 31997) + "...";
+}
+
+function normalizeError(error: unknown): string {
+  return error instanceof Error && error.message !== "" ? error.message : String(error);
+}
+
+function isTerminalPipeline(pipeline: HandoffPipelineRecord): boolean {
+  return pipeline.status === "completed" || pipeline.status === "failed";
+}
+
+export function createHandoffDriverService(deps: HandoffDriverServiceDeps): HandoffDriverService {
+  const logger = deps.logger ?? createLogger("HandoffDriverService");
+  const handoffRepo = deps.handoffRepo;
+  const executionPoolService = deps.executionPoolService;
+  const coreBridgeService = deps.coreBridgeService;
+  const nowFn = deps.nowFn ?? (() => Date.now());
+  const operationChains = new Map<string, Promise<void>>();
+
+  function enqueuePipelineOp<T>(pipelineId: string, operation: () => Promise<T>): Promise<T> {
+    const previous = operationChains.get(pipelineId) ?? Promise.resolve();
+    const run = previous.catch(() => undefined).then(operation);
+    operationChains.set(pipelineId, run.then(() => undefined, () => undefined));
+    return run;
+  }
+
+  function publishPipelineUpdated(pipelineId: string): void {
+    const pipeline = handoffRepo.getPipelineById(pipelineId);
+    if (pipeline === null) {
+      return;
+    }
+    coreBridgeService.publishRealtime("graph-orchestrator", {
+      type: "handoff.pipeline.updated",
+      runId: pipeline.runId,
+      pipelineId: pipeline.pipelineId,
+      stage: pipeline.stage,
+      status: pipeline.status,
+      pipeline,
+      stageThreads: handoffRepo.listStageThreads(pipelineId),
+    });
+  }
+
+  async function executeMarkStatus(
+    pipeline: HandoffPipelineRecord,
+    action: Extract<HandoffPlannerAction, { type: "mark_status" }>,
+  ): Promise<HandoffPipelineRecord> {
+    const updated = handoffRepo.updatePipelineState({
+      pipelineId: pipeline.pipelineId,
+      ...(action.stage === undefined ? {} : { stage: action.stage }),
+      ...(action.status === undefined ? {} : { status: action.status }),
+      ...(action.fixRound === undefined ? {} : { fixRound: action.fixRound }),
+      ...(action.currentWaveIndex === undefined ? {} : { currentWaveIndex: action.currentWaveIndex }),
+      ...(action.waveTasks === undefined ? {} : { waveTasks: action.waveTasks as HandoffWaveTask[] }),
+      ...(action.error === undefined ? {} : { error: action.error }),
+    });
+    publishPipelineUpdated(pipeline.pipelineId);
+    return updated ?? pipeline;
+  }
+
+  async function executeSpawnThreads(
+    pipeline: HandoffPipelineRecord,
+    action: Extract<HandoffPlannerAction, { type: "spawn_threads" }>,
+  ): Promise<void> {
+    for (const thread of action.threads) {
+      const outcome = await executionPoolService.spawnRoleThread({
+        projectId: pipeline.projectId,
+        ...(pipeline.environmentId === null ? {} : { environmentId: pipeline.environmentId }),
+        role: thread.role,
+        modelRole: thread.modelRole,
+        threadKey: thread.threadKey,
+        title: boundedTitle(thread.title),
+        prompt: boundedPrompt(thread.prompt),
+        runId: pipeline.runId,
+        ...(thread.nodeId === null ? {} : { nodeId: thread.nodeId }),
+      });
+      handoffRepo.insertStageThreadSync({
+        pipelineId: pipeline.pipelineId,
+        stage: action.stage,
+        stageKey: thread.stageKey,
+        threadId: outcome.threadId,
+        role: thread.role,
+        modelRole: thread.modelRole,
+        providerId: outcome.providerId ?? null,
+        model: outcome.model ?? null,
+        waveIndex: thread.waveIndex,
+        nodeId: thread.nodeId,
+      });
+      publishPipelineUpdated(pipeline.pipelineId);
+      logger.info("spawnStageThread", "Handoff stage thread spawned", {
+        pipelineId: pipeline.pipelineId,
+        runId: pipeline.runId,
+        stage: action.stage,
+        stageKey: thread.stageKey,
+        threadId: outcome.threadId,
+        reused: outcome.reused,
+      });
+    }
+  }
+
+  async function executeNotifyParent(
+    pipeline: HandoffPipelineRecord,
+    action: Extract<HandoffPlannerAction, { type: "notify_parent" }>,
+  ): Promise<void> {
+    if (pipeline.parentThreadId === null) {
+      return;
+    }
+    await coreBridgeService.notifyThread({
+      threadId: pipeline.parentThreadId,
+      title: action.title,
+      body: action.body,
+      level: action.level,
+    });
+  }
+
+  async function executeRunHostStage0(
+    pipeline: HandoffPipelineRecord,
+    action: Extract<HandoffPlannerAction, { type: "run_host_stage0" }>,
+  ): Promise<void> {
+    const hostThreadId = "host-stage0:" + pipeline.pipelineId + ":" + action.stageKey;
+    if (handoffRepo.findStageThreadByThreadId(hostThreadId) === null) {
+      handoffRepo.insertStageThreadSync({
+        pipelineId: pipeline.pipelineId,
+        stage: "stage0_verify",
+        stageKey: action.stageKey,
+        threadId: hostThreadId,
+        role: "host",
+        modelRole: "stage0-zero-llm",
+        providerId: null,
+        model: null,
+        waveIndex: action.waveIndex,
+        nodeId: null,
+      });
+      publishPipelineUpdated(pipeline.pipelineId);
+    }
+
+    let result: HandoffStage0CheckResult;
+    if (deps.runStage0Check === undefined) {
+      result = {
+        ok: false,
+        error: "stage0_unavailable: runStage0Check callback is not configured",
+      };
+    } else {
+      try {
+        result = await deps.runStage0Check({
+          pipeline,
+          stageKey: action.stageKey,
+          waveIndex: action.waveIndex,
+          round: action.round,
+        });
+      } catch (error) {
+        result = {
+          ok: false,
+          error: "stage0_check_exception: " + normalizeError(error),
+        };
+      }
+    }
+    const blockers = result.blockers ?? [];
+    const passed = result.ok && blockers.length === 0 && result.error === undefined;
+    handoffRepo.completeStageThread({
+      threadId: hostThreadId,
+      status: "completed",
+      verdict: passed ? "pass" : result.ok ? "blocked" : "fail",
+      summary: result.summary ?? null,
+      blockers,
+      error: result.error ?? null,
+    });
+    publishPipelineUpdated(pipeline.pipelineId);
+
+    const refreshedPipeline = handoffRepo.getPipelineById(pipeline.pipelineId);
+    if (
+      refreshedPipeline === null ||
+      isTerminalPipeline(refreshedPipeline) ||
+      refreshedPipeline.status === "paused" ||
+      refreshedPipeline.stage !== "stage0_verify"
+    ) {
+      return;
+    }
+    const followupActions = planNextHandoffTransition(
+      refreshedPipeline,
+      handoffRepo.listStageThreads(pipeline.pipelineId),
+      {
+        type: "stage0.completed",
+        ok: result.ok,
+        ...(result.summary === undefined ? {} : { summary: result.summary }),
+        blockers,
+        ...(result.error === undefined ? {} : { error: result.error }),
+      },
+    );
+    await executeActions(refreshedPipeline, followupActions);
+  }
+
+  async function executeActions(
+    initialPipeline: HandoffPipelineRecord,
+    actions: readonly HandoffPlannerAction[],
+  ): Promise<void> {
+    let pipeline = initialPipeline;
+    for (const action of actions) {
+      if (action.type === "mark_status") {
+        pipeline = await executeMarkStatus(pipeline, action);
+      } else if (action.type === "spawn_threads") {
+        await executeSpawnThreads(pipeline, action);
+      } else if (action.type === "notify_parent") {
+        await executeNotifyParent(pipeline, action);
+      } else {
+        await executeRunHostStage0(pipeline, action);
+      }
+    }
+  }
+
+  async function resolveSettings(): Promise<HandoffDriverSettings> {
+    if (deps.getSettings === undefined) {
+      return {};
+    }
+    try {
+      return await deps.getSettings();
+    } catch (error) {
+      logger.warn("settings", "Handoff settings lookup failed; deterministic defaults used", {
+        error: normalizeError(error),
+      });
+      return {};
+    }
+  }
+
+  async function planAndExecute(
+    pipelineId: string,
+    event: Parameters<typeof planNextHandoffTransition>[2],
+  ): Promise<void> {
+    const pipeline = handoffRepo.getPipelineById(pipelineId);
+    if (pipeline === null || isTerminalPipeline(pipeline) || pipeline.status === "paused") {
+      return;
+    }
+    const actions = planNextHandoffTransition(
+      pipeline,
+      handoffRepo.listStageThreads(pipelineId),
+      event,
+    );
+    await executeActions(pipeline, actions);
+  }
+
+  async function startPipeline(input: HandoffStartPipelineCallInput): Promise<HandoffStartPipelineOutput> {
+    const parsed = handoffStartPipelineInputSchema.parse(input);
+    const existing = handoffRepo.getPipelineByRunId(parsed.runId);
+    if (existing !== null) {
+      return {
+        ok: false,
+        reasonCode: "pipeline_already_exists",
+        pipeline: existing,
+      };
+    }
+    const settings = await resolveSettings();
+    const qualityLoopMode = parsed.qualityLoopMode ?? "blockers-only";
+    const pipeline = handoffRepo.createPipeline({
+      runId: parsed.runId,
+      projectId: parsed.projectId,
+      environmentId: parsed.environmentId ?? null,
+      workspaceRoot: parsed.workspaceRoot ?? null,
+      hostId: parsed.hostId ?? null,
+      parentThreadId: parsed.parentThreadId ?? null,
+      routeKind: parsed.routeKind,
+      title: parsed.title,
+      goal: parsed.goal,
+      qualityLoopMode,
+      maxFixRounds: parsed.maxFixRounds ??
+        (qualityLoopMode === "zero-bug-hunt"
+          ? settings.maxFixRoundsZeroBug ?? DEFAULT_MAX_FIX_ROUNDS_ZERO_BUG
+          : settings.maxFixRoundsBlockers ?? DEFAULT_MAX_FIX_ROUNDS_BLOCKERS),
+      autoEscalateFailures: parsed.autoEscalateFailures ??
+        settings.autoEscalateFailures ?? DEFAULT_AUTO_ESCALATE_FAILURES,
+      maxParallelWorkers: parsed.maxParallelWorkers ??
+        settings.maxParallelWorkers ?? DEFAULT_MAX_PARALLEL_WORKERS,
+      pilotFirstRequired: parsed.pilotFirstRequired ?? true,
+      allowGreenAutoAdvance: settings.allowGreenAutoAdvance ?? true,
+      stage: initialHandoffStageForRoute(parsed.routeKind),
+      waveTasks: parsed.waveTasks ?? [],
+    });
+    publishPipelineUpdated(pipeline.pipelineId);
+    return enqueuePipelineOp(pipeline.pipelineId, async () => {
+      await planAndExecute(pipeline.pipelineId, { type: "pipeline.started" });
+      logger.info("startPipeline", "Autonomous handoff pipeline started", {
+        pipelineId: pipeline.pipelineId,
+        runId: pipeline.runId,
+        routeKind: pipeline.routeKind,
+      });
+      return {
+        ok: true,
+        reasonCode: "started",
+        pipeline: handoffRepo.getPipelineById(pipeline.pipelineId),
+      };
+    });
+  }
+
+  async function handleThreadIdle(input: { threadId: string; lastAssistantText: string | null }): Promise<void> {
+    const existing = handoffRepo.findStageThreadByThreadId(input.threadId);
+    if (existing === null || existing.status !== "running") {
+      return;
+    }
+    await enqueuePipelineOp(existing.pipelineId, async () => {
+      const current = handoffRepo.findStageThreadByThreadId(input.threadId);
+      if (current === null || current.status !== "running") {
+        return;
+      }
+      const verdict = extractStructuredHandoffVerdict(input.lastAssistantText);
+      handoffRepo.completeStageThread({
+        threadId: input.threadId,
+        status: "completed",
+        verdict: verdict.status,
+        mergeLane: verdict.mergeLane,
+        summary: verdict.summary,
+        blockers: verdict.blockers,
+        waveTasks: verdict.waveTasks,
+        error: null,
+      });
+      publishPipelineUpdated(existing.pipelineId);
+      await planAndExecute(existing.pipelineId, {
+        type: "thread.idle",
+        threadId: input.threadId,
+        lastAssistantText: input.lastAssistantText,
+      });
+    });
+  }
+
+  async function handleThreadFailed(input: { threadId: string; error: string | null }): Promise<void> {
+    const existing = handoffRepo.findStageThreadByThreadId(input.threadId);
+    if (existing === null || existing.status !== "running") {
+      return;
+    }
+    await enqueuePipelineOp(existing.pipelineId, async () => {
+      const current = handoffRepo.findStageThreadByThreadId(input.threadId);
+      if (current === null || current.status !== "running") {
+        return;
+      }
+      handoffRepo.completeStageThread({
+        threadId: input.threadId,
+        status: "failed",
+        error: input.error,
+      });
+      publishPipelineUpdated(existing.pipelineId);
+      await planAndExecute(existing.pipelineId, {
+        type: "thread.failed",
+        threadId: input.threadId,
+        error: input.error,
+      });
+    });
+  }
+
+  async function handleThreadArchived(input: { threadId: string }): Promise<void> {
+    const existing = handoffRepo.findStageThreadByThreadId(input.threadId);
+    if (existing === null || existing.status !== "running") {
+      return;
+    }
+    await enqueuePipelineOp(existing.pipelineId, async () => {
+      const current = handoffRepo.findStageThreadByThreadId(input.threadId);
+      if (current === null || current.status !== "running") {
+        return;
+      }
+      handoffRepo.completeStageThread({
+        threadId: input.threadId,
+        status: "archived",
+        error: "thread archived while running",
+      });
+      publishPipelineUpdated(existing.pipelineId);
+      await planAndExecute(existing.pipelineId, {
+        type: "thread.archived",
+        threadId: input.threadId,
+      });
+    });
+  }
+
+  function getStatus(input: HandoffGetStatusCallInput): HandoffGetStatusOutput {
+    const parsed = handoffGetStatusInputSchema.parse(input);
+    const pipeline = handoffRepo.getPipelineByRunId(parsed.runId);
+    return {
+      pipeline,
+      stageThreads: pipeline === null ? [] : handoffRepo.listStageThreads(pipeline.pipelineId),
+    };
+  }
+
+  function listPipelines(input?: HandoffListPipelinesCallInput): HandoffListPipelinesOutput {
+    const parsed = handoffListPipelinesInputSchema.parse(input ?? {});
+    return handoffRepo.listPipelines({
+      ...(parsed.projectId === undefined ? {} : { projectId: parsed.projectId }),
+      ...(parsed.status === undefined ? {} : { status: parsed.status }),
+      limit: parsed.limit,
+    });
+  }
+
+  async function pauseOrResume(input: HandoffPauseOrResumeCallInput): Promise<HandoffPauseOrResumeOutput> {
+    const parsed = handoffPauseOrResumeInputSchema.parse(input);
+    const initialPipeline = handoffRepo.getPipelineByRunId(parsed.runId);
+    if (initialPipeline === null) {
+      return { ok: false, reasonCode: "pipeline_not_found", pipeline: null };
+    }
+    return enqueuePipelineOp(initialPipeline.pipelineId, async () => {
+      const pipeline = handoffRepo.getPipelineById(initialPipeline.pipelineId);
+      if (pipeline === null) {
+        return { ok: false, reasonCode: "pipeline_not_found", pipeline: null };
+      }
+      if (parsed.action === "pause") {
+        if (pipeline.status === "paused") {
+          return { ok: true, reasonCode: "already_paused", pipeline };
+        }
+        if (pipeline.status !== "running") {
+          return { ok: false, reasonCode: "pipeline_not_running", pipeline };
+        }
+        const updated = handoffRepo.updatePipelineState({
+          pipelineId: pipeline.pipelineId,
+          status: "paused",
+        });
+        publishPipelineUpdated(pipeline.pipelineId);
+        return { ok: true, reasonCode: "paused", pipeline: updated };
+      }
+      if (parsed.action === "resume") {
+        if (pipeline.status === "running") {
+          return { ok: true, reasonCode: "already_running", pipeline };
+        }
+        if (pipeline.status !== "paused") {
+          return { ok: false, reasonCode: "pipeline_not_paused", pipeline };
+        }
+        handoffRepo.updatePipelineState({
+          pipelineId: pipeline.pipelineId,
+          status: "running",
+        });
+        publishPipelineUpdated(pipeline.pipelineId);
+        const refreshed = handoffRepo.getPipelineById(pipeline.pipelineId);
+        if (refreshed !== null) {
+          const actions = planNextHandoffTransition(
+            refreshed,
+            handoffRepo.listStageThreads(pipeline.pipelineId),
+            { type: "manual.resume" },
+          );
+          await executeActions(refreshed, actions);
+        }
+        return {
+          ok: true,
+          reasonCode: "resumed",
+          pipeline: handoffRepo.getPipelineById(pipeline.pipelineId),
+        };
+      }
+      if (pipeline.status !== "awaiting_human") {
+        return { ok: false, reasonCode: "pipeline_not_awaiting_human", pipeline };
+      }
+      const actions = planNextHandoffTransition(
+        pipeline,
+        handoffRepo.listStageThreads(pipeline.pipelineId),
+        { type: "manual.advance" },
+      );
+      if (actions.length === 0) {
+        return { ok: false, reasonCode: "advance_not_available", pipeline };
+      }
+      await executeActions(pipeline, actions);
+      return {
+        ok: true,
+        reasonCode: "advanced",
+        pipeline: handoffRepo.getPipelineById(pipeline.pipelineId),
+      };
+    });
+  }
+
+  return {
+    startPipeline,
+    handleThreadIdle,
+    handleThreadFailed,
+    handleThreadArchived,
+    getStatus,
+    listPipelines,
+    pauseOrResume,
+  };
+}

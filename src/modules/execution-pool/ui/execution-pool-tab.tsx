@@ -8,6 +8,7 @@ import type {
   SpecDeltaProposalRecord,
 } from "@/src/contracts/execution-schemas";
 import type { m5RpcContract } from "@/src/contracts/rpc";
+import { HandoffPipelinePanel } from "./handoff-pipeline-panel";
 
 export interface ExecutionPoolTabProps {
   runId: string | null;
@@ -713,6 +714,7 @@ export function ExecutionPoolTab(props: ExecutionPoolTabProps): React.JSX.Elemen
             </div>
           ) : null}
           {loading ? <p className="go-loading">Loading execution pool status…</p> : null}
+          <HandoffPipelinePanel runId={runId} />
           {!loading && pool === null && error === "" ? (
             <p className="go-empty">No execution pool status is available for this run.</p>
           ) : null}

@@ -22,6 +22,9 @@ export type QualityLoopMode = z.infer<typeof qualityLoopModeSchema>;
 export const chatParticipationModeSchema = z.enum(["pm-and-graph", "on-demand", "plain-chat"]);
 export type ChatParticipationMode = z.infer<typeof chatParticipationModeSchema>;
 
+export const dialogModeSchema = z.enum(["standard", "grill-me", "brainstorm", "roadmap"]);
+export type DialogMode = z.infer<typeof dialogModeSchema>;
+
 export const appetitePresetSchema = z.enum(["small", "medium", "large"]);
 export type AppetitePreset = z.infer<typeof appetitePresetSchema>;
 
@@ -183,8 +186,10 @@ export const composerPrefsSchema = z.strictObject({
   routeOverride: routeKindSchema.or(z.literal("auto")),
   qualityLoopMode: qualityLoopModeSchema,
   appetitePreset: appetitePresetSchema,
+  dialogMode: dialogModeSchema.default("standard"),
 });
-export type ComposerPrefs = z.infer<typeof composerPrefsSchema>;
+type ComposerPrefsSchemaOutput = z.infer<typeof composerPrefsSchema>;
+export type ComposerPrefs = Omit<ComposerPrefsSchemaOutput, "dialogMode"> & { dialogMode?: DialogMode };
 
 export const roleModelBindingSchema = z.strictObject({
   providerId: z.string().min(1),
@@ -292,7 +297,13 @@ export const pmGetComposerPrefsInputSchema = z.strictObject({
 });
 export type PmGetComposerPrefsInput = z.infer<typeof pmGetComposerPrefsInputSchema>;
 
-export const pmGetComposerPrefsOutputSchema = composerPrefsSchema;
+export const composerPrefsWireSchema = z.strictObject({
+  ...composerPrefsSchema.shape,
+  dialogMode: dialogModeSchema.optional(),
+});
+export type ComposerPrefsWire = z.infer<typeof composerPrefsWireSchema>;
+
+export const pmGetComposerPrefsOutputSchema = composerPrefsWireSchema;
 export type PmGetComposerPrefsOutput = ComposerPrefs;
 
 export const pmSetComposerPrefsInputSchema = z.strictObject({
@@ -301,7 +312,7 @@ export const pmSetComposerPrefsInputSchema = z.strictObject({
 });
 export type PmSetComposerPrefsInput = z.infer<typeof pmSetComposerPrefsInputSchema>;
 
-export const pmSetComposerPrefsOutputSchema = composerPrefsSchema;
+export const pmSetComposerPrefsOutputSchema = composerPrefsWireSchema;
 export type PmSetComposerPrefsOutput = ComposerPrefs;
 
 export const envCatalogKeyStatusSchema = z.strictObject({
@@ -352,8 +363,122 @@ export const inspectRepoGroundingHostOutputSchema = z.strictObject({
   architectureMarkdown: z.string().nullable(),
   inFlightMarkdown: z.string().nullable(),
   adrFiles: z.array(repoGroundingAdrFileSchema),
+  roadmapMarkdown: z.string().nullable().default(null),
+  ideasMarkdown: z.string().nullable().default(null),
+  aiFactoryDescriptionMarkdown: z.string().nullable().default(null),
+  aiFactoryArchitectureMarkdown: z.string().nullable().default(null),
+  aiFactoryRoadmapMarkdown: z.string().nullable().default(null),
 });
 export type InspectRepoGroundingHostOutput = z.infer<typeof inspectRepoGroundingHostOutputSchema>;
+
+
+export const targetArchitecturePatternSchema = z.enum([
+  "structured-modules",
+  "feature-sliced",
+  "clean-hexagonal",
+  "modular-monolith",
+  "keep-existing",
+]);
+export type TargetArchitecturePattern = z.infer<typeof targetArchitecturePatternSchema>;
+
+export const roadmapMilestoneSummarySchema = z.strictObject({
+  id: z.string().min(1),
+  title: z.string().min(1),
+  status: z.enum(["done", "in_progress", "pending"]),
+  rawLine: z.string().min(1),
+});
+export type RoadmapMilestoneSummary = z.infer<typeof roadmapMilestoneSummarySchema>;
+
+export const ideaEntrySummarySchema = z.strictObject({
+  id: z.string().min(1),
+  title: z.string().min(1),
+  status: z.enum(["backlog", "promoted", "archived"]),
+  createdAt: z.string().min(1).optional(),
+});
+export type IdeaEntrySummary = z.infer<typeof ideaEntrySummarySchema>;
+
+export const pmWikiPathsSchema = z.strictObject({
+  productMap: z.string().min(1),
+  architecture: z.string().min(1),
+  roadmap: z.string().min(1),
+  ideas: z.string().min(1),
+  inFlight: z.string().min(1),
+});
+export type PmWikiPaths = z.infer<typeof pmWikiPathsSchema>;
+
+export const pmGetProjectPassportInputSchema = z.strictObject({
+  projectId: z.string().min(1),
+  threadId: z.string().min(1).optional(),
+  workspaceRoot: z.string().min(1).optional(),
+  hostId: z.string().min(1).optional(),
+});
+export type PmGetProjectPassportInput = z.infer<typeof pmGetProjectPassportInputSchema>;
+
+export const pmGetProjectPassportOutputSchema = z.strictObject({
+  projectId: z.string().min(1),
+  connected: z.boolean(),
+  mode: z.enum(["greenfield", "brownfield", "unknown"]),
+  workspaceRoot: z.string().nullable(),
+  hostId: z.string().nullable(),
+  detectedStacks: z.array(z.string()),
+  entryPoints: z.array(z.string()),
+  productSummary: z.string(),
+  architectureSummary: z.string(),
+  targetArchitecture: z.string().nullable(),
+  noGos: z.array(z.string()),
+  adrCount: z.number().int().nonnegative(),
+  roadmapMilestones: z.array(roadmapMilestoneSummarySchema),
+  ideasCount: z.number().int().nonnegative(),
+  hasAiFactory: z.boolean(),
+  wikiPaths: pmWikiPathsSchema,
+});
+export type PmGetProjectPassportOutput = z.infer<typeof pmGetProjectPassportOutputSchema>;
+
+export const pmOnboardProjectInputSchema = z.strictObject({
+  projectId: z.string().min(1),
+  threadId: z.string().min(1).optional(),
+  workspaceRoot: z.string().min(1).optional(),
+  hostId: z.string().min(1).optional(),
+  productTitle: z.string().min(1).optional(),
+  primaryGoal: z.string().min(1),
+  targetArchitecture: targetArchitecturePatternSchema.optional(),
+  stranglerRules: z.array(z.string().min(1)).optional(),
+  noGos: z.array(z.string().min(1)).optional(),
+  importAiFactory: z.boolean().default(true),
+  initialMilestones: z.array(z.string().min(1)).optional(),
+});
+export type PmOnboardProjectInput = z.infer<typeof pmOnboardProjectInputSchema>;
+
+export const pmOnboardProjectOutputSchema = z.strictObject({
+  ok: z.boolean(),
+  mode: z.enum(["greenfield", "brownfield"]),
+  importedFromAiFactory: z.boolean(),
+  workspaceRoot: z.string(),
+  hostId: z.string(),
+  writtenFiles: z.array(z.string()),
+  passport: pmGetProjectPassportOutputSchema,
+});
+export type PmOnboardProjectOutput = z.infer<typeof pmOnboardProjectOutputSchema>;
+
+export const pmSaveIdeaOrMilestoneInputSchema = z.strictObject({
+  projectId: z.string().min(1),
+  threadId: z.string().min(1).optional(),
+  workspaceRoot: z.string().min(1).optional(),
+  hostId: z.string().min(1).optional(),
+  kind: z.enum(["idea", "milestone"]),
+  title: z.string().min(1),
+  summary: z.string().optional(),
+  status: z.enum(["backlog", "pending", "in_progress", "done"]).optional(),
+});
+export type PmSaveIdeaOrMilestoneInput = z.infer<typeof pmSaveIdeaOrMilestoneInputSchema>;
+
+export const pmSaveIdeaOrMilestoneOutputSchema = z.strictObject({
+  ok: z.boolean(),
+  kind: z.enum(["idea", "milestone"]),
+  relPath: z.string().min(1),
+  totalCount: z.number().int().nonnegative(),
+});
+export type PmSaveIdeaOrMilestoneOutput = z.infer<typeof pmSaveIdeaOrMilestoneOutputSchema>;
 
 export const pmPlanningArtifactFileInputSchema = z.strictObject({
   relPath: z.string().min(1),

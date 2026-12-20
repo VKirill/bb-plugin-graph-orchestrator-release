@@ -2,7 +2,21 @@ import type { PoolSchedulerLimits } from "@/src/contracts/execution-schemas";
 import { rpcContract } from "@/src/contracts/rpc";
 import { CORE_BRIDGE_MIGRATION_STATEMENTS, createCoreBridgeService, type LifecycleDrainOptions, type LifecycleHandler } from "@/src/modules/core-bridge/server";
 import { DAG_SQLITE_MIGRATION_STATEMENTS, DAG_TOOL_NAMES, createDagRpcHandlers, createDagRunService, createDagSqliteRepo, createHostClientRepo, registerDagTools } from "@/src/modules/dag-engine/server";
-import { EXECUTION_POOL_MIGRATION_STATEMENTS, EXECUTION_POOL_TOOL_NAMES, createExecutionHostClientRepo, createExecutionPoolService, createExecutionPoolSqliteRepo, createExecutionRpcHandlers, registerExecutionTools } from "@/src/modules/execution-pool/server";
+import {
+  EXECUTION_POOL_MIGRATION_STATEMENTS,
+  EXECUTION_POOL_TOOL_NAMES,
+  HANDOFF_MIGRATION_STATEMENTS,
+  HANDOFF_TOOL_NAMES,
+  createExecutionHostClientRepo,
+  createExecutionPoolService,
+  createExecutionPoolSqliteRepo,
+  createExecutionRpcHandlers,
+  createHandoffDriverService,
+  createHandoffRpcHandlers,
+  createHandoffSqliteRepo,
+  registerExecutionTools,
+  registerHandoffTools,
+} from "@/src/modules/execution-pool/server";
 import {
   DISTILLER_MIGRATION_STATEMENTS,
   DISTILLER_TOOL_NAMES,
@@ -20,7 +34,20 @@ import {
   registerDistillerTools,
   registerMemoryTools,
 } from "@/src/modules/memory-hub/server";
-import { PM_ROOM_MIGRATION_STATEMENTS, PM_TOOL_NAMES, createCodeIntelRepo, createPmHostClientRepo, createPmRoomService, createPmRpcHandlers, createPmSqliteRepo, createSettingsKvRepo, createSettingsService, registerPmTools } from "@/src/modules/pm-room/server";
+import { buildDialogModeInstructions } from "@/src/modules/pm-room";
+import {
+  PM_ONBOARDING_TOOL_NAMES,
+  PM_ROOM_MIGRATION_STATEMENTS,
+  PM_TOOL_NAMES,
+  createCodeIntelRepo,
+  createPmHostClientRepo,
+  createPmRoomService,
+  createPmRpcHandlers,
+  createPmSqliteRepo,
+  createSettingsKvRepo,
+  createSettingsService,
+  registerPmTools,
+} from "@/src/modules/pm-room/server";
 import { REVIEW_GATE_MIGRATION_STATEMENTS, REVIEW_GATE_TOOL_NAMES, createReviewGateService, createReviewGateSqliteRepo, createReviewHostClientRepo, createReviewRpcHandlers, registerReviewTools } from "@/src/modules/review-gate/server";
 import { SPEC_PLANNER_MIGRATION_STATEMENTS, SPEC_PLANNER_TOOL_NAMES, createSpecHostClientRepo, createSpecPlannerService, createSpecPlannerSqliteRepo, createSpecRpcHandlers, registerSpecTools } from "@/src/modules/spec-planner/server";
 import { createLogger } from "@/src/shared/logger";
@@ -31,8 +58,10 @@ export const ALL_PLUGIN_TOOL_NAMES = [
   ...DAG_TOOL_NAMES,
   ...MEMORY_TOOL_NAMES,
   ...PM_TOOL_NAMES,
+  ...PM_ONBOARDING_TOOL_NAMES,
   ...SPEC_PLANNER_TOOL_NAMES,
   ...EXECUTION_POOL_TOOL_NAMES,
+  ...HANDOFF_TOOL_NAMES,
   ...REVIEW_GATE_TOOL_NAMES,
   ...DISTILLER_TOOL_NAMES,
 ] as const;
@@ -46,6 +75,7 @@ export const ALL_MIGRATION_STATEMENTS = [
   ...EXECUTION_POOL_MIGRATION_STATEMENTS,
   ...REVIEW_GATE_MIGRATION_STATEMENTS,
   ...DISTILLER_MIGRATION_STATEMENTS,
+  ...HANDOFF_MIGRATION_STATEMENTS,
 ] as const;
 const logger = createLogger("GraphOrchestratorServer");
 let activeLifecycleHandler: LifecycleHandler | null = null;
@@ -112,6 +142,23 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     },
     ...(options?.nowFn === undefined ? {} : { nowFn: options.nowFn }),
     ...(options?.defaultLimits === undefined ? {} : { defaultLimits: options.defaultLimits }),
+  });
+  const handoffSqliteRepo = createHandoffSqliteRepo(bb, { nowFn });
+  const handoffDriverService = createHandoffDriverService({
+    handoffRepo: handoffSqliteRepo,
+    executionPoolService,
+    coreBridgeService,
+    getSettings: async () => {
+      const settings = await settingsService.getSettings();
+      return {
+        maxParallelWorkers: settings.maxParallelWorkers,
+        autoEscalateFailures: settings.autoEscalateFailures,
+        maxFixRoundsBlockers: settings.maxFixRoundsBlockers,
+        maxFixRoundsZeroBug: settings.maxFixRoundsZeroBug,
+        allowGreenAutoAdvance: settings.allowGreenAutoAdvance,
+      };
+    },
+    nowFn,
   });
   const reviewGateSqliteRepo = createReviewGateSqliteRepo(bb, { nowFn });
   const reviewHostClientRepo = createReviewHostClientRepo(bb);
@@ -189,12 +236,76 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
         tools: [...ALL_PLUGIN_TOOL_NAMES],
         instructions: [
           "Graph Orchestrator AI-PM & Pipeline mode is active for this thread.",
-          `Active preferences: route=${prefs.routeOverride}, qualityLoop=${prefs.qualityLoopMode}, appetite=${prefs.appetitePreset}.`,
-          "Follow the gated workflow: (1) ground the repo with graph_orchestrator_pm_ground and check memory via graph_orchestrator_memory_search; (2) for feature work, propose 3 concrete A/B/C options with appetite and No-Gos via graph_orchestrator_pm_propose_brief (never self-approve G1); (3) after G1 approval, spawn isolated role threads via graph_orchestrator_spawn_role with matching modelRole (spec-architect, plan-critic, code-worker, fixer, fixer-strong, spec-critic, code-critic, security-critic, visual-critic) so each stage runs on its configured provider/model; (4) emit ::graph-orch{run=\"<runId>\" brief=\"<briefId>\"} on milestones so BB renders the live status card; (5) respect route locks (docs blocks code edits, research is read-only) and record lessons via graph_orchestrator_distiller_record_event.",
+          `Active preferences: route=${prefs.routeOverride}, dialogMode=${prefs.dialogMode}, qualityLoop=${prefs.qualityLoopMode}, appetite=${prefs.appetitePreset}.`,
+          buildDialogModeInstructions(prefs),
+          "Core workflow: (1) inspect passport/grounding with graph_orchestrator_pm_passport or graph_orchestrator_pm_ground and check memory via graph_orchestrator_memory_search; (2) if the project is not onboarded yet, guide onboarding via graph_orchestrator_pm_onboard; (3) for feature work, propose 3 concrete A/B/C options with appetite and No-Gos via graph_orchestrator_pm_propose_brief (never self-approve G1); (4) after G1 approval, start the autonomous server handoff pipeline via graph_orchestrator_handoff_start (or spawn targeted roles via graph_orchestrator_spawn_role); (5) emit ::graph-orch{run=\"<runId>\" brief=\"<briefId>\"} on milestones and record lessons via graph_orchestrator_distiller_record_event.",
         ].join("\n"),
       };
     },
   });
+  const bbEvents = (bb as unknown as { events?: { on?: (event: string, handler: (payload: unknown) => void | Promise<void>) => void } }).events;
+  if (typeof bbEvents?.on === "function") {
+    bbEvents.on("thread.idle", async (payload) => {
+      const rec = payload as { thread?: { id?: string }; lastAssistantText?: string | null } | null;
+      const threadId = rec?.thread?.id;
+      if (typeof threadId !== "string" || threadId === "") {
+        return;
+      }
+      const endOp = coreBridgeService.beginOperation("event.thread.idle");
+      try {
+        await handoffDriverService.handleThreadIdle({
+          threadId,
+          lastAssistantText: rec?.lastAssistantText ?? null,
+        });
+      } catch (error) {
+        logger.error("events", "Autonomous handoff thread.idle handler failed", {
+          threadId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      } finally {
+        endOp();
+      }
+    });
+    bbEvents.on("thread.failed", async (payload) => {
+      const rec = payload as { thread?: { id?: string }; error?: string | null } | null;
+      const threadId = rec?.thread?.id;
+      if (typeof threadId !== "string" || threadId === "") {
+        return;
+      }
+      const endOp = coreBridgeService.beginOperation("event.thread.failed");
+      try {
+        await handoffDriverService.handleThreadFailed({
+          threadId,
+          error: rec?.error ?? null,
+        });
+      } catch (error) {
+        logger.error("events", "Autonomous handoff thread.failed handler failed", {
+          threadId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      } finally {
+        endOp();
+      }
+    });
+    bbEvents.on("thread.archived", async (payload) => {
+      const rec = payload as { thread?: { id?: string } } | null;
+      const threadId = rec?.thread?.id;
+      if (typeof threadId !== "string" || threadId === "") {
+        return;
+      }
+      const endOp = coreBridgeService.beginOperation("event.thread.archived");
+      try {
+        await handoffDriverService.handleThreadArchived({ threadId });
+      } catch (error) {
+        logger.error("events", "Autonomous handoff thread.archived handler failed", {
+          threadId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      } finally {
+        endOp();
+      }
+    });
+  }
   bb.rpc.register(rpcContract, {
     ...createDagRpcHandlers({
       bb,
@@ -203,17 +314,19 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
       getPendingDecisionCount: () => pmRoomService.countPendingDecisions(),
     }),
     ...createMemoryRpcHandlers({ memoryHubService, coreBridgeService }),
-    ...createPmRpcHandlers({ pmRoomService, settingsService, coreBridgeService }),
+    ...createPmRpcHandlers({ pmRoomService, settingsService, coreBridgeService, includeOnboardingHandlers: true }),
     ...createSpecRpcHandlers({ specPlannerService, coreBridgeService }),
     ...createExecutionRpcHandlers({ executionPoolService, coreBridgeService }),
+    ...createHandoffRpcHandlers({ handoffDriverService, coreBridgeService }),
     ...createReviewRpcHandlers({ reviewGateService, coreBridgeService }),
     ...createDistillerRpcHandlers({ distillerService, coreBridgeService }),
   });
   registerDagTools(bb, { coreBridgeService, dagRunService });
   registerMemoryTools(bb, { memoryHubService, coreBridgeService });
-  registerPmTools(bb, { pmRoomService, coreBridgeService });
+  registerPmTools(bb, { pmRoomService, coreBridgeService, includeOnboardingTools: true });
   registerSpecTools(bb, { specPlannerService, coreBridgeService });
   registerExecutionTools(bb, { executionPoolService, coreBridgeService });
+  registerHandoffTools(bb, { handoffDriverService, coreBridgeService });
   registerReviewTools(bb, { reviewGateService, coreBridgeService });
   registerDistillerTools(bb, { distillerService, coreBridgeService });
   coreBridgeService.scheduleIsolatedJob({

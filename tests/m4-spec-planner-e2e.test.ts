@@ -699,17 +699,17 @@ describe("m4 spec-planner composed server host and UI end-to-end", () => {
     const env = createComposedEnv();
     const workspaceRoot = makeWorkspace();
     try {
-      expect(ALL_MIGRATION_STATEMENTS).toHaveLength(64);
+      expect(ALL_MIGRATION_STATEMENTS).toHaveLength(69);
       const migrationRows = env.host.bb.storage.database()
         .prepare("SELECT id FROM _bb_migrations ORDER BY id ASC")
         .all() as Array<{ id: number }>;
-      expect(migrationRows.map(row => row.id)).toEqual(Array.from({ length: 64 }, (_unused, index) => index));
+      expect(migrationRows.map(row => row.id)).toEqual(Array.from({ length: 69 }, (_unused, index) => index));
 
-      expect(ALL_PLUGIN_TOOL_NAMES).toHaveLength(15);
+      expect(ALL_PLUGIN_TOOL_NAMES).toHaveLength(20);
       expect(env.host.harness.inspection.registrations.agentTools.map(tool => tool.name)).toEqual([
         ...ALL_PLUGIN_TOOL_NAMES,
       ]);
-      expect(Object.keys(rpcContract)).toHaveLength(51);
+      expect(Object.keys(rpcContract)).toHaveLength(58);
       expect(Object.keys(rpcContract)).toEqual(expect.arrayContaining([
         "specRunCouncil",
         "specGenerateDoc",

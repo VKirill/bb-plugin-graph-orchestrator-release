@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { useComposer, useRpc } from "@get-bb/plugin-sdk/app";
+import { useBbContext, useComposer, useRpc } from "@get-bb/plugin-sdk/app";
 import type {
   AppetitePreset,
   ChatParticipationMode,
   ComposerPrefs,
+  DialogMode,
+  PmGetProjectPassportOutput,
   QualityLoopMode,
 } from "@/src/contracts/pm-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
@@ -15,12 +17,20 @@ const DEFAULT_PREFS: ComposerPrefs = {
   routeOverride: "auto",
   qualityLoopMode: "blockers-only",
   appetitePreset: "small",
+  dialogMode: "standard",
 };
 
 const PARTICIPATION_OPTIONS: readonly { value: ChatParticipationMode; label: string; shortLabel: string }[] = [
   { value: "pm-and-graph", label: "AI-PM & Graph", shortLabel: "PM" },
   { value: "on-demand", label: "On Demand", shortLabel: "Ask" },
   { value: "plain-chat", label: "Plain Chat", shortLabel: "Off" },
+];
+
+const DIALOG_OPTIONS: readonly { value: DialogMode; label: string; shortLabel: string }[] = [
+  { value: "standard", label: "Standard", shortLabel: "PM" },
+  { value: "grill-me", label: "Grill-Me", shortLabel: "Grill" },
+  { value: "brainstorm", label: "Brainstorm", shortLabel: "Ideas" },
+  { value: "roadmap", label: "Roadmap", shortLabel: "Roadmap" },
 ];
 
 const ROUTE_OPTIONS: readonly { value: ComposerPrefs["routeOverride"]; label: string }[] = [
@@ -132,9 +142,12 @@ function summarizeTrigger(prefs: ComposerPrefs): { badge: string; title: string;
       active: false,
     };
   }
+  const dialogMode = prefs.dialogMode ?? "standard";
+  const dialog = DIALOG_OPTIONS.find((item) => item.value === dialogMode) ?? DIALOG_OPTIONS[0]!;
+  const modeLabel = dialogMode === "standard" ? participation.shortLabel : dialog.shortLabel;
   return {
-    badge: `Graph · ${participation.shortLabel} · ${route.label}`,
-    title: `Graph Orchestrator: ${participation.label} · ${route.label} · ${quality.label} · ${appetite.label}`,
+    badge: `Graph · ${modeLabel} · ${route.label}`,
+    title: `Graph Orchestrator: ${participation.label} · ${dialog.label} · ${route.label} · ${quality.label} · ${appetite.label}`,
     active: true,
   };
 }
@@ -262,6 +275,116 @@ function ChipGroup<Value extends string>(props: ChipGroupProps<Value>): React.JS
   );
 }
 
+interface UntypedRpcCaller {
+  call(method: string, input: unknown): Promise<unknown>;
+}
+
+async function callPmCockpitRpc<T>(rpc: unknown, method: string, input: unknown): Promise<T> {
+  return await (rpc as UntypedRpcCaller).call(method, input) as T;
+}
+
+interface ProjectPassportState {
+  passport: PmGetProjectPassportOutput | null;
+  loading: boolean;
+  error: string;
+  refresh(): Promise<void>;
+}
+
+function useProjectPassportState(projectId: string | null, threadId: string | null): ProjectPassportState {
+  const rpc = useRpc<typeof rpcContract>();
+  const [passport, setPassport] = useState<PmGetProjectPassportOutput | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const requestRef = useRef(0);
+
+  const refresh = useCallback(async () => {
+    const trimmedProjectId = projectId?.trim() ?? "";
+    if (trimmedProjectId === "") {
+      setPassport(null);
+      setError("");
+      setLoading(false);
+      return;
+    }
+    const requestId = ++requestRef.current;
+    setLoading(true);
+    setError("");
+    try {
+      const loaded = await callPmCockpitRpc<PmGetProjectPassportOutput>(rpc, "pmGetProjectPassport", {
+        projectId: trimmedProjectId,
+        ...(threadId === null ? {} : { threadId }),
+      });
+      if (requestId === requestRef.current) {
+        setPassport(loaded);
+      }
+    } catch (err) {
+      if (requestId === requestRef.current) {
+        const message = errorMessage(err, "Failed to load the project passport.");
+        setError(message);
+        console.warn("[PmComposerControls.rpc]", { action: "pmGetProjectPassport", message });
+      }
+    } finally {
+      if (requestId === requestRef.current) {
+        setLoading(false);
+      }
+    }
+  }, [projectId, rpc, threadId]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  return { passport, loading, error, refresh };
+}
+
+function ProjectPassportBar(props: {
+  state: ProjectPassportState;
+  canConnect: boolean;
+  onConnect(): void;
+}): React.JSX.Element {
+  const { passport, loading, error } = props.state;
+  const connected = passport?.connected === true;
+  const stacks = passport?.detectedStacks.slice(0, 3).join(", ") ?? "";
+  return (
+    <section className="go-cockpit-passport" aria-label="Project Status and Passport">
+      <div className="go-cockpit-passport-row">
+        <span className={connected ? "go-cockpit-status go-cockpit-status-connected" : "go-cockpit-status"}>
+          {loading && passport === null ? "Checking…" : connected ? passport?.mode ?? "connected" : "Not connected"}
+        </span>
+        {connected ? (
+          <span className="go-cockpit-stack" title={passport?.detectedStacks.join(", ") ?? ""}>
+            {stacks === "" ? "No stack detected" : stacks}
+          </span>
+        ) : (
+          <span className="go-cockpit-stack">No workspace passport yet</span>
+        )}
+        {!connected ? (
+          <button type="button" className="go-cockpit-mini-btn" disabled={!props.canConnect || loading} onClick={props.onConnect}>
+            Connect Project
+          </button>
+        ) : null}
+      </div>
+      {error !== "" ? <span className="go-inline-error" role="alert">{error}</span> : null}
+      {connected && passport !== null ? (
+        <details className="go-cockpit-passport-details">
+          <summary>Passport</summary>
+          <div className="go-cockpit-passport-grid">
+            <span>Architecture</span>
+            <strong>{passport.architectureSummary === "" ? "—" : passport.architectureSummary}</strong>
+            <span>Target</span>
+            <strong>{passport.targetArchitecture ?? "—"}</strong>
+            <span>No-Gos</span>
+            <strong>{passport.noGos.length === 0 ? "—" : passport.noGos.join(", ")}</strong>
+            <span>Roadmap</span>
+            <strong>{passport.roadmapMilestones.length} milestones</strong>
+            <span>Ideas</span>
+            <strong>{passport.ideasCount} saved</strong>
+          </div>
+        </details>
+      ) : null}
+    </section>
+  );
+}
+
 interface ControlsPanelProps {
   threadId: string | null;
   onClose?: () => void;
@@ -269,7 +392,31 @@ interface ControlsPanelProps {
 
 function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
   const { prefs, loading, saving, error, updatePref } = useComposerPrefsState(props.threadId);
+  const composer = useComposer();
+  const context = useBbContext();
+  const effectiveThreadId = props.threadId ?? context.threadId;
+  const passportState = useProjectPassportState(context.projectId, effectiveThreadId);
+  const [actionError, setActionError] = useState("");
   const disabled = loading || saving;
+
+  const replaceComposerPrompt = useCallback((text: string, dialogMode?: DialogMode) => {
+    setActionError("");
+    if (dialogMode !== undefined) {
+      updatePref("dialogMode", dialogMode);
+    }
+    try {
+      composer.replace({ text, mentions: [] });
+      composer.focus();
+    } catch (err) {
+      setActionError(errorMessage(err, "Could not write the quick prompt to the composer."));
+    }
+  }, [composer, updatePref]);
+
+  const connectProjectPrompt = useCallback(() => {
+    replaceComposerPrompt(
+      "Onboard this project with Graph Orchestrator. Audit the repository, import .ai-factory/ context if present, ask me for the primary goal if it is not obvious, then write the .orchestrator/wiki/ project passport.",
+    );
+  }, [replaceComposerPrompt]);
 
   return (
     <div className="go-composer-popup" aria-label="Graph Orchestrator composer controls">
@@ -286,7 +433,55 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
           </button>
         )}
       </div>
+      <ProjectPassportBar
+        state={passportState}
+        canConnect={context.projectId !== null}
+        onConnect={connectProjectPrompt}
+      />
       <div className="go-composer-sections">
+        <ChipGroup
+          label="Dialog Mode"
+          value={prefs.dialogMode ?? "standard"}
+          options={DIALOG_OPTIONS}
+          disabled={disabled}
+          onSelect={(value) => updatePref("dialogMode", value)}
+        />
+        <div className="go-composer-section" role="group" aria-label="Quick Prompts">
+          <span className="go-composer-section-label">Quick Prompts</span>
+          <div className="go-cockpit-quick-row">
+            <button
+              type="button"
+              className="go-chip"
+              disabled={context.projectId === null}
+              onClick={() => replaceComposerPrompt(
+                "Onboard or audit this project with Graph Orchestrator. Refresh the project passport, inspect brownfield architecture risks, and recommend the safest next step.",
+              )}
+            >
+              Onboard / Audit
+            </button>
+            <button
+              type="button"
+              className="go-chip"
+              onClick={() => replaceComposerPrompt(
+                "Start Grill-Me mode for the work I am about to describe. Ask only 1-2 sharp questions at a time, with options when useful, and do not write code before the G1 brief is clear.",
+                "grill-me",
+              )}
+            >
+              Start Grill-Me
+            </button>
+            <button
+              type="button"
+              className="go-chip"
+              disabled={passportState.passport?.connected !== true}
+              onClick={() => replaceComposerPrompt(
+                "Read .orchestrator/wiki/ROADMAP.md and recommend the next milestone. Include dependencies, approximate size, and the smallest safe implementation slice.",
+                "roadmap",
+              )}
+            >
+              Next Roadmap Step
+            </button>
+          </div>
+        </div>
         <ChipGroup
           label="Participation Mode"
           value={prefs.participationMode}
@@ -316,13 +511,18 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
           onSelect={(value) => updatePref("appetitePreset", value)}
         />
       </div>
-      {loading || saving || error !== "" ? (
+      {loading || saving || error !== "" || actionError !== "" ? (
         <div className="go-composer-status" aria-live="polite">
           {loading ? <span className="go-muted">Loading PM controls…</span> : null}
           {saving ? <span className="go-muted">Saving…</span> : null}
           {error !== "" ? (
             <span className="go-inline-error" role="alert">
               {error}
+            </span>
+          ) : null}
+          {actionError !== "" ? (
+            <span className="go-inline-error" role="alert">
+              {actionError}
             </span>
           ) : null}
         </div>

@@ -3,6 +3,10 @@ import { useBbContext, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import type {
   DiscoveryBriefRecord,
   GroundingReport,
+  PmGetProjectPassportOutput,
+  PmOnboardProjectOutput,
+  PmSaveIdeaOrMilestoneOutput,
+  TargetArchitecturePattern,
   WorldModelSnapshot,
 } from "@/src/contracts/pm-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
@@ -23,6 +27,29 @@ function formatTimestamp(timestamp: number): string {
   return timestamp === 0 ? "never" : new Date(timestamp).toISOString();
 }
 
+interface UntypedRpcCaller {
+  call(method: string, input: unknown): Promise<unknown>;
+}
+
+async function callPmOnboardingRpc<T>(rpc: unknown, method: string, input: unknown): Promise<T> {
+  return await (rpc as UntypedRpcCaller).call(method, input) as T;
+}
+
+const TARGET_ARCHITECTURE_OPTIONS: readonly { value: TargetArchitecturePattern; label: string }[] = [
+  { value: "structured-modules", label: "Structured Modules" },
+  { value: "feature-sliced", label: "Feature-Sliced" },
+  { value: "clean-hexagonal", label: "Clean / Hexagonal" },
+  { value: "modular-monolith", label: "Modular Monolith" },
+  { value: "keep-existing", label: "Keep Existing" },
+];
+
+function parseListInput(value: string): string[] {
+  return value
+    .split(/[\n,]+/)
+    .map((item) => item.trim())
+    .filter((item) => item !== "");
+}
+
 export function PmWorldModelTab(): React.JSX.Element {
   const rpc = useRpc<typeof rpcContract>();
   const context = useBbContext();
@@ -38,10 +65,35 @@ export function PmWorldModelTab(): React.JSX.Element {
   const [worldError, setWorldError] = useState("");
   const [grounding, setGrounding] = useState<GroundingReport | null>(null);
   const [groundingLoading, setGroundingLoading] = useState(false);
+  const [passport, setPassport] = useState<PmGetProjectPassportOutput | null>(null);
+  const [passportLoading, setPassportLoading] = useState(false);
+  const [passportError, setPassportError] = useState("");
+  const [onboardGoal, setOnboardGoal] = useState("");
+  const [targetArchitecture, setTargetArchitecture] = useState<TargetArchitecturePattern>("structured-modules");
+  const [importAiFactory, setImportAiFactory] = useState(true);
+  const [noGosInput, setNoGosInput] = useState("");
+  const [onboardingLoading, setOnboardingLoading] = useState(false);
+  const [onboardingError, setOnboardingError] = useState("");
+  const [planningKind, setPlanningKind] = useState<"idea" | "milestone">("idea");
+  const [planningTitle, setPlanningTitle] = useState("");
+  const [planningSummary, setPlanningSummary] = useState("");
+  const [planningSaving, setPlanningSaving] = useState(false);
+  const [planningError, setPlanningError] = useState("");
   const [notice, setNotice] = useState("");
   const projectTouchedRef = useRef(false);
+  const contextProjectIdRef = useRef(context.projectId);
 
   useEffect(() => {
+    if (context.projectId !== contextProjectIdRef.current) {
+      contextProjectIdRef.current = context.projectId;
+      if (!projectTouchedRef.current) {
+        setProjectId(context.projectId ?? "");
+        setWorkspaceRoot("");
+        setHostId("");
+        setPassport(null);
+      }
+      return;
+    }
     if (!projectTouchedRef.current && context.projectId !== null && projectId.trim() === "") {
       setProjectId(context.projectId);
     }
@@ -66,6 +118,41 @@ export function PmWorldModelTab(): React.JSX.Element {
     }
   }, [projectId, rpc]);
 
+  const refreshPassport = useCallback(async () => {
+    const trimmedProjectId = projectId.trim();
+    if (trimmedProjectId === "") {
+      setPassport(null);
+      setPassportError("");
+      setPassportLoading(false);
+      return;
+    }
+    setPassportLoading(true);
+    setPassportError("");
+    try {
+      const loaded = await callPmOnboardingRpc<PmGetProjectPassportOutput>(rpc, "pmGetProjectPassport", {
+        projectId: trimmedProjectId,
+        ...(context.threadId === null ? {} : { threadId: context.threadId }),
+        ...(workspaceRoot.trim() === "" ? {} : { workspaceRoot: workspaceRoot.trim() }),
+        ...(hostId.trim() === "" ? {} : { hostId: hostId.trim() }),
+      });
+      setPassport(loaded);
+      if (loaded.connected) {
+        if (loaded.workspaceRoot !== null) {
+          setWorkspaceRoot(loaded.workspaceRoot);
+        }
+        if (loaded.hostId !== null) {
+          setHostId(loaded.hostId);
+        }
+      }
+    } catch (err) {
+      const message = errorMessage(err, "Failed to load the project passport.");
+      setPassportError(message);
+      console.warn("[PmWorldModelTab.rpc]", { action: "pmGetProjectPassport", message });
+    } finally {
+      setPassportLoading(false);
+    }
+  }, [context.threadId, hostId, projectId, rpc, workspaceRoot]);
+
   const refreshWorldModel = useCallback(async () => {
     const trimmedProjectId = projectId.trim();
     if (trimmedProjectId === "") {
@@ -77,6 +164,7 @@ export function PmWorldModelTab(): React.JSX.Element {
     try {
       const loaded = await rpc.call("pmGetWorldModel", {
         projectId: trimmedProjectId,
+        ...(context.threadId === null ? {} : { threadId: context.threadId }),
         ...(workspaceRoot.trim() === "" ? {} : { workspaceRoot: workspaceRoot.trim() }),
         ...(hostId.trim() === "" ? {} : { hostId: hostId.trim() }),
       });
@@ -88,7 +176,7 @@ export function PmWorldModelTab(): React.JSX.Element {
     } finally {
       setWorldLoading(false);
     }
-  }, [hostId, projectId, rpc, workspaceRoot]);
+  }, [context.threadId, hostId, projectId, rpc, workspaceRoot]);
 
   useEffect(() => {
     const timeout = setTimeout(() => {
@@ -104,32 +192,42 @@ export function PmWorldModelTab(): React.JSX.Element {
     return () => clearTimeout(timeout);
   }, [refreshWorldModel]);
 
+  useEffect(() => {
+    const timeout = setTimeout(() => {
+      void refreshPassport();
+    }, 180);
+    return () => clearTimeout(timeout);
+  }, [refreshPassport]);
+
   const handleRealtime = useCallback(
     (payload: unknown) => {
       if (!isPmRefreshPayload(payload)) {
         return;
       }
       void refreshBriefs();
+      void refreshPassport();
       void refreshWorldModel();
     },
-    [refreshBriefs, refreshWorldModel],
+    [refreshBriefs, refreshPassport, refreshWorldModel],
   );
   useRealtime("graph-orchestrator", handleRealtime);
 
   const approveBrief = useCallback(
-    async (brief: DiscoveryBriefRecord) => {
+    async (brief: DiscoveryBriefRecord, startAutoHandoff: boolean = false) => {
       setApprovingBriefId(brief.briefId);
       setBriefsError("");
       setNotice("");
       const fallbackOption = brief.options.find((option) => option.recommended) ?? brief.options[0];
       const selectedOptionId = brief.selectedOptionId ?? fallbackOption?.id ?? null;
+      const resolvedWorkspace = brief.workspaceRoot ?? (workspaceRoot.trim() === "" ? null : workspaceRoot.trim());
+      const resolvedHost = brief.hostId ?? (hostId.trim() === "" ? null : hostId.trim());
       try {
         const result = await rpc.call("pmApproveDiscoveryBrief", {
           briefId: brief.briefId,
           approvedBriefSha: brief.briefSha,
           ...(selectedOptionId === null ? {} : { selectedOptionId }),
-          ...(brief.workspaceRoot === null ? {} : { workspaceRoot: brief.workspaceRoot }),
-          ...(brief.hostId === null ? {} : { hostId: brief.hostId }),
+          ...(resolvedWorkspace === null ? {} : { workspaceRoot: resolvedWorkspace }),
+          ...(resolvedHost === null ? {} : { hostId: resolvedHost }),
         });
         if (!result.ok) {
           const reason = result.blockingReasons.length > 0
@@ -137,7 +235,21 @@ export function PmWorldModelTab(): React.JSX.Element {
             : result.reasonCode ?? "approval blocked";
           setBriefsError("G1 approval blocked: " + reason);
         } else {
-          setNotice("G1 approved for “" + brief.title + "”.");
+          if (startAutoHandoff && result.handoffRun !== null) {
+            await rpc.call("handoffStartPipeline", {
+              runId: result.handoffRun.runId,
+              projectId: brief.projectId,
+              ...(resolvedWorkspace === null ? {} : { workspaceRoot: resolvedWorkspace }),
+              ...(resolvedHost === null ? {} : { hostId: resolvedHost }),
+              ...(brief.threadId === null ? {} : { parentThreadId: brief.threadId }),
+              routeKind: brief.routeKind,
+              title: brief.title,
+              goal: brief.problemStatement !== "" ? brief.problemStatement : brief.title,
+            });
+            setNotice("G1 approved and autonomous handoff pipeline started for “" + brief.title + "”.");
+          } else {
+            setNotice("G1 approved for “" + brief.title + "”.");
+          }
           await refreshBriefs();
         }
       } catch (err) {
@@ -148,7 +260,7 @@ export function PmWorldModelTab(): React.JSX.Element {
         setApprovingBriefId(null);
       }
     },
-    [refreshBriefs, rpc],
+    [hostId, refreshBriefs, rpc, workspaceRoot],
   );
 
   const groundRepository = useCallback(async () => {
@@ -163,6 +275,7 @@ export function PmWorldModelTab(): React.JSX.Element {
     try {
       const report = await rpc.call("pmGroundProject", {
         projectId: trimmedProjectId,
+        ...(context.threadId === null ? {} : { threadId: context.threadId }),
         candidateTitle: "Repository grounding",
         candidateKeywords: [],
         candidatePaths: [],
@@ -180,7 +293,105 @@ export function PmWorldModelTab(): React.JSX.Element {
     } finally {
       setGroundingLoading(false);
     }
-  }, [hostId, projectId, refreshWorldModel, rpc, workspaceRoot]);
+  }, [context.threadId, hostId, projectId, refreshWorldModel, rpc, workspaceRoot]);
+
+  const onboardProject = useCallback(async () => {
+    const trimmedProjectId = projectId.trim();
+    if (trimmedProjectId === "") {
+      setOnboardingError("Enter a project ID before connecting the project.");
+      return;
+    }
+    if (onboardGoal.trim() === "") {
+      setOnboardingError("Write the primary goal before connecting the project.");
+      return;
+    }
+    setOnboardingLoading(true);
+    setOnboardingError("");
+    setNotice("");
+    try {
+      const result = await callPmOnboardingRpc<PmOnboardProjectOutput>(rpc, "pmOnboardProject", {
+        projectId: trimmedProjectId,
+        ...(context.threadId === null ? {} : { threadId: context.threadId }),
+        ...(workspaceRoot.trim() === "" ? {} : { workspaceRoot: workspaceRoot.trim() }),
+        ...(hostId.trim() === "" ? {} : { hostId: hostId.trim() }),
+        productTitle: trimmedProjectId,
+        primaryGoal: onboardGoal.trim(),
+        targetArchitecture,
+        noGos: parseListInput(noGosInput),
+        importAiFactory,
+      });
+      setWorkspaceRoot(result.workspaceRoot);
+      setHostId(result.hostId);
+      setPassport(result.passport);
+      setNotice("Project connected as " + result.mode + "; wrote " + String(result.writtenFiles.length) + " wiki files.");
+      await refreshWorldModel();
+    } catch (err) {
+      const message = errorMessage(err, "Failed to connect and onboard the project.");
+      setOnboardingError(message);
+      console.warn("[PmWorldModelTab.rpc]", { action: "pmOnboardProject", message });
+    } finally {
+      setOnboardingLoading(false);
+    }
+  }, [
+    context.threadId,
+    hostId,
+    importAiFactory,
+    noGosInput,
+    onboardGoal,
+    projectId,
+    refreshWorldModel,
+    rpc,
+    targetArchitecture,
+    workspaceRoot,
+  ]);
+
+  const savePlanningItem = useCallback(async () => {
+    const trimmedProjectId = projectId.trim();
+    if (trimmedProjectId === "") {
+      setPlanningError("Enter a project ID before saving planning items.");
+      return;
+    }
+    if (planningTitle.trim() === "") {
+      setPlanningError("Write a title before saving the item.");
+      return;
+    }
+    setPlanningSaving(true);
+    setPlanningError("");
+    setNotice("");
+    try {
+      const result = await callPmOnboardingRpc<PmSaveIdeaOrMilestoneOutput>(rpc, "pmSaveIdeaOrMilestone", {
+        projectId: trimmedProjectId,
+        ...(context.threadId === null ? {} : { threadId: context.threadId }),
+        ...(workspaceRoot.trim() === "" ? {} : { workspaceRoot: workspaceRoot.trim() }),
+        ...(hostId.trim() === "" ? {} : { hostId: hostId.trim() }),
+        kind: planningKind,
+        title: planningTitle.trim(),
+        ...(planningSummary.trim() === "" ? {} : { summary: planningSummary.trim() }),
+      });
+      setPlanningTitle("");
+      setPlanningSummary("");
+      setNotice((result.kind === "idea" ? "Idea" : "Milestone") + " saved to " + result.relPath + ".");
+      await refreshPassport();
+      await refreshWorldModel();
+    } catch (err) {
+      const message = errorMessage(err, "Failed to save the planning item.");
+      setPlanningError(message);
+      console.warn("[PmWorldModelTab.rpc]", { action: "pmSaveIdeaOrMilestone", message });
+    } finally {
+      setPlanningSaving(false);
+    }
+  }, [
+    context.threadId,
+    hostId,
+    planningKind,
+    planningSummary,
+    planningTitle,
+    projectId,
+    refreshPassport,
+    refreshWorldModel,
+    rpc,
+    workspaceRoot,
+  ]);
 
   return (
     <section className="go-pm-world" aria-label="PM Room and World Model">
@@ -196,6 +407,163 @@ export function PmWorldModelTab(): React.JSX.Element {
           {notice}
         </p>
       ) : null}
+
+      <section className="go-card go-onboarding-card" aria-label="1-click project onboarding">
+        <div className="go-card-head-row">
+          <div>
+            <h3 className="go-section-title">1-Click Project Onboarding</h3>
+            <p className="go-muted">
+              Connect the workspace, write `.orchestrator/wiki/`, and set the brownfield Strangler Fig architecture rules.
+            </p>
+          </div>
+          <span className={passport?.connected === true ? "go-badge go-badge-quality" : "go-badge"}>
+            {passportLoading ? "checking…" : passport?.connected === true ? passport.mode : "not connected"}
+          </span>
+        </div>
+        {passportError !== "" ? (
+          <div className="go-error" role="alert">
+            {passportError}
+          </div>
+        ) : null}
+        {passport?.connected === true ? (
+          <div className="go-passport-strip" role="status">
+            <span>{passport.detectedStacks.length === 0 ? "No stack detected" : passport.detectedStacks.join(", ")}</span>
+            <span>{passport.targetArchitecture ?? "no target architecture"}</span>
+            <span>{passport.roadmapMilestones.length} milestones</span>
+            <span>{passport.ideasCount} ideas</span>
+          </div>
+        ) : null}
+        <div className="go-controls-grid">
+          <div className="go-field go-field-wide">
+            <label htmlFor="go-onboard-goal">Primary goal</label>
+            <textarea
+              id="go-onboard-goal"
+              rows={2}
+              value={onboardGoal}
+              onChange={(event) => setOnboardGoal(event.target.value)}
+              placeholder="What should this product achieve next?"
+            />
+          </div>
+          <div className="go-field">
+            <label htmlFor="go-onboard-architecture">Target Architecture</label>
+            <select
+              id="go-onboard-architecture"
+              value={targetArchitecture}
+              onChange={(event) => setTargetArchitecture(event.target.value as TargetArchitecturePattern)}
+            >
+              {TARGET_ARCHITECTURE_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+          </div>
+          <div className="go-field">
+            <label htmlFor="go-onboard-nogos">No-Gos</label>
+            <input
+              id="go-onboard-nogos"
+              type="text"
+              value={noGosInput}
+              onChange={(event) => setNoGosInput(event.target.value)}
+              placeholder="Comma-separated constraints"
+              autoComplete="off"
+            />
+          </div>
+        </div>
+        <div className="go-onboarding-actions">
+          <label className="go-checkbox-row" htmlFor="go-onboard-import-aif">
+            <input
+              id="go-onboard-import-aif"
+              type="checkbox"
+              checked={importAiFactory}
+              onChange={(event) => setImportAiFactory(event.target.checked)}
+            />
+            <span>Import `.ai-factory/` context</span>
+          </label>
+          <button
+            type="button"
+            className="go-btn go-btn-primary"
+            disabled={onboardingLoading || projectId.trim() === ""}
+            onClick={() => void onboardProject()}
+          >
+            {onboardingLoading ? "Connecting…" : "Connect & Write `.orchestrator/wiki/`"}
+          </button>
+        </div>
+        {onboardingError !== "" ? (
+          <div className="go-error" role="alert">
+            {onboardingError}
+          </div>
+        ) : null}
+      </section>
+
+      <section className="go-card go-planning-card" aria-label="Roadmap and Ideas">
+        <div className="go-card-head-row">
+          <div>
+            <h3 className="go-section-title">Roadmap &amp; Ideas</h3>
+            <p className="go-muted">
+              Capture a brainstorm idea or roadmap milestone without launching implementation work.
+            </p>
+          </div>
+          <span className="go-badge">
+            {passport?.roadmapMilestones.length ?? 0} milestones · {passport?.ideasCount ?? 0} ideas
+          </span>
+        </div>
+        <div className="go-planning-form">
+          <div className="go-field go-planning-kind">
+            <label htmlFor="go-planning-kind">Kind</label>
+            <select
+              id="go-planning-kind"
+              value={planningKind}
+              onChange={(event) => setPlanningKind(event.target.value as "idea" | "milestone")}
+            >
+              <option value="idea">Idea</option>
+              <option value="milestone">Milestone</option>
+            </select>
+          </div>
+          <div className="go-field">
+            <label htmlFor="go-planning-title">Title</label>
+            <input
+              id="go-planning-title"
+              type="text"
+              value={planningTitle}
+              onChange={(event) => setPlanningTitle(event.target.value)}
+              autoComplete="off"
+            />
+          </div>
+          <div className="go-field">
+            <label htmlFor="go-planning-summary">Summary</label>
+            <input
+              id="go-planning-summary"
+              type="text"
+              value={planningSummary}
+              onChange={(event) => setPlanningSummary(event.target.value)}
+              autoComplete="off"
+            />
+          </div>
+          <button
+            type="button"
+            className="go-btn go-btn-primary go-planning-save"
+            disabled={planningSaving || projectId.trim() === "" || planningTitle.trim() === ""}
+            onClick={() => void savePlanningItem()}
+          >
+            {planningSaving ? "Saving…" : planningKind === "idea" ? "Save Idea" : "Save Milestone"}
+          </button>
+        </div>
+        {planningError !== "" ? (
+          <div className="go-error" role="alert">
+            {planningError}
+          </div>
+        ) : null}
+        {passport !== null && passport.roadmapMilestones.length > 0 ? (
+          <ul className="go-roadmap-preview">
+            {passport.roadmapMilestones.slice(0, 4).map((milestone) => (
+              <li key={milestone.id}>
+                <span className="go-badge">{milestone.id}</span>
+                <span>{milestone.title}</span>
+                <span className="go-muted">{milestone.status.replace("_", " ")}</span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </section>
 
       <section className="go-card" aria-label="G1 approval inbox">
         <div className="go-card-head-row">
@@ -232,14 +600,24 @@ export function PmWorldModelTab(): React.JSX.Element {
                       </p>
                     ) : null}
                   </div>
-                  <button
-                    type="button"
-                    className="go-btn go-btn-primary"
-                    disabled={approvingBriefId !== null}
-                    onClick={() => void approveBrief(brief)}
-                  >
-                    {approvingBriefId === brief.briefId ? "Approving…" : "Approve G1"}
-                  </button>
+                  <div className="go-actions-inline">
+                    <button
+                      type="button"
+                      className="go-btn go-btn-primary"
+                      disabled={approvingBriefId !== null}
+                      onClick={() => void approveBrief(brief, true)}
+                    >
+                      {approvingBriefId === brief.briefId ? "Starting…" : "Approve & Auto-Handoff"}
+                    </button>
+                    <button
+                      type="button"
+                      className="go-btn"
+                      disabled={approvingBriefId !== null}
+                      onClick={() => void approveBrief(brief, false)}
+                    >
+                      Approve G1 Only
+                    </button>
+                  </div>
                 </li>
               );
             })}
@@ -264,6 +642,9 @@ export function PmWorldModelTab(): React.JSX.Element {
               onChange={(event) => {
                 projectTouchedRef.current = true;
                 setProjectId(event.target.value);
+                setWorkspaceRoot("");
+                setHostId("");
+                setPassport(null);
               }}
               autoComplete="off"
               autoCapitalize="none"

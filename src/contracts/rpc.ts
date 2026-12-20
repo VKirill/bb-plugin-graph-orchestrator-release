@@ -50,6 +50,16 @@ import {
   execWatchdogTickOutputSchema,
 } from "./execution-schemas";
 import {
+  handoffGetStatusInputSchema,
+  handoffGetStatusOutputSchema,
+  handoffListPipelinesInputSchema,
+  handoffListPipelinesOutputSchema,
+  handoffPauseOrResumeInputSchema,
+  handoffPauseOrResumeOutputSchema,
+  handoffStartPipelineInputSchema,
+  handoffStartPipelineOutputSchema,
+} from "./handoff-schemas";
+import {
   memoryCompileContextPackInputSchema,
   memoryCompileContextPackOutputSchema,
   memoryListDeadEndsInputSchema,
@@ -68,16 +78,22 @@ import {
   pmApproveDiscoveryBriefOutputSchema,
   pmGetComposerPrefsInputSchema,
   pmGetComposerPrefsOutputSchema,
+  pmGetProjectPassportInputSchema,
+  pmGetProjectPassportOutputSchema,
   pmGetWorldModelInputSchema,
   pmGetWorldModelOutputSchema,
   pmGroundProjectInputSchema,
   pmGroundProjectOutputSchema,
   pmListDiscoveryBriefsInputSchema,
   pmListDiscoveryBriefsOutputSchema,
+  pmOnboardProjectInputSchema,
+  pmOnboardProjectOutputSchema,
   pmRequestAbcChoiceInputSchema,
   pmRequestAbcChoiceOutputSchema,
   pmSaveDiscoveryDraftInputSchema,
   pmSaveDiscoveryDraftOutputSchema,
+  pmSaveIdeaOrMilestoneInputSchema,
+  pmSaveIdeaOrMilestoneOutputSchema,
   pmSetComposerPrefsInputSchema,
   pmSetComposerPrefsOutputSchema,
   settingsGetInputSchema,
@@ -267,6 +283,25 @@ export const execRpcEndpoints = {
   },
 } as const;
 
+export const handoffRpcEndpoints = {
+  handoffStartPipeline: {
+    input: handoffStartPipelineInputSchema,
+    output: handoffStartPipelineOutputSchema,
+  },
+  handoffGetStatus: {
+    input: handoffGetStatusInputSchema,
+    output: handoffGetStatusOutputSchema,
+  },
+  handoffListPipelines: {
+    input: handoffListPipelinesInputSchema,
+    output: handoffListPipelinesOutputSchema,
+  },
+  handoffPauseOrResume: {
+    input: handoffPauseOrResumeInputSchema,
+    output: handoffPauseOrResumeOutputSchema,
+  },
+} as const;
+
 export const execRpcContract = defineRpcContract(execRpcEndpoints);
 export type ExecRpcContract = typeof execRpcContract;
 
@@ -388,6 +423,18 @@ const m4RpcEndpoints = {
     input: pmSetComposerPrefsInputSchema,
     output: pmSetComposerPrefsOutputSchema,
   },
+  pmGetProjectPassport: {
+    input: pmGetProjectPassportInputSchema,
+    output: pmGetProjectPassportOutputSchema,
+  },
+  pmOnboardProject: {
+    input: pmOnboardProjectInputSchema,
+    output: pmOnboardProjectOutputSchema,
+  },
+  pmSaveIdeaOrMilestone: {
+    input: pmSaveIdeaOrMilestoneInputSchema,
+    output: pmSaveIdeaOrMilestoneOutputSchema,
+  },
   settingsGet: {
     input: settingsGetInputSchema,
     output: settingsGetOutputSchema,
@@ -405,6 +452,7 @@ export type M4RpcContract = typeof m4RpcContract;
 export const rpcContract = defineRpcContract({
   ...m4RpcEndpoints,
   ...execRpcEndpoints,
+  ...handoffRpcEndpoints,
   ...reviewRpcEndpoints,
   ...distillerRpcEndpoints,
 });

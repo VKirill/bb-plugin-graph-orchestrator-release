@@ -41,18 +41,23 @@ export {
 export {
   createPmRoomService,
   type PmApproveDiscoveryBriefServiceInput,
+  type PmGetProjectPassportServiceInput,
   type PmGetWorldModelServiceInput,
   type PmGroundProjectServiceInput,
+  type PmOnboardProjectServiceInput,
   type PmRequestAbcChoiceServiceInput,
+  type PmSaveIdeaOrMilestoneServiceInput,
   type PmRoomService,
   type PmRoomServiceOptions,
 } from "./services/pm-room-service";
 export {
   createPmRpcHandlers,
+  type PmOnboardingRpcHandlers,
   type PmRpcHandlerOptions,
   type PmRpcHandlers,
 } from "./handlers/pm-rpc";
 export {
+  PM_ONBOARDING_TOOL_NAMES,
   PM_TOOL_NAMES,
   registerPmTools,
   type PmToolName,
