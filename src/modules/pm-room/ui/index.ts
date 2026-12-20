@@ -4,6 +4,12 @@ import type { ExperimentalBadge } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "@/src/contracts/rpc";
 
 export { PM_COMPOSER_POPUP_ID, PmComposerControls, PmComposerControlsPopup } from "./pm-composer-controls";
+export {
+  GRAPH_ORCHESTRATOR_NEW_THREAD_ACTION_ID,
+  GRAPH_ORCHESTRATOR_SIDEBAR_TAB_ID,
+  NewThreadRightSidebarPanel,
+  ThreadRightSidebarPanel,
+} from "./right-sidebar-panel";
 export { GraphOrchDirectiveCard } from "./graph-orch-directive-card";
 export { PmAbcInteractionForm } from "./pm-abc-interaction-form";
 export { OrchestratorSettingsSection } from "./orchestrator-settings-section";

@@ -321,12 +321,12 @@ describe("handoff driver SQLite, RPC, and tool integration", () => {
   it("installs append-only migrations after all existing module DDL and exposes trusted RPC plus agent tools", async () => {
     const env = createHandoffIntegrationEnv();
     try {
-      expect(HANDOFF_MIGRATION_STATEMENTS).toHaveLength(5);
+      expect(HANDOFF_MIGRATION_STATEMENTS).toHaveLength(6);
       const database = env.host.bb.storage.database();
       const rows = database
         .prepare("SELECT id FROM _bb_migrations ORDER BY id ASC")
         .all() as Array<{ id: number }>;
-      expect(rows.map(row => row.id)).toEqual(Array.from({ length: 69 }, (_unused, index) => index));
+      expect(rows.map(row => row.id)).toEqual(Array.from({ length: 70 }, (_unused, index) => index));
 
       const started = await env.host.harness.behavior.callRpc("handoffStartPipeline", {
         runId: "run-handoff-rpc",

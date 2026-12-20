@@ -1,5 +1,15 @@
 import { z } from "zod";
 
+export const handoffWorkTypeSchema = z.enum([
+  "backend",
+  "frontend-design",
+  "content-post",
+  "marketing-ads",
+  "research-docs",
+]);
+export type HandoffWorkType = z.infer<typeof handoffWorkTypeSchema>;
+export type HandoffWorkTypeInput = z.input<typeof handoffWorkTypeSchema>;
+
 export const handoffStageSchema = z.enum([
   "spec_architect",
   "plan_critic",
@@ -9,6 +19,10 @@ export const handoffStageSchema = z.enum([
   "review_fanout",
   "fixer",
   "merge_judge",
+  "content_draft",
+  "content_voice_review",
+  "content_ai_detect",
+  "content_revise",
   "done",
   "failed",
 ]);
@@ -58,8 +72,9 @@ export const handoffWaveTaskSchema = z.strictObject({
   ownsPaths: z.array(z.string().min(1).max(500)).max(200),
   dependsOn: z.array(z.string().min(1).max(160)).max(200),
   isPilot: z.boolean().optional(),
+  workType: handoffWorkTypeSchema.optional(),
 });
-export type HandoffWaveTask = z.infer<typeof handoffWaveTaskSchema>;
+export type HandoffWaveTask = z.input<typeof handoffWaveTaskSchema>;
 export type HandoffWaveTaskInput = z.input<typeof handoffWaveTaskSchema>;
 
 export const handoffStartPipelineInputSchema = z.strictObject({
@@ -70,6 +85,7 @@ export const handoffStartPipelineInputSchema = z.strictObject({
   hostId: z.string().min(1).max(160).optional(),
   parentThreadId: z.string().min(1).max(160).optional(),
   routeKind: handoffRouteKindSchema,
+  workType: handoffWorkTypeSchema.default("backend"),
   title: z.string().min(1).max(240),
   goal: z.string().min(1).max(12000),
   qualityLoopMode: handoffQualityLoopModeSchema.optional(),
@@ -91,6 +107,7 @@ export const handoffPipelineRecordSchema = z.strictObject({
   hostId: z.string().min(1).nullable(),
   parentThreadId: z.string().min(1).nullable(),
   routeKind: handoffRouteKindSchema,
+  workType: handoffWorkTypeSchema.default("backend"),
   title: z.string().min(1),
   goal: z.string().min(1),
   qualityLoopMode: handoffQualityLoopModeSchema,
@@ -109,7 +126,7 @@ export const handoffPipelineRecordSchema = z.strictObject({
   updatedAt: z.number().int().nonnegative(),
   completedAt: z.number().int().nonnegative().nullable(),
 });
-export type HandoffPipelineRecord = z.infer<typeof handoffPipelineRecordSchema>;
+export type HandoffPipelineRecord = z.input<typeof handoffPipelineRecordSchema>;
 export type HandoffPipelineRecordInput = z.input<typeof handoffPipelineRecordSchema>;
 
 export const handoffStageThreadRecordSchema = z.strictObject({
@@ -135,7 +152,7 @@ export const handoffStageThreadRecordSchema = z.strictObject({
   updatedAt: z.number().int().nonnegative(),
   completedAt: z.number().int().nonnegative().nullable(),
 });
-export type HandoffStageThreadRecord = z.infer<typeof handoffStageThreadRecordSchema>;
+export type HandoffStageThreadRecord = z.input<typeof handoffStageThreadRecordSchema>;
 export type HandoffStageThreadRecordInput = z.input<typeof handoffStageThreadRecordSchema>;
 
 export const handoffStartPipelineOutputSchema = z.strictObject({
@@ -143,7 +160,7 @@ export const handoffStartPipelineOutputSchema = z.strictObject({
   reasonCode: z.string().min(1),
   pipeline: handoffPipelineRecordSchema.nullable(),
 });
-export type HandoffStartPipelineOutput = z.infer<typeof handoffStartPipelineOutputSchema>;
+export type HandoffStartPipelineOutput = z.input<typeof handoffStartPipelineOutputSchema>;
 export type HandoffStartPipelineOutputInput = z.input<typeof handoffStartPipelineOutputSchema>;
 
 export const handoffGetStatusInputSchema = z.strictObject({
@@ -156,7 +173,7 @@ export const handoffGetStatusOutputSchema = z.strictObject({
   pipeline: handoffPipelineRecordSchema.nullable(),
   stageThreads: z.array(handoffStageThreadRecordSchema),
 });
-export type HandoffGetStatusOutput = z.infer<typeof handoffGetStatusOutputSchema>;
+export type HandoffGetStatusOutput = z.input<typeof handoffGetStatusOutputSchema>;
 export type HandoffGetStatusOutputInput = z.input<typeof handoffGetStatusOutputSchema>;
 
 export const handoffListPipelinesInputSchema = z.strictObject({
@@ -168,7 +185,7 @@ export type HandoffListPipelinesInput = z.infer<typeof handoffListPipelinesInput
 export type HandoffListPipelinesCallInput = z.input<typeof handoffListPipelinesInputSchema>;
 
 export const handoffListPipelinesOutputSchema = z.array(handoffPipelineRecordSchema);
-export type HandoffListPipelinesOutput = z.infer<typeof handoffListPipelinesOutputSchema>;
+export type HandoffListPipelinesOutput = z.input<typeof handoffListPipelinesOutputSchema>;
 export type HandoffListPipelinesOutputInput = z.input<typeof handoffListPipelinesOutputSchema>;
 
 export const handoffPauseOrResumeInputSchema = z.strictObject({
@@ -183,5 +200,5 @@ export const handoffPauseOrResumeOutputSchema = z.strictObject({
   reasonCode: z.string().min(1),
   pipeline: handoffPipelineRecordSchema.nullable(),
 });
-export type HandoffPauseOrResumeOutput = z.infer<typeof handoffPauseOrResumeOutputSchema>;
+export type HandoffPauseOrResumeOutput = z.input<typeof handoffPauseOrResumeOutputSchema>;
 export type HandoffPauseOrResumeOutputInput = z.input<typeof handoffPauseOrResumeOutputSchema>;

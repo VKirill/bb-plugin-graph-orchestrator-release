@@ -1,0 +1,219 @@
+import { describe, expect, it } from "vitest";
+import { composerPrefsSchema, type ComposerPrefs } from "@/src/contracts/pm-schemas";
+import { buildDialogModeInstructions } from "@/src/modules/pm-room";
+import "@/src/modules/memory-hub/server";
+import {
+  DEFAULT_ORCHESTRATOR_SETTINGS,
+  parseResilientComposerPrefs,
+  parseResilientOrchestratorSettings,
+} from "@/src/modules/pm-room/server";
+
+const BASE_PREFS: ComposerPrefs = {
+  participationMode: "pm-and-graph",
+  routeOverride: "auto",
+  qualityLoopMode: "blockers-only",
+  appetitePreset: "medium",
+};
+
+describe("v0.4.0 composable cockpit prompt builder", () => {
+  const combinations = [
+    { grillMeEnabled: false, ideasEnabled: false },
+    { grillMeEnabled: true, ideasEnabled: false },
+    { grillMeEnabled: false, ideasEnabled: true },
+    { grillMeEnabled: true, ideasEnabled: true },
+  ] as const;
+
+  for (const combination of combinations) {
+    it(
+      "composes grillMe=" + String(combination.grillMeEnabled) + " and ideas=" + String(combination.ideasEnabled),
+      () => {
+        const instructions = buildDialogModeInstructions({
+          ...BASE_PREFS,
+          dialogMode: "standard",
+          ...combination,
+        });
+
+        expect(instructions).toContain("grillMe=" + String(combination.grillMeEnabled));
+        expect(instructions).toContain("ideas=" + String(combination.ideasEnabled));
+        expect(instructions).toContain("bb-bridge:AskUserQuestion");
+        expect(instructions).toContain("workType: backend | frontend-design | content-post | marketing-ads | research-docs");
+        expect(instructions).toContain("graph_orchestrator_handoff_start");
+        expect(instructions).toContain("graph_orchestrator_spawn_role");
+
+        if (combination.grillMeEnabled) {
+          expect(instructions).toContain("Grill-Me layer is ON");
+          expect(instructions).toContain("1-2 high-leverage questions");
+        } else {
+          expect(instructions).not.toContain("Grill-Me layer is ON");
+        }
+
+        if (combination.ideasEnabled) {
+          expect(instructions).toContain("Ideas layer is ON");
+          expect(instructions).toContain("graph_orchestrator_pm_save_idea");
+          expect(instructions).toContain("IDEAS.md");
+        } else {
+          expect(instructions).not.toContain("Ideas layer is ON");
+        }
+
+        if (combination.grillMeEnabled && combination.ideasEnabled) {
+          expect(instructions).toContain("both ON simultaneously");
+          expect(instructions).toContain("composable, not mutually exclusive");
+        }
+      },
+    );
+  }
+
+  it("keeps roadmap guidance composable with both checkbox modes", () => {
+    const instructions = buildDialogModeInstructions({
+      ...BASE_PREFS,
+      dialogMode: "roadmap",
+      grillMeEnabled: true,
+      ideasEnabled: true,
+    });
+
+    expect(instructions).toContain("Roadmap mode is ON");
+    expect(instructions).toContain("ROADMAP.md");
+    expect(instructions).toContain("next milestone");
+    expect(instructions).toContain("Grill-Me layer is ON");
+    expect(instructions).toContain("Ideas layer is ON");
+    expect(instructions).toContain("both ON simultaneously");
+  });
+
+  it("keeps legacy grill-me and brainstorm dialog aliases active", () => {
+    const grillInstructions = buildDialogModeInstructions({
+      ...BASE_PREFS,
+      dialogMode: "grill-me",
+    });
+    const brainstormInstructions = buildDialogModeInstructions({
+      ...BASE_PREFS,
+      dialogMode: "brainstorm",
+    });
+
+    expect(grillInstructions).toContain("grillMe=true");
+    expect(grillInstructions).toContain("Grill-Me layer is ON");
+    expect(brainstormInstructions).toContain("ideas=true");
+    expect(brainstormInstructions).toContain("Ideas layer is ON");
+  });
+
+  it("lets plain-chat dominate stored checkbox modes while the master switch is off", () => {
+    const instructions = buildDialogModeInstructions({
+      ...BASE_PREFS,
+      participationMode: "plain-chat",
+      dialogMode: "standard",
+      grillMeEnabled: true,
+      ideasEnabled: true,
+    });
+
+    expect(instructions).toContain("plain-chat is active");
+    expect(instructions).toContain("grillMe=false");
+    expect(instructions).toContain("ideas=false");
+    expect(instructions).not.toContain("Grill-Me layer is ON");
+    expect(instructions).not.toContain("Ideas layer is ON");
+  });
+
+  it("explains the normal default mode and specialty routing in operator language", () => {
+    const instructions = buildDialogModeInstructions({
+      ...BASE_PREFS,
+      dialogMode: "standard",
+      grillMeEnabled: false,
+      ideasEnabled: false,
+    });
+
+    expect(instructions).toContain("Default pm-and-graph mode");
+    expect(instructions).toContain("chat naturally");
+    expect(instructions).toContain("route tiny edits to fix");
+    expect(instructions).toContain("route posts/copy to content-post");
+    expect(instructions).toContain("plain, non-technical language");
+    expect(instructions).toContain("choice card");
+  });
+});
+
+describe("v0.4.0 resilient composer preference storage", () => {
+  it("preserves legacy 4-field prefs while schema defaults expose the new booleans", () => {
+    const legacyPrefs = {
+      participationMode: "pm-and-graph",
+      routeOverride: "auto",
+      qualityLoopMode: "blockers-only",
+      appetitePreset: "medium",
+    } as const;
+
+    expect(parseResilientComposerPrefs(legacyPrefs)).toEqual(legacyPrefs);
+    expect(parseResilientComposerPrefs(legacyPrefs).grillMeEnabled ?? false).toBe(false);
+    expect(parseResilientComposerPrefs(legacyPrefs).ideasEnabled ?? false).toBe(false);
+    expect(composerPrefsSchema.parse(legacyPrefs)).toMatchObject({
+      dialogMode: "standard",
+      grillMeEnabled: false,
+      ideasEnabled: false,
+    });
+  });
+
+  it("preserves legacy 5-field prefs and parses explicit checkbox values", () => {
+    const legacyPrefs = {
+      participationMode: "pm-and-graph",
+      routeOverride: "auto",
+      qualityLoopMode: "blockers-only",
+      appetitePreset: "medium",
+      dialogMode: "brainstorm",
+    } as const;
+
+    expect(parseResilientComposerPrefs(legacyPrefs)).toEqual(legacyPrefs);
+    expect(parseResilientComposerPrefs({
+      ...legacyPrefs,
+      grillMeEnabled: true,
+      ideasEnabled: true,
+    })).toMatchObject({
+      dialogMode: "brainstorm",
+      grillMeEnabled: true,
+      ideasEnabled: true,
+    });
+  });
+});
+
+describe("v0.4.0 specialty model matrix", () => {
+  it("contains all 14 specialty role slots and the AI detector env binding", () => {
+    const expectedRoles = [
+      "pm-readonly",
+      "spec-architect",
+      "plan-critic",
+      "code-worker",
+      "frontend-worker",
+      "content-writer",
+      "content-editor",
+      "marketing-strategist",
+      "fixer",
+      "fixer-strong",
+      "spec-critic",
+      "code-critic",
+      "security-critic",
+      "visual-critic",
+    ];
+
+    expect(Object.keys(DEFAULT_ORCHESTRATOR_SETTINGS.roleModels).sort()).toEqual([...expectedRoles].sort());
+    expect(Object.keys(DEFAULT_ORCHESTRATOR_SETTINGS.roleModels)).toHaveLength(14);
+    expect(DEFAULT_ORCHESTRATOR_SETTINGS.envCatalogBindings).toContain("AI_DETECT_API_KEY");
+  });
+
+  it("upgrades stored legacy role maps with the new null specialty slots", () => {
+    const parsed = parseResilientOrchestratorSettings({
+      ...DEFAULT_ORCHESTRATOR_SETTINGS,
+      roleModels: {
+        "code-worker": {
+          providerId: "openai",
+          model: "gpt-5.2-codex",
+          reasoningLevel: "high",
+        },
+      },
+    });
+
+    expect(parsed.roleModels["code-worker"]).toEqual({
+      providerId: "openai",
+      model: "gpt-5.2-codex",
+      reasoningLevel: "high",
+    });
+    expect(parsed.roleModels["frontend-worker"]).toBeNull();
+    expect(parsed.roleModels["content-writer"]).toBeNull();
+    expect(parsed.roleModels["content-editor"]).toBeNull();
+    expect(parsed.roleModels["marketing-strategist"]).toBeNull();
+    expect(Object.keys(parsed.roleModels)).toHaveLength(14);
+  });
+});

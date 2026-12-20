@@ -1,12 +1,16 @@
 import { definePluginApp } from "@get-bb/plugin-sdk/app";
 import { OrchestratorPage } from "./src/modules/dag-engine/ui";
 import {
+  GRAPH_ORCHESTRATOR_NEW_THREAD_ACTION_ID,
+  GRAPH_ORCHESTRATOR_SIDEBAR_TAB_ID,
   GraphOrchDirectiveCard,
+  NewThreadRightSidebarPanel,
   OrchestratorSettingsSection,
   PM_COMPOSER_POPUP_ID,
   PmAbcInteractionForm,
   PmComposerControls,
   PmComposerControlsPopup,
+  ThreadRightSidebarPanel,
   usePendingDecisionsBadge,
 } from "./src/modules/pm-room/ui";
 import "./app.css";
@@ -19,6 +23,22 @@ export default definePluginApp(app => {
     icon: "Layers",
     component: OrchestratorPage,
     experimental_useBadge: usePendingDecisionsBadge,
+  });
+  app.slots.experimental_tab({
+    id: GRAPH_ORCHESTRATOR_SIDEBAR_TAB_ID,
+    context: { kind: "thread" },
+    availability: "fixed",
+    title: "Graph Orchestrator",
+    icon: "Layers",
+    layout: "flush",
+    component: ThreadRightSidebarPanel,
+  });
+  app.slots.experimental_newThreadPanelAction({
+    id: GRAPH_ORCHESTRATOR_NEW_THREAD_ACTION_ID,
+    title: "Graph Orchestrator",
+    icon: "Layers",
+    layout: "flush",
+    component: NewThreadRightSidebarPanel,
   });
   app.composer.customize({
     id: "graph-orchestrator-composer",

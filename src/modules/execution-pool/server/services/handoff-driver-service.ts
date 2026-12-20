@@ -15,10 +15,13 @@ import {
   type HandoffWaveTask,
 } from "@/src/contracts/handoff-schemas";
 import {
+  analyzeAiSlopRisk,
   extractStructuredHandoffVerdict,
   initialHandoffStageForRoute,
   planNextHandoffTransition,
+  type AiSlopAnalysisResult,
   type HandoffPlannerAction,
+  type HandoffPlannerEvent,
 } from "@/src/modules/execution-pool";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
@@ -52,6 +55,8 @@ export interface HandoffDriverServiceDeps {
   executionPoolService: Pick<ExecutionPoolService, "spawnRoleThread">;
   coreBridgeService: Pick<CoreBridgeService, "notifyThread" | "publishRealtime">;
   runStage0Check?: (input: HandoffStage0CheckInput) => Promise<HandoffStage0CheckResult> | HandoffStage0CheckResult;
+  resolveProjectContext?: (pipeline: HandoffPipelineRecord) => Promise<string | null>;
+  runContentAiDetect?: (text: string) => Promise<AiSlopAnalysisResult>;
   getSettings?: () => Promise<HandoffDriverSettings> | HandoffDriverSettings;
   nowFn?: () => number;
   logger?: StructuredLogger;
@@ -82,6 +87,15 @@ function boundedPrompt(value: string): string {
 
 function normalizeError(error: unknown): string {
   return error instanceof Error && error.message !== "" ? error.message : String(error);
+}
+
+function contentDraftTextBeforeStatus(text: string | null): string {
+  if (text === null) {
+    return "";
+  }
+  const statusMatch = text.match(/^HANDOFF_STATUS:\s*(pass|fail|blocked)\s*$/im);
+  const endIndex = statusMatch?.index ?? text.length;
+  return text.slice(0, endIndex).trim();
 }
 
 function isTerminalPipeline(pipeline: HandoffPipelineRecord): boolean {
@@ -191,6 +205,29 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
     });
   }
 
+  async function planActionsForPipeline(
+    pipeline: HandoffPipelineRecord,
+    event: HandoffPlannerEvent,
+  ): Promise<HandoffPlannerAction[]> {
+    let projectContextSummary: string | null = null;
+    if (deps.resolveProjectContext !== undefined) {
+      try {
+        projectContextSummary = await deps.resolveProjectContext(pipeline);
+      } catch (error) {
+        logger.warn("projectContext", "Project context lookup failed; prompt continues without it", {
+          pipelineId: pipeline.pipelineId,
+          error: normalizeError(error),
+        });
+      }
+    }
+    return planNextHandoffTransition(
+      pipeline,
+      handoffRepo.listStageThreads(pipeline.pipelineId),
+      event,
+      projectContextSummary === null ? {} : { projectContextSummary },
+    );
+  }
+
   async function executeRunHostStage0(
     pipeline: HandoffPipelineRecord,
     action: Extract<HandoffPlannerAction, { type: "run_host_stage0" }>,
@@ -254,17 +291,88 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
     ) {
       return;
     }
-    const followupActions = planNextHandoffTransition(
-      refreshedPipeline,
-      handoffRepo.listStageThreads(pipeline.pipelineId),
-      {
-        type: "stage0.completed",
-        ok: result.ok,
-        ...(result.summary === undefined ? {} : { summary: result.summary }),
-        blockers,
-        ...(result.error === undefined ? {} : { error: result.error }),
-      },
-    );
+    const followupActions = await planActionsForPipeline(refreshedPipeline, {
+      type: "stage0.completed",
+      ok: result.ok,
+      ...(result.summary === undefined ? {} : { summary: result.summary }),
+      blockers,
+      ...(result.error === undefined ? {} : { error: result.error }),
+    });
+    await executeActions(refreshedPipeline, followupActions);
+  }
+
+  async function executeRunContentAiDetect(
+    pipeline: HandoffPipelineRecord,
+    action: Extract<HandoffPlannerAction, { type: "run_content_ai_detect" }>,
+  ): Promise<void> {
+    const syntheticThreadId = "content-ai-detect:" + pipeline.pipelineId + ":" + action.stageKey;
+    if (handoffRepo.findStageThreadByThreadId(syntheticThreadId) === null) {
+      handoffRepo.insertStageThreadSync({
+        pipelineId: pipeline.pipelineId,
+        stage: "content_ai_detect",
+        stageKey: action.stageKey,
+        threadId: syntheticThreadId,
+        role: "host",
+        modelRole: "deterministic-ai-slop",
+        providerId: null,
+        model: null,
+        waveIndex: null,
+        nodeId: null,
+      });
+      publishPipelineUpdated(pipeline.pipelineId);
+    }
+
+    let result: AiSlopAnalysisResult;
+    try {
+      result = deps.runContentAiDetect === undefined
+        ? analyzeAiSlopRisk(action.draftText)
+        : await deps.runContentAiDetect(action.draftText);
+    } catch (error) {
+      result = {
+        score: 100,
+        threshold: 35,
+        passed: false,
+        flags: ["content_ai_detect_exception: " + normalizeError(error)],
+      };
+    }
+    const scoreSummary = "AI-slop score " + String(result.score) + "/100 (threshold " + String(result.threshold) + ")";
+    const draftPreview = action.draftText.trim();
+    handoffRepo.completeStageThread({
+      threadId: syntheticThreadId,
+      status: "completed",
+      verdict: result.passed ? "pass" : "fail",
+      summary: scoreSummary + (draftPreview === "" ? "" : "\nDraft preview:\n" + draftPreview.slice(0, 1600)),
+      blockers: result.flags,
+      error: null,
+    });
+    publishPipelineUpdated(pipeline.pipelineId);
+    logger.info("contentAiDetect", "Deterministic content AI-slop detection completed", {
+      pipelineId: pipeline.pipelineId,
+      stageKey: action.stageKey,
+      score: result.score,
+      threshold: result.threshold,
+      passed: result.passed,
+      flagCount: result.flags.length,
+    });
+
+    const refreshedPipeline = handoffRepo.getPipelineById(pipeline.pipelineId);
+    if (
+      refreshedPipeline === null ||
+      isTerminalPipeline(refreshedPipeline) ||
+      refreshedPipeline.status === "paused" ||
+      refreshedPipeline.stage !== "content_ai_detect"
+    ) {
+      return;
+    }
+    const followupActions = await planActionsForPipeline(refreshedPipeline, {
+      type: "content_ai_detect.completed",
+      stageKey: action.stageKey,
+      score: result.score,
+      threshold: result.threshold,
+      passed: result.passed,
+      flags: result.flags,
+      draftText: action.draftText,
+    });
     await executeActions(refreshedPipeline, followupActions);
   }
 
@@ -280,6 +388,8 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
         await executeSpawnThreads(pipeline, action);
       } else if (action.type === "notify_parent") {
         await executeNotifyParent(pipeline, action);
+      } else if (action.type === "run_content_ai_detect") {
+        await executeRunContentAiDetect(pipeline, action);
       } else {
         await executeRunHostStage0(pipeline, action);
       }
@@ -302,17 +412,13 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
 
   async function planAndExecute(
     pipelineId: string,
-    event: Parameters<typeof planNextHandoffTransition>[2],
+    event: HandoffPlannerEvent,
   ): Promise<void> {
     const pipeline = handoffRepo.getPipelineById(pipelineId);
     if (pipeline === null || isTerminalPipeline(pipeline) || pipeline.status === "paused") {
       return;
     }
-    const actions = planNextHandoffTransition(
-      pipeline,
-      handoffRepo.listStageThreads(pipelineId),
-      event,
-    );
+    const actions = await planActionsForPipeline(pipeline, event);
     await executeActions(pipeline, actions);
   }
 
@@ -336,6 +442,7 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
       hostId: parsed.hostId ?? null,
       parentThreadId: parsed.parentThreadId ?? null,
       routeKind: parsed.routeKind,
+      workType: parsed.workType,
       title: parsed.title,
       goal: parsed.goal,
       qualityLoopMode,
@@ -349,7 +456,7 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
         settings.maxParallelWorkers ?? DEFAULT_MAX_PARALLEL_WORKERS,
       pilotFirstRequired: parsed.pilotFirstRequired ?? true,
       allowGreenAutoAdvance: settings.allowGreenAutoAdvance ?? true,
-      stage: initialHandoffStageForRoute(parsed.routeKind),
+      stage: initialHandoffStageForRoute(parsed.routeKind, parsed.workType),
       waveTasks: parsed.waveTasks ?? [],
     });
     publishPipelineUpdated(pipeline.pipelineId);
@@ -379,12 +486,15 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
         return;
       }
       const verdict = extractStructuredHandoffVerdict(input.lastAssistantText);
+      const draftText = current.stage === "content_draft" || current.stage === "content_revise"
+        ? contentDraftTextBeforeStatus(input.lastAssistantText)
+        : "";
       handoffRepo.completeStageThread({
         threadId: input.threadId,
         status: "completed",
         verdict: verdict.status,
         mergeLane: verdict.mergeLane,
-        summary: verdict.summary,
+        summary: draftText !== "" ? draftText : verdict.summary,
         blockers: verdict.blockers,
         waveTasks: verdict.waveTasks,
         error: null,
@@ -502,11 +612,7 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
         publishPipelineUpdated(pipeline.pipelineId);
         const refreshed = handoffRepo.getPipelineById(pipeline.pipelineId);
         if (refreshed !== null) {
-          const actions = planNextHandoffTransition(
-            refreshed,
-            handoffRepo.listStageThreads(pipeline.pipelineId),
-            { type: "manual.resume" },
-          );
+          const actions = await planActionsForPipeline(refreshed, { type: "manual.resume" });
           await executeActions(refreshed, actions);
         }
         return {
@@ -518,11 +624,7 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
       if (pipeline.status !== "awaiting_human") {
         return { ok: false, reasonCode: "pipeline_not_awaiting_human", pipeline };
       }
-      const actions = planNextHandoffTransition(
-        pipeline,
-        handoffRepo.listStageThreads(pipeline.pipelineId),
-        { type: "manual.advance" },
-      );
+      const actions = await planActionsForPipeline(pipeline, { type: "manual.advance" });
       if (actions.length === 0) {
         return { ok: false, reasonCode: "advance_not_available", pipeline };
       }

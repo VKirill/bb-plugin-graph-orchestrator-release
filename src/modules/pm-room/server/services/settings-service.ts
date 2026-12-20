@@ -16,6 +16,8 @@ export const DEFAULT_COMPOSER_PREFS: ComposerPrefs = {
   qualityLoopMode: "blockers-only",
   appetitePreset: "medium",
   dialogMode: "standard",
+  grillMeEnabled: false,
+  ideasEnabled: false,
 };
 
 export const DEFAULT_ORCHESTRATOR_SETTINGS: OrchestratorSettings = {
@@ -24,6 +26,10 @@ export const DEFAULT_ORCHESTRATOR_SETTINGS: OrchestratorSettings = {
     "spec-architect": null,
     "plan-critic": null,
     "code-worker": null,
+    "frontend-worker": null,
+    "content-writer": null,
+    "content-editor": null,
+    "marketing-strategist": null,
     fixer: null,
     "fixer-strong": null,
     "spec-critic": null,
@@ -44,7 +50,7 @@ export const DEFAULT_ORCHESTRATOR_SETTINGS: OrchestratorSettings = {
   nightlyDistillerEnabled: true,
   repowiseUrl: "http://127.0.0.1:7339/mcp",
   gitnexusUrl: "http://127.0.0.1:7340/mcp",
-  envCatalogBindings: ["MCP_MESH_TOKEN", "NVIDIA_NIM_API_KEY", "OPENROUTER_API_KEY"],
+  envCatalogBindings: ["MCP_MESH_TOKEN", "NVIDIA_NIM_API_KEY", "OPENROUTER_API_KEY", "AI_DETECT_API_KEY"],
 };
 
 export interface SettingsServiceOptions {
@@ -98,18 +104,30 @@ export function parseResilientOrchestratorSettings(raw: unknown): OrchestratorSe
       candidate = Math.min(4500, Math.max(500, candidate));
     }
     const parsed = orchestratorSettingsSchema.shape[field].safeParse(candidate);
-    output[field] = parsed.success ? parsed.data : cloneJsonValue(defaults[field]);
+    if (field === "roleModels" && parsed.success) {
+      output[field] = {
+        ...cloneJsonValue(defaults.roleModels),
+        ...(parsed.data as OrchestratorSettings["roleModels"]),
+      };
+    } else {
+      output[field] = parsed.success ? parsed.data : cloneJsonValue(defaults[field]);
+    }
   }
   return output as OrchestratorSettings;
 }
 
 function canonicalComposerPrefs(prefs: ComposerPrefs): ComposerPrefs {
-  if (prefs.dialogMode === undefined || prefs.dialogMode === "standard") {
-    const withoutDialogMode = { ...prefs };
-    delete withoutDialogMode.dialogMode;
-    return withoutDialogMode;
+  const canonical = { ...prefs };
+  if (canonical.dialogMode === undefined || canonical.dialogMode === "standard") {
+    delete canonical.dialogMode;
   }
-  return { ...prefs };
+  if (canonical.grillMeEnabled !== true) {
+    delete canonical.grillMeEnabled;
+  }
+  if (canonical.ideasEnabled !== true) {
+    delete canonical.ideasEnabled;
+  }
+  return canonical;
 }
 
 export function parseResilientComposerPrefs(raw: unknown): ComposerPrefs {

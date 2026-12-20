@@ -142,8 +142,18 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
       if (direct !== undefined && direct !== null) {
         return direct;
       }
-      if (roleKey === "merge-judge") {
-        return settings.roleModels["spec-critic"] ?? null;
+      const fallbackMap: Record<string, readonly string[]> = {
+        "merge-judge": ["spec-critic"],
+        "frontend-worker": ["code-critic", "code-worker"],
+        "content-writer": ["spec-architect", "pm-readonly"],
+        "content-editor": ["code-critic", "spec-critic"],
+        "marketing-strategist": ["pm-readonly", "spec-architect"],
+      };
+      for (const candidate of fallbackMap[roleKey] ?? []) {
+        const fallback = settings.roleModels[candidate];
+        if (fallback !== undefined && fallback !== null) {
+          return fallback;
+        }
       }
       return null;
     },
@@ -151,22 +161,6 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     ...(options?.defaultLimits === undefined ? {} : { defaultLimits: options.defaultLimits }),
   });
   const handoffSqliteRepo = createHandoffSqliteRepo(bb, { nowFn });
-  const handoffDriverService = createHandoffDriverService({
-    handoffRepo: handoffSqliteRepo,
-    executionPoolService,
-    coreBridgeService,
-    getSettings: async () => {
-      const settings = await settingsService.getSettings();
-      return {
-        maxParallelWorkers: settings.maxParallelWorkers,
-        autoEscalateFailures: settings.autoEscalateFailures,
-        maxFixRoundsBlockers: settings.maxFixRoundsBlockers,
-        maxFixRoundsZeroBug: settings.maxFixRoundsZeroBug,
-        allowGreenAutoAdvance: settings.allowGreenAutoAdvance,
-      };
-    },
-    nowFn,
-  });
   const reviewGateSqliteRepo = createReviewGateSqliteRepo(bb, { nowFn });
   const reviewHostClientRepo = createReviewHostClientRepo(bb);
   const reviewGateService = createReviewGateService({
@@ -210,6 +204,46 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     coreBridgeService,
     callHost: pmHostClientRepo,
   });
+  const handoffDriverService = createHandoffDriverService({
+    handoffRepo: handoffSqliteRepo,
+    executionPoolService,
+    coreBridgeService,
+    getSettings: async () => {
+      const settings = await settingsService.getSettings();
+      return {
+        maxParallelWorkers: settings.maxParallelWorkers,
+        autoEscalateFailures: settings.autoEscalateFailures,
+        maxFixRoundsBlockers: settings.maxFixRoundsBlockers,
+        maxFixRoundsZeroBug: settings.maxFixRoundsZeroBug,
+        allowGreenAutoAdvance: settings.allowGreenAutoAdvance,
+      };
+    },
+    resolveProjectContext: async (pipeline) => {
+      try {
+        const passport = await pmRoomService.getProjectPassport({
+          projectId: pipeline.projectId,
+          ...(pipeline.parentThreadId !== null ? { threadId: pipeline.parentThreadId } : {}),
+          ...(pipeline.workspaceRoot !== null ? { workspaceRoot: pipeline.workspaceRoot } : {}),
+          ...(pipeline.hostId !== null ? { hostId: pipeline.hostId } : {}),
+        });
+        if (!passport.connected) {
+          return null;
+        }
+        const lines: string[] = [
+          `Project mode: ${passport.mode}`,
+          ...(passport.detectedStacks.length > 0 ? [`Stacks: ${passport.detectedStacks.join(", ")}`] : []),
+          ...(passport.targetArchitecture !== null ? [`Target architecture: ${passport.targetArchitecture}`] : []),
+          ...(passport.productSummary !== "" ? [`Product: ${passport.productSummary}`] : []),
+          ...(passport.architectureSummary !== "" ? [`Architecture: ${passport.architectureSummary}`] : []),
+          ...(passport.noGos.length > 0 ? [`No-Gos: ${passport.noGos.join("; ")}`] : []),
+        ];
+        return lines.join("\n");
+      } catch {
+        return null;
+      }
+    },
+    nowFn,
+  });
   const specHostClientRepo = createSpecHostClientRepo(bb);
   const specPlannerService = createSpecPlannerService({
     sqliteRepo: specPlannerSqliteRepo,
@@ -242,10 +276,8 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
       return {
         tools: [...ALL_PLUGIN_TOOL_NAMES],
         instructions: [
-          "Graph Orchestrator AI-PM & Pipeline mode is active for this thread.",
-          `Active preferences: route=${prefs.routeOverride}, dialogMode=${prefs.dialogMode}, qualityLoop=${prefs.qualityLoopMode}, appetite=${prefs.appetitePreset}.`,
           buildDialogModeInstructions(prefs),
-          "Core workflow: (1) inspect passport/grounding with graph_orchestrator_pm_passport or graph_orchestrator_pm_ground and check memory via graph_orchestrator_memory_search; (2) if the project is not onboarded yet, guide onboarding via graph_orchestrator_pm_onboard; (3) for feature work, propose 3 concrete A/B/C options with appetite and No-Gos via graph_orchestrator_pm_propose_brief (never self-approve G1); (4) after G1 approval, start the autonomous server handoff pipeline via graph_orchestrator_handoff_start (or spawn targeted roles via graph_orchestrator_spawn_role); (5) emit ::graph-orch{run=\"<runId>\" brief=\"<briefId>\"} on milestones and record lessons via graph_orchestrator_distiller_record_event.",
+          "Core workflow: (1) inspect passport/grounding via graph_orchestrator_pm_passport or graph_orchestrator_pm_ground and check memory via graph_orchestrator_memory_search; (2) if the project is not onboarded yet, guide onboarding via graph_orchestrator_pm_onboard; (3) for feature work, propose 3 concrete A/B/C options with appetite and No-Gos via graph_orchestrator_pm_propose_brief (never self-approve G1); (4) after G1 approval or for standalone content/fix/research work, launch graph_orchestrator_handoff_start with matching routeKind and workType (backend | frontend-design | content-post | marketing-ads | research-docs); (5) emit ::graph-orch{run=\"<runId>\" brief=\"<briefId>\"} on milestones and record lessons via graph_orchestrator_distiller_record_event.",
         ].join("\n"),
       };
     },

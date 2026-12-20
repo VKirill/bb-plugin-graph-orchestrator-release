@@ -3,13 +3,19 @@ import {
   type HandoffMergeLane,
   type HandoffPipelineRecord,
   type HandoffPipelineStatus,
-  type HandoffQualityLoopMode,
   type HandoffRouteKind,
   type HandoffStage,
   type HandoffStageThreadRecord,
   type HandoffVerdictStatus,
   type HandoffWaveTask,
+  type HandoffWorkType,
 } from "@/src/contracts/handoff-schemas";
+import {
+  WORK_TYPE_PROFILES,
+  buildHierarchicalStagePrompt,
+  resolveCriticModelRolesForPipeline,
+  resolveWorkerModelRoleForWorkType,
+} from "./handoff-prompts";
 
 export interface StructuredHandoffVerdict {
   status: HandoffVerdictStatus;
@@ -40,6 +46,15 @@ export type HandoffPlannerEvent =
       blockers?: string[];
       error?: string;
     }
+  | {
+      type: "content_ai_detect.completed";
+      stageKey: string;
+      score: number;
+      threshold: number;
+      passed: boolean;
+      flags: string[];
+      draftText: string;
+    }
   | { type: "manual.resume" }
   | { type: "manual.advance" };
 
@@ -52,6 +67,8 @@ export interface HandoffSpawnThreadPlan {
   prompt: string;
   waveIndex: number | null;
   nodeId: string | null;
+  promptContext?: HandoffPromptContext;
+  promptPipeline?: HandoffPipelineRecord;
 }
 
 export type HandoffPlannerAction =
@@ -65,6 +82,11 @@ export type HandoffPlannerAction =
       stageKey: string;
       waveIndex: number;
       round: number;
+    }
+  | {
+      type: "run_content_ai_detect";
+      stageKey: string;
+      draftText: string;
     }
   | {
       type: "notify_parent";
@@ -88,6 +110,8 @@ export interface HandoffPromptContext {
   blockers?: readonly string[];
   error?: string;
   stage0Summary?: string;
+  upstreamStageThreads?: readonly HandoffStageThreadRecord[];
+  projectContextSummary?: string;
 }
 
 const MISSING_STATUS_BLOCKER = "missing_structured_handoff_status";
@@ -288,21 +312,25 @@ export function selectNextWaveTasksToDispatch(
   return selected;
 }
 
-export function initialHandoffStageForRoute(routeKind: HandoffRouteKind): HandoffStage {
+function effectivePipelineWorkType(pipeline: HandoffPipelineRecord): HandoffWorkType {
+  return pipeline.workType ?? "backend";
+}
+
+export function initialHandoffStageForRoute(
+  routeKind: HandoffRouteKind,
+  workType: HandoffWorkType = "backend",
+): HandoffStage {
+  if (workType === "content-post") {
+    return "content_draft";
+  }
   return routeKind === "feature" ? "spec_architect" : "wave_exec";
 }
 
-export function handoffReviewCriticKindsForRoute(routeKind: HandoffRouteKind): string[] {
-  if (routeKind === "feature") {
-    return ["spec-critic", "code-critic", "security-critic"];
-  }
-  if (routeKind === "fix") {
-    return ["code-critic", "spec-critic"];
-  }
-  if (routeKind === "docs") {
-    return ["spec-critic"];
-  }
-  return [];
+export function handoffReviewCriticKindsForRoute(
+  routeKind: HandoffRouteKind,
+  workType: HandoffWorkType = "backend",
+): string[] {
+  return resolveCriticModelRolesForPipeline(routeKind, workType);
 }
 
 function hashText(value: string, seed: number): string {
@@ -420,12 +448,15 @@ function overlayEventOutcome(
     }
     if (event.type === "thread.idle") {
       const verdict = extractStructuredHandoffVerdict(event.lastAssistantText);
+      const draftText = record.stage === "content_draft" || record.stage === "content_revise"
+        ? contentDraftTextBeforeStatus(event.lastAssistantText)
+        : null;
       return {
         ...record,
         status: "completed" as const,
         verdict: verdict.status,
         mergeLane: verdict.mergeLane,
-        summary: verdict.summary,
+        summary: draftText !== null && draftText !== "" ? draftText : verdict.summary,
         blockers: verdict.blockers,
         waveTasks: verdict.waveTasks,
         error: null,
@@ -451,8 +482,56 @@ function makeSpawnAction(
       ...plan,
       threadKey: stableHandoffThreadKey(pipeline.pipelineId, plan.stageKey),
       prompt: buildStagePrompt(stage, pipeline, plan.promptContext ?? {}),
+      promptPipeline: pipeline,
     })),
   };
+}
+
+export interface HandoffTransitionRuntimeContext {
+  projectContextSummary?: string;
+}
+
+function stripInternalPromptMetadata(
+  thread: HandoffSpawnThreadPlan,
+): HandoffSpawnThreadPlan {
+  const {
+    promptContext: _promptContext,
+    promptPipeline: _promptPipeline,
+    ...publicThread
+  } = thread;
+  void _promptContext;
+  void _promptPipeline;
+  return publicThread;
+}
+
+function enrichSpawnActionsWithUpstreamContext(
+  actions: readonly HandoffPlannerAction[],
+  fallbackPipeline: HandoffPipelineRecord,
+  upstreamStageThreads: readonly HandoffStageThreadRecord[],
+  runtimeContext: HandoffTransitionRuntimeContext,
+): HandoffPlannerAction[] {
+  return actions.map(action => {
+    if (action.type !== "spawn_threads") {
+      return action;
+    }
+    return {
+      ...action,
+      threads: action.threads.map(thread => {
+        const promptPipeline = thread.promptPipeline ?? fallbackPipeline;
+        const promptContext: HandoffPromptContext = {
+          ...(thread.promptContext ?? {}),
+          upstreamStageThreads,
+          ...(runtimeContext.projectContextSummary === undefined
+            ? {}
+            : { projectContextSummary: runtimeContext.projectContextSummary }),
+        };
+        return {
+          ...stripInternalPromptMetadata(thread),
+          prompt: buildStagePrompt(action.stage, promptPipeline, promptContext),
+        };
+      }),
+    };
+  });
 }
 
 function spawnSingletonActions(
@@ -533,11 +612,11 @@ function waveWorkerRole(routeKind: HandoffRouteKind): HandoffSpawnThreadPlan["ro
   return "code-worker";
 }
 
-function waveWorkerModelRole(routeKind: HandoffRouteKind): string {
+function waveWorkerModelRole(routeKind: HandoffRouteKind, workType: HandoffWorkType): string {
   if (routeKind === "research") {
     return "pm-readonly";
   }
-  return "code-worker";
+  return resolveWorkerModelRoleForWorkType(workType);
 }
 
 function spawnWaveTasksAction(
@@ -547,7 +626,7 @@ function spawnWaveTasksAction(
   return makeSpawnAction("wave_exec", pipeline, tasks.map(task => ({
     stageKey: waveStageKey(task),
     role: waveWorkerRole(pipeline.routeKind),
-    modelRole: waveWorkerModelRole(pipeline.routeKind),
+    modelRole: waveWorkerModelRole(pipeline.routeKind, task.workType ?? effectivePipelineWorkType(pipeline)),
     title: pipeline.title + " — " + task.title,
     waveIndex: task.waveIndex,
     nodeId: task.nodeId,
@@ -559,7 +638,7 @@ function spawnReviewFanoutActions(
   pipeline: HandoffPipelineRecord,
   blockers: readonly string[] = [],
 ): HandoffPlannerAction[] {
-  const criticKinds = handoffReviewCriticKindsForRoute(pipeline.routeKind);
+  const criticKinds = handoffReviewCriticKindsForRoute(pipeline.routeKind, effectivePipelineWorkType(pipeline));
   return [
     { type: "mark_status", stage: "review_fanout" },
     makeSpawnAction("review_fanout", pipeline, criticKinds.map(criticKind => ({
@@ -753,7 +832,10 @@ function progressAfterWaveExecution(
   if (pipeline.routeKind === "research") {
     return completePipelineActions(pipeline, "research completed and reported to the parent thread");
   }
-  if (pipeline.routeKind === "docs") {
+  if (
+    pipeline.routeKind === "docs" ||
+    !WORK_TYPE_PROFILES[effectivePipelineWorkType(pipeline)].requiresStage0Build
+  ) {
     return spawnReviewFanoutActions(pipeline);
   }
   return runStage0Actions(pipeline);
@@ -831,7 +913,7 @@ function collectReviewEvidence(
   stageThreads: readonly HandoffStageThreadRecord[],
   pipeline: HandoffPipelineRecord,
 ): { records: HandoffStageThreadRecord[]; blockers: string[]; clean: boolean } {
-  const criticKinds = handoffReviewCriticKindsForRoute(pipeline.routeKind);
+  const criticKinds = handoffReviewCriticKindsForRoute(pipeline.routeKind, effectivePipelineWorkType(pipeline));
   const records = criticKinds
     .map(criticKind => findStageThread(stageThreads, reviewStageKey(criticKind, pipeline.fixRound)))
     .filter((record): record is HandoffStageThreadRecord => record !== null);
@@ -853,7 +935,7 @@ function progressReviewFanout(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
 ): HandoffPlannerAction[] {
-  const criticKinds = handoffReviewCriticKindsForRoute(pipeline.routeKind);
+  const criticKinds = handoffReviewCriticKindsForRoute(pipeline.routeKind, effectivePipelineWorkType(pipeline));
   if (criticKinds.length === 0) {
     return completePipelineActions(pipeline, "route completed without a review fanout");
   }
@@ -1009,6 +1091,300 @@ function progressMergeJudge(
   ];
 }
 
+function contentVoiceReviewStageKey(round: number): string {
+  return "content_voice_review:r" + String(round);
+}
+
+function contentReviseStageKey(round: number): string {
+  return "content_revise:r" + String(round);
+}
+
+function contentAiDetectStageKey(round: number): string {
+  return "content_ai_detect:r" + String(round);
+}
+
+function contentDraftTextBeforeStatus(text: string | null): string {
+  if (text === null) {
+    return "";
+  }
+  const statusMatch = text.match(/^HANDOFF_STATUS:\s*(pass|fail|blocked)\s*$/im);
+  const endIndex = statusMatch?.index ?? text.length;
+  return text.slice(0, endIndex).trim();
+}
+
+function latestContentDraftText(
+  stageThreads: readonly HandoffStageThreadRecord[],
+  event?: HandoffPlannerEvent,
+): string {
+  if (event !== undefined && event.type === "thread.idle") {
+    const eventRecord = stageThreads.find(record => record.threadId === event.threadId) ?? null;
+    if (
+      eventRecord !== null &&
+      (eventRecord.stage === "content_draft" || eventRecord.stage === "content_revise")
+    ) {
+      const eventDraft = contentDraftTextBeforeStatus(event.lastAssistantText);
+      if (eventDraft !== "") {
+        return eventDraft;
+      }
+    }
+  }
+  let latest: HandoffStageThreadRecord | null = null;
+  for (const record of stageThreads) {
+    if (
+      (record.stage === "content_draft" || record.stage === "content_revise") &&
+      record.status === "completed" &&
+      record.summary !== null &&
+      record.summary.trim() !== "" &&
+      (latest === null || (record.completedAt ?? record.createdAt) >= (latest.completedAt ?? latest.createdAt))
+    ) {
+      latest = record;
+    }
+  }
+  return latest?.summary?.trim() ?? "";
+}
+
+function singleLinePreview(text: string, maxChars: number): string {
+  const compact = text.replace(/\s+/g, " ").trim();
+  if (compact.length <= maxChars) {
+    return compact;
+  }
+  return compact.slice(0, Math.max(0, maxChars - 1)) + "…";
+}
+
+function spawnContentVoiceReviewActions(
+  pipeline: HandoffPipelineRecord,
+): HandoffPlannerAction[] {
+  return [
+    { type: "mark_status", stage: "content_voice_review" },
+    makeSpawnAction("content_voice_review", pipeline, [{
+      stageKey: contentVoiceReviewStageKey(pipeline.fixRound),
+      role: "critic",
+      modelRole: "content-editor",
+      title: pipeline.title + " — content voice review",
+      waveIndex: null,
+      nodeId: null,
+    }]),
+  ];
+}
+
+function spawnContentReviseActions(
+  pipeline: HandoffPipelineRecord,
+  round: number,
+  blockers: readonly string[],
+): HandoffPlannerAction[] {
+  const roundedPipeline = { ...pipeline, fixRound: round };
+  return [
+    {
+      type: "mark_status",
+      stage: "content_revise",
+      fixRound: round,
+      error: null,
+    },
+    makeSpawnAction("content_revise", roundedPipeline, [{
+      stageKey: contentReviseStageKey(round),
+      role: "docs-writer",
+      modelRole: "content-writer",
+      title: pipeline.title + " — content revise round " + String(round),
+      waveIndex: null,
+      nodeId: null,
+      promptContext: { blockers },
+    }]),
+  ];
+}
+
+function runContentAiDetectActions(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+): HandoffPlannerAction[] {
+  return [
+    { type: "mark_status", stage: "content_ai_detect" },
+    {
+      type: "run_content_ai_detect",
+      stageKey: contentAiDetectStageKey(pipeline.fixRound),
+      draftText: latestContentDraftText(stageThreads),
+    },
+  ];
+}
+
+function progressContentDraft(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+): HandoffPlannerAction[] {
+  const record = findStageThread(stageThreads, singletonStageKey("content_draft"));
+  if (record === null) {
+    return spawnSingletonActions(pipeline, "content_draft", "docs-writer", "content-writer");
+  }
+  if (record.status === "running") {
+    return [];
+  }
+  if (record.status !== "completed" || record.verdict !== "pass") {
+    return failPipelineActions(pipeline, "content draft did not pass: " + recordFailureReason(record));
+  }
+  return spawnContentVoiceReviewActions(pipeline);
+}
+
+function contentVoiceBlockers(record: HandoffStageThreadRecord): string[] {
+  if (record.blockers.length > 0) {
+    return record.blockers;
+  }
+  if (record.verdict !== "pass") {
+    return ["content voice review did not return a passing verdict"];
+  }
+  return [];
+}
+
+function progressContentVoiceReview(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+): HandoffPlannerAction[] {
+  const record = findStageThread(stageThreads, contentVoiceReviewStageKey(pipeline.fixRound));
+  if (record === null) {
+    return spawnContentVoiceReviewActions(pipeline);
+  }
+  if (record.status === "running") {
+    return [];
+  }
+  if (record.status !== "completed") {
+    return failPipelineActions(pipeline, "content voice review ended abnormally: " + recordFailureReason(record));
+  }
+  const blockers = contentVoiceBlockers(record);
+  if (blockers.length > 0 && pipeline.fixRound < pipeline.maxFixRounds) {
+    return spawnContentReviseActions(pipeline, pipeline.fixRound + 1, blockers);
+  }
+  return runContentAiDetectActions(pipeline, stageThreads);
+}
+
+function latestContentFeedbackBlockers(
+  stageThreads: readonly HandoffStageThreadRecord[],
+): string[] {
+  for (let index = stageThreads.length - 1; index >= 0; index -= 1) {
+    const record = stageThreads[index]!;
+    if (
+      (record.stage === "content_voice_review" || record.stage === "content_ai_detect") &&
+      record.blockers.length > 0
+    ) {
+      return record.blockers;
+    }
+  }
+  return [];
+}
+
+function progressContentRevise(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+): HandoffPlannerAction[] {
+  const record = findStageThread(stageThreads, contentReviseStageKey(pipeline.fixRound));
+  if (record === null) {
+    return spawnContentReviseActions(
+      pipeline,
+      pipeline.fixRound,
+      latestContentFeedbackBlockers(stageThreads),
+    );
+  }
+  if (record.status === "running") {
+    return [];
+  }
+  if (record.status !== "completed") {
+    return failPipelineActions(pipeline, "content revise ended abnormally: " + recordFailureReason(record));
+  }
+  return spawnContentVoiceReviewActions(pipeline);
+}
+
+interface ContentAiDetectOutcome {
+  score: number;
+  threshold: number;
+  passed: boolean;
+  flags: string[];
+  draftText: string;
+}
+
+function parseAiDetectScore(summary: string | null): { score: number; threshold: number } {
+  const match = summary?.match(/AI-slop score (\d+)\/100 \(threshold (\d+)\)/);
+  return {
+    score: match?.[1] === undefined ? 100 : Number.parseInt(match[1], 10),
+    threshold: match?.[2] === undefined ? 35 : Number.parseInt(match[2], 10),
+  };
+}
+
+function contentAiDetectOutcome(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  event: HandoffPlannerEvent,
+): { outcome: ContentAiDetectOutcome | null; record: HandoffStageThreadRecord | null } {
+  const stageKey = contentAiDetectStageKey(pipeline.fixRound);
+  const record = findStageThread(stageThreads, stageKey);
+  if (event.type === "content_ai_detect.completed" && event.stageKey === stageKey) {
+    return {
+      outcome: {
+        score: event.score,
+        threshold: event.threshold,
+        passed: event.passed,
+        flags: event.flags,
+        draftText: event.draftText,
+      },
+      record,
+    };
+  }
+  if (record === null || record.status !== "completed") {
+    return { outcome: null, record };
+  }
+  const parsed = parseAiDetectScore(record.summary);
+  return {
+    outcome: {
+      score: parsed.score,
+      threshold: parsed.threshold,
+      passed: record.verdict === "pass",
+      flags: record.blockers,
+      draftText: latestContentDraftText(stageThreads),
+    },
+    record,
+  };
+}
+
+function progressContentAiDetect(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  event: HandoffPlannerEvent,
+): HandoffPlannerAction[] {
+  const stageKey = contentAiDetectStageKey(pipeline.fixRound);
+  const { outcome, record } = contentAiDetectOutcome(pipeline, stageThreads, event);
+  if (outcome === null) {
+    if (record !== null && record.status === "running") {
+      return [];
+    }
+    return [{
+      type: "run_content_ai_detect",
+      stageKey,
+      draftText: latestContentDraftText(stageThreads),
+    }];
+  }
+  const scoreText = "AI-slop score " + String(outcome.score) + "/100 (threshold " + String(outcome.threshold) + ")";
+  if (outcome.passed) {
+    const draftPreview = singleLinePreview(outcome.draftText, 500);
+    return completePipelineActions(
+      pipeline,
+      "content post is ready to publish; " + scoreText +
+        (draftPreview === "" ? "" : ". Ready draft: " + draftPreview),
+    );
+  }
+  if (pipeline.fixRound < pipeline.maxFixRounds) {
+    return spawnContentReviseActions(pipeline, pipeline.fixRound + 1, outcome.flags);
+  }
+  const flagText = outcome.flags.length > 0 ? outcome.flags.join("; ") : "risk score exceeded the configured threshold";
+  return [
+    {
+      type: "mark_status",
+      status: "awaiting_human",
+    },
+    notifyAction(
+      pipeline,
+      "warn",
+      "Content post needs a human editorial decision",
+      scoreText + "; AI-detection flags: " + flagText,
+    ),
+  ];
+}
+
 function progressPipeline(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
@@ -1029,6 +1405,14 @@ function progressPipeline(
       return progressFixer(pipeline, stageThreads);
     case "merge_judge":
       return progressMergeJudge(pipeline, stageThreads);
+    case "content_draft":
+      return progressContentDraft(pipeline, stageThreads);
+    case "content_voice_review":
+      return progressContentVoiceReview(pipeline, stageThreads);
+    case "content_ai_detect":
+      return progressContentAiDetect(pipeline, stageThreads, event);
+    case "content_revise":
+      return progressContentRevise(pipeline, stageThreads);
     case "tdd_lock":
       return failPipelineActions(pipeline, "tdd_lock is a contract stage but is not an autonomous handoff transition in v0.3.0");
     case "done":
@@ -1041,7 +1425,11 @@ export function planNextHandoffTransition(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
   event: HandoffPlannerEvent,
+  runtimeContext: HandoffTransitionRuntimeContext = {},
 ): HandoffPlannerAction[] {
+  const finish = (actions: readonly HandoffPlannerAction[]): HandoffPlannerAction[] =>
+    enrichSpawnActionsWithUpstreamContext(actions, pipeline, overlayEventOutcome(stageThreads, event), runtimeContext);
+
   if (pipeline.status === "completed" || pipeline.status === "failed") {
     return [];
   }
@@ -1049,7 +1437,7 @@ export function planNextHandoffTransition(
     if (pipeline.status !== "awaiting_human") {
       return [];
     }
-    return completePipelineActions(pipeline, "human operator advanced the merge decision");
+    return finish(completePipelineActions(pipeline, "human operator advanced the merge decision"));
   }
   if (pipeline.status === "awaiting_human" || pipeline.status === "paused") {
     if (event.type !== "manual.resume" || pipeline.status !== "paused") {
@@ -1068,21 +1456,15 @@ export function planNextHandoffTransition(
       const error = event.type === "thread.failed"
         ? event.error ?? "fixer thread failed"
         : "fixer thread archived while running";
-      return spawnFixerActions(pipeline, pipeline.fixRound + 1, record.blockers, error, true);
+      return finish(spawnFixerActions(pipeline, pipeline.fixRound + 1, record.blockers, error, true));
     }
     const error = event.type === "thread.failed"
       ? event.error ?? "stage thread failed"
       : "stage thread archived while running";
-    return failPipelineActions(pipeline, error);
+    return finish(failPipelineActions(pipeline, error));
   }
 
-  return progressPipeline({ ...pipeline, status: "running" }, overlaidThreads, event);
-}
-
-function blockerLines(blockers: readonly string[] | undefined): string[] {
-  return blockers !== undefined && blockers.length > 0
-    ? ["Known blockers:", ...blockers.map(blocker => "- " + blocker)]
-    : [];
+  return finish(progressPipeline({ ...pipeline, status: "running" }, overlaidThreads, event));
 }
 
 export function buildStagePrompt(
@@ -1090,116 +1472,5 @@ export function buildStagePrompt(
   pipeline: HandoffPipelineRecord,
   context: HandoffPromptContext = {},
 ): string {
-  const common = [
-    "You are one isolated stage in an autonomous BB handoff pipeline.",
-    "Pipeline title: " + pipeline.title,
-    "Run ID: " + pipeline.runId,
-    "Route: " + pipeline.routeKind,
-    "Goal:",
-    pipeline.goal,
-    "Stay inside your assigned role and report evidence honestly. Do not claim unchecked work.",
-    "End your final message with exactly these structured lines:",
-    "HANDOFF_STATUS: pass|fail|blocked",
-    "HANDOFF_SUMMARY: <one concise evidence-based sentence>",
-    "HANDOFF_BLOCKERS: []",
-    "If there are blockers, replace [] with a JSON array of concise blocker strings.",
-  ];
-  const qualityLoop: HandoffQualityLoopMode = pipeline.qualityLoopMode;
-  const qualityLine = "Quality loop: " + qualityLoop + "; fix round cap: " + String(pipeline.maxFixRounds) + ".";
-
-  if (stage === "spec_architect") {
-    return [
-      ...common,
-      qualityLine,
-      "Stage: spec architect. Read the goal and produce a minimal executable wave plan.",
-      "Use disjoint ownsPaths for parallelizable coding tasks. Put integration or shared-path work in later waves.",
-      "Mark exactly one first-wave task as isPilot when pilot-first execution is useful.",
-      "After the three required lines, also emit:",
-      "HANDOFF_WAVE_TASKS: [{\"nodeId\":\"task-1\",\"title\":\"...\",\"prompt\":\"...\",\"waveIndex\":0,\"ownsPaths\":[\"src/example\"],\"dependsOn\":[],\"isPilot\":true}]",
-      "Every waveTasks item must include nodeId, title, prompt, waveIndex, ownsPaths, and dependsOn.",
-    ].join("\n");
-  }
-  if (stage === "plan_critic") {
-    return [
-      ...common,
-      qualityLine,
-      "Stage: plan critic. Review the wave plan coldly before execution.",
-      "Reject missing acceptance evidence, dependency cycles, overlapping parallel ownership, and unnecessary scope.",
-      "Pass only when the plan is executable, right-sized, and testable.",
-      "Planned wave tasks:",
-      JSON.stringify(pipeline.waveTasks, null, 2),
-    ].join("\n");
-  }
-  if (stage === "wave_exec") {
-    const taskLines = context.task === undefined
-      ? []
-      : [
-          "Assigned node: " + context.task.nodeId,
-          "Assigned title: " + context.task.title,
-          "Wave index: " + String(context.task.waveIndex),
-          "Owned paths: " + (context.task.ownsPaths.length > 0 ? context.task.ownsPaths.join(", ") : "none declared"),
-          "Dependencies: " + (context.task.dependsOn.length > 0 ? context.task.dependsOn.join(", ") : "none"),
-          "Task instructions:",
-          context.task.prompt,
-        ];
-    return [
-      ...common,
-      qualityLine,
-      "Stage: wave execution worker. Complete only the assigned slice.",
-      ...taskLines,
-      pipeline.routeKind === "research"
-        ? "This is read-only research: do not edit files or run mutating commands."
-        : "Implement or write only inside the assigned ownership boundary and verify your slice as far as the environment allows.",
-    ].join("\n");
-  }
-  if (stage === "stage0_verify") {
-    return [
-      ...common,
-      qualityLine,
-      "Stage: Stage-0 verification. Run the deterministic zero-LLM scratch-merge checks and report only observed results.",
-    ].join("\n");
-  }
-  if (stage === "review_fanout") {
-    return [
-      ...common,
-      qualityLine,
-      "Stage: cold review critic (" + (context.criticKind ?? "unknown") + ").",
-      "Verify the implementation against the goal, owned paths, tests, security invariants, and evidence. Do not edit files.",
-      "Report blockers only when they are material and evidence-backed; use blocked when evidence is missing.",
-      ...blockerLines(context.blockers),
-    ].join("\n");
-  }
-  if (stage === "fixer") {
-    return [
-      ...common,
-      qualityLine,
-      "Stage: fixer round " + String(pipeline.fixRound) + ". Repair the smallest blocker-causing surface.",
-      "Do not broaden scope, rewrite unaffected slices, or weaken tests to make the gate pass.",
-      ...blockerLines(context.blockers),
-      ...(context.error === undefined ? [] : ["Previous failure: " + context.error]),
-    ].join("\n");
-  }
-  if (stage === "merge_judge") {
-    return [
-      ...common,
-      qualityLine,
-      "Stage: merge judge. Decide whether the accumulated evidence is safe to merge.",
-      "Green means clean and safe for auto-advance; yellow means usable but needing human review; red means unsafe.",
-      "Emit one additional structured line before HANDOFF_STATUS:",
-      "HANDOFF_LANE: green|yellow|red",
-      ...blockerLines(context.blockers),
-    ].join("\n");
-  }
-  if (stage === "tdd_lock") {
-    return [
-      ...common,
-      qualityLine,
-      "Stage: TDD lock. Confirm that fail-first tests are red for the intended reason before implementation.",
-    ].join("\n");
-  }
-  return [
-    ...common,
-    qualityLine,
-    "Stage: terminal bookkeeping. Summarize the final pipeline state without inventing evidence.",
-  ].join("\n");
+  return buildHierarchicalStagePrompt(stage, pipeline, context);
 }

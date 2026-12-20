@@ -920,30 +920,59 @@ export function buildProjectPassport(params: BuildProjectPassportParams): PmGetP
 }
 
 export function buildDialogModeInstructions(prefs: ComposerPrefs): string {
-  const base = [
-    "Graph Orchestrator dialog mode: " + (prefs.dialogMode ?? "standard") + ".",
-    "Active composer preferences: participation=" + prefs.participationMode + ", route=" + prefs.routeOverride + ", qualityLoop=" + prefs.qualityLoopMode + ", appetite=" + prefs.appetitePreset + ".",
-  ];
   const dialogMode = prefs.dialogMode ?? "standard";
-  if (dialogMode === "grill-me") {
-    base.push(
-      "Run a strict iterative interview before any G1 discovery brief: ask only 1-2 high-leverage questions per turn, offer concrete answer options whenever useful, and wait for the owner's answer.",
-      "Do not write code, spawn coders, or propose implementation detail prematurely. First resolve the problem, users, constraints, No-Gos, appetite, and success criteria; only then draft the G1 brief.",
+  const graphParticipationActive = prefs.participationMode !== "plain-chat";
+  const grillMeEnabled = graphParticipationActive && (prefs.grillMeEnabled === true || dialogMode === "grill-me");
+  const ideasEnabled = graphParticipationActive && (prefs.ideasEnabled === true || dialogMode === "brainstorm");
+  const lines = [
+    "Graph Orchestrator dialog mode: " + dialogMode + ".",
+    "Active composer preferences: participation=" + prefs.participationMode + ", route=" + prefs.routeOverride + ", qualityLoop=" + prefs.qualityLoopMode + ", appetite=" + prefs.appetitePreset + ", grillMe=" + String(grillMeEnabled) + ", ideas=" + String(ideasEnabled) + ".",
+    "Layer 1 — Owner dialogue: communicate in plain, non-technical language. Explain what changed or what decision is needed, not internal orchestration mechanics; keep every question short and concrete.",
+    "When a decision or clarification is needed, prefer an interactive bb-bridge:AskUserQuestion choice card when that tool is available. Otherwise present concise A/B/C options in chat, mark one as the recommendation, and say why in one sentence.",
+    "Layer 2 — Work-type routing: before calling graph_orchestrator_handoff_start or graph_orchestrator_spawn_role, classify the request as exactly one workType: backend | frontend-design | content-post | marketing-ads | research-docs. Pass that workType in the tool input when the tool supports it; otherwise state it explicitly in the goal or discovery brief.",
+    "Routing rules: tiny corrections go to fix; implementation, refactors, APIs, and infrastructure go to backend; visual, site, UI, design, or 3D work goes to frontend-design; posts, threads, newsletters, scripts, and copy go to content-post; acquisition, campaigns, positioning, and ads go to marketing-ads; investigation, plans, documentation, and synthesis go to research-docs.",
+    "Layer 3 — Conversation mode composition:",
+  ];
+
+  if (prefs.participationMode === "plain-chat") {
+    lines.push(
+      "plain-chat is active: stay a normal chat assistant, do not inspect project memory or launch orchestration unless the owner explicitly re-enables Graph Orchestrator.",
     );
-  } else if (dialogMode === "brainstorm") {
-    base.push(
-      "Explore the solution space as divergent A/B/C options with explicit trade-offs, risk, appetite, and reversibility.",
-      "Do not launch coders or implementation runs in this mode. When an option is promising but not ready for delivery, save it with graph_orchestrator_pm_save_idea so it lands in .orchestrator/wiki/IDEAS.md.",
-    );
-  } else if (dialogMode === "roadmap") {
-    base.push(
-      "Read .orchestrator/wiki/ROADMAP.md before recommending work. Recommend the next milestone with its dependencies, approximate size, and why it is the correct next slice.",
-      "Prefer unfinished milestones over new scope, call out blocked dependencies, and save genuinely new ideas instead of silently expanding the roadmap.",
+  } else if (prefs.participationMode === "on-demand") {
+    lines.push(
+      "On-demand mode is active: chat normally, but use graph_orchestrator_* tools only when the owner explicitly asks for grounding, planning, memory, or pipeline work.",
     );
   } else {
-    base.push(
-      "Use the standard gated workflow: ground the repository, clarify only material unknowns, draft A/B/C discovery options when needed, and never self-approve the owner's G1 gate.",
+    lines.push(
+      "Default pm-and-graph mode: chat naturally and answer questions directly. Inspect the project passport or memory when it materially improves the answer, route tiny edits to fix, route posts/copy to content-post, and propose A/B/C G1 discovery briefs before major features instead of silently starting implementation.",
     );
   }
-  return base.join("\n");
+
+  if (grillMeEnabled) {
+    lines.push(
+      "Grill-Me layer is ON: before starting work, ask only 1-2 high-leverage questions per turn and wait for the owner's answer. Use choice cards or concrete options whenever useful. Do not write code, spawn workers, or start a handoff until the problem, users, constraints, No-Gos, appetite, and success criteria are clear.",
+    );
+  }
+  if (ideasEnabled) {
+    lines.push(
+      "Ideas layer is ON: diverge the solution space into distinct A/B/C options with trade-offs, risk, appetite, and reversibility. Save promising but not-yet-selected ideas with graph_orchestrator_pm_save_idea so they land in .orchestrator/wiki/IDEAS.md instead of disappearing from the conversation.",
+    );
+  }
+  if (grillMeEnabled && ideasEnabled) {
+    lines.push(
+      "Grill-Me and Ideas are both ON simultaneously: first finish the 1-2 question grill, then branch into A/B/C options, and save the strong non-selected alternatives as ideas. These modes are composable, not mutually exclusive.",
+    );
+  }
+
+  if (dialogMode === "roadmap") {
+    lines.push(
+      "Roadmap mode is ON: read .orchestrator/wiki/ROADMAP.md before recommending work. Recommend the next milestone with dependencies, approximate size, and why it is the correct next slice; prefer unfinished milestones over new scope, call out blocked dependencies, and save genuinely new ideas instead of silently expanding the roadmap.",
+    );
+  } else if (!grillMeEnabled && !ideasEnabled && dialogMode === "standard") {
+    lines.push(
+      "Standard mode remains the normal default: there is no mandatory interview and no mandatory brainstorm. Clarify only material unknowns, keep the owner in control of G1, and never self-approve the owner's gate.",
+    );
+  }
+
+  return lines.join("\n");
 }

@@ -14,6 +14,7 @@ import {
   type HandoffStageThreadStatus,
   type HandoffVerdictStatus,
   type HandoffWaveTask,
+  type HandoffWorkType,
 } from "@/src/contracts/handoff-schemas";
 import { CORE_BRIDGE_MIGRATION_STATEMENTS } from "@/src/modules/core-bridge/server";
 import { DAG_SQLITE_MIGRATION_STATEMENTS } from "@/src/modules/dag-engine/server";
@@ -34,6 +35,7 @@ export const HANDOFF_MIGRATION_STATEMENTS: readonly string[] = [
   "CREATE INDEX IF NOT EXISTS idx_handoff_pipelines_project_status ON handoff_pipelines (project_id, status, created_at)",
   "CREATE INDEX IF NOT EXISTS idx_handoff_pipelines_run ON handoff_pipelines (run_id)",
   "CREATE INDEX IF NOT EXISTS idx_handoff_stage_threads_pipeline_stage ON handoff_stage_threads (pipeline_id, stage, status)",
+  "ALTER TABLE handoff_pipelines ADD COLUMN work_type TEXT NOT NULL DEFAULT 'backend'",
 ];
 
 export interface HandoffSqliteRepoOptions {
@@ -50,6 +52,7 @@ export interface CreateHandoffPipelineInput {
   hostId: string | null;
   parentThreadId: string | null;
   routeKind: HandoffRouteKind;
+  workType?: HandoffWorkType;
   title: string;
   goal: string;
   qualityLoopMode: HandoffQualityLoopMode;
@@ -125,6 +128,7 @@ interface HandoffPipelineRow {
   host_id: string | null;
   parent_thread_id: string | null;
   route_kind: string;
+  work_type: string;
   title: string;
   goal: string;
   quality_loop_mode: string;
@@ -191,6 +195,7 @@ function toPipelineRecord(row: HandoffPipelineRow): HandoffPipelineRecord {
     hostId: row.host_id,
     parentThreadId: row.parent_thread_id,
     routeKind: row.route_kind,
+    workType: row.work_type,
     title: row.title,
     goal: row.goal,
     qualityLoopMode: row.quality_loop_mode,
@@ -239,7 +244,7 @@ function toStageThreadRecord(row: HandoffStageThreadRow): HandoffStageThreadReco
 
 function pipelineSelectColumns(): string {
   return "pipeline_id, run_id, project_id, environment_id, workspace_root, host_id, parent_thread_id, " +
-    "route_kind, title, goal, quality_loop_mode, max_fix_rounds, auto_escalate_failures, " +
+    "route_kind, work_type, title, goal, quality_loop_mode, max_fix_rounds, auto_escalate_failures, " +
     "max_parallel_workers, pilot_first_required, allow_green_auto_advance, stage, status, fix_round, " +
     "current_wave_index, wave_tasks_json, error, created_at, updated_at, completed_at";
 }
@@ -315,10 +320,10 @@ export function createHandoffSqliteRepo(
     const insert = database.transaction(() => {
       database.prepare(
         "INSERT INTO handoff_pipelines (pipeline_id, run_id, project_id, environment_id, workspace_root, host_id, " +
-          "parent_thread_id, route_kind, title, goal, quality_loop_mode, max_fix_rounds, auto_escalate_failures, " +
+          "parent_thread_id, route_kind, work_type, title, goal, quality_loop_mode, max_fix_rounds, auto_escalate_failures, " +
           "max_parallel_workers, pilot_first_required, allow_green_auto_advance, stage, status, fix_round, " +
           "current_wave_index, wave_tasks_json, error, created_at, updated_at, completed_at) VALUES " +
-          "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, ?, NULL, ?, ?, NULL)",
+          "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, ?, NULL, ?, ?, NULL)",
       ).run(
         pipelineId,
         input.runId,
@@ -328,6 +333,7 @@ export function createHandoffSqliteRepo(
         input.hostId,
         input.parentThreadId,
         input.routeKind,
+        input.workType ?? "backend",
         input.title,
         input.goal,
         input.qualityLoopMode,

@@ -187,9 +187,15 @@ export const composerPrefsSchema = z.strictObject({
   qualityLoopMode: qualityLoopModeSchema,
   appetitePreset: appetitePresetSchema,
   dialogMode: dialogModeSchema.default("standard"),
+  grillMeEnabled: z.boolean().default(false),
+  ideasEnabled: z.boolean().default(false),
 });
 type ComposerPrefsSchemaOutput = z.infer<typeof composerPrefsSchema>;
-export type ComposerPrefs = Omit<ComposerPrefsSchemaOutput, "dialogMode"> & { dialogMode?: DialogMode };
+export type ComposerPrefs = Omit<ComposerPrefsSchemaOutput, "dialogMode" | "grillMeEnabled" | "ideasEnabled"> & {
+  dialogMode?: DialogMode;
+  grillMeEnabled?: boolean;
+  ideasEnabled?: boolean;
+};
 
 export const roleModelBindingSchema = z.strictObject({
   providerId: z.string().min(1),
@@ -300,6 +306,8 @@ export type PmGetComposerPrefsInput = z.infer<typeof pmGetComposerPrefsInputSche
 export const composerPrefsWireSchema = z.strictObject({
   ...composerPrefsSchema.shape,
   dialogMode: dialogModeSchema.optional(),
+  grillMeEnabled: z.boolean().optional(),
+  ideasEnabled: z.boolean().optional(),
 });
 export type ComposerPrefsWire = z.infer<typeof composerPrefsWireSchema>;
 
