@@ -65,6 +65,7 @@ export interface SettingsService {
   updateSettings(input: OrchestratorSettings): Promise<OrchestratorSettings>;
   getComposerPrefs(threadId: string | null): Promise<ComposerPrefs>;
   getCachedThreadComposerPrefs(threadId: string): ComposerPrefs | null;
+  getCachedDefaultComposerPrefs(): ComposerPrefs;
   setComposerPrefs(threadId: string | null, prefs: ComposerPrefs, signal?: AbortSignal): Promise<ComposerPrefs>;
 }
 
@@ -151,6 +152,14 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
   const settingsKvRepo = options.settingsKvRepo;
   const coreBridgeService = options.coreBridgeService;
   const explicitThreadPrefs = new Map<string, ComposerPrefs>();
+  let cachedDefaultPrefs: ComposerPrefs = defaultComposerPrefs();
+
+  // Warm default composer prefs from KV asynchronously so fresh threads use saved global defaults.
+  void settingsKvRepo.readRawComposerPrefs(null).then((raw) => {
+    if (raw !== null && raw !== undefined) {
+      cachedDefaultPrefs = parseResilientComposerPrefs(raw);
+    }
+  }).catch(() => undefined);
 
   async function getSettings(): Promise<OrchestratorSettings> {
     return parseResilientOrchestratorSettings(await settingsKvRepo.readRawSettings());
@@ -190,7 +199,9 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
   async function getComposerPrefs(threadId: string | null): Promise<ComposerPrefs> {
     const raw = await settingsKvRepo.readRawComposerPrefs(threadId);
     const parsed = parseResilientComposerPrefs(raw);
-    if (threadId !== null && raw !== null && raw !== undefined) {
+    if (threadId === null) {
+      cachedDefaultPrefs = parsed;
+    } else {
       explicitThreadPrefs.set(threadId, parsed);
     }
     return parsed;
@@ -200,6 +211,10 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
     return explicitThreadPrefs.get(threadId) ?? null;
   }
 
+  function getCachedDefaultComposerPrefs(): ComposerPrefs {
+    return cachedDefaultPrefs;
+  }
+
   async function setComposerPrefs(
     threadId: string | null,
     prefs: ComposerPrefs,
@@ -207,7 +222,9 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
   ): Promise<ComposerPrefs> {
     const validated = canonicalComposerPrefs(composerPrefsSchema.parse(prefs));
     await settingsKvRepo.writeComposerPrefs(threadId, validated, signal);
-    if (threadId !== null) {
+    if (threadId === null) {
+      cachedDefaultPrefs = validated;
+    } else {
       explicitThreadPrefs.set(threadId, validated);
     }
     logger.debug("setComposerPrefs", "Composer preferences updated", {
@@ -222,6 +239,7 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
     updateSettings,
     getComposerPrefs,
     getCachedThreadComposerPrefs,
+    getCachedDefaultComposerPrefs,
     setComposerPrefs,
   };
 }

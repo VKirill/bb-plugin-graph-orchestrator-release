@@ -978,13 +978,30 @@ function GrowthUnblockCard(props: { projectId: string | null }): React.JSX.Eleme
   );
 }
 
+function isNavigableStageThread(thread: HandoffStageThreadRecord): boolean {
+  return (
+    thread.role !== "host" &&
+    !thread.threadId.startsWith("host-stage0:") &&
+    !thread.threadId.startsWith("content-ai-detect:") &&
+    !thread.threadId.startsWith("synthetic:")
+  );
+}
+
 function activeStageThread(stageThreads: readonly HandoffStageThreadRecord[]): HandoffStageThreadRecord | null {
-  return stageThreads.find((thread) => thread.status === "running") ?? stageThreads[0] ?? null;
+  return (
+    stageThreads.find((thread) => thread.status === "running" && isNavigableStageThread(thread)) ??
+    [...stageThreads].reverse().find((thread) => isNavigableStageThread(thread)) ??
+    stageThreads[stageThreads.length - 1] ??
+    null
+  );
 }
 
 function stageModelBadge(stageThread: HandoffStageThreadRecord | null): string {
   if (stageThread === null) {
     return "модель уточняется";
+  }
+  if (stageThread.role === "host" || stageThread.modelRole === "deterministic-ai-slop" || stageThread.modelRole === "stage0-zero-llm") {
+    return "локальная проверка";
   }
   const parts = [stageThread.providerId, stageThread.model].filter((part): part is string => part !== null && part !== "");
   return parts.length === 0 ? "модель уточняется" : parts.join(" · ");

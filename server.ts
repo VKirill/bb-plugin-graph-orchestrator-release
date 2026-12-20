@@ -78,6 +78,7 @@ import {
   createPmSqliteRepo,
   createSettingsKvRepo,
   createSettingsService,
+  parseResilientComposerPrefs,
   registerPmTools,
 } from "@/src/modules/pm-room/server";
 import { REVIEW_GATE_MIGRATION_STATEMENTS, REVIEW_GATE_TOOL_NAMES, createReviewGateService, createReviewGateSqliteRepo, createReviewHostClientRepo, createReviewRpcHandlers, registerReviewTools } from "@/src/modules/review-gate/server";
@@ -274,7 +275,75 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
         allowGreenAutoAdvance: settings.allowGreenAutoAdvance,
       };
     },
+    runStage0Check: async ({ pipeline }) => {
+      let workspaceRoot = pipeline.workspaceRoot;
+      let hostId = pipeline.hostId;
+      if (workspaceRoot === null || hostId === null) {
+        try {
+          const passport = await pmRoomService.getProjectPassport({
+            projectId: pipeline.projectId,
+            ...(pipeline.parentThreadId !== null ? { threadId: pipeline.parentThreadId } : {}),
+            ...(workspaceRoot !== null ? { workspaceRoot } : {}),
+            ...(hostId !== null ? { hostId } : {}),
+          });
+          workspaceRoot = workspaceRoot ?? passport.workspaceRoot;
+          hostId = hostId ?? passport.hostId;
+        } catch {
+          // Fall through to workspace check below.
+        }
+      }
+      if (workspaceRoot === null || hostId === null) {
+        return {
+          ok: true,
+          summary: "Stage-0 deterministic check skipped: no bound repository workspace/host on pipeline.",
+        };
+      }
+      try {
+        const diffCheck = await executionHostClientRepo.runZeroLeakWorker(
+          {
+            workspaceRoot,
+            argv: ["git", "diff", "--check"],
+            timeoutMs: 30000,
+          },
+          { hostId, timeoutMs: 35000 },
+        );
+        if (diffCheck.timedOut) {
+          return {
+            ok: false,
+            blockers: ["Stage-0 git diff --check timed out on host " + hostId],
+            summary: "Stage-0 host check timed out.",
+          };
+        }
+        if (diffCheck.exitCode === 0) {
+          return {
+            ok: true,
+            summary: "Stage-0 Zero-Leak host check passed (git diff --check exit 0 on " + hostId + ").",
+          };
+        }
+        const combined = (diffCheck.stdoutSnippet + "\n" + diffCheck.stderrSnippet).trim();
+        if (/not a git repository/i.test(combined)) {
+          return {
+            ok: true,
+            summary: "Stage-0 passed: bound workspace is not a git repository.",
+          };
+        }
+        return {
+          ok: false,
+          blockers: [
+            "Stage-0 git diff --check failed (exit " + String(diffCheck.exitCode) + "): " +
+              (combined.slice(0, 600) || "conflict markers or whitespace error detected"),
+          ],
+          summary: "Stage-0 detected repository diff or conflict-marker defects.",
+        };
+      } catch (error) {
+        return {
+          ok: false,
+          error: "stage0_host_error: " + (error instanceof Error ? error.message : String(error)),
+        };
+      }
+    },
     resolveProjectContext: async (pipeline) => {
+      const sections: string[] = [];
       try {
         const passport = await pmRoomService.getProjectPassport({
           projectId: pipeline.projectId,
@@ -282,21 +351,68 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
           ...(pipeline.workspaceRoot !== null ? { workspaceRoot: pipeline.workspaceRoot } : {}),
           ...(pipeline.hostId !== null ? { hostId: pipeline.hostId } : {}),
         });
-        if (!passport.connected) {
-          return null;
+        if (passport.connected) {
+          sections.push([
+            `Project mode: ${passport.mode}`,
+            ...(passport.detectedStacks.length > 0 ? [`Stacks: ${passport.detectedStacks.join(", ")}`] : []),
+            ...(passport.targetArchitecture !== null ? [`Target architecture: ${passport.targetArchitecture}`] : []),
+            ...(passport.productSummary !== "" ? [`Product: ${passport.productSummary}`] : []),
+            ...(passport.architectureSummary !== "" ? [`Architecture: ${passport.architectureSummary}`] : []),
+            ...(passport.noGos.length > 0 ? [`No-Gos: ${passport.noGos.join("; ")}`] : []),
+          ].join("\n"));
         }
-        const lines: string[] = [
-          `Project mode: ${passport.mode}`,
-          ...(passport.detectedStacks.length > 0 ? [`Stacks: ${passport.detectedStacks.join(", ")}`] : []),
-          ...(passport.targetArchitecture !== null ? [`Target architecture: ${passport.targetArchitecture}`] : []),
-          ...(passport.productSummary !== "" ? [`Product: ${passport.productSummary}`] : []),
-          ...(passport.architectureSummary !== "" ? [`Architecture: ${passport.architectureSummary}`] : []),
-          ...(passport.noGos.length > 0 ? [`No-Gos: ${passport.noGos.join("; ")}`] : []),
-        ];
-        return lines.join("\n");
       } catch {
-        return null;
+        // Passport lookup is best-effort.
       }
+      try {
+        const matchedPlaybook = playbookDreamerService.matchPlaybook(pipeline.goal);
+        if (matchedPlaybook !== null) {
+          const stageHints = matchedPlaybook.stages.map((s) => s.label).join(" -> ");
+          sections.push(
+            `Matched playbook: ${matchedPlaybook.title} (${matchedPlaybook.slug}, domain=${matchedPlaybook.domain})` +
+              (stageHints !== "" ? `\nPlaybook stages: ${stageHints}` : ""),
+          );
+        }
+        const domainMap: Record<string, string> = {
+          backend: "engineering",
+          "frontend-design": "design-ui",
+          "content-post": "organic-social",
+          "marketing-ads": "paid-ads",
+          "research-docs": "research",
+        };
+        const tasteDomain = matchedPlaybook?.domain ?? domainMap[pipeline.workType ?? "backend"];
+        const taste = playbookDreamerService.listTasteExemplars(
+          tasteDomain === undefined ? {} : { domain: tasteDomain },
+        );
+        const approved = taste.filter((item) => item.polarity === "approved").slice(0, 3);
+        const rejected = taste.filter((item) => item.polarity === "rejected").slice(0, 3);
+        if (approved.length > 0 || rejected.length > 0) {
+          const tasteLines: string[] = ["Learned owner taste exemplars (15/15 window):"];
+          for (const item of approved) {
+            tasteLines.push("- [LIKE] " + item.excerpt.slice(0, 220));
+          }
+          for (const item of rejected) {
+            tasteLines.push("- [AVOID] " + item.excerpt.slice(0, 220) + (item.reason ? " (reason: " + item.reason.slice(0, 140) + ")" : ""));
+          }
+          sections.push(tasteLines.join("\n"));
+        }
+      } catch {
+        // Playbook/taste context is best-effort.
+      }
+      try {
+        const m8 = creativePortfolioService.getOverview();
+        const topGenes = m8.promotedGenes.slice(0, 3);
+        if (topGenes.length > 0) {
+          sections.push(
+            "Promoted Harness Genes (paired-2σ verified):\n" +
+              topGenes.map((g) => `- [${g.component} / ${g.pathology} · z=${g.zScore}] ${g.patchSummary}`).join("\n"),
+          );
+        }
+      } catch {
+        // M8 gene bank lookup is best-effort.
+      }
+      const joined = sections.join("\n\n").trim();
+      return joined === "" ? null : joined.slice(0, 3200);
     },
     nowFn,
   });
@@ -311,8 +427,13 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
   activeLifecycleHandler = coreBridgeService.createLifecycleHandler();
   coreBridgeService.registerRolePolicies({
     pluginToolNames: ALL_PLUGIN_TOOL_NAMES,
-    resolveComposerConfig: (threadId) => {
-      const prefs = settingsService.getCachedThreadComposerPrefs(threadId);
+    resolveComposerConfig: (threadId, ctx) => {
+      const cached = threadId !== "" ? settingsService.getCachedThreadComposerPrefs(threadId) : null;
+      const fromMetadata =
+        cached === null && ctx?.metadataComposerPrefs !== undefined && ctx.metadataComposerPrefs !== null
+          ? parseResilientComposerPrefs(ctx.metadataComposerPrefs)
+          : null;
+      const prefs = cached ?? fromMetadata ?? (ctx?.allowDefaultFallback === true ? settingsService.getCachedDefaultComposerPrefs() : null);
       if (prefs === null) {
         return null;
       }
@@ -325,7 +446,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
           instructions: [
             "Graph Orchestrator is active in On-Demand mode for this thread.",
             `Active preferences: route=${prefs.routeOverride}, qualityLoop=${prefs.qualityLoopMode}, appetite=${prefs.appetitePreset}.`,
-            "Use graph_orchestrator_* tools when the owner asks to ground a project, draft a discovery brief, compile a DAG, or inspect runs/memory.",
+            "Use graph_orchestrator_* tools when the owner asks to ground a project, check playbooks/dreamer digest, draft a discovery brief, compile a DAG, evaluate M8 portfolios/KPIs, resolve M9 capabilities/unblock cards, or inspect runs/memory.",
           ].join("\n"),
         };
       }
@@ -333,7 +454,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
         tools: [...ALL_PLUGIN_TOOL_NAMES],
         instructions: [
           buildDialogModeInstructions(prefs),
-          "Core workflow: (1) inspect passport/grounding via graph_orchestrator_pm_passport or graph_orchestrator_pm_ground and check memory via graph_orchestrator_memory_search; (2) if the project is not onboarded yet, guide onboarding via graph_orchestrator_pm_onboard; (3) for feature work, propose 3 concrete A/B/C options with appetite and No-Gos via graph_orchestrator_pm_propose_brief (never self-approve G1); (4) after G1 approval or for standalone content/fix/research work, launch graph_orchestrator_handoff_start with matching routeKind and workType (backend | frontend-design | content-post | marketing-ads | research-docs); (5) emit ::graph-orch{run=\"<runId>\" brief=\"<briefId>\"} on milestones and record lessons via graph_orchestrator_distiller_record_event.",
+          "Core workflow: (1) inspect passport/grounding via graph_orchestrator_pm_passport or graph_orchestrator_pm_ground and check memory via graph_orchestrator_memory_search; (2) if the project is not onboarded yet, guide onboarding via graph_orchestrator_pm_onboard; (3) check graph_orchestrator_playbook_list for a matching domain playbook and graph_orchestrator_dreamer_digest for learned taste rules; (4) for feature work, propose 3 concrete A/B/C options with appetite and No-Gos via graph_orchestrator_pm_propose_brief (never self-approve G1); (5) after G1 approval or for standalone content/fix/research/marketing work, launch graph_orchestrator_handoff_start with matching routeKind and workType (backend | frontend-design | content-post | marketing-ads | research-docs); (6) for creative/marketing divergence or delayed metrics use graph_orchestrator_m8_portfolio and graph_orchestrator_m8_kpi, and for missing tools or login/CAPTCHA/spend blockers use graph_orchestrator_m9_resolve_capability and graph_orchestrator_m9_unblock_card; (7) emit ::graph-orch{run=\"<runId>\" brief=\"<briefId>\"} on milestones and record lessons via graph_orchestrator_distiller_record_event.",
         ].join("\n"),
       };
     },

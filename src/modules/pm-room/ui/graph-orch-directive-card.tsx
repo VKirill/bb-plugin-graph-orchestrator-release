@@ -95,7 +95,11 @@ function formatModelLabel(stageThreads: readonly HandoffStageThreadRecord[]): st
     return null;
   }
   const latest = stageThreads[stageThreads.length - 1]!;
-  if (latest.role === "deterministic-ai-slop" || latest.role === "stage0-verify") {
+  if (
+    latest.role === "host" ||
+    latest.modelRole === "deterministic-ai-slop" ||
+    latest.modelRole === "stage0-zero-llm"
+  ) {
     return "локальная проверка";
   }
   const models = [...new Set(
@@ -206,17 +210,27 @@ function buildLiveStageRows(
   });
 }
 
+function isNavigableStageThread(item: HandoffStageThreadRecord): boolean {
+  return (
+    item.role !== "host" &&
+    item.threadId.startsWith("thr_") &&
+    !item.threadId.startsWith("synthetic:") &&
+    !item.threadId.startsWith("host-stage0:") &&
+    !item.threadId.startsWith("content-ai-detect:")
+  );
+}
+
 function activeStageThreadForPipeline(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
 ): HandoffStageThreadRecord | null {
-  const running = stageThreads.find((item) => item.status === "running");
+  const running = stageThreads.find((item) => item.status === "running" && isNavigableStageThread(item));
   if (running !== undefined) {
     return running;
   }
   for (let index = stageThreads.length - 1; index >= 0; index -= 1) {
     const candidate = stageThreads[index]!;
-    if (candidate.threadId.startsWith("thr_") && !candidate.threadId.startsWith("synthetic:")) {
+    if (isNavigableStageThread(candidate)) {
       return candidate;
     }
   }

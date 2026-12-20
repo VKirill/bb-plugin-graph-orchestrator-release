@@ -61,9 +61,17 @@ export interface ResolvedComposerAgentConfig {
   instructions?: string;
 }
 
+export interface ResolveComposerConfigContext {
+  metadataComposerPrefs?: unknown;
+  allowDefaultFallback?: boolean;
+}
+
 export interface RegisterSessionPoliciesOptions {
   pluginToolNames?: readonly string[];
-  resolveComposerConfig?: (threadId: string) => ResolvedComposerAgentConfig | null;
+  resolveComposerConfig?: (
+    threadId: string,
+    context?: ResolveComposerConfigContext,
+  ) => ResolvedComposerAgentConfig | null;
 }
 
 export interface RegisterSessionPoliciesResult {
@@ -551,6 +559,14 @@ export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOpti
       return typeof rec?.["threadId"] === "string" ? rec["threadId"] : "";
     };
 
+    const extractConfigureMetadataComposerPrefs = (ctx: unknown): unknown => {
+      const rec = asRecord(ctx);
+      const thread = asRecord(rec?.["thread"]);
+      const pluginMeta = asRecord(thread?.["pluginMetadata"]) ?? asRecord(rec?.["pluginMetadata"]);
+      const ownMeta = asRecord(pluginMeta?.["graph-orchestrator"]) ?? pluginMeta;
+      return ownMeta?.["composerPrefs"];
+    };
+
     const configure = asFn(agents?.["configure"]);
     if (configure !== undefined) {
       try {
@@ -567,8 +583,11 @@ export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOpti
               : { tools: [...pluginToolNames], skills: [] };
           }
           const threadId = extractConfigureThreadId(ctx);
-          if (threadId !== "" && resolveComposerConfig !== undefined) {
-            const composerCfg = resolveComposerConfig(threadId);
+          if (resolveComposerConfig !== undefined) {
+            const composerCfg = resolveComposerConfig(threadId, {
+              metadataComposerPrefs: extractConfigureMetadataComposerPrefs(ctx),
+              allowDefaultFallback: false,
+            });
             if (composerCfg !== null) {
               return composerCfg.instructions !== undefined
                 ? { tools: [...composerCfg.tools], skills: [], instructions: composerCfg.instructions }

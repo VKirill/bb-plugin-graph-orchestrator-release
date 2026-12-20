@@ -1,0 +1,171 @@
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import registerPluginServer from "@/server";
+
+describe("v0.7.2 full seam integration (Stage-0, cold-start AI-PM prompt, taste/playbook/gene injection)", () => {
+  it("gives fresh threads full v0.7 AI-PM instructions, honors restart metadata composerPrefs, injects playbook/taste/genes, and runs fix handoff through wired Stage-0", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "go-v072-seams-"));
+    let configureCallback: ((ctx: unknown) => unknown) | null = null;
+    const eventHandlers = new Map<string, (payload: unknown) => Promise<void> | void>();
+    const spawnedPrompts: { title: string; prompt: string }[] = [];
+    let spawnCounter = 0;
+
+    const host = createFakePluginHost({ pluginId: "graph-orchestrator", dataDir });
+    const patchedBb = {
+      ...host.bb,
+      events: {
+        on(event: string, handler: (payload: unknown) => Promise<void> | void) {
+          eventHandlers.set(event, handler);
+        },
+      },
+      agents: {
+        ...host.bb.agents,
+        configure(fn: (ctx: unknown) => unknown) {
+          configureCallback = fn;
+        },
+      },
+      sdk: {
+        ...host.bb.sdk,
+        threads: {
+          ...host.bb.sdk.threads,
+          async spawn(args: { title?: string; prompt?: string }) {
+            spawnCounter += 1;
+            spawnedPrompts.push({ title: args.title ?? "", prompt: args.prompt ?? "" });
+            return {
+              thread: { id: "thr_spawn_" + String(spawnCounter) },
+            };
+          },
+        },
+      },
+    };
+
+    try {
+      registerPluginServer(patchedBb as unknown as typeof host.bb);
+
+      // 1. Unrelated thread without composer prefs stays clean (no prompt leakage)
+      expect(configureCallback).not.toBeNull();
+      const unrelatedCfg = configureCallback!({ thread: { id: "thr_unrelated_other" } }) as {
+        tools: string[];
+        instructions?: string;
+      };
+      expect(unrelatedCfg.tools.length).toBe(26);
+      expect(unrelatedCfg.instructions).toBeUndefined();
+
+      // 1b. Live thread where composer mounted (pmGetComposerPrefs) immediately receives full v0.7 AI-PM instructions
+      const callRpc = async <T>(method: string, input: unknown): Promise<T> =>
+        await host.harness.behavior.callRpc(method, input) as T;
+
+      await callRpc("pmGetComposerPrefs", { threadId: "thr_brand_new" });
+      const freshCfg = configureCallback!({ thread: { id: "thr_brand_new" } }) as {
+        tools: string[];
+        instructions?: string;
+      };
+      expect(freshCfg.tools.length).toBe(26);
+      expect(freshCfg.instructions).toContain("graph_orchestrator_playbook_list");
+      expect(freshCfg.instructions).toContain("graph_orchestrator_dreamer_digest");
+      expect(freshCfg.instructions).toContain("graph_orchestrator_m8_portfolio");
+      expect(freshCfg.instructions).toContain("graph_orchestrator_m9_unblock_card");
+
+      // 2. Restarted thread recovers persisted pluginMetadata.composerPrefs (plain-chat & grill-me)
+      const plainCfg = configureCallback!({
+        thread: {
+          id: "thr_restarted_plain",
+          pluginMetadata: {
+            "graph-orchestrator": {
+              composerPrefs: { participationMode: "plain-chat" },
+            },
+          },
+        },
+      }) as { tools: string[]; instructions?: string };
+      expect(plainCfg.tools).toEqual([]);
+      expect(plainCfg.instructions).toBeUndefined();
+
+      const grillCfg = configureCallback!({
+        thread: {
+          id: "thr_restarted_grill",
+          pluginMetadata: {
+            "graph-orchestrator": {
+              composerPrefs: { participationMode: "pm-and-graph", grillMeEnabled: true },
+            },
+          },
+        },
+      }) as { tools: string[]; instructions?: string };
+      expect(grillCfg.instructions).toContain("Grill-Me layer is ON");
+
+      // 3. Seed an M8 promoted Harness Gene + Dreamer taste exemplar so handoff injects them
+
+      await callRpc("m8RegisterHarnessGene", {
+        component: "code-worker",
+        pathology: "missing-null-guard",
+        activationBeacon: "api-handler",
+        patchSummary: "Always check undefined before reading nested RPC payload.",
+        pairedDeltas: [0.15, 0.14, 0.16, 0.13, 0.15],
+      });
+
+      await callRpc("dreamerRunNow", {
+        trigger: "manual",
+        sampleThreads: [
+          {
+            threadId: "thr_taste_src",
+            projectId: "proj_seam",
+            title: "Backend API fix",
+            updatedAt: Date.now(),
+            turns: [
+              { role: "assistant", text: "Added silent catch block swallowing errors." },
+              { role: "user", text: "Криво, переделай, не прячь ошибки!" },
+            ],
+          },
+        ],
+      });
+
+      // 4. Start a real "fix" autonomous handoff pipeline (without workspace -> Stage-0 skips cleanly instead of stage0_unavailable!)
+      const started = await callRpc<{ ok: boolean; pipeline: { stage: string; status: string } }>(
+        "handoffStartPipeline",
+        {
+          runId: "run_v072_fix_seam",
+          projectId: "proj_seam",
+          routeKind: "fix",
+          workType: "backend",
+          title: "Fix API null guard",
+          goal: "Fix backend API error handling without swallowing exceptions.",
+        },
+      );
+      expect(started.ok).toBe(true);
+      expect(started.pipeline.stage).toBe("wave_exec");
+      expect(spawnedPrompts.length).toBeGreaterThanOrEqual(1);
+
+      // Verify enriched <handoff_context> includes matched playbook + learned [AVOID] taste + promoted M8 gene!
+      const workerPrompt = spawnedPrompts[0]!.prompt;
+      expect(workerPrompt).toContain("Matched playbook:");
+      expect(workerPrompt).toContain("Learned owner taste exemplars");
+      expect(workerPrompt).toContain("[AVOID]");
+      expect(workerPrompt).toContain("Promoted Harness Genes");
+      expect(workerPrompt).toContain("Always check undefined before reading nested RPC payload.");
+
+      // 5. Simulate wave_exec thread.idle -> wired Stage-0 passes -> advances automatically to review_fanout!
+      const idleHandler = eventHandlers.get("thread.idle");
+      expect(idleHandler).toBeDefined();
+      await idleHandler!({
+        thread: { id: "thr_spawn_1" },
+        lastAssistantText: "Fixed null guard.\nHANDOFF_STATUS: pass\nHANDOFF_SUMMARY: Null guard added and verified.\nHANDOFF_BLOCKERS: []",
+      });
+
+      const afterStage0 = await callRpc<{
+        pipeline: { stage: string; status: string; error: string | null };
+        stageThreads: { stage: string; verdict: string | null; summary: string | null }[];
+      }>("handoffGetStatus", { runId: "run_v072_fix_seam" });
+      expect(afterStage0.pipeline.status).toBe("running");
+      expect(afterStage0.pipeline.error).toBeNull();
+      expect(afterStage0.pipeline.stage).toBe("review_fanout");
+      const stage0Row = afterStage0.stageThreads.find((row) => row.stage === "stage0_verify");
+      expect(stage0Row?.verdict).toBe("pass");
+      expect(stage0Row?.summary).toContain("Stage-0");
+    } finally {
+      await host.harness.lifecycle.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+});
