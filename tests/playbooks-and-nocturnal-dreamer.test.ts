@@ -212,4 +212,74 @@ describe("v0.5.0 playbooks & nocturnal dreamer SQLite integration", () => {
       rmSync(dataDir, { recursive: true, force: true });
     }
   });
+
+  it("paginates BB 0.52 threads.list across projects and parses kind=conversation rows while skipping system/agent initiators", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "go-dreamer-v071-"));
+    const host = createFakePluginHost({ pluginId: "graph-orchestrator", dataDir });
+    const db = host.bb.storage.database();
+    db.pragma("foreign_keys = ON");
+    host.bb.storage.migrate(db, [...ALL_MIGRATION_STATEMENTS]);
+
+    const nowMs = 1_797_800_000_000;
+    const oldPage = Array.from({ length: 100 }, (_, idx) => ({
+      id: "thr_old_" + String(idx),
+      projectId: "proj_aaa",
+      title: "Old thread " + String(idx),
+      updatedAt: nowMs - 200 * 3600 * 1000,
+      parentThreadId: null,
+    }));
+    const recentPage = [
+      {
+        id: "thr_recent_live",
+        projectId: "proj_zzz",
+        title: null,
+        titleFallback: "Живой чат по SelfyStudio",
+        updatedAt: nowMs - 2 * 3600 * 1000,
+        parentThreadId: null,
+      },
+    ];
+
+    const listMock = vi.fn(async (args: { offset?: number }) => (args.offset === 0 ? oldPage : recentPage));
+    const timelineMock = vi.fn(async () => ({
+      rows: [
+        { kind: "conversation", role: "user", initiator: "system", text: "[bb system] child completed" },
+        { kind: "conversation", role: "assistant", text: "Готово, добавил карточку." },
+        { kind: "conversation", role: "user", initiator: "user", text: "На телефоне криво, переделай пожалуйста!" },
+        { kind: "conversation", role: "assistant", text: "Починил сетку и проверил на 390px." },
+        { kind: "conversation", role: "user", initiator: "user", text: "Круто, теперь идеально!" },
+      ],
+    }));
+
+    const patchedBb = {
+      ...host.bb,
+      sdk: {
+        ...host.bb.sdk,
+        threads: {
+          ...host.bb.sdk.threads,
+          list: listMock,
+          timeline: timelineMock,
+        },
+      },
+    };
+
+    try {
+      const repo = createPlaybookDreamerSqliteRepo(host.bb, { nowFn: () => nowMs });
+      const service = createPlaybookDreamerService({
+        bb: patchedBb as unknown as typeof host.bb,
+        repo,
+        coreBridgeService: { publishRealtime: vi.fn() },
+        nowFn: () => nowMs,
+      });
+
+      const res = await service.runNocturnalDream({ trigger: "manual", lookbackHours: 48, maxThreads: 10 });
+      expect(listMock).toHaveBeenCalledTimes(2);
+      expect(res.run.scannedThreadCount).toBe(1);
+      expect(res.run.pushbackCount).toBe(1);
+      expect(res.run.goldenCount).toBe(1);
+      expect(res.newProposals).toHaveLength(2);
+    } finally {
+      await host.harness.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
 });

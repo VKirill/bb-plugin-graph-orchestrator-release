@@ -58,10 +58,10 @@ function extractTurnsFromTimelinePayload(raw: unknown): DreamerTranscriptTurn[] 
     return [];
   }
   const container = raw as Record<string, unknown>;
-  const rows = Array.isArray(container.items)
-    ? container.items
-    : Array.isArray(container.rows)
-      ? container.rows
+  const rows = Array.isArray(container.rows)
+    ? container.rows
+    : Array.isArray(container.items)
+      ? container.items
       : Array.isArray((container.timelinePage as Record<string, unknown> | undefined)?.items)
         ? ((container.timelinePage as Record<string, unknown>).items as unknown[])
         : [];
@@ -71,7 +71,9 @@ function extractTurnsFromTimelinePayload(raw: unknown): DreamerTranscriptTurn[] 
       continue;
     }
     const rec = item as Record<string, unknown>;
-    const kind = String(rec.kind ?? rec.type ?? rec.role ?? "").toLowerCase();
+    const roleRaw = typeof rec.role === "string" ? rec.role.toLowerCase() : "";
+    const kindRaw = String(rec.kind ?? rec.type ?? "").toLowerCase();
+    const initiatorRaw = typeof rec.initiator === "string" ? rec.initiator.toLowerCase() : "";
     const textCandidate =
       typeof rec.text === "string"
         ? rec.text
@@ -82,12 +84,27 @@ function extractTurnsFromTimelinePayload(raw: unknown): DreamerTranscriptTurn[] 
             : typeof (rec.message as Record<string, unknown> | undefined)?.text === "string"
               ? String((rec.message as Record<string, unknown>).text)
               : "";
-    if (textCandidate.trim() === "") {
+    const trimmed = textCandidate.trim();
+    if (trimmed === "") {
       continue;
     }
-    if (kind.includes("user") || kind === "human" || kind === "prompt") {
+    // Skip BB system notices and agent-to-agent messages so Dreamer learns only from the human owner.
+    if (trimmed.startsWith("[bb system]") || trimmed.startsWith("[bb message from")) {
+      continue;
+    }
+    if (roleRaw === "user") {
+      if (initiatorRaw !== "" && initiatorRaw !== "user") {
+        continue;
+      }
       turns.push({ role: "user", text: textCandidate });
-    } else if (kind.includes("assistant") || kind.includes("agent") || kind === "reply") {
+    } else if (roleRaw === "assistant") {
+      turns.push({ role: "assistant", text: textCandidate });
+    } else if (kindRaw.includes("user") || kindRaw === "human" || kindRaw === "prompt") {
+      if (initiatorRaw !== "" && initiatorRaw !== "user") {
+        continue;
+      }
+      turns.push({ role: "user", text: textCandidate });
+    } else if (kindRaw.includes("assistant") || kindRaw.includes("agent") || kindRaw === "reply") {
       turns.push({ role: "assistant", text: textCandidate });
     }
   }
@@ -112,52 +129,90 @@ async function scanLiveBbThreads(
   }
 
   const cutoffMs = options.nowMs - options.lookbackHours * 60 * 60 * 1000;
-  let listedRaw: unknown;
-  try {
-    listedRaw = await sdkThreads.list({
-      limit: options.maxThreads,
-      ...(options.projectId === undefined ? {} : { projectId: options.projectId }),
-    });
-  } catch {
-    return [];
+  // Paginate across BB's project-ordered thread list so recent threads from every project are discovered.
+  const pageSize = 100;
+  const maxPages = 6;
+  const rawThreads: Record<string, unknown>[] = [];
+  const seenIds = new Set<string>();
+
+  for (let pageIdx = 0; pageIdx < maxPages; pageIdx += 1) {
+    let listedRaw: unknown;
+    try {
+      listedRaw = await sdkThreads.list({
+        limit: pageSize,
+        offset: pageIdx * pageSize,
+        archived: false,
+        ...(options.projectId === undefined ? {} : { projectId: options.projectId }),
+      });
+    } catch {
+      break;
+    }
+    const pageRows = Array.isArray(listedRaw)
+      ? listedRaw
+      : Array.isArray((listedRaw as Record<string, unknown> | null)?.threads)
+        ? ((listedRaw as Record<string, unknown>).threads as unknown[])
+        : Array.isArray((listedRaw as Record<string, unknown> | null)?.items)
+          ? ((listedRaw as Record<string, unknown>).items as unknown[])
+          : [];
+    let addedOnPage = 0;
+    for (const row of pageRows) {
+      if (typeof row !== "object" || row === null) {
+        continue;
+      }
+      const rec = row as Record<string, unknown>;
+      const id = typeof rec.id === "string" ? rec.id : "";
+      if (id !== "" && !seenIds.has(id)) {
+        seenIds.add(id);
+        rawThreads.push(rec);
+        addedOnPage += 1;
+      }
+    }
+    if (pageRows.length < pageSize || addedOnPage === 0) {
+      break;
+    }
   }
 
-  const rawThreads = Array.isArray(listedRaw)
-    ? listedRaw
-    : Array.isArray((listedRaw as Record<string, unknown> | null)?.threads)
-      ? ((listedRaw as Record<string, unknown>).threads as unknown[])
-      : Array.isArray((listedRaw as Record<string, unknown> | null)?.items)
-        ? ((listedRaw as Record<string, unknown>).items as unknown[])
-        : [];
+  // Filter to recent threads within lookbackHours, prioritize root owner threads, and sort newest-first.
+  const recentCandidates = rawThreads
+    .map((rec) => {
+      const threadId = typeof rec.id === "string" ? rec.id : "";
+      const projectId = typeof rec.projectId === "string" && rec.projectId !== "" ? rec.projectId : "global";
+      const title = typeof rec.title === "string" && rec.title !== ""
+        ? rec.title
+        : typeof rec.titleFallback === "string" && rec.titleFallback !== ""
+          ? rec.titleFallback
+          : "Untitled thread";
+      const updatedAt = typeof rec.updatedAt === "number" ? rec.updatedAt : options.nowMs;
+      const isRootOwnerThread = rec.parentThreadId === null || rec.parentThreadId === undefined;
+      return { threadId, projectId, title, updatedAt, isRootOwnerThread };
+    })
+    .filter((entry) => entry.threadId !== "" && entry.updatedAt >= cutoffMs)
+    .sort((a, b) => {
+      if (a.isRootOwnerThread !== b.isRootOwnerThread) {
+        return a.isRootOwnerThread ? -1 : 1;
+      }
+      return b.updatedAt - a.updatedAt;
+    })
+    .slice(0, options.maxThreads);
 
   const samples: DreamerThreadSample[] = [];
-  for (const rawThread of rawThreads) {
-    if (typeof rawThread !== "object" || rawThread === null) {
-      continue;
-    }
-    const rec = rawThread as Record<string, unknown>;
-    const threadId = typeof rec.id === "string" ? rec.id : "";
-    const projectId = typeof rec.projectId === "string" && rec.projectId !== "" ? rec.projectId : "global";
-    const title = typeof rec.title === "string" && rec.title !== ""
-      ? rec.title
-      : typeof rec.titleFallback === "string" && rec.titleFallback !== ""
-        ? rec.titleFallback
-        : "Untitled thread";
-    const updatedAt = typeof rec.updatedAt === "number" ? rec.updatedAt : options.nowMs;
-    if (threadId === "" || updatedAt < cutoffMs) {
-      continue;
-    }
-
+  for (const candidate of recentCandidates) {
     let turns: DreamerTranscriptTurn[] = [];
     if (typeof sdkThreads.timeline === "function") {
       try {
-        const timelineRaw = await sdkThreads.timeline({ threadId, segmentLimit: 20 });
+        const timelineRaw = await sdkThreads.timeline({ threadId: candidate.threadId, segmentLimit: 20 });
         turns = extractTurnsFromTimelinePayload(timelineRaw);
       } catch {
         turns = [];
       }
     }
-    samples.push({ threadId, projectId, title, updatedAt, turns });
+    samples.push({
+      threadId: candidate.threadId,
+      projectId: candidate.projectId,
+      title: candidate.title,
+      updatedAt: candidate.updatedAt,
+      turns,
+    });
   }
   return samples;
 }
