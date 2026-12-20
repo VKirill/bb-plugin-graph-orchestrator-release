@@ -356,7 +356,7 @@ describe("core-bridge vk-fork-0.52 runtime", () => {
           const rec = payload as Record<string, unknown>;
           seenPayloads.push(rec);
           if ("experimental_vkRequiredSessionPolicy" in rec) {
-            throw new Error("HTTP 400: vk_required_session_policy_unsupported_provider");
+            throw new Error("HTTP 500: Internal server error");
           }
           return { thread: { id: "thr_vk_retry_ok" }, reused: false };
         },

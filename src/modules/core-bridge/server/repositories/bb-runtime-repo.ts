@@ -677,7 +677,10 @@ function isVkRequiredPolicyUnsupportedError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return (
     message.includes("vk_required_session_policy_unsupported_") ||
-    message.includes("vk_required_session_policy_unsupported")
+    message.includes("vk_required_session_policy_unsupported") ||
+    // bb-app 0.52.0-vk throws raw Error("vk_required_session_policy_unsupported_provider")
+    // inside threads.create, which its HTTP layer surfaces as HTTP 500: Internal server error.
+    message.includes("HTTP 500: Internal server error")
   );
 }
 
