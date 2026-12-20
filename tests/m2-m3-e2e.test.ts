@@ -513,6 +513,7 @@ describe("m2-m3 composed server host and UI end-to-end", () => {
     expect(composer).toBeDefined();
     expect(composer?.scopes).toEqual(["thread", "new-thread"]);
     expect((composer?.actions ?? []).map((action) => action.id)).toContain("pm-controls");
+    expect((composer?.experimental_popups ?? []).map((popup) => popup.id)).toContain("pm-controls-popup");
 
     const directive = captured.messageDirectives.find((registration) => registration.id === "graph-orch");
     expect(directive).toBeDefined();
