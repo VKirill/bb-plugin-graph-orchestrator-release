@@ -236,22 +236,27 @@ function scanRepositoryFiles(canonicalRoot: string, maxFiles: number): WalkedRep
     }
   };
 
-  const walk = (directoryPath: string): void => {
-    if (files.length >= maxFiles) {
-      return;
-    }
+  // Breadth-first traversal so root manifests (package.json, pyproject.toml, Cargo.toml)
+  // and top-level monorepo packages are always discovered before deep directories hit maxFiles.
+  const directoryQueue: string[] = [canonicalRoot];
+  let queueCursor = 0;
+
+  while (queueCursor < directoryQueue.length && files.length < maxFiles) {
+    const directoryPath = directoryQueue[queueCursor]!;
+    queueCursor += 1;
     let entries;
     try {
       entries = readdirSync(directoryPath, { withFileTypes: true }).sort((left, right) =>
         compareBinaryStrings(left.name, right.name),
       );
     } catch {
-      return;
+      continue;
     }
 
+    const childDirs: string[] = [];
     for (const entry of entries) {
       if (files.length >= maxFiles) {
-        return;
+        break;
       }
       if (IGNORED_DIRECTORY_NAMES.has(entry.name.toLowerCase())) {
         continue;
@@ -272,7 +277,7 @@ function scanRepositoryFiles(canonicalRoot: string, maxFiles: number): WalkedRep
         if (target.isDirectory) {
           if (!visitedDirectoryRealPaths.has(target.realPath)) {
             visitedDirectoryRealPaths.add(target.realPath);
-            walk(target.realPath);
+            childDirs.push(target.realPath);
           }
           continue;
         }
@@ -293,7 +298,7 @@ function scanRepositoryFiles(canonicalRoot: string, maxFiles: number): WalkedRep
           continue;
         }
         visitedDirectoryRealPaths.add(realDirectoryPath);
-        walk(entryPath);
+        childDirs.push(entryPath);
         continue;
       }
 
@@ -301,9 +306,12 @@ function scanRepositoryFiles(canonicalRoot: string, maxFiles: number): WalkedRep
         addRegularFile(entryPath);
       }
     }
-  };
 
-  walk(canonicalRoot);
+    for (const childDir of childDirs) {
+      directoryQueue.push(childDir);
+    }
+  }
+
   return files;
 }
 

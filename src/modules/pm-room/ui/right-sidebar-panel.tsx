@@ -778,9 +778,9 @@ function ProjectTab(props: {
         <WikiFileChips
           passport={passport}
           files={[
-            { label: "Карта", relPath: ".orchestrator/wiki/PRODUCT_MAP.md" },
-            { label: "Архитектура", relPath: ".orchestrator/wiki/ARCHITECTURE.md" },
-            { label: "План", relPath: ".orchestrator/wiki/ROADMAP.md" },
+            { label: "Карта", relPath: passport?.wikiPaths.productMap ?? ".orchestrator/wiki/PRODUCT-MAP.md" },
+            { label: "Архитектура", relPath: passport?.wikiPaths.architecture ?? ".orchestrator/wiki/ARCHITECTURE.md" },
+            { label: "План", relPath: passport?.wikiPaths.roadmap ?? ".orchestrator/wiki/ROADMAP.md" },
           ]}
         />
         <button

@@ -161,7 +161,7 @@ export function extractMarkdownSummary(markdown: string | null, maxChars = DEFAU
       }
       continue;
     }
-    if (/^#{1,6}\s+/.test(line)) {
+    if (/^#{1,6}\s+/.test(line) || (!started && line.startsWith(">"))) {
       if (started) {
         break;
       }

@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-graph-orchestrator",
-  "version": "0.7.3",
+  "version": "0.7.4",
   "type": "module",
   "description": "BB plugin for cross-project AI PM, compiled Wiki-Graph memory, right-sized 4-route DAG orchestration, and 4-ray cross-model verification.",
   "keywords": [
