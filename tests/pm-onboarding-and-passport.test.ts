@@ -520,9 +520,19 @@ describe("pm onboarding host filesystem grounding", () => {
       writeWorkspaceFile(workspaceRoot, ".orchestrator/wiki/IN-FLIGHT.md", "# In-Flight\n");
       writeWorkspaceFile(workspaceRoot, ".orchestrator/wiki/DECISIONS/ADR-0001-test.md", "# ADR\n");
       writeWorkspaceFile(outsideDir, "secret.md", "outside secret");
-      symlinkSync(join(outsideDir, "secret.md"), workspacePath(workspaceRoot, ".orchestrator/wiki/ROADMAP.md"));
-      rmSync(workspacePath(workspaceRoot, ".ai-factory/ARCHITECTURE.md"), { force: true });
-      symlinkSync(join(outsideDir, "secret.md"), workspacePath(workspaceRoot, ".ai-factory/ARCHITECTURE.md"));
+      let symlinksCreated = true;
+      try {
+        symlinkSync(join(outsideDir, "secret.md"), workspacePath(workspaceRoot, ".orchestrator/wiki/ROADMAP.md"));
+        rmSync(workspacePath(workspaceRoot, ".ai-factory/ARCHITECTURE.md"), { force: true });
+        symlinkSync(join(outsideDir, "secret.md"), workspacePath(workspaceRoot, ".ai-factory/ARCHITECTURE.md"));
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        if (code === "EPERM" || code === "EACCES") {
+          symlinksCreated = false;
+        } else {
+          throw err;
+        }
+      }
 
       const grounding = await inspectRepoGroundingOnHost({
         workspaceRoot,
@@ -539,7 +549,11 @@ describe("pm onboarding host filesystem grounding", () => {
       expect(grounding.roadmapMarkdown).toBeNull();
       expect(grounding.ideasMarkdown).toContain("IDEA-0001");
       expect(grounding.aiFactoryDescriptionMarkdown).toContain("Brownfield customer billing portal");
-      expect(grounding.aiFactoryArchitectureMarkdown).toBeNull();
+      if (symlinksCreated) {
+        expect(grounding.aiFactoryArchitectureMarkdown).toBeNull();
+      } else {
+        expect(grounding.aiFactoryArchitectureMarkdown).not.toContain("outside secret");
+      }
       expect(grounding.aiFactoryRoadmapMarkdown).toContain("Imported audit");
       expect(grounding.adrFiles.map((file) => file.relPath)).toEqual([".orchestrator/wiki/DECISIONS/ADR-0001-test.md"]);
     } finally {

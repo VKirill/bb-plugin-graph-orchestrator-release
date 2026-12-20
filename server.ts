@@ -138,7 +138,14 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     coreBridgeService,
     resolveRoleModelBinding: async (roleKey) => {
       const settings = await settingsService.getSettings();
-      return settings.roleModels[roleKey] ?? null;
+      const direct = settings.roleModels[roleKey];
+      if (direct !== undefined && direct !== null) {
+        return direct;
+      }
+      if (roleKey === "merge-judge") {
+        return settings.roleModels["spec-critic"] ?? null;
+      }
+      return null;
     },
     ...(options?.nowFn === undefined ? {} : { nowFn: options.nowFn }),
     ...(options?.defaultLimits === undefined ? {} : { defaultLimits: options.defaultLimits }),
