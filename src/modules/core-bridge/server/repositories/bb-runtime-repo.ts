@@ -288,9 +288,14 @@ function extractThreadId(value: unknown): { threadId: string; reused: boolean } 
   if (record === undefined) {
     return null;
   }
-  const byKey = record["threadId"];
-  const byId = record["id"];
-  const threadId = typeof byKey === "string" ? byKey : typeof byId === "string" ? byId : undefined;
+  const nestedThread = asRecord(record["thread"]);
+  const candidates = [
+    record["threadId"],
+    record["id"],
+    nestedThread?.["id"],
+    nestedThread?.["threadId"],
+  ];
+  const threadId = candidates.find((candidate): candidate is string => typeof candidate === "string" && candidate.trim() !== "");
   if (threadId === undefined) {
     return null;
   }
@@ -621,6 +626,61 @@ export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOpti
     }
     return { mode: "stock-advisory", registeredRoles };
   }
+const VK_PM_ALLOWED_PLUGINS = [
+  "graph-orchestrator",
+  "bb-guide",
+  "env-catalog",
+  "git",
+  "ai-workspace",
+  "hindsight-memory",
+] as const;
+
+const VK_WORKER_ALLOWED_PLUGINS = [
+  "graph-orchestrator",
+  "bb-guide",
+  "env-catalog",
+  "git",
+] as const;
+
+interface VkWireRequiredSessionPolicy {
+  version: 1;
+  policy: {
+    bbPlugins?: {
+      mode: "allow" | "deny";
+      names: string[];
+    };
+  };
+}
+
+function toVkWireRequiredSessionPolicy(raw: unknown): VkWireRequiredSessionPolicy | undefined {
+  if (raw === undefined || raw === null || typeof raw !== "object") {
+    return undefined;
+  }
+  const rec = raw as Record<string, unknown>;
+  if (rec["version"] === 1 && typeof rec["policy"] === "object" && rec["policy"] !== null) {
+    return rec as unknown as VkWireRequiredSessionPolicy;
+  }
+  const role = typeof rec["role"] === "string" ? rec["role"] : "";
+  const allowed = role === "pm-readonly" ? [...VK_PM_ALLOWED_PLUGINS] : [...VK_WORKER_ALLOWED_PLUGINS];
+  return {
+    version: 1,
+    policy: {
+      bbPlugins: {
+        mode: "allow",
+        names: allowed,
+      },
+    },
+  };
+}
+
+function isVkRequiredPolicyUnsupportedError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    message.includes("vk_required_session_policy_unsupported_") ||
+    message.includes("vk_required_session_policy_unsupported")
+  );
+}
+
   async function spawnKeyedThread(params: SpawnKeyedThreadParams): Promise<SpawnKeyedThreadResult> {
     const threads = readThreadsArea(bb);
     if (threads === undefined) {
@@ -639,9 +699,11 @@ export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOpti
       const metadata = asRecord(spawnOptions["metadata"]) ?? {};
       const title = typeof spawnOptions["title"] === "string" ? spawnOptions["title"] : undefined;
       const prompt = typeof spawnOptions["prompt"] === "string" ? spawnOptions["prompt"] : "";
-      const vkRequiredPolicy = spawnOptions["experimental_vkRequiredSessionPolicy"];
+      const vkWirePolicy = toVkWireRequiredSessionPolicy(
+        spawnOptions["experimental_vkRequiredSessionPolicy"],
+      );
       const vkQuietChild = spawnOptions["experimental_vkQuietChild"];
-      const vkPayload: Record<string, unknown> = {
+      const buildVkPayload = (includePolicy: boolean): Record<string, unknown> => ({
         key: params.threadKey,
         ...(projectId !== "" ? { projectId } : {}),
         environment,
@@ -651,12 +713,53 @@ export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOpti
           ...metadata,
           threadKey: params.threadKey,
           role: params.role,
-          policyEnforcement: params.spawnResult.policyEnforcement,
+          policyEnforcement: includePolicy && vkWirePolicy !== undefined ? "vk-enforced" : "stock-advisory",
           ...(vkQuietChild === true ? { experimental_vkQuietChild: true } : {}),
         },
-        ...(vkRequiredPolicy !== undefined ? { experimental_vkRequiredSessionPolicy: vkRequiredPolicy } : {}),
-      };
-      const raw = await vkSpawnKeyed(vkPayload);
+        ...(includePolicy && vkWirePolicy !== undefined
+          ? { experimental_vkRequiredSessionPolicy: vkWirePolicy }
+          : {}),
+      });
+      const inflightQueue = projectId !== "" ? (pendingSpawnRolesByProject.get(projectId) ?? []) : null;
+      if (inflightQueue !== null) {
+        inflightQueue.push(params.role);
+        pendingSpawnRolesByProject.set(projectId, inflightQueue);
+      }
+      let effectivePolicyEnforcement: PolicyEnforcementMode =
+        vkWirePolicy !== undefined ? params.spawnResult.policyEnforcement : "stock-advisory";
+      let raw: unknown;
+      try {
+        try {
+          raw = await vkSpawnKeyed(buildVkPayload(vkWirePolicy !== undefined));
+        } catch (error) {
+          if (vkWirePolicy !== undefined && isVkRequiredPolicyUnsupportedError(error)) {
+            logger.warn(
+              "spawnKeyedThread",
+              "Target provider does not support VK required session policy; retrying with stock-advisory role instructions",
+              {
+                threadKey: params.threadKey,
+                role: params.role,
+                projectId,
+                error: error instanceof Error ? error.message : String(error),
+              },
+            );
+            effectivePolicyEnforcement = "stock-advisory";
+            raw = await vkSpawnKeyed(buildVkPayload(false));
+          } else {
+            throw error;
+          }
+        }
+      } finally {
+        if (inflightQueue !== null) {
+          const idx = inflightQueue.lastIndexOf(params.role);
+          if (idx >= 0) {
+            inflightQueue.splice(idx, 1);
+          }
+          if (inflightQueue.length === 0) {
+            pendingSpawnRolesByProject.delete(projectId);
+          }
+        }
+      }
       const extracted = extractThreadId(raw);
       if (extracted === null) {
         throw new Error("experimental_vkSpawnKeyed returned no thread id");
@@ -666,7 +769,7 @@ export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOpti
           threadKey: params.threadKey,
           threadId: extracted.threadId,
           role: params.role,
-          policyEnforcement: params.spawnResult.policyEnforcement,
+          policyEnforcement: effectivePolicyEnforcement,
           createdAt: Date.now(),
         });
       } catch {
@@ -675,7 +778,7 @@ export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOpti
       return {
         threadId: extracted.threadId,
         reused: extracted.reused,
-        policyEnforcement: params.spawnResult.policyEnforcement,
+        policyEnforcement: effectivePolicyEnforcement,
         via: "vk-spawn-keyed",
       };
     }

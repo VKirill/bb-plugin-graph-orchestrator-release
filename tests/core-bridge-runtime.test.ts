@@ -327,8 +327,57 @@ describe("core-bridge vk-fork-0.52 runtime", () => {
       expect(spawned.via).toBe("vk-spawn-keyed");
       expect(calls.spawns).toHaveLength(1);
       expect(calls.spawns[0]?.[0]).toMatchObject({
-        experimental_vkRequiredSessionPolicy: expect.anything(),
+        experimental_vkRequiredSessionPolicy: {
+          version: 1,
+          policy: {
+            bbPlugins: {
+              mode: "allow",
+              names: expect.arrayContaining(["graph-orchestrator", "bb-guide"]),
+            },
+          },
+        },
       });
+    } finally {
+      await disposeHost(dataDir, host);
+    }
+  });
+
+  it("retries VK keyed spawn without experimental_vkRequiredSessionPolicy when target provider rejects it", async () => {
+    const { logger } = captureServiceLogs();
+    const { dataDir, host } = makeStockHost();
+    try {
+      injectVkFork(host);
+      const seenPayloads: Array<Record<string, unknown>> = [];
+      exposeSdkThreads(host, {
+        spawn: async () => ({ threadId: "thr_vk_fallback" }),
+        get: async () => ({ id: "thr_vk_fallback" }),
+        send: async () => ({}),
+        experimental_vkSpawnKeyed: async (payload: unknown) => {
+          const rec = payload as Record<string, unknown>;
+          seenPayloads.push(rec);
+          if ("experimental_vkRequiredSessionPolicy" in rec) {
+            throw new Error("HTTP 400: vk_required_session_policy_unsupported_provider");
+          }
+          return { thread: { id: "thr_vk_retry_ok" }, reused: false };
+        },
+      });
+      const service = createCoreBridgeService(host.bb, { logger });
+      const spawned = await service.spawnRoleThread({
+        projectId: "proj_test",
+        threadKey: "worker-vk-unsupported-provider",
+        role: "critic",
+        title: "Critic retry",
+        prompt: "Review slice.",
+      });
+      expect(spawned).toEqual({
+        threadId: "thr_vk_retry_ok",
+        reused: false,
+        policyEnforcement: "stock-advisory",
+        via: "vk-spawn-keyed",
+      });
+      expect(seenPayloads).toHaveLength(2);
+      expect(seenPayloads[0]?.["experimental_vkRequiredSessionPolicy"]).toMatchObject({ version: 1 });
+      expect(seenPayloads[1]?.["experimental_vkRequiredSessionPolicy"]).toBeUndefined();
     } finally {
       await disposeHost(dataDir, host);
     }
