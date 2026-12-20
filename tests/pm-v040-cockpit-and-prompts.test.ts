@@ -1,12 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { composerPrefsSchema, type ComposerPrefs } from "@/src/contracts/pm-schemas";
 import { buildDialogModeInstructions } from "@/src/modules/pm-room";
 import "@/src/modules/memory-hub/server";
 import {
+  createSettingsService,
   DEFAULT_ORCHESTRATOR_SETTINGS,
   parseResilientComposerPrefs,
   parseResilientOrchestratorSettings,
 } from "@/src/modules/pm-room/server";
+import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 
 const BASE_PREFS: ComposerPrefs = {
   participationMode: "pm-and-graph",
@@ -215,5 +217,52 @@ describe("v0.4.0 specialty model matrix", () => {
     expect(parsed.roleModels["content-editor"]).toBeNull();
     expect(parsed.roleModels["marketing-strategist"]).toBeNull();
     expect(Object.keys(parsed.roleModels)).toHaveLength(14);
+  });
+
+  it("broadcasts settings.updated globally when role models change", async () => {
+    let stored: unknown = undefined;
+    const publishRealtime = vi.fn();
+    const settingsService = createSettingsService({
+      settingsKvRepo: {
+        async readRawSettings() {
+          return stored;
+        },
+        async writeSettings(next) {
+          stored = next;
+        },
+        async readRawComposerPrefs() {
+          return undefined;
+        },
+        async writeComposerPrefs() {
+          // no-op
+        },
+      },
+      coreBridgeService: {
+        publishRealtime,
+        probeEnvCatalogKeys: vi.fn(async () => ({})),
+      } as unknown as CoreBridgeService,
+    });
+
+    const updated = await settingsService.updateSettings({
+      ...DEFAULT_ORCHESTRATOR_SETTINGS,
+      roleModels: {
+        ...DEFAULT_ORCHESTRATOR_SETTINGS.roleModels,
+        "frontend-worker": {
+          providerId: "codex",
+          model: "gpt-6.3-astra",
+          reasoningLevel: "high",
+        },
+      },
+    });
+
+    expect(updated.roleModels["frontend-worker"]).toEqual({
+      providerId: "codex",
+      model: "gpt-6.3-astra",
+      reasoningLevel: "high",
+    });
+    expect(publishRealtime).toHaveBeenCalledWith("graph-orchestrator", {
+      type: "settings.updated",
+      changedFields: ["roleModels"],
+    });
   });
 });

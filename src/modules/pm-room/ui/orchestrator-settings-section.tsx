@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   experimental_ProviderModelPicker,
   experimental_useProviders,
+  useRealtime,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
 import type { ExperimentalProviderModelPickerValue } from "@get-bb/plugin-sdk/app";
@@ -283,33 +284,62 @@ export function OrchestratorSettingsSection(): React.JSX.Element {
   const [saving, setSaving] = useState(false);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
+  const reloadSettings = useCallback((showSpinner: boolean) => {
+    if (showSpinner) {
+      setLoading(true);
+    }
+    setError("");
+    return rpc
+      .call("settingsGet", null)
+      .then((loaded) => {
+        setSettings(loaded);
+      })
+      .catch((err: unknown) => {
+        const message = errorMessage(err, "Failed to load orchestrator settings.");
+        setError(message);
+        console.warn("[OrchestratorSettingsSection.rpc]", { action: "settingsGet", message });
+      })
+      .finally(() => {
+        if (showSpinner) {
+          setLoading(false);
+        }
+      });
+  }, [rpc]);
+
   useEffect(() => {
-    let cancelled = false;
+    let active = true;
     setLoading(true);
     setError("");
     rpc
       .call("settingsGet", null)
       .then((loaded) => {
-        if (!cancelled) {
+        if (active) {
           setSettings(loaded);
         }
       })
       .catch((err: unknown) => {
-        if (!cancelled) {
+        if (active) {
           const message = errorMessage(err, "Failed to load orchestrator settings.");
           setError(message);
           console.warn("[OrchestratorSettingsSection.rpc]", { action: "settingsGet", message });
         }
       })
       .finally(() => {
-        if (!cancelled) {
+        if (active) {
           setLoading(false);
         }
       });
     return () => {
-      cancelled = true;
+      active = false;
     };
   }, [rpc]);
+
+  const handleSettingsRealtime = useCallback((payload: unknown) => {
+    if (typeof payload === "object" && payload !== null && (payload as { type?: unknown }).type === "settings.updated") {
+      void reloadSettings(false);
+    }
+  }, [reloadSettings]);
+  useRealtime("graph-orchestrator", handleSettingsRealtime);
 
   useEffect(() => {
     let cancelled = false;

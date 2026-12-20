@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
+  experimental_FileLink as FileLink,
+  experimental_Icon as BbIcon,
+  experimental_ProviderModelPicker as ProviderModelPicker,
   experimental_useActiveComposer,
+  experimental_useProviders,
   experimental_useThread,
   useBbContext,
+  useBbNavigate,
   useRealtime,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
 import type {
+  ExperimentalProviderModelPickerValue,
   ExperimentalThreadState,
   ExperimentalThreadTabProps,
   PluginComposerApi,
@@ -22,6 +28,7 @@ import type {
   DiscoveryBriefRecord,
   OrchestratorSettings,
   PmGetProjectPassportOutput,
+  RoleModelBinding,
   SettingsGetOutput,
 } from "@/src/contracts/pm-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
@@ -35,7 +42,7 @@ const SIDEBAR_TABS: readonly { id: SidebarTabId; label: string }[] = [
   { id: "project", label: "Проект" },
   { id: "work", label: "В работе" },
   { id: "models", label: "Модели" },
-  { id: "plan", label: "План и идеи" },
+  { id: "plan", label: "План" },
 ];
 
 const STAGE_LABELS: Record<HandoffStage, string> = {
@@ -76,14 +83,30 @@ const MILESTONE_STATUS_LABELS: Record<"done" | "in_progress" | "pending", string
   pending: "ждёт",
 };
 
-const SPECIALTY_ROWS: readonly { workType: string; roles: readonly string[]; note: string }[] = [
-  { workType: "Backend", roles: ["code-worker"], note: "сервер, API, логика" },
-  { workType: "Frontend / Design / 3D", roles: ["frontend-worker"], note: "экраны, сайты, визуал" },
-  { workType: "Посты / Контент", roles: ["content-writer", "content-editor"], note: "текст + редакторская проверка" },
-  { workType: "Маркетинг", roles: ["marketing-strategist"], note: "позиционирование и реклама" },
-  { workType: "Архитектор / Верификация", roles: ["spec-architect", "spec-critic"], note: "архитектура и проверка плана" },
-  { workType: "Ревью кода", roles: ["code-critic"], note: "холодное ревью" },
-  { workType: "Фиксеры", roles: ["fixer", "fixer-strong"], note: "быстрые и усиленные исправления" },
+interface SidebarRoleDescriptor {
+  roleId: string;
+  label: string;
+  hint: string;
+}
+
+const PRIMARY_ROLE_DESCRIPTORS: readonly SidebarRoleDescriptor[] = [
+  { roleId: "pm-readonly", label: "AI-PM · Диалог и идеи", hint: "обсуждение, прожарка и постановка задач" },
+  { roleId: "code-worker", label: "Backend · Код и API", hint: "сервер, логика, база данных и тесты" },
+  { roleId: "frontend-worker", label: "Frontend / Design / 3D", hint: "интерфейс, вёрстка, дизайн и 3D" },
+  { roleId: "content-writer", label: "Посты · Автор", hint: "тексты для Threads, Telegram и сайтов" },
+  { roleId: "content-editor", label: "Посты · Редактор", hint: "проверка голоса, стиля и фактов" },
+  { roleId: "marketing-strategist", label: "Маркетинг и реклама", hint: "стратегия, офферы и гипотезы" },
+];
+
+const QUALITY_ROLE_DESCRIPTORS: readonly SidebarRoleDescriptor[] = [
+  { roleId: "spec-architect", label: "Архитектор и план", hint: "спецификации, ADR и волны задач" },
+  { roleId: "plan-critic", label: "Критик плана", hint: "холодная проверка плана до старта" },
+  { roleId: "spec-critic", label: "Верификатор по плану", hint: "проверяет, сделано ли всё задуманное" },
+  { roleId: "code-critic", label: "Ревьюер кода", hint: "поиск багов и регрессий" },
+  { roleId: "security-critic", label: "Секьюрити-ревьюер", hint: "секреты, права доступа и инъекции" },
+  { roleId: "visual-critic", label: "Визуальный критик", hint: "проверка экранов и адаптивности" },
+  { roleId: "fixer", label: "Быстрый фиксер", hint: "первый круг исправления замечаний" },
+  { roleId: "fixer-strong", label: "Усиленный фиксер", hint: "сложные ошибки после эскалации" },
 ];
 
 function errorMessage(error: unknown, fallback: string): string {
@@ -93,6 +116,18 @@ function errorMessage(error: unknown, fallback: string): string {
 function trimToNull(value: string | null | undefined): string | null {
   const trimmed = value?.trim() ?? "";
   return trimmed === "" ? null : trimmed;
+}
+
+function joinHostFile(workspaceRoot: string, relPath: string): string {
+  const normalizedRoot = workspaceRoot.replace(/[\\/]+$/, "");
+  const separator = normalizedRoot.includes("\\") && !normalizedRoot.includes("/") ? "\\" : "/";
+  const normalizedRel = relPath.replace(/^[\\/]+/, "").replace(/[\\/]+/g, separator);
+  return normalizedRoot + separator + normalizedRel;
+}
+
+function cleanArchitectureSummary(summary: string): string {
+  const trimmed = summary.trim().replace(/:\s*$/, "");
+  return trimmed === "" ? "пока без описания" : trimmed;
 }
 
 function isSidebarRefreshPayload(payload: unknown): boolean {
@@ -110,6 +145,10 @@ function isSidebarRefreshPayload(payload: unknown): boolean {
   return typeMatches || kindMatches;
 }
 
+function isSettingsUpdatedPayload(payload: unknown): boolean {
+  return typeof payload === "object" && payload !== null && (payload as { type?: unknown }).type === "settings.updated";
+}
+
 function useMountedRef(): { current: boolean } {
   const mountedRef = useRef(false);
   useEffect(() => {
@@ -119,6 +158,22 @@ function useMountedRef(): { current: boolean } {
     };
   }, []);
   return mountedRef;
+}
+
+function useOptionalNavigate(): ReturnType<typeof useBbNavigate> | null {
+  try {
+    return useBbNavigate();
+  } catch {
+    return null;
+  }
+}
+
+function useOptionalProviders(): ReturnType<typeof experimental_useProviders> {
+  try {
+    return experimental_useProviders();
+  } catch {
+    return { status: "error", providers: [] };
+  }
 }
 
 function useSidebarPassport(projectId: string | null, threadId: string | null): {
@@ -261,6 +316,7 @@ function useSidebarSettings(): {
   loading: boolean;
   saving: boolean;
   error: string;
+  savedNotice: string;
   savePatch(patch: Partial<OrchestratorSettings>): Promise<void>;
 } {
   const rpc = useRpc<typeof rpcContract>();
@@ -268,52 +324,65 @@ function useSidebarSettings(): {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [savedNotice, setSavedNotice] = useState("");
   const mountedRef = useMountedRef();
+  const requestRef = useRef(0);
+
+  const load = useCallback(async (showSpinner: boolean) => {
+    const requestId = ++requestRef.current;
+    if (showSpinner) {
+      setLoading(true);
+    }
+    try {
+      const loaded = await rpc.call("settingsGet", null);
+      if (mountedRef.current && requestId === requestRef.current) {
+        setSettings(loaded);
+        setError("");
+      }
+    } catch (err: unknown) {
+      if (mountedRef.current && requestId === requestRef.current) {
+        const message = errorMessage(err, "Не удалось загрузить настройки моделей.");
+        setError(message);
+        console.warn("[GraphOrchestratorSidebar.rpc]", { action: "settingsGet", message });
+      }
+    } finally {
+      if (mountedRef.current && requestId === requestRef.current && showSpinner) {
+        setLoading(false);
+      }
+    }
+  }, [mountedRef, rpc]);
 
   useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    rpc
-      .call("settingsGet", null)
-      .then((loaded) => {
-        if (!cancelled) {
-          setSettings(loaded);
-          setError("");
-        }
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          const message = errorMessage(err, "Не удалось загрузить настройки моделей.");
-          setError(message);
-          console.warn("[GraphOrchestratorSidebar.rpc]", { action: "settingsGet", message });
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [rpc]);
+    void load(true);
+  }, [load]);
+
+  const handleRealtime = useCallback((payload: unknown) => {
+    if (isSettingsUpdatedPayload(payload)) {
+      void load(false);
+    }
+  }, [load]);
+  useRealtime("graph-orchestrator", handleRealtime);
 
   const savePatch = useCallback(async (patch: Partial<OrchestratorSettings>) => {
     if (settings === null || saving) {
       return;
     }
+    const previous = settings;
     const optimistic = { ...settings, ...patch };
     const { envCatalogStatus, ...payload } = optimistic;
     setSettings(optimistic);
     setSaving(true);
     setError("");
+    setSavedNotice("");
     try {
       const saved = await rpc.call("settingsUpdate", payload);
       if (mountedRef.current) {
         setSettings({ ...saved, envCatalogStatus });
+        setSavedNotice("Сохранено для всех проектов и разделов.");
       }
     } catch (err) {
       if (mountedRef.current) {
+        setSettings(previous);
         const message = errorMessage(err, "Не удалось сохранить настройки.");
         setError(message);
         console.warn("[GraphOrchestratorSidebar.rpc]", { action: "settingsUpdate", message });
@@ -325,7 +394,7 @@ function useSidebarSettings(): {
     }
   }, [mountedRef, rpc, saving, settings]);
 
-  return { settings, loading, saving, error, savePatch };
+  return { settings, loading, saving, error, savedNotice, savePatch };
 }
 
 function useOptionalThreadState(threadId: string): ExperimentalThreadState | null {
@@ -351,22 +420,37 @@ function insertComposerPrompt(composer: PluginComposerApi | null, text: string):
   }
 }
 
-function bindingSummaries(settings: SettingsGetOutput, roleIds: readonly string[]): string[] {
-  return roleIds.map((roleId) => {
-    const binding = settings.roleModels[roleId];
-    if (binding === null || binding === undefined) {
-      return roleId + ": по умолчанию";
-    }
-    return roleId + ": " + binding.providerId + " · " + binding.model;
-  });
-}
-
 function StatusPill(props: { connected: boolean | null }): React.JSX.Element {
   const label = props.connected === null ? "Нет проекта" : props.connected ? "Подключён" : "Не подключён";
   return (
     <span className={props.connected === true ? "go-sidebar-status go-sidebar-status-on" : "go-sidebar-status"}>
       {label}
     </span>
+  );
+}
+
+function WikiFileChips(props: {
+  passport: PmGetProjectPassportOutput | null;
+  files: readonly { label: string; relPath: string }[];
+}): React.JSX.Element | null {
+  const hostId = trimToNull(props.passport?.hostId);
+  const workspaceRoot = trimToNull(props.passport?.workspaceRoot);
+  if (props.passport?.connected !== true || hostId === null || workspaceRoot === null) {
+    return null;
+  }
+  return (
+    <div className="go-sidebar-file-chips" aria-label="Файлы проекта">
+      {props.files.map((file) => (
+        <FileLink
+          key={file.relPath}
+          target={{ kind: "host", hostId, path: joinHostFile(workspaceRoot, file.relPath) }}
+          className="go-sidebar-file-chip"
+        >
+          <BbIcon name="FileText" className="go-sidebar-inline-icon" aria-hidden="true" />
+          <span>{file.label}</span>
+        </FileLink>
+      ))}
+    </div>
   );
 }
 
@@ -403,7 +487,6 @@ function ProjectTab(props: {
             <h3>Паспорт проекта</h3>
             <p>{connected ? "Проект виден оркестратору." : "Оркестратор ещё не знает этот проект."}</p>
           </div>
-          <StatusPill connected={connected} />
         </div>
         {props.loading && passport === null ? <p className="go-sidebar-muted">Загружаем паспорт…</p> : null}
         {props.error !== "" ? <div className="go-sidebar-error" role="alert">{props.error}</div> : null}
@@ -411,25 +494,34 @@ function ProjectTab(props: {
           <div className="go-sidebar-facts">
             <div>
               <span>Стек</span>
-              <strong>{passport.detectedStacks.length === 0 ? "не определён" : passport.detectedStacks.slice(0, 4).join(", ")}</strong>
+              <strong>{passport.detectedStacks.length === 0 ? "не определён" : passport.detectedStacks.slice(0, 5).join(", ")}</strong>
             </div>
             <div>
               <span>Архитектура</span>
-              <strong>{passport.architectureSummary === "" ? "пока без описания" : passport.architectureSummary}</strong>
+              <strong className="go-sidebar-fact-clamp">{cleanArchitectureSummary(passport.architectureSummary)}</strong>
             </div>
             <div>
-              <span>No-Gos</span>
+              <span>Запреты</span>
               <strong>{passport.noGos.length === 0 ? "не заданы" : passport.noGos.join(", ")}</strong>
             </div>
           </div>
         ) : null}
+        <WikiFileChips
+          passport={passport}
+          files={[
+            { label: "Карта", relPath: ".orchestrator/wiki/PRODUCT_MAP.md" },
+            { label: "Архитектура", relPath: ".orchestrator/wiki/ARCHITECTURE.md" },
+            { label: "План", relPath: ".orchestrator/wiki/ROADMAP.md" },
+          ]}
+        />
         <button
           type="button"
-          className="go-btn go-btn-primary go-sidebar-wide-btn"
+          className="go-sidebar-primary-btn"
           disabled={!props.promptAvailable}
           onClick={() => props.onPrompt(connectPrompt)}
         >
-          {connected ? "Обновить аудит" : "Подключить проект"}
+          <BbIcon name={connected ? "RefreshCw" : "Sparkles"} className="go-sidebar-btn-icon" aria-hidden="true" />
+          <span>{connected ? "Обновить аудит" : "Подключить проект"}</span>
         </button>
         {!props.promptAvailable ? <p className="go-sidebar-muted">Откройте поле ввода, чтобы вставить действие в чат.</p> : null}
       </section>
@@ -438,16 +530,25 @@ function ProjectTab(props: {
         <h3>Быстрые действия</h3>
         <div className="go-sidebar-actions">
           <button type="button" className="go-sidebar-action" disabled={!props.promptAvailable} onClick={() => props.onPrompt(connectPrompt)}>
-            <strong>Подключить / Аудит</strong>
-            <span>Проверить проект и паспорт</span>
+            <BbIcon name="Search" className="go-sidebar-action-icon" aria-hidden="true" />
+            <div>
+              <strong>Подключить / Аудит</strong>
+              <span>Проверить проект и паспорт</span>
+            </div>
           </button>
           <button type="button" className="go-sidebar-action" disabled={!props.promptAvailable} onClick={() => props.onPrompt(grillPrompt)}>
-            <strong>Прожарить идею</strong>
-            <span>1–2 вопроса до старта</span>
+            <BbIcon name="Flame" className="go-sidebar-action-icon" aria-hidden="true" />
+            <div>
+              <strong>Прожарить идею</strong>
+              <span>1–2 вопроса до старта</span>
+            </div>
           </button>
           <button type="button" className="go-sidebar-action" disabled={!props.promptAvailable || !connected} onClick={() => props.onPrompt(roadmapPrompt)}>
-            <strong>Следующий шаг по плану</strong>
-            <span>Маленький безопасный срез</span>
+            <BbIcon name="Map" className="go-sidebar-action-icon" aria-hidden="true" />
+            <div>
+              <strong>Следующий шаг по плану</strong>
+              <span>Маленький безопасный срез</span>
+            </div>
           </button>
         </div>
       </section>
@@ -471,6 +572,7 @@ function PipelineCard(props: {
   pipeline: HandoffPipelineRecord;
   stageThreads: readonly HandoffStageThreadRecord[];
   busy: boolean;
+  onOpenThread?: (threadId: string) => void;
   onPauseOrResume(pipeline: HandoffPipelineRecord): void;
 }): React.JSX.Element {
   const pipeline = props.pipeline;
@@ -483,16 +585,28 @@ function PipelineCard(props: {
           <strong>{pipeline.title}</strong>
           <span>{STAGE_LABELS[pipeline.stage]} · {PIPELINE_STATUS_LABELS[pipeline.status]}</span>
         </div>
-        {canPause ? (
-          <button type="button" className="go-sidebar-small-btn" disabled={props.busy} onClick={() => props.onPauseOrResume(pipeline)}>
-            {pipeline.status === "paused" ? "Продолжить" : "Пауза"}
-          </button>
-        ) : null}
+        <div className="go-sidebar-work-btns">
+          {stageThread?.threadId && props.onOpenThread !== undefined ? (
+            <button
+              type="button"
+              className="go-sidebar-small-btn"
+              onClick={() => props.onOpenThread?.(stageThread.threadId)}
+              title="Открыть тред этапа"
+            >
+              Чат
+            </button>
+          ) : null}
+          {canPause ? (
+            <button type="button" className="go-sidebar-small-btn" disabled={props.busy} onClick={() => props.onPauseOrResume(pipeline)}>
+              {pipeline.status === "paused" ? "Продолжить" : "Пауза"}
+            </button>
+          ) : null}
+        </div>
       </div>
       <div className="go-sidebar-model-badges" aria-label="Активная модель">
-        <span className="go-badge">{ROUTE_LABELS[pipeline.routeKind]}</span>
-        <span className="go-badge">{stageThread?.role ?? "роль уточняется"}</span>
-        <span className="go-badge">{stageModelBadge(stageThread)}</span>
+        <span className="go-sidebar-chip">{ROUTE_LABELS[pipeline.routeKind]}</span>
+        <span className="go-sidebar-chip">{stageThread?.role ?? "роль уточняется"}</span>
+        <span className="go-sidebar-chip">{stageModelBadge(stageThread)}</span>
       </div>
       {pipeline.error !== null ? <p className="go-sidebar-error">{pipeline.error}</p> : null}
     </article>
@@ -505,9 +619,14 @@ function WorkTab(props: {
   passport: PmGetProjectPassportOutput | null;
 }): React.JSX.Element {
   const rpc = useRpc<typeof rpcContract>();
+  const navigate = useOptionalNavigate();
   const work = useActiveWork(props.projectId);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
+
+  const openThread = useCallback((targetThreadId: string) => {
+    navigate?.toThread(targetThreadId, { split: true });
+  }, [navigate]);
 
   const pauseOrResume = useCallback(async (pipeline: HandoffPipelineRecord) => {
     const action = pipeline.status === "paused" ? "resume" : "pause";
@@ -593,7 +712,7 @@ function WorkTab(props: {
             <h3>Автономные пайплайны</h3>
             <p>Текущая стадия, модель и управление.</p>
           </div>
-          <span className="go-badge">{work.pipelines.length}</span>
+          <span className="go-sidebar-count">{work.pipelines.length}</span>
         </div>
         {work.loading && work.pipelines.length === 0 ? <p className="go-sidebar-muted">Загружаем работу…</p> : null}
         {!work.loading && work.pipelines.length === 0 ? <p className="go-sidebar-muted">Сейчас нет активной работы.</p> : null}
@@ -603,6 +722,7 @@ function WorkTab(props: {
             pipeline={pipeline}
             stageThreads={work.stageThreadsByRun[pipeline.runId] ?? []}
             busy={busyKey === pipeline.runId}
+            onOpenThread={navigate === null ? undefined : openThread}
             onPauseOrResume={(item) => void pauseOrResume(item)}
           />
         ))}
@@ -614,7 +734,7 @@ function WorkTab(props: {
             <h3>Ждут решения G1</h3>
             <p>Проверьте вариант и запустите работу.</p>
           </div>
-          <span className="go-badge">{work.briefs.length}</span>
+          <span className="go-sidebar-count">{work.briefs.length}</span>
         </div>
         {work.briefs.length === 0 ? <p className="go-sidebar-muted">Нет вариантов, которые ждут одобрения.</p> : null}
         {work.briefs.map((brief) => {
@@ -630,7 +750,7 @@ function WorkTab(props: {
               {recommended !== undefined ? <p className="go-sidebar-muted">{recommended.summary}</p> : null}
               <button
                 type="button"
-                className="go-btn go-btn-primary go-sidebar-wide-btn"
+                className="go-sidebar-primary-btn"
                 disabled={busyKey === brief.briefId}
                 onClick={() => void approveAndStart(brief)}
               >
@@ -644,8 +764,141 @@ function WorkTab(props: {
   );
 }
 
+function toPickerValue(binding: RoleModelBinding): ExperimentalProviderModelPickerValue {
+  return {
+    providerId: binding.providerId,
+    model: binding.model,
+    reasoningLevel: binding.reasoningLevel,
+    ...(binding.serviceTier !== undefined ? { serviceTier: binding.serviceTier } : {}),
+  };
+}
+
+function fromPickerValue(value: ExperimentalProviderModelPickerValue): RoleModelBinding | null {
+  const providerId = value.providerId.trim();
+  const model = value.model.trim();
+  const reasoningLevel = value.reasoningLevel.trim();
+  if (providerId === "" || model === "" || reasoningLevel === "") {
+    return null;
+  }
+  return {
+    providerId,
+    model,
+    reasoningLevel,
+    ...(value.serviceTier !== undefined && value.serviceTier.trim() !== ""
+      ? { serviceTier: value.serviceTier.trim() }
+      : {}),
+  };
+}
+
+function SidebarRolePickerRow(props: {
+  role: SidebarRoleDescriptor;
+  binding: RoleModelBinding | null;
+  providersState: ReturnType<typeof experimental_useProviders>;
+  disabled: boolean;
+  onChange(next: RoleModelBinding | null): void;
+}): React.JSX.Element {
+  const [pickingDefault, setPickingDefault] = useState(false);
+  const providers = props.providersState.providers;
+  const firstProviderId = providers[0]?.id ?? "";
+  const providersReady = props.providersState.status === "ready" && providers.length > 0;
+  const bindingProviderKnown = props.binding === null || providers.some((provider) => provider.id === props.binding?.providerId);
+
+  const pickerValue: ExperimentalProviderModelPickerValue | null = props.binding !== null
+    ? toPickerValue(props.binding)
+    : pickingDefault && firstProviderId !== ""
+      ? { providerId: firstProviderId, model: "", reasoningLevel: "high" }
+      : null;
+
+  const handlePickerChange = useCallback((next: ExperimentalProviderModelPickerValue) => {
+    const parsed = fromPickerValue(next);
+    if (parsed !== null) {
+      setPickingDefault(false);
+      props.onChange(parsed);
+    }
+  }, [props]);
+
+  const handleReset = useCallback(() => {
+    setPickingDefault(false);
+    props.onChange(null);
+  }, [props]);
+
+  return (
+    <div className="go-sidebar-model-row">
+      <div className="go-sidebar-model-head">
+        <div>
+          <strong>{props.role.label}</strong>
+          <span>{props.role.hint}</span>
+        </div>
+        {props.binding !== null ? (
+          <button
+            type="button"
+            className="go-sidebar-reset-link"
+            disabled={props.disabled}
+            onClick={handleReset}
+          >
+            Сбросить
+          </button>
+        ) : null}
+      </div>
+
+      {providersReady && pickerValue !== null && bindingProviderKnown ? (
+        <div className="go-sidebar-picker-wrap">
+          <ProviderModelPicker
+            value={pickerValue}
+            onChange={handlePickerChange}
+            align="start"
+            disabled={props.disabled}
+            className="go-sidebar-model-picker"
+          />
+        </div>
+      ) : props.binding === null ? (
+        <button
+          type="button"
+          className="go-sidebar-pick-btn"
+          disabled={props.disabled || !providersReady}
+          onClick={() => setPickingDefault(true)}
+        >
+          <BbIcon name="SlidersHorizontal" className="go-sidebar-inline-icon" aria-hidden="true" />
+          <span>{providersReady ? "По умолчанию · выбрать модель" : "По умолчанию (каталог загружается)"}</span>
+        </button>
+      ) : (
+        <div className="go-sidebar-model-fallback">
+          <code>{props.binding.providerId} · {props.binding.model} · {props.binding.reasoningLevel}</code>
+          {providersReady && !bindingProviderKnown ? (
+            <button
+              type="button"
+              className="go-sidebar-small-btn"
+              disabled={props.disabled}
+              onClick={() => {
+                setPickingDefault(true);
+                props.onChange(null);
+              }}
+            >
+              Выбрать из доступных
+            </button>
+          ) : null}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ModelsTab(): React.JSX.Element {
-  const { settings, loading, saving, error, savePatch } = useSidebarSettings();
+  const { settings, loading, saving, error, savedNotice, savePatch } = useSidebarSettings();
+  const providersState = useOptionalProviders();
+  const navigate = useOptionalNavigate();
+
+  const updateRoleModel = useCallback((roleId: string, binding: RoleModelBinding | null) => {
+    if (settings === null) {
+      return;
+    }
+    void savePatch({
+      roleModels: {
+        ...settings.roleModels,
+        [roleId]: binding,
+      },
+    });
+  }, [savePatch, settings]);
 
   if (loading) {
     return <p className="go-sidebar-muted">Загружаем модели…</p>;
@@ -659,26 +912,60 @@ function ModelsTab(): React.JSX.Element {
 
   return (
     <div className="go-sidebar-stack">
+      <div className="go-sidebar-global-banner" role="note">
+        <BbIcon name="Globe" className="go-sidebar-inline-icon" aria-hidden="true" />
+        <div>
+          <strong>Глобальные модели</strong>
+          <span>Выбор действует сквозно для всех проектов и разделов BB.</span>
+        </div>
+      </div>
+
       {error !== "" ? <div className="go-sidebar-error" role="alert">{error}</div> : null}
-      {saving ? <p className="go-sidebar-muted">Сохраняем настройки…</p> : null}
-      <section className="go-sidebar-card" aria-label="Специальности и модели">
-        <h3>Специальности</h3>
+      {saving ? <p className="go-sidebar-muted" role="status">Сохраняем для всех проектов…</p> : null}
+      {!saving && savedNotice !== "" ? <p className="go-sidebar-notice" role="status">{savedNotice}</p> : null}
+
+      <section className="go-sidebar-card" aria-label="Основные специальности">
+        <div className="go-sidebar-card-head">
+          <div>
+            <h3>Основные роли</h3>
+            <p>Нажмите на модель, чтобы поменять провайдера или уровень мышления.</p>
+          </div>
+        </div>
         <div className="go-sidebar-model-table">
-          {SPECIALTY_ROWS.map((row) => (
-            <div className="go-sidebar-model-row" key={row.workType}>
-              <div>
-                <strong>{row.workType}</strong>
-                <span>{row.note}</span>
-              </div>
-              <div className="go-sidebar-model-names">
-                {bindingSummaries(settings, row.roles).map((summary) => (
-                  <code key={summary}>{summary}</code>
-                ))}
-              </div>
-            </div>
+          {PRIMARY_ROLE_DESCRIPTORS.map((role) => (
+            <SidebarRolePickerRow
+              key={role.roleId}
+              role={role}
+              binding={settings.roleModels[role.roleId] ?? null}
+              providersState={providersState}
+              disabled={saving}
+              onChange={(next) => updateRoleModel(role.roleId, next)}
+            />
           ))}
         </div>
       </section>
+
+      <details className="go-sidebar-card go-sidebar-disclosure">
+        <summary className="go-sidebar-disclosure-summary">
+          <div>
+            <h3>Архитектура, проверка и правки</h3>
+            <span>{QUALITY_ROLE_DESCRIPTORS.length} ролей ревью, верификации и фиксеров</span>
+          </div>
+          <BbIcon name="ChevronDown" className="go-sidebar-chevron" aria-hidden="true" />
+        </summary>
+        <div className="go-sidebar-model-table go-sidebar-disclosure-body">
+          {QUALITY_ROLE_DESCRIPTORS.map((role) => (
+            <SidebarRolePickerRow
+              key={role.roleId}
+              role={role}
+              binding={settings.roleModels[role.roleId] ?? null}
+              providersState={providersState}
+              disabled={saving}
+              onChange={(next) => updateRoleModel(role.roleId, next)}
+            />
+          ))}
+        </div>
+      </details>
 
       <section className="go-sidebar-card" aria-label="Качество и параллельность">
         <h3>Цикл качества</h3>
@@ -705,11 +992,21 @@ function ModelsTab(): React.JSX.Element {
         <div className="go-sidebar-workers-row">
           <span>Параллельные исполнители</span>
           <div className="go-sidebar-stepper">
-            <button type="button" disabled={saving || workers <= 1} onClick={() => void savePatch({ maxParallelWorkers: Math.max(1, workers - 1) })}>−</button>
+            <button type="button" aria-label="Уменьшить число исполнителей" disabled={saving || workers <= 1} onClick={() => void savePatch({ maxParallelWorkers: Math.max(1, workers - 1) })}>−</button>
             <strong>{workers}</strong>
-            <button type="button" disabled={saving || workers >= 32} onClick={() => void savePatch({ maxParallelWorkers: Math.min(32, workers + 1) })}>+</button>
+            <button type="button" aria-label="Увеличить число исполнителей" disabled={saving || workers >= 32} onClick={() => void savePatch({ maxParallelWorkers: Math.min(32, workers + 1) })}>+</button>
           </div>
         </div>
+        {navigate !== null ? (
+          <button
+            type="button"
+            className="go-sidebar-secondary-btn"
+            onClick={() => navigate.experimental_toSettings()}
+          >
+            <BbIcon name="Settings" className="go-sidebar-inline-icon" aria-hidden="true" />
+            <span>Все настройки плагина</span>
+          </button>
+        ) : null}
       </section>
     </div>
   );
@@ -776,8 +1073,15 @@ function PlanTab(props: {
             <h3>Этапы ROADMAP.md</h3>
             <p>Что уже запланировано по проекту.</p>
           </div>
-          <span className="go-badge">{milestones.length}</span>
+          <span className="go-sidebar-count">{milestones.length}</span>
         </div>
+        <WikiFileChips
+          passport={props.passport}
+          files={[
+            { label: "ROADMAP.md", relPath: ".orchestrator/wiki/ROADMAP.md" },
+            { label: "IDEAS.md", relPath: ".orchestrator/wiki/IDEAS.md" },
+          ]}
+        />
         {milestones.length === 0 ? <p className="go-sidebar-muted">План пока пуст. Подключите проект или добавьте первый этап ниже.</p> : null}
         {milestones.length > 0 ? (
           <ol className="go-sidebar-milestones">
@@ -823,7 +1127,7 @@ function PlanTab(props: {
             onChange={(event) => setSummary(event.target.value)}
             placeholder="Зачем это нужно и что должно получиться"
           />
-          <button type="button" className="go-btn go-btn-primary go-sidebar-wide-btn" disabled={saving || props.projectId === null} onClick={() => void saveItem()}>
+          <button type="button" className="go-sidebar-primary-btn" disabled={saving || props.projectId === null} onClick={() => void saveItem()}>
             {saving ? "Сохраняем…" : kind === "idea" ? "Сохранить идею" : "Сохранить этап"}
           </button>
         </div>
@@ -838,6 +1142,7 @@ function GraphOrchestratorSidebarView(props: { projectId: string | null; threadI
   const idBase = useId();
   const passportState = useSidebarPassport(props.projectId, props.threadId);
   const activeComposer = experimental_useActiveComposer();
+  const navigate = useOptionalNavigate();
   const [promptError, setPromptError] = useState("");
 
   const selectTab = useCallback((tabId: SidebarTabId, focus: boolean) => {
@@ -874,14 +1179,43 @@ function GraphOrchestratorSidebarView(props: { projectId: string | null; threadI
   const activeTabMeta = SIDEBAR_TABS.find((tab) => tab.id === activeTab) ?? SIDEBAR_TABS[0];
 
   return (
-    <aside className="go-sidebar-panel" aria-label="Граф-оркестратор">
-      <header className="go-sidebar-header">
-        <div>
-          <strong>Граф</strong>
-          <span>управление проектом</span>
+    <div className="go-sidebar-panel" role="region" aria-label="Граф-оркестратор">
+      <div className="go-sidebar-header">
+        <div className="go-sidebar-brand">
+          <span className="go-sidebar-brand-mark" aria-hidden="true">
+            <BbIcon name="Layers" className="go-sidebar-brand-icon" />
+          </span>
+          <div className="go-sidebar-brand-copy">
+            <strong>Граф</strong>
+            <span>Управление проектом</span>
+          </div>
         </div>
-        <StatusPill connected={connected} />
-      </header>
+        <div className="go-sidebar-header-tools">
+          <StatusPill connected={connected} />
+          {navigate !== null ? (
+            <button
+              type="button"
+              className="go-sidebar-icon-btn"
+              aria-label="Открыть полную панель Graph Orchestrator"
+              title="Открыть полную панель"
+              onClick={() => navigate.toPluginPanel("graph-orchestrator")}
+            >
+              <BbIcon name="ExternalLink" className="go-sidebar-inline-icon" aria-hidden="true" />
+            </button>
+          ) : null}
+          {navigate !== null ? (
+            <button
+              type="button"
+              className="go-sidebar-icon-btn"
+              aria-label="Настройки Graph Orchestrator"
+              title="Настройки плагина"
+              onClick={() => navigate.experimental_toSettings()}
+            >
+              <BbIcon name="Settings" className="go-sidebar-inline-icon" aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
+      </div>
 
       <div className="go-sidebar-tabs" role="tablist" aria-label="Разделы граф-оркестратора">
         {SIDEBAR_TABS.map((tab, index) => {
@@ -939,7 +1273,7 @@ function GraphOrchestratorSidebarView(props: { projectId: string | null; threadI
           />
         ) : null}
       </div>
-    </aside>
+    </div>
   );
 }
 

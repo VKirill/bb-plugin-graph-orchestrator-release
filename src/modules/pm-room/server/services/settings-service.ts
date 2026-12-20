@@ -175,6 +175,12 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
       (field) => !sameJsonValue(current[field], validated[field]),
     );
     await settingsKvRepo.writeSettings(validated);
+    if (typeof coreBridgeService.publishRealtime === "function") {
+      coreBridgeService.publishRealtime("graph-orchestrator", {
+        type: "settings.updated",
+        changedFields,
+      });
+    }
     logger.debug("updateSettings", "Orchestrator settings updated", {
       changedFields,
     });
