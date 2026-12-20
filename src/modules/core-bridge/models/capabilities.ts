@@ -136,6 +136,17 @@ function callerInfoFromRecord(caller: Record<string, unknown>, source: "vk" | "s
   return info;
 }
 
+const TRUSTED_OPERATOR_CALLER_KINDS = new Set([
+  "client",
+  "owner",
+  "owner-ui",
+  "unverified-owner",
+]);
+
+export function isTrustedOperatorCaller(caller: VkCallerInfo): boolean {
+  return TRUSTED_OPERATOR_CALLER_KINDS.has(caller.kind.trim().toLowerCase());
+}
+
 export function extractVkCaller(ctx: unknown): VkCallerInfo {
   if (!isRecord(ctx)) {
     return { kind: "unknown", source: "unknown" };

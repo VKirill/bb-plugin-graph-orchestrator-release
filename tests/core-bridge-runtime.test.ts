@@ -316,7 +316,7 @@ describe("core-bridge vk-fork-0.52 runtime", () => {
       expect(policies.mode).toBe("vk-enforced");
       expect(policies.registeredRoles).toEqual([...ORCHESTRATOR_ROLES]);
       expect(calls.sessionPolicies.length).toBeGreaterThan(0);
-      expect(calls.sessionPolicies[0]?.[0]).toMatchObject({ mode: "vk-enforced" });
+      expect(typeof calls.sessionPolicies[0]?.[0]).toBe("function");
       const spawned = await service.spawnRoleThread({
         threadKey: "worker-vk-1",
         role: "code-worker",

@@ -55,6 +55,7 @@ export interface SettingsService {
   getSettingsWithEnvStatus(signal?: AbortSignal): Promise<SettingsGetOutput>;
   updateSettings(input: OrchestratorSettings): Promise<OrchestratorSettings>;
   getComposerPrefs(threadId: string | null): Promise<ComposerPrefs>;
+  getCachedThreadComposerPrefs(threadId: string): ComposerPrefs | null;
   setComposerPrefs(threadId: string | null, prefs: ComposerPrefs, signal?: AbortSignal): Promise<ComposerPrefs>;
 }
 
@@ -119,6 +120,7 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
   const logger = options.logger ?? createLogger("SettingsService");
   const settingsKvRepo = options.settingsKvRepo;
   const coreBridgeService = options.coreBridgeService;
+  const explicitThreadPrefs = new Map<string, ComposerPrefs>();
 
   async function getSettings(): Promise<OrchestratorSettings> {
     return parseResilientOrchestratorSettings(await settingsKvRepo.readRawSettings());
@@ -150,7 +152,16 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
   }
 
   async function getComposerPrefs(threadId: string | null): Promise<ComposerPrefs> {
-    return parseResilientComposerPrefs(await settingsKvRepo.readRawComposerPrefs(threadId));
+    const raw = await settingsKvRepo.readRawComposerPrefs(threadId);
+    const parsed = parseResilientComposerPrefs(raw);
+    if (threadId !== null && raw !== null && raw !== undefined) {
+      explicitThreadPrefs.set(threadId, parsed);
+    }
+    return parsed;
+  }
+
+  function getCachedThreadComposerPrefs(threadId: string): ComposerPrefs | null {
+    return explicitThreadPrefs.get(threadId) ?? null;
   }
 
   async function setComposerPrefs(
@@ -160,6 +171,9 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
   ): Promise<ComposerPrefs> {
     const validated = composerPrefsSchema.parse(prefs);
     await settingsKvRepo.writeComposerPrefs(threadId, validated, signal);
+    if (threadId !== null) {
+      explicitThreadPrefs.set(threadId, validated);
+    }
     logger.debug("setComposerPrefs", "Composer preferences updated", {
       threadScoped: threadId !== null,
     });
@@ -171,6 +185,7 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
     getSettingsWithEnvStatus,
     updateSettings,
     getComposerPrefs,
+    getCachedThreadComposerPrefs,
     setComposerPrefs,
   };
 }

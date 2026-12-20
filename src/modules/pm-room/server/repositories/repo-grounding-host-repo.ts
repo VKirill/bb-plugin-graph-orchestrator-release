@@ -59,15 +59,26 @@ const MAX_SYMBOLS = 100;
 const AST_GREP_VERSION_TIMEOUT_MS = 2000;
 
 const IGNORED_DIRECTORY_NAMES = new Set([
+  ".agents",
+  ".ai-factory",
   ".bb",
+  ".claude",
+  ".codex",
+  ".cursor",
   ".git",
   ".gitnexus",
+  ".next",
+  ".nuxt",
   ".repowise",
+  ".turbo",
+  ".venv",
   "build",
   "coverage",
   "dist",
   "node_modules",
   "reference",
+  "target",
+  "venv",
 ]);
 
 const BETTER_SQLITE3_PACKAGE_NAME = ["better", "sqlite3"].join("-");
@@ -390,6 +401,7 @@ function detectStacks(canonicalRoot: string, files: readonly WalkedRepoFile[]): 
   for (const file of files) {
     const basename = posixBasename(file.relPath);
     if (basename === "package.json") {
+      stacks.add("node");
       collectPackageStacks(canonicalRoot, file, stacks);
     } else if (basename === "tsconfig.json") {
       stacks.add("typescript");

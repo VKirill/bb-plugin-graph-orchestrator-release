@@ -30,7 +30,7 @@ import {
   type RunZeroLeakWorkerHostCallInput,
   type RunZeroLeakWorkerHostOutput,
 } from "@/src/contracts/execution-schemas";
-import type { VkCallerInfo } from "@/src/modules/core-bridge";
+import { isTrustedOperatorCaller, type VkCallerInfo } from "@/src/modules/core-bridge";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import {
   canResolveSpecDelta,
@@ -451,7 +451,7 @@ export function createExecutionPoolService(deps: ExecutionPoolServiceDeps): Exec
     const caller = options?.caller;
     let resolverAllowed = canResolveSpecDelta(parsed.resolverRole);
     if (caller !== undefined) {
-      if (caller.kind === "client") {
+      if (isTrustedOperatorCaller(caller)) {
         resolverAllowed = parsed.resolverRole === "pm_room" || parsed.resolverRole === "human";
       } else if (caller.role === "pm_room" || caller.role === "human") {
         resolverAllowed = caller.role === parsed.resolverRole;

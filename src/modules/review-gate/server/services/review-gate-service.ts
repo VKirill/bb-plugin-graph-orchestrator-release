@@ -24,7 +24,7 @@ import {
   type RunStage0ScratchMergeHostCallInput,
   type Stage0ScratchMergeReceipt,
 } from "@/src/contracts/review-schemas";
-import type { VkCallerInfo } from "@/src/modules/core-bridge";
+import { isTrustedOperatorCaller, type VkCallerInfo } from "@/src/modules/core-bridge";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import {
   buildModelInversionPlan,
@@ -124,7 +124,7 @@ function humanDecisionFailure(
 }
 
 function trustedHumanDecisionCaller(caller: VkCallerInfo): boolean {
-  return caller.kind === "client" || caller.role === "human" || caller.role === "pm_room";
+  return isTrustedOperatorCaller(caller) || caller.role === "human" || caller.role === "pm_room";
 }
 
 export function createReviewGateService(deps: ReviewGateServiceDeps): ReviewGateService {

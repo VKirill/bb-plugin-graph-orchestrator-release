@@ -56,8 +56,14 @@ export interface SaveThreadKeyParams {
   createdAt: number;
 }
 
+export interface ResolvedComposerAgentConfig {
+  tools: readonly string[];
+  instructions?: string;
+}
+
 export interface RegisterSessionPoliciesOptions {
   pluginToolNames?: readonly string[];
+  resolveComposerConfig?: (threadId: string) => ResolvedComposerAgentConfig | null;
 }
 
 export interface RegisterSessionPoliciesResult {
@@ -505,60 +511,77 @@ export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOpti
   ): RegisterSessionPoliciesResult {
     const registeredRoles = policies.map((policy) => policy.role);
     const pluginToolNames = [...(options?.pluginToolNames ?? [])];
+    const resolveComposerConfig = options?.resolveComposerConfig;
     const instructionsByRole = new Map<OrchestratorRole, string>(
       policies.map((policy) => [policy.role, policy.fallbackInstructions] as const),
     );
     const agents = asRecord(safeRead(() => bb.agents));
     const vkSessionPolicy = asFn(agents?.["experimental_vkSessionPolicy"]);
     const hasRequiredSessionPolicy = asFn(agents?.["experimental_vkRequiredSessionPolicy"]) !== undefined;
+    let vkEnforcedRegistered = false;
     if (vkSessionPolicy !== undefined) {
-      const succeededRoles: OrchestratorRole[] = [];
-      for (const policy of policies) {
-        try {
-          vkSessionPolicy({ mode: "vk-enforced", policy });
-          succeededRoles.push(policy.role);
-        } catch (error) {
-          logger.warn("registerSessionPolicies", "VK session policy registration failed for role", {
-            role: policy.role,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      }
-      if (succeededRoles.length > 0 && hasRequiredSessionPolicy) {
-        return { mode: "vk-enforced", registeredRoles: succeededRoles };
-      }
-      logger.warn("registerSessionPolicies", "Falling back to stock-advisory session policy mode", {
-        succeededCount: succeededRoles.length,
-        hasRequiredSessionPolicy,
-      });
-      if (succeededRoles.length > 0) {
-        return { mode: "stock-advisory", registeredRoles: succeededRoles };
+      try {
+        // Real BB 0.52-vk expects a single resolver function (context) => policy | null.
+        // Returning null lets per-thread experimental_vkRequiredSessionPolicy and host defaults apply.
+        vkSessionPolicy((_ctx: unknown) => null);
+        vkEnforcedRegistered = hasRequiredSessionPolicy;
+      } catch (error) {
+        logger.warn("registerSessionPolicies", "VK session policy resolver registration failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
       }
     }
+
+    const extractConfigureThreadId = (ctx: unknown): string => {
+      const rec = asRecord(ctx);
+      const thread = asRecord(rec?.["thread"]);
+      if (typeof thread?.["id"] === "string" && thread["id"] !== "") {
+        return thread["id"];
+      }
+      return typeof rec?.["threadId"] === "string" ? rec["threadId"] : "";
+    };
+
     const configure = asFn(agents?.["configure"]);
     if (configure !== undefined) {
       try {
         configure((ctx: unknown) => {
           const role = resolveRoleFromConfigureContext(ctx, instructionsByRole);
-          if (role === null) {
-            return { tools: [...pluginToolNames], skills: [] };
+          if (role !== null) {
+            const instructions = instructionsByRole.get(role);
+            logger.debug("registerSessionPolicies", "Resolved role-scoped agent configuration", {
+              role,
+              hasInstructions: instructions !== undefined,
+            });
+            return instructions !== undefined
+              ? { tools: [...pluginToolNames], skills: [], instructions }
+              : { tools: [...pluginToolNames], skills: [] };
           }
-          const instructions = instructionsByRole.get(role);
-          logger.debug("registerSessionPolicies", "Resolved role-scoped agent configuration", {
-            role,
-            hasInstructions: instructions !== undefined,
-          });
-          return instructions !== undefined
-            ? { tools: [...pluginToolNames], skills: [], instructions }
-            : { tools: [...pluginToolNames], skills: [] };
+          const threadId = extractConfigureThreadId(ctx);
+          if (threadId !== "" && resolveComposerConfig !== undefined) {
+            const composerCfg = resolveComposerConfig(threadId);
+            if (composerCfg !== null) {
+              return composerCfg.instructions !== undefined
+                ? { tools: [...composerCfg.tools], skills: [], instructions: composerCfg.instructions }
+                : { tools: [...composerCfg.tools], skills: [] };
+            }
+          }
+          return { tools: [...pluginToolNames], skills: [] };
         });
-        return { mode: "stock-advisory", registeredRoles };
       } catch (error) {
         logger.warn("registerSessionPolicies", "agents.configure registration skipped", {
           error: error instanceof Error ? error.message : String(error),
         });
       }
+      return {
+        mode: vkEnforcedRegistered ? "vk-enforced" : "stock-advisory",
+        registeredRoles,
+      };
     }
+
+    if (vkEnforcedRegistered) {
+      return { mode: "vk-enforced", registeredRoles };
+    }
+
     const contributeInstructions = asFn(agents?.["contributeInstructions"]);
     if (contributeInstructions !== undefined) {
       try {
@@ -573,16 +596,20 @@ export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOpti
               role = inflight[inflight.length - 1] ?? null;
             }
           }
-          if (role === null) {
-            return null;
+          if (role !== null) {
+            const instructions = instructionsByRole.get(role) ?? null;
+            logger.debug("registerSessionPolicies", "Resolved role-scoped stock instructions", {
+              threadId,
+              role,
+              matched: instructions !== null,
+            });
+            return instructions;
           }
-          const instructions = instructionsByRole.get(role) ?? null;
-          logger.debug("registerSessionPolicies", "Resolved role-scoped stock instructions", {
-            threadId,
-            role,
-            matched: instructions !== null,
-          });
-          return instructions;
+          if (threadId !== "" && resolveComposerConfig !== undefined) {
+            const composerCfg = resolveComposerConfig(threadId);
+            return composerCfg?.instructions ?? null;
+          }
+          return null;
         });
       } catch (error) {
         logger.warn("registerSessionPolicies", "contributeInstructions registration skipped", {

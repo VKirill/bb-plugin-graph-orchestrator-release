@@ -161,7 +161,36 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
   });
 
   activeLifecycleHandler = coreBridgeService.createLifecycleHandler();
-  coreBridgeService.registerRolePolicies({ pluginToolNames: ALL_PLUGIN_TOOL_NAMES });
+  coreBridgeService.registerRolePolicies({
+    pluginToolNames: ALL_PLUGIN_TOOL_NAMES,
+    resolveComposerConfig: (threadId) => {
+      const prefs = settingsService.getCachedThreadComposerPrefs(threadId);
+      if (prefs === null) {
+        return null;
+      }
+      if (prefs.participationMode === "plain-chat") {
+        return { tools: [] };
+      }
+      if (prefs.participationMode === "on-demand") {
+        return {
+          tools: [...ALL_PLUGIN_TOOL_NAMES],
+          instructions: [
+            "Graph Orchestrator is active in On-Demand mode for this thread.",
+            `Active preferences: route=${prefs.routeOverride}, qualityLoop=${prefs.qualityLoopMode}, appetite=${prefs.appetitePreset}.`,
+            "Use graph_orchestrator_* tools when the owner asks to ground a project, draft a discovery brief, compile a DAG, or inspect runs/memory.",
+          ].join("\n"),
+        };
+      }
+      return {
+        tools: [...ALL_PLUGIN_TOOL_NAMES],
+        instructions: [
+          "Graph Orchestrator AI-PM & Pipeline mode is active for this thread.",
+          `Active preferences: route=${prefs.routeOverride}, qualityLoop=${prefs.qualityLoopMode}, appetite=${prefs.appetitePreset}.`,
+          "Follow the gated workflow: (1) ground the repo with graph_orchestrator_pm_ground and check memory via graph_orchestrator_memory_search; (2) for feature work, propose 3 concrete A/B/C options with appetite and No-Gos via graph_orchestrator_pm_propose_brief (never self-approve G1); (3) emit ::graph-orch{run=\"<runId>\" brief=\"<briefId>\"} on milestones so BB renders the live status card; (4) respect route locks (docs blocks code edits, research is read-only) and record lessons via graph_orchestrator_distiller_record_event.",
+        ].join("\n"),
+      };
+    },
+  });
   bb.rpc.register(rpcContract, {
     ...createDagRpcHandlers({
       bb,

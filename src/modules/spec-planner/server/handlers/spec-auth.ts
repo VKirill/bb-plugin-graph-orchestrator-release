@@ -147,11 +147,15 @@ export function authorizeSpecOperation(params: AuthorizeSpecOperationParams): vo
   const callerKind = kindFromCallerBag(entries.find(entry => entry.source === "caller")?.value) ??
     kindFromCallerBag(entries.find(entry => entry.source === "extracted")?.value);
   const effectiveStockKind = stockKind ?? callerKind;
+  const isOperatorKind = (kind: string | undefined): boolean =>
+    kind === "client" || kind === "owner" || kind === "owner-ui" || kind === "unverified-owner";
   const hasExplicitRole = entries.some(entry => roleFromCallerBag(entry.value) !== undefined);
-  const hasAgentIdentity = (vkKind !== undefined && vkKind !== "client") ||
+  const hasAgentIdentity = (vkKind !== undefined && !isOperatorKind(vkKind)) ||
     hasExplicitRole ||
     role !== null;
-  const operatorClient = params.channel === "rpc" && effectiveStockKind === "client" && !hasAgentIdentity;
+  const operatorClient = params.channel === "rpc" &&
+    (isOperatorKind(vkKind) || isOperatorKind(effectiveStockKind)) &&
+    !hasAgentIdentity;
 
   if (!operatorClient) {
     if (role === null) {
