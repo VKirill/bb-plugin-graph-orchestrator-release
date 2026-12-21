@@ -124,23 +124,39 @@ function uniqueStrings(values: readonly string[]): string[] {
   return [...new Set(values.map(value => value.trim()).filter(value => value !== ""))];
 }
 
+const HANDOFF_MARKER_LINE_RE =
+  /^(?:[#>*`_\-\s]*)(HANDOFF_[A-Z_]+)(?:[*`]*)\s*(?::\s*(.*)|$)/i;
+
 function stripMarkdownFence(value: string): string {
   const trimmed = value.trim();
-  const fenceMatch = trimmed.match(/^```(?:json)?\s*\n([\s\S]*?)\n?```$/i);
-  return fenceMatch?.[1]?.trim() ?? trimmed;
+  const exactFence = trimmed.match(/^```(?:json)?\s*\n([\s\S]*?)\n?```$/i);
+  if (exactFence?.[1] !== undefined) {
+    return exactFence[1].trim();
+  }
+  const embeddedFence = trimmed.match(/```(?:json)?\s*\n([\s\S]*?)\n?```/i);
+  if (embeddedFence?.[1] !== undefined) {
+    return embeddedFence[1].trim();
+  }
+  return trimmed;
 }
 
 function collectMarkerPayload(text: string, marker: string): string {
+  const targetKey = marker.replace(/:$/, "").trim().toUpperCase();
   const lines = text.split(/\r?\n/);
   const collected: string[] = [];
   let inside = false;
   for (const line of lines) {
-    if (!inside && line.trimStart().toUpperCase().startsWith(marker)) {
+    const markerMatch = line.trimStart().match(HANDOFF_MARKER_LINE_RE);
+    const matchedKey = markerMatch?.[1]?.toUpperCase() ?? null;
+    if (!inside && matchedKey === targetKey) {
       inside = true;
-      collected.push(line.trimStart().slice(marker.length).trim());
+      const inlineRemainder = (markerMatch?.[2] ?? "").trim();
+      if (inlineRemainder !== "") {
+        collected.push(inlineRemainder);
+      }
       continue;
     }
-    if (inside && /^HANDOFF_[A-Z_]+\s*:/i.test(line.trimStart())) {
+    if (inside && matchedKey !== null && matchedKey !== targetKey) {
       break;
     }
     if (inside) {

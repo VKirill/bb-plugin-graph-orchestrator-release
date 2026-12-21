@@ -520,7 +520,7 @@ function structuredOutputLines(stage: HandoffStage): string[] {
   }
   if (stage === "spec_architect") {
     lines.push(
-      "After the required lines, emit HANDOFF_WAVE_TASKS as valid JSON. Every item must include nodeId, title, prompt, waveIndex, ownsPaths, dependsOn, workType, and optionally isPilot.",
+      "After the required lines, emit HANDOFF_WAVE_TASKS: followed by a valid JSON array. Every item must include nodeId, title, prompt, waveIndex, ownsPaths, dependsOn, workType, and optionally isPilot.",
     );
   }
   return lines;

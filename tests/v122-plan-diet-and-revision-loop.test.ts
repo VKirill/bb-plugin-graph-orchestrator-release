@@ -7,6 +7,7 @@ import type {
 import {
   MAX_PLAN_REVISION_ROUNDS,
   buildHierarchicalStagePrompt,
+  extractStructuredHandoffVerdict,
   planNextHandoffTransition,
 } from "@/src/modules/execution-pool";
 
@@ -279,5 +280,23 @@ describe("v1.2.2 Plan Diet, Anti-Truncation Context & Check-Revise-Escalate Loop
     expect(workerPrompt).toContain("Sibling wave tasks");
     expect(workerPrompt).toContain("node-7");
     expect(workerPrompt).not.toContain("Contract for node-7:");
+  });
+
+  it("parses HANDOFF_WAVE_TASKS even when the model omits the colon or wraps JSON in fences after HANDOFF_BLOCKERS: []", () => {
+    const opusOutputWithoutColon = [
+      "Plan summary ready.",
+      "HANDOFF_STATUS: pass",
+      "HANDOFF_SUMMARY: Built 2-wave anti-spam plan for 12 prokladki.",
+      "HANDOFF_BLOCKERS: []",
+      "HANDOFF_WAVE_TASKS",
+      "```json",
+      JSON.stringify([makeTask("core-guard", { isPilot: true }), makeTask("wire-forms", { waveIndex: 1, dependsOn: ["core-guard"] })], null, 2),
+      "```",
+    ].join("\n");
+
+    const parsed = extractStructuredHandoffVerdict(opusOutputWithoutColon);
+    expect(parsed.status).toBe("pass");
+    expect(parsed.blockers).toEqual([]);
+    expect(parsed.waveTasks.map((t) => t.nodeId)).toEqual(["core-guard", "wire-forms"]);
   });
 });
