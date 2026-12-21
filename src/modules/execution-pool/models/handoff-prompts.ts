@@ -590,6 +590,15 @@ function stageMission(
       "Run the narrowest meaningful verification and report command plus exit-code evidence.",
     ];
   }
+  if (stage === "recovery_architect") {
+    return [
+      "Stage: recovery architect (loop-breaker with fresh context).",
+      "Earlier fixer attempts repeated the same blockers or stalled. Treat prior failed edits as dead-ends.",
+      "Inspect the actual workspace files and git diff directly, diagnose the deeper architectural or edge-case root cause that earlier attempts missed, revert any broken partial patch if needed, and implement a clean alternative root-cause fix.",
+      "Run real verification commands (typecheck, lint, tests) and cite exact exit codes.",
+      "Only return HANDOFF_STATUS: blocked if a genuine external dependency, missing secret, or ambiguous product decision prevents completion.",
+    ];
+  }
   if (stage === "merge_judge") {
     return [
       "Stage: merge judge.",

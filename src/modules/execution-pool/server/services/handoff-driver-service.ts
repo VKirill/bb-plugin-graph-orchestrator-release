@@ -79,6 +79,11 @@ export interface HandoffDriverServiceDeps {
     pipeline: HandoffPipelineRecord;
     stageThreads: readonly HandoffStageThreadRecord[];
   }) => Promise<GitDeliveryReceipt>;
+  onPipelineSettled?: (input: {
+    pipeline: HandoffPipelineRecord;
+    stageThreads: readonly HandoffStageThreadRecord[];
+    deliveryReceipt?: GitDeliveryReceipt | null;
+  }) => Promise<unknown> | unknown;
   getSettings?: () => Promise<HandoffDriverSettings> | HandoffDriverSettings;
   nowFn?: () => number;
   logger?: StructuredLogger;
@@ -406,6 +411,7 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
   ): Promise<void> {
     let pipeline = initialPipeline;
     let deliverySummarySuffix = "";
+    let latestDeliveryReceipt: GitDeliveryReceipt | null = null;
     for (const action of actions) {
       if (action.type === "mark_status") {
         if (action.status === "completed" && deps.deliverAndCleanup !== undefined) {
@@ -414,6 +420,7 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
               pipeline,
               stageThreads: handoffRepo.listStageThreads(pipeline.pipelineId),
             });
+            latestDeliveryReceipt = receipt;
             if (!receipt.skipped) {
               deliverySummarySuffix = " | " + receipt.summary;
               if (!receipt.ok) {
@@ -448,6 +455,23 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
           }
         }
         pipeline = await executeMarkStatus(pipeline, action);
+        if (
+          (action.status === "completed" || action.status === "failed") &&
+          deps.onPipelineSettled !== undefined
+        ) {
+          try {
+            await deps.onPipelineSettled({
+              pipeline,
+              stageThreads: handoffRepo.listStageThreads(pipeline.pipelineId),
+              deliveryReceipt: latestDeliveryReceipt,
+            });
+          } catch (error) {
+            logger.warn("onPipelineSettled", "Post-run learning/wiki hook failed gracefully", {
+              pipelineId: pipeline.pipelineId,
+              error: normalizeError(error),
+            });
+          }
+        }
       } else if (action.type === "spawn_threads") {
         await executeSpawnThreads(pipeline, action);
       } else if (action.type === "notify_parent") {

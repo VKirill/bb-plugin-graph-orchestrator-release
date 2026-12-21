@@ -60,6 +60,7 @@ const STAGE_LABELS: Record<HandoffStage, string> = {
   stage0_verify: "Проверка сборки",
   review_fanout: "Ревью",
   fixer: "Исправления",
+  recovery_architect: "Спасатель-архитектор",
   merge_judge: "Решение о слиянии",
   content_draft: "Черновик текста",
   content_voice_review: "Проверка голоса",

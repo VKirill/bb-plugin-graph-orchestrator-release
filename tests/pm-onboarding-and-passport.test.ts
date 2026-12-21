@@ -616,6 +616,9 @@ describe("pm onboarding service end-to-end", () => {
         ".orchestrator/wiki/IDEAS.md",
         ".orchestrator/wiki/IN-FLIGHT.md",
         ".orchestrator/wiki/DECISIONS/ADR-0001-architecture.md",
+        ".orchestrator/wiki/RULES.md",
+        ".agents/skills/project-typescript-strict/SKILL.md",
+        ".agents/skills/project-vitest-testing/SKILL.md",
       ]);
       for (const relPath of onboarded.writtenFiles) {
         expect(existsSync(workspacePath(workspaceRoot, relPath))).toBe(true);

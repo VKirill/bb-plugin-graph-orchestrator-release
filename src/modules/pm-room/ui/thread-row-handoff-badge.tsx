@@ -21,6 +21,7 @@ const SHORT_STAGE_LABELS: Record<HandoffStage, string> = {
   stage0_verify: "Сборка",
   review_fanout: "Ревью",
   fixer: "Правки",
+  recovery_architect: "Спасатель",
   merge_judge: "Слияние",
   content_draft: "Пост",
   content_voice_review: "Редактор",

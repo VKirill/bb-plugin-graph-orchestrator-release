@@ -18,6 +18,7 @@ export const handoffStageSchema = z.enum([
   "stage0_verify",
   "review_fanout",
   "fixer",
+  "recovery_architect",
   "merge_judge",
   "content_draft",
   "content_voice_review",

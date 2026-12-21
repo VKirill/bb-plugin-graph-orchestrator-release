@@ -108,7 +108,12 @@ const MANIFEST_BASENAMES = new Set([
   "go.mod",
   "tsconfig.json",
 ]);
-const PLANNING_PREFIXES = [".orchestrator/wiki/", ".orchestrator/discovery/"] as const;
+const PLANNING_PREFIXES = [
+  ".orchestrator/wiki/",
+  ".orchestrator/discovery/",
+  ".orchestrator/patches/",
+  ".agents/skills/",
+] as const;
 const PLANNING_EXTENSIONS = new Set([".md", ".html", ".json"]);
 
 function compareBinaryStrings(left: string, right: string): number {
@@ -531,12 +536,53 @@ function extractSymbols(canonicalRoot: string, files: readonly WalkedRepoFile[],
   return [...symbols].sort(compareBinaryStrings).slice(0, MAX_SYMBOLS);
 }
 
+function listProjectLocalSkillNames(canonicalRoot: string): string[] {
+  const names = new Set<string>();
+  for (const relDir of [".agents/skills", ".claude/skills"]) {
+    const dir = resolveContainedPath(canonicalRoot, relDir);
+    if (dir === null || !dir.isDirectory) {
+      continue;
+    }
+    let entries: Array<{ name: string; isDirectory: () => boolean; isSymbolicLink: () => boolean }> = [];
+    try {
+      entries = readdirSync(dir.fullPath, { withFileTypes: true }).sort((a, b) =>
+        compareBinaryStrings(a.name, b.name),
+      );
+    } catch {
+      entries = [];
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith(".") || entry.isSymbolicLink()) {
+        continue;
+      }
+      if (entry.isDirectory()) {
+        const skillDoc = resolveContainedPath(canonicalRoot, relDir + "/" + entry.name + "/SKILL.md");
+        if (skillDoc !== null && skillDoc.isFile) {
+          names.add(entry.name);
+        }
+      }
+    }
+  }
+  return [...names].sort(compareBinaryStrings).slice(0, 60);
+}
+
+function readRootPackageJson(canonicalRoot: string): string | null {
+  const bytes = readWorkspaceBytes(canonicalRoot, "package.json", 16384);
+  if (bytes === null) {
+    return null;
+  }
+  return bytes.toString("utf8");
+}
+
 function readWikiGroundingFiles(canonicalRoot: string): {
   productMapMarkdown: string | null;
   architectureMarkdown: string | null;
   inFlightMarkdown: string | null;
   roadmapMarkdown: string | null;
   ideasMarkdown: string | null;
+  rulesMarkdown: string | null;
+  projectLocalSkills: string[];
+  packageJsonRaw: string | null;
   aiFactoryDescriptionMarkdown: string | null;
   aiFactoryArchitectureMarkdown: string | null;
   aiFactoryRoadmapMarkdown: string | null;
@@ -547,6 +593,9 @@ function readWikiGroundingFiles(canonicalRoot: string): {
   const inFlightMarkdown = readContainedMarkdownFile(canonicalRoot, ".orchestrator/wiki/IN-FLIGHT.md");
   const roadmapMarkdown = readContainedMarkdownFile(canonicalRoot, ".orchestrator/wiki/ROADMAP.md");
   const ideasMarkdown = readContainedMarkdownFile(canonicalRoot, ".orchestrator/wiki/IDEAS.md");
+  const rulesMarkdown = readContainedMarkdownFile(canonicalRoot, ".orchestrator/wiki/RULES.md");
+  const projectLocalSkills = listProjectLocalSkillNames(canonicalRoot);
+  const packageJsonRaw = readRootPackageJson(canonicalRoot);
   const aiFactoryDescriptionMarkdown = readContainedMarkdownFile(canonicalRoot, ".ai-factory/DESCRIPTION.md");
   const aiFactoryArchitectureMarkdown = readContainedMarkdownFile(canonicalRoot, ".ai-factory/ARCHITECTURE.md");
   const aiFactoryRoadmapMarkdown = readContainedMarkdownFile(canonicalRoot, ".ai-factory/ROADMAP.md");
@@ -578,6 +627,9 @@ function readWikiGroundingFiles(canonicalRoot: string): {
     inFlightMarkdown,
     roadmapMarkdown,
     ideasMarkdown,
+    rulesMarkdown,
+    projectLocalSkills,
+    packageJsonRaw,
     aiFactoryDescriptionMarkdown,
     aiFactoryArchitectureMarkdown,
     aiFactoryRoadmapMarkdown,
@@ -715,6 +767,9 @@ function emptyGroundingOutput(workspaceRoot: string): InspectRepoGroundingHostOu
     adrFiles: [],
     roadmapMarkdown: null,
     ideasMarkdown: null,
+    rulesMarkdown: null,
+    projectLocalSkills: [],
+    packageJsonRaw: null,
     aiFactoryDescriptionMarkdown: null,
     aiFactoryArchitectureMarkdown: null,
     aiFactoryRoadmapMarkdown: null,

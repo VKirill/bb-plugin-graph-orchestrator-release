@@ -118,6 +118,7 @@ function stageOrderForPipeline(
     ];
   }
   const hasFixer = pipeline.fixRound > 0 || stageThreads.some((item) => item.stage === "fixer");
+  const hasRecovery = stageThreads.some((item) => item.stage === "recovery_architect");
   const needsStage0 = pipeline.routeKind !== "docs" && workType !== "research-docs" && workType !== "marketing-ads";
   if (pipeline.routeKind === "feature") {
     return [
@@ -127,6 +128,7 @@ function stageOrderForPipeline(
       ...(needsStage0 ? [{ stage: "stage0_verify" as const, label: "Проверка сборки" }] : []),
       { stage: "review_fanout", label: "Холодное ревью" },
       ...(hasFixer ? [{ stage: "fixer" as const, label: "Исправление замечаний" }] : []),
+      ...(hasRecovery ? [{ stage: "recovery_architect" as const, label: "Спасатель-архитектор" }] : []),
       { stage: "merge_judge", label: "Решение о слиянии" },
     ];
   }
@@ -135,6 +137,7 @@ function stageOrderForPipeline(
     ...(needsStage0 ? [{ stage: "stage0_verify" as const, label: "Проверка сборки" }] : []),
     { stage: "review_fanout", label: "Холодное ревью" },
     ...(hasFixer ? [{ stage: "fixer" as const, label: "Исправление замечаний" }] : []),
+    ...(hasRecovery ? [{ stage: "recovery_architect" as const, label: "Спасатель-архитектор" }] : []),
     { stage: "merge_judge", label: "Решение о слиянии" },
   ];
 }

@@ -27,7 +27,13 @@ import {
   createHostClientRepo,
   registerDagTools,
 } from "@/src/modules/dag-engine/server";
-import { formatStage0ChangeManifest } from "@/src/modules/execution-pool";
+import {
+  detectStage0ProjectChecks,
+  formatStage0ChangeManifest,
+  formatStage0ChecksReceipt,
+  scanAddedLinesForSecretLeaks,
+  type Stage0CheckExecutionSummary,
+} from "@/src/modules/execution-pool";
 import {
   EXECUTION_POOL_MIGRATION_STATEMENTS,
   EXECUTION_POOL_TOOL_NAMES,
@@ -41,6 +47,7 @@ import {
   createHandoffDriverService,
   createHandoffRpcHandlers,
   createHandoffSqliteRepo,
+  createLearningLoopService,
   registerExecutionTools,
   registerHandoffCli,
   registerHandoffTools,
@@ -289,6 +296,63 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     coreBridgeService,
     callHost: pmHostClientRepo,
   });
+  const learningLoopService = createLearningLoopService({
+    memoryHub: {
+      recordEpisode: (ep) =>
+        memoryHubService.recordEpisode({
+          projectId: ep.projectId,
+          runId: ep.runId ?? "run_unknown",
+          routeKind: ep.stackTags?.includes("feature")
+            ? "feature"
+            : ep.stackTags?.includes("docs")
+              ? "docs"
+              : ep.stackTags?.includes("research")
+                ? "research"
+                : "fix",
+          outcome: ep.outcome === "pass" ? "pass" : ep.outcome === "escalated" ? "rework" : "fail",
+          stackTags: ep.stackTags !== undefined && ep.stackTags.length > 0 ? ep.stackTags : [ep.taskArchetype],
+          taskArchetype: ep.taskArchetype,
+          failureSignature: ep.deadEnd?.symptom ?? null,
+          summary: ep.summary,
+          deadEnds: ep.deadEnd !== undefined ? [ep.deadEnd.avoidanceRule] : [],
+          rawTracePtr: "handoff://" + (ep.runId ?? "unknown") + "/" + ep.role,
+        }),
+      listDeadEnds: ({ projectId, limit }) =>
+        memoryHubService
+          .listDeadEnds({ projectId, limit: limit ?? 5 })
+          .map((item) => ({
+            symptom: item.failureSignature ?? item.taskArchetype,
+            failedApproach: item.failureEvidencePtr,
+            avoidanceRule: item.hypothesis,
+          })),
+    },
+    distiller: {
+      recordEvent: (ev) =>
+        distillerService.recordEvent({
+          projectId: ev.projectId,
+          runId: ev.runId,
+          routeKind: ev.routeKind ?? "fix",
+          sourceKind: ev.outcome === "fail" ? "review_return" : "run_pass",
+          summary: ev.summary,
+          ...(ev.defectCategory !== undefined ? { failureSignature: ev.defectCategory } : {}),
+        }),
+    },
+    pmHost: {
+      inspectRepoGrounding: (input, options) =>
+        pmHostClientRepo.inspectRepoGrounding(
+          {
+            workspaceRoot: input.workspaceRoot,
+            maxFiles: input.maxFiles ?? 120,
+            astGrepCandidates: input.astGrepCandidates ?? [],
+            disableAstGrep: input.disableAstGrep ?? true,
+          },
+          options,
+        ),
+      writePmPlanningArtifacts: (input, options) =>
+        pmHostClientRepo.writePmPlanningArtifacts(input, options),
+    },
+    nowFn,
+  });
   const handoffDriverService = createHandoffDriverService({
     handoffRepo: handoffSqliteRepo,
     executionPoolService,
@@ -343,6 +407,66 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
           };
         }
         if (diffCheck.exitCode === 0) {
+          // 1. Scan added diff lines internally for accidental secret leaks (never dumped into prompts).
+          try {
+            const addedDiff = await executionHostClientRepo.runZeroLeakWorker(
+              { workspaceRoot, argv: ["git", "diff", "--unified=0", "--no-color", "HEAD"], timeoutMs: 15000 },
+              { hostId, timeoutMs: 20000 },
+            );
+            const secretLeaks = scanAddedLinesForSecretLeaks(addedDiff.stdoutSnippet);
+            if (secretLeaks.length > 0) {
+              return {
+                ok: false,
+                blockers: secretLeaks,
+                summary: "Stage-0 blocked: potential secret detected in added diff lines.",
+              };
+            }
+          } catch {
+            // Secret scan is best-effort on unborn repos.
+          }
+
+          // 2. Run real detected project checks (typecheck, lint, test) before spending tokens on review critics.
+          const checkSummaries: Stage0CheckExecutionSummary[] = [];
+          const checkBlockers: string[] = [];
+          try {
+            const grounding = await pmHostClientRepo.inspectRepoGrounding(
+              { workspaceRoot, maxFiles: 60, astGrepCandidates: [], disableAstGrep: true },
+              { hostId, timeoutMs: 12000 },
+            );
+            const checks = detectStage0ProjectChecks(grounding.packageJsonRaw);
+            for (const check of checks) {
+              const res = await executionHostClientRepo.runZeroLeakWorker(
+                { workspaceRoot, argv: check.argv, timeoutMs: check.timeoutMs },
+                { hostId, timeoutMs: check.timeoutMs + 5000 },
+              );
+              const passed = !res.timedOut && res.exitCode === 0;
+              const tail = (res.stderrSnippet + "\n" + res.stdoutSnippet).trim().slice(-420);
+              checkSummaries.push({
+                id: check.id,
+                label: check.label,
+                passed,
+                exitCode: res.exitCode,
+                timedOut: res.timedOut,
+                ...(passed ? {} : { errorSnippet: tail }),
+              });
+              if (!passed) {
+                checkBlockers.push(
+                  `Stage-0 ${check.label} failed (${res.timedOut ? "timed out" : "exit " + String(res.exitCode)}): ${tail || "non-zero exit"}`,
+                );
+              }
+            }
+          } catch {
+            // Best-effort check discovery when host grounding is mocked or unavailable.
+          }
+          if (checkBlockers.length > 0) {
+            return {
+              ok: false,
+              blockers: checkBlockers,
+              summary: "Stage-0 deterministic project checks failed. " + formatStage0ChecksReceipt(checkSummaries),
+            };
+          }
+
+          // 3. Emit bounded changed-files manifest pointer (zero raw diff lines).
           let headSha: string | null = null;
           let numstatStdout = "";
           let untrackedStdout = "";
@@ -381,15 +505,17 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
           } catch {
             // Manifest stats are best-effort; Stage-0 passes even if git metadata lookup fails.
           }
+          const manifest = formatStage0ChangeManifest({
+            hostId,
+            workspaceRoot,
+            headSha,
+            numstatStdout,
+            untrackedStdout,
+          });
+          const checksLine = checkSummaries.length > 0 ? "\n" + formatStage0ChecksReceipt(checkSummaries) : "";
           return {
             ok: true,
-            summary: formatStage0ChangeManifest({
-              hostId,
-              workspaceRoot,
-              headSha,
-              numstatStdout,
-              untrackedStdout,
-            }),
+            summary: manifest + checksLine,
           };
         }
         const combined = (diffCheck.stdoutSnippet + "\n" + diffCheck.stderrSnippet).trim();
@@ -487,11 +613,20 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
       } catch {
         // M8 gene bank lookup is best-effort.
       }
+      try {
+        const warmup = await learningLoopService.buildProjectWarmupContext(pipeline);
+        if (warmup !== null) {
+          sections.push(warmup);
+        }
+      } catch {
+        // Warmup context is best-effort.
+      }
       const joined = sections.join("\n\n").trim();
-      return joined === "" ? null : joined.slice(0, 3200);
+      return joined === "" ? null : joined.slice(0, 4200);
     },
     provisionWorktree: (input) => gitDeliveryService.provisionWorktree(input),
     deliverAndCleanup: (input) => gitDeliveryService.deliverAndCleanup(input),
+    onPipelineSettled: (input) => learningLoopService.recordRunLearningAndSyncWiki(input),
     nowFn,
   });
   const specHostClientRepo = createSpecHostClientRepo(bb);

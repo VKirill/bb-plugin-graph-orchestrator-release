@@ -39,6 +39,16 @@ export {
   type ProvisionWorktreeInput,
 } from "./services/git-delivery-service";
 export {
+  createLearningLoopService,
+  type LearningLoopDistillerPort,
+  type LearningLoopMemoryPort,
+  type LearningLoopPmHostPort,
+  type LearningLoopService,
+  type LearningLoopServiceDeps,
+  type RecordRunLearningInput,
+  type RecordRunLearningResult,
+} from "./services/learning-loop-service";
+export {
   createExecutionRpcHandlers,
   type ExecutionRpcHandlers,
   type ExecutionRpcHandlersDeps,

@@ -34,6 +34,7 @@ import {
   appendIdeaMarkdown,
   appendRoadmapMilestoneMarkdown,
   buildDagRunHandoffFromBrief,
+  buildDefaultProjectRulesMarkdown,
   buildGreenfieldWorldModelSeed,
   buildProjectPassport,
   classifyProjectMode,
@@ -45,6 +46,7 @@ import {
   parseInFlightMarkdown,
   parseProductMapMarkdown,
   parseRoadmapMilestones,
+  recommendProjectLocalSkills,
   renderDiscoveryBriefMarkdown,
   renderHtmlScreenSketch,
   renderInFlightMarkdown,
@@ -406,9 +408,29 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       inspection,
       nowMs: nowFn(),
     });
+    const localSkillFiles = recommendProjectLocalSkills(
+      inspection.detectedStacks,
+      inspection.projectLocalSkills ?? [],
+      4,
+    ).map((skill) => ({
+      relPath: skill.relPath,
+      content: skill.content,
+    }));
+    const rulesFile =
+      inspection.rulesMarkdown !== null && inspection.rulesMarkdown.trim() !== ""
+        ? []
+        : [{
+            relPath: ".orchestrator/wiki/RULES.md",
+            content: buildDefaultProjectRulesMarkdown({
+              productTitle: parsed.productTitle ?? parsed.projectId,
+              detectedStacks: inspection.detectedStacks,
+              noGos: parsed.noGos ?? [],
+              targetArchitecture: parsed.targetArchitecture ?? null,
+            }),
+          }];
     const writeResult = await callHost.writePmPlanningArtifacts({
       workspaceRoot: target.workspaceRoot,
-      files: artifacts.files,
+      files: [...artifacts.files, ...rulesFile, ...localSkillFiles],
     }, { hostId, signal });
     if (!writeResult.ok) {
       throw new Error("Failed to write onboarding wiki artifacts: " + (writeResult.reasonCode ?? "unknown"));

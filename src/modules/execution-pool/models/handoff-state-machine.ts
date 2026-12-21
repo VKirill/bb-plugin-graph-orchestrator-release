@@ -410,7 +410,13 @@ export function validateHandoffWaveTaskGraph(tasks: readonly HandoffWaveTask[]):
 }
 
 function singletonStageKey(stage: HandoffStage, round = 0): string {
-  if (stage === "stage0_verify" || stage === "review_fanout" || stage === "fixer" || stage === "merge_judge") {
+  if (
+    stage === "stage0_verify" ||
+    stage === "review_fanout" ||
+    stage === "fixer" ||
+    stage === "recovery_architect" ||
+    stage === "merge_judge"
+  ) {
     return stage + ":r" + String(round);
   }
   return stage;
@@ -681,6 +687,99 @@ function spawnFixerActions(
       promptContext: { blockers, ...(error === undefined ? {} : { error }) },
     }]),
   ];
+}
+
+function spawnRecoveryArchitectActions(
+  pipeline: HandoffPipelineRecord,
+  blockers: readonly string[],
+  error?: string,
+): HandoffPlannerAction[] {
+  const recoveryRound = pipeline.fixRound + 1;
+  return [
+    {
+      type: "mark_status",
+      stage: "recovery_architect",
+      fixRound: recoveryRound,
+      error: null,
+    },
+    makeSpawnAction("recovery_architect", { ...pipeline, fixRound: recoveryRound }, [{
+      stageKey: singletonStageKey("recovery_architect", recoveryRound),
+      role: "code-worker",
+      modelRole: "spec-architect",
+      title: pipeline.title + " — recovery architect",
+      waveIndex: null,
+      nodeId: null,
+      promptContext: { blockers, ...(error === undefined ? {} : { error }) },
+    }]),
+    notifyAction(
+      pipeline,
+      "info",
+      "Loop detected — Recovery Architect stepped in",
+      "Repeated blockers detected (" + blockers.slice(0, 2).join("; ") + "). Spawning fresh-context Recovery Architect to break the loop.",
+    ),
+  ];
+}
+
+function normalizeBlockerFingerprint(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/\b\d+\b/g, "#")
+    .replace(/[^a-zа-яё0-9]+/giu, " ")
+    .trim()
+    .slice(0, 90);
+}
+
+export function detectRepeatedBlockerLoop(
+  stageThreads: readonly HandoffStageThreadRecord[],
+  currentBlockers: readonly string[],
+  currentRound: number,
+): boolean {
+  if (currentRound < 1 || currentBlockers.length === 0) {
+    return false;
+  }
+  const currentSet = new Set(
+    currentBlockers.map(normalizeBlockerFingerprint).filter((fp) => fp.length >= 8),
+  );
+  if (currentSet.size === 0) {
+    return false;
+  }
+  for (const record of stageThreads) {
+    if (
+      record.stage !== "review_fanout" &&
+      record.stage !== "stage0_verify" &&
+      record.stage !== "fixer"
+    ) {
+      continue;
+    }
+    const roundMatch = record.stageKey.match(/:r(\d+)/);
+    const recordRound = roundMatch?.[1] === undefined ? 0 : Number.parseInt(roundMatch[1], 10);
+    if (recordRound >= currentRound) {
+      continue;
+    }
+    for (const priorBlocker of record.blockers) {
+      const fp = normalizeBlockerFingerprint(priorBlocker);
+      if (fp.length >= 8 && currentSet.has(fp)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+const MAX_TOTAL_STAGE_SPAWNS = 24;
+
+function canSpawnRecoveryArchitect(
+  stageThreads: readonly HandoffStageThreadRecord[],
+  blockers: readonly string[],
+  currentRound: number,
+): boolean {
+  if (stageThreads.length >= MAX_TOTAL_STAGE_SPAWNS) {
+    return false;
+  }
+  if (stageThreads.some((record) => record.stage === "recovery_architect")) {
+    return false;
+  }
+  return detectRepeatedBlockerLoop(stageThreads, blockers, currentRound);
 }
 
 function spawnMergeJudgeActions(
@@ -966,7 +1065,10 @@ function progressReviewFanout(
   if (clean) {
     return spawnMergeJudgeActions(pipeline);
   }
-  if (pipeline.fixRound < pipeline.maxFixRounds) {
+  if (canSpawnRecoveryArchitect(stageThreads, blockers, pipeline.fixRound)) {
+    return spawnRecoveryArchitectActions(pipeline, blockers);
+  }
+  if (pipeline.fixRound < pipeline.maxFixRounds && stageThreads.length < MAX_TOTAL_STAGE_SPAWNS) {
     return spawnFixerActions(pipeline, pipeline.fixRound + 1, blockers);
   }
   return spawnMergeJudgeActions(pipeline, blockers);
@@ -1007,7 +1109,10 @@ function progressStage0Verify(
     ...(error === undefined ? [] : [error]),
     ...(blockers.length === 0 && error === undefined ? ["Stage-0 verification did not pass"] : []),
   ]);
-  if (pipeline.fixRound < pipeline.maxFixRounds) {
+  if (canSpawnRecoveryArchitect(stageThreads, effectiveBlockers, pipeline.fixRound)) {
+    return spawnRecoveryArchitectActions(pipeline, effectiveBlockers, error);
+  }
+  if (pipeline.fixRound < pipeline.maxFixRounds && stageThreads.length < MAX_TOTAL_STAGE_SPAWNS) {
     return spawnFixerActions(pipeline, pipeline.fixRound + 1, effectiveBlockers, error);
   }
   return spawnMergeJudgeActions(pipeline, effectiveBlockers);
@@ -1038,9 +1143,34 @@ function progressFixer(
     ...record.blockers,
     ...(record.verdict === "pass" ? [] : ["fixer did not return a passing verdict"]),
   ]);
-  if (pipeline.fixRound < pipeline.maxFixRounds) {
+  if (canSpawnRecoveryArchitect(stageThreads, blockers, pipeline.fixRound)) {
+    return spawnRecoveryArchitectActions(pipeline, blockers, recordFailureReason(record));
+  }
+  if (pipeline.fixRound < pipeline.maxFixRounds && stageThreads.length < MAX_TOTAL_STAGE_SPAWNS) {
     return spawnFixerActions(pipeline, pipeline.fixRound + 1, blockers, recordFailureReason(record));
   }
+  return spawnMergeJudgeActions(pipeline, blockers);
+}
+
+function progressRecoveryArchitect(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+): HandoffPlannerAction[] {
+  const stageKey = singletonStageKey("recovery_architect", pipeline.fixRound);
+  const record = findStageThread(stageThreads, stageKey);
+  if (record === null) {
+    return spawnRecoveryArchitectActions(pipeline, []);
+  }
+  if (record.status === "running") {
+    return [];
+  }
+  if (record.status === "completed" && record.verdict === "pass" && record.blockers.length === 0) {
+    return runStage0Actions(pipeline);
+  }
+  const blockers = uniqueStrings([
+    ...record.blockers,
+    ...(record.verdict === "pass" ? [] : ["recovery architect could not resolve automatically: " + recordFailureReason(record)]),
+  ]);
   return spawnMergeJudgeActions(pipeline, blockers);
 }
 
@@ -1419,6 +1549,8 @@ function progressPipeline(
       return progressReviewFanout(pipeline, stageThreads);
     case "fixer":
       return progressFixer(pipeline, stageThreads);
+    case "recovery_architect":
+      return progressRecoveryArchitect(pipeline, stageThreads);
     case "merge_judge":
       return progressMergeJudge(pipeline, stageThreads);
     case "content_draft":
