@@ -190,6 +190,7 @@ export interface HierarchicalHandoffPromptContext {
   task?: HandoffWaveTask;
   criticKind?: string;
   researchRay?: string;
+  planRevisionRound?: number;
   blockers?: readonly string[];
   error?: string;
   stage0Summary?: string;
@@ -198,6 +199,7 @@ export interface HierarchicalHandoffPromptContext {
 }
 
 export const HANDOFF_CONTEXT_CHAR_BUDGET = 14000;
+export const PLANNING_HANDOFF_CONTEXT_CHAR_BUDGET = 24000;
 
 const DEFAULT_AI_SLOP_THRESHOLD = 35;
 
@@ -368,12 +370,12 @@ function truncateText(value: string, maxChars: number): string {
   return value.slice(0, Math.max(0, maxChars - suffix.length)) + suffix;
 }
 
-function truncateHandoffContext(value: string): string {
-  if (value.length <= HANDOFF_CONTEXT_CHAR_BUDGET) {
+function truncateHandoffContext(value: string, budget = HANDOFF_CONTEXT_CHAR_BUDGET): string {
+  if (value.length <= budget) {
     return value;
   }
-  const suffix = "\n[handoff_context truncated to 14000 characters]";
-  return value.slice(0, HANDOFF_CONTEXT_CHAR_BUDGET - suffix.length) + suffix;
+  const suffix = "\n[handoff_context truncated to " + String(budget) + " characters]";
+  return value.slice(0, budget - suffix.length) + suffix;
 }
 
 function blockerLines(blockers: readonly string[] | undefined): string[] {
@@ -426,12 +428,57 @@ function taskContextLines(task: HandoffWaveTask | undefined): string[] {
   ];
 }
 
+function compactWaveGraphLines(
+  stage: HandoffStage,
+  waveTasks: readonly HandoffWaveTask[],
+  assignedNodeId?: string,
+): string[] {
+  if (waveTasks.length === 0) {
+    return [];
+  }
+  if (stage === "wave_exec") {
+    const siblings = waveTasks.filter(task => task.nodeId !== assignedNodeId);
+    if (siblings.length === 0) {
+      return [];
+    }
+    return [
+      "Sibling wave tasks (read-only boundary map — do not edit their ownsPaths):",
+      ...siblings.map(task =>
+        "- w" + String(task.waveIndex) + " " + task.nodeId +
+        " [" + (task.workType ?? "backend") + "]" +
+        " owns=[" + task.ownsPaths.join(", ") + "]" +
+        " deps=[" + task.dependsOn.join(", ") + "] — " + task.title,
+      ),
+    ];
+  }
+  const isPlanningStage = stage === "plan_critic" || stage === "spec_architect";
+  const perTaskPromptCap = isPlanningStage ? 2600 : 800;
+  return [
+    "Current wave task graph (" + String(waveTasks.length) + " tasks):",
+    ...waveTasks.map(task =>
+      [
+        "- w" + String(task.waveIndex) + " " + task.nodeId +
+          " (" + (task.workType ?? "backend") + (task.isPilot === true ? ", pilot" : "") + ")" +
+          " | title: " + task.title,
+        "  ownsPaths: " + (task.ownsPaths.length > 0 ? task.ownsPaths.join(", ") : "none"),
+        "  dependsOn: " + (task.dependsOn.length > 0 ? task.dependsOn.join(", ") : "none"),
+        "  contract: " + truncateText(task.prompt.trim().replace(/\s+/g, " "), perTaskPromptCap),
+      ].join("\n"),
+    ),
+  ];
+}
+
 function buildHandoffContext(
+  stage: HandoffStage,
   pipeline: HandoffPipelineRecord,
   context: HierarchicalHandoffPromptContext,
 ): string {
   const workType = effectiveWorkType(pipeline, context.task);
   const profile = WORK_TYPE_PROFILES[workType];
+  const budget =
+    stage === "plan_critic" || stage === "spec_architect"
+      ? PLANNING_HANDOFF_CONTEXT_CHAR_BUDGET
+      : HANDOFF_CONTEXT_CHAR_BUDGET;
   const lines = [
     "Pipeline title: " + pipeline.title,
     "Run ID: " + pipeline.runId,
@@ -447,19 +494,17 @@ function buildHandoffContext(
   if (context.projectContextSummary !== undefined && context.projectContextSummary.trim() !== "") {
     lines.push("Project passport summary:", context.projectContextSummary.trim());
   }
-  lines.push(...taskContextLines(context.task));
-  if (pipeline.waveTasks.length > 0) {
-    lines.push("Current wave task graph:", JSON.stringify(pipeline.waveTasks, null, 2));
-  }
-  if (context.stage0Summary !== undefined && context.stage0Summary.trim() !== "") {
-    lines.push("Stage-0 summary:", context.stage0Summary.trim());
-  }
   lines.push(...blockerLines(context.blockers));
   if (context.error !== undefined && context.error !== "") {
     lines.push("Previous failure: " + context.error);
   }
+  lines.push(...taskContextLines(context.task));
+  lines.push(...compactWaveGraphLines(stage, pipeline.waveTasks, context.task?.nodeId));
+  if (context.stage0Summary !== undefined && context.stage0Summary.trim() !== "") {
+    lines.push("Stage-0 summary:", context.stage0Summary.trim());
+  }
   lines.push(...upstreamThreadLines(context.upstreamStageThreads));
-  return truncateHandoffContext(neutralizeHandoffContextBoundary(lines.join("\n")));
+  return truncateHandoffContext(neutralizeHandoffContextBoundary(lines.join("\n")), budget);
 }
 
 function structuredOutputLines(stage: HandoffStage): string[] {
@@ -581,22 +626,41 @@ function stageMission(
     return researchRayMission(context.researchRay ?? "research-arch");
   }
   if (stage === "spec_architect") {
+    const revRound = context.planRevisionRound ?? 0;
     return [
-      "Stage: spec architect.",
+      revRound > 0
+        ? "Stage: spec architect (targeted revision round " + String(revRound) + "/2)."
+        : "Stage: spec architect.",
       "First inspect the supplied project passport summary, wiki facts, architecture constraints, No-Gos, and any 3-ray parallel research reports (research-arch, research-patterns, research-deps) in <handoff_context>; do not plan in a vacuum.",
-      "Decompose the goal into the smallest executable waves. Every node must declare an accurate workType: backend, frontend-design, content-post, marketing-ads, or research-docs.",
-      "Parallel nodes must have disjoint ownsPaths. Shared integration work belongs in a later dependent wave.",
-      "Mark exactly one first-wave task as isPilot when pilot-first execution is useful, and include concrete verification commands or checks in each task prompt.",
-      "Reject bloat: omit speculative abstraction, broad rewrites, and work not required by the goal.",
+      "Shared Plan Contract Ruler (same checklist used by plan_critic): decompose the goal into 2-5 focused executable wave tasks. Keep EACH task prompt lean (400-1800 characters; hard target <= 2400 characters) with strictly 4 fields: (1) Goal (observable outcome), (2) Files & Boundaries (ownsPaths + non-goals), (3) Key External/API Contracts & Invariants only, (4) Exact Verification Command.",
+      "Plan Diet (CRITICAL): NEVER pre-write full implementation code, helper bodies, internal mocking mechanics, or verbose essays inside task prompts. Coders and code-critics own code-level details; plans own contracts, boundaries, wave order, and verification commands.",
+      "Every node must declare an accurate workType: backend, frontend-design, content-post, marketing-ads, or research-docs. Parallel nodes must have disjoint ownsPaths. Shared integration work belongs in a later dependent wave. Mark exactly one first-wave task as isPilot when pilot-first execution is useful.",
+      ...(revRound > 0
+        ? [
+            "Revision Mode: fix ONLY the previous plan_critic blockers listed under Known blockers. Preserve all unflagged tasks, shrink bloated prompts instead of expanding them, and do NOT introduce new scope.",
+          ]
+        : [
+            "Reject bloat: omit speculative abstraction, broad rewrites, and work not required by the goal.",
+          ]),
     ];
   }
   if (stage === "plan_critic") {
+    const revRound = context.planRevisionRound ?? 0;
     return [
-      "Stage: plan critic.",
-      "Perform an adversarial cold audit of the wave plan before execution.",
-      "Check goal coverage, dependency correctness, wave ordering, parallel ownsPaths collisions, missing verification commands, and whether each workType matches the actual specialty of the node.",
-      "Apply the anti-bloat simplicity guard: reject unnecessary files, abstraction layers, broad rewrites, and unrequested scope.",
-      "Pass only when the plan is executable, right-sized, testable, and specialty-accurate.",
+      revRound > 0
+        ? "Stage: plan critic (re-verification round " + String(revRound) + "/2)."
+        : "Stage: plan critic.",
+      "Audit the wave plan using the EXACT SAME Shared Plan Contract Ruler as spec_architect — you have no separate secret wishlist.",
+      "Strict Blocker Bar: return HANDOFF_STATUS: fail ONLY for genuine structural blockers that would prevent achieving the goal: (1) missing required goal behavior or contradicted owner decision, (2) broken dependency order, cycle, or parallel ownsPaths collision, (3) violation of explicit No-Gos or ARCHITECTURE.md boundary, (4) missing runnable verification command or broken external access/contract.",
+      "NEVER fail the plan for low-level implementation details (internal helper design, mock internals, coding style, naming taste, or edge cases that wave coders + code-critics verify in real code). Put non-blocking suggestions in HANDOFF_SUMMARY and return HANDOFF_STATUS: pass.",
+      "Anti-bloat guard: reject unnecessary files, unrequested scope, or broad rewrites; do NOT ask the architect to write longer implementation prose inside task prompts.",
+      ...(revRound > 0
+        ? [
+            "Re-Verification Rule (CRITICAL): verify ONLY whether the previous round's Known blockers are closed and no new structural collision/regression was introduced. Do NOT invent a new list of unrelated micro-nits.",
+          ]
+        : [
+            "Pass when the plan is executable, right-sized, testable, and specialty-accurate.",
+          ]),
     ];
   }
   if (stage === "wave_exec") {
@@ -716,7 +780,7 @@ export function buildHierarchicalStagePrompt(
   pipeline: HandoffPipelineRecord,
   context: HierarchicalHandoffPromptContext = {},
 ): string {
-  const handoffContext = buildHandoffContext(pipeline, context);
+  const handoffContext = buildHandoffContext(stage, pipeline, context);
   const roleBoundary = [
     "You are one isolated " + stage + " stage in an autonomous BB handoff pipeline.",
     "Stay inside your assigned role boundary. Do not perform another stage's job, do not widen scope, and do not claim unchecked work.",

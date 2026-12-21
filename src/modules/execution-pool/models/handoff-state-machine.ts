@@ -108,12 +108,15 @@ export interface HandoffPromptContext {
   task?: HandoffWaveTask;
   criticKind?: string;
   researchRay?: string;
+  planRevisionRound?: number;
   blockers?: readonly string[];
   error?: string;
   stage0Summary?: string;
   upstreamStageThreads?: readonly HandoffStageThreadRecord[];
   projectContextSummary?: string;
 }
+
+export const MAX_PLAN_REVISION_ROUNDS = 2;
 
 const MISSING_STATUS_BLOCKER = "missing_structured_handoff_status";
 
@@ -432,7 +435,35 @@ function singletonStageKey(stage: HandoffStage, round = 0): string {
   ) {
     return stage + ":r" + String(round);
   }
+  if ((stage === "spec_architect" || stage === "plan_critic") && round > 0) {
+    return stage + ":r" + String(round);
+  }
   return stage;
+}
+
+function parsePlanStageRound(stageKey: string, stage: "spec_architect" | "plan_critic"): number | null {
+  if (stageKey === stage) {
+    return 0;
+  }
+  const match = stageKey.match(new RegExp("^" + stage + ":r(\\d+)$"));
+  if (match?.[1] === undefined) {
+    return null;
+  }
+  return Number.parseInt(match[1], 10);
+}
+
+function latestPlanRevisionRound(stageThreads: readonly HandoffStageThreadRecord[]): number {
+  let maxRound = 0;
+  for (const record of stageThreads) {
+    if (record.stage !== "spec_architect" && record.stage !== "plan_critic") {
+      continue;
+    }
+    const parsed = parsePlanStageRound(record.stageKey, record.stage);
+    if (parsed !== null && parsed > maxRound) {
+      maxRound = parsed;
+    }
+  }
+  return maxRound;
 }
 
 function waveStageKey(task: HandoffWaveTask): string {
@@ -575,11 +606,15 @@ function spawnSingletonActions(
   promptContext: HandoffPromptContext = {},
 ): HandoffPlannerAction[] {
   const stageKey = singletonStageKey(stage, round);
+  const titleSuffix =
+    (stage === "spec_architect" || stage === "plan_critic") && round > 0
+      ? stage + " (rev " + String(round) + ")"
+      : stage;
   return [makeSpawnAction(stage, pipeline, [{
     stageKey,
     role,
     modelRole,
-    title: pipeline.title + " — " + stage,
+    title: pipeline.title + " — " + titleSuffix,
     waveIndex: null,
     nodeId: null,
     promptContext,
@@ -1001,9 +1036,23 @@ function progressSpecArchitect(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
 ): HandoffPlannerAction[] {
-  const record = findStageThread(stageThreads, singletonStageKey("spec_architect"));
+  const round = latestPlanRevisionRound(stageThreads);
+  const record = findStageThread(stageThreads, singletonStageKey("spec_architect", round));
   if (record === null) {
-    return spawnSingletonActions(pipeline, "spec_architect", "pm-readonly", "spec-architect");
+    const prevCritic = round > 0
+      ? findStageThread(stageThreads, singletonStageKey("plan_critic", round - 1))
+      : null;
+    return spawnSingletonActions(
+      pipeline,
+      "spec_architect",
+      "pm-readonly",
+      "spec-architect",
+      round,
+      {
+        ...(round > 0 ? { planRevisionRound: round } : {}),
+        ...(prevCritic !== null && prevCritic.blockers.length > 0 ? { blockers: prevCritic.blockers } : {}),
+      },
+    );
   }
   if (record.status === "running") {
     return [];
@@ -1019,6 +1068,9 @@ function progressSpecArchitect(
   if (validationErrors.length > 0) {
     return failPipelineActions(pipeline, "invalid spec architect wave task graph: " + validationErrors.join("; "));
   }
+  const prevCritic = round > 0
+    ? findStageThread(stageThreads, singletonStageKey("plan_critic", round - 1))
+    : null;
   return [
     {
       type: "mark_status",
@@ -1030,6 +1082,11 @@ function progressSpecArchitect(
       "plan_critic",
       "critic",
       "plan-critic",
+      round,
+      {
+        ...(round > 0 ? { planRevisionRound: round } : {}),
+        ...(prevCritic !== null && prevCritic.blockers.length > 0 ? { blockers: prevCritic.blockers } : {}),
+      },
     ),
   ];
 }
@@ -1038,17 +1095,81 @@ function progressPlanCritic(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
 ): HandoffPlannerAction[] {
-  const record = findStageThread(stageThreads, singletonStageKey("plan_critic"));
+  const round = latestPlanRevisionRound(stageThreads);
+  const record = findStageThread(stageThreads, singletonStageKey("plan_critic", round));
   if (record === null) {
-    return spawnSingletonActions(pipeline, "plan_critic", "critic", "plan-critic");
+    const prevCritic = round > 0
+      ? findStageThread(stageThreads, singletonStageKey("plan_critic", round - 1))
+      : null;
+    return spawnSingletonActions(
+      pipeline,
+      "plan_critic",
+      "critic",
+      "plan-critic",
+      round,
+      {
+        ...(round > 0 ? { planRevisionRound: round } : {}),
+        ...(prevCritic !== null && prevCritic.blockers.length > 0 ? { blockers: prevCritic.blockers } : {}),
+      },
+    );
   }
   if (record.status === "running") {
     return [];
   }
-  if (record.status !== "completed" || record.verdict !== "pass") {
-    return failPipelineActions(pipeline, "plan critic rejected the execution plan: " + recordFailureReason(record));
+  if (record.status === "completed" && record.verdict === "pass") {
+    return startWaveExecutionActions(pipeline, effectiveWaveTasks(pipeline));
   }
-  return startWaveExecutionActions(pipeline, effectiveWaveTasks(pipeline));
+  const currentBlockers =
+    record.blockers.length > 0 ? record.blockers : [recordFailureReason(record)];
+  const prevCritic = round > 0
+    ? findStageThread(stageThreads, singletonStageKey("plan_critic", round - 1))
+    : null;
+  const prevCount = prevCritic !== null
+    ? Math.max(1, prevCritic.blockers.length)
+    : Number.POSITIVE_INFINITY;
+  const stalled = round > 0 && currentBlockers.length >= prevCount;
+  if (round < MAX_PLAN_REVISION_ROUNDS && !stalled) {
+    const nextRound = round + 1;
+    return [
+      {
+        type: "mark_status",
+        stage: "spec_architect",
+        error: null,
+      },
+      ...spawnSingletonActions(
+        pipeline,
+        "spec_architect",
+        "pm-readonly",
+        "spec-architect",
+        nextRound,
+        {
+          planRevisionRound: nextRound,
+          blockers: currentBlockers,
+        },
+      ),
+    ];
+  }
+  const stallNote = stalled
+    ? "Plan revision loop stalled (blocker count did not decrease: " +
+      String(prevCount) + " -> " + String(currentBlockers.length) + "). "
+    : "Plan revision cap (" + String(MAX_PLAN_REVISION_ROUNDS) + ") reached. ";
+  return [
+    {
+      type: "mark_status",
+      stage: "plan_critic",
+      status: "awaiting_human",
+      error: null,
+    },
+    notifyAction(
+      pipeline,
+      "warn",
+      "Plan needs a quick human decision (proceed or adjust)",
+      stallNote +
+        "Remaining plan critic notes: " +
+        currentBlockers.slice(0, 4).join("; ") +
+        ". Click Advance / Продолжить to execute the current plan as-is, or adjust the scope.",
+    ),
+  ];
 }
 
 function completedPassNodeIds(
@@ -1740,6 +1861,12 @@ export function planNextHandoffTransition(
   if (event.type === "manual.advance") {
     if (pipeline.status !== "awaiting_human") {
       return [];
+    }
+    if (pipeline.stage === "plan_critic" && effectiveWaveTasks(pipeline).length > 0) {
+      return finish([
+        { type: "mark_status", status: "running", error: null },
+        ...startWaveExecutionActions({ ...pipeline, status: "running" }, effectiveWaveTasks(pipeline)),
+      ]);
     }
     return finish(completePipelineActions(pipeline, "human operator advanced the merge decision"));
   }
