@@ -6,3 +6,4 @@ export * from "./models/handoff-prompts";
 export * from "./models/git-delivery";
 export * from "./models/stage0-checks";
 export * from "./models/learning-loop";
+export * from "./models/auto-triage";

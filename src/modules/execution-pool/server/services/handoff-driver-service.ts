@@ -21,6 +21,7 @@ import {
 import {
   analyzeAiSlopRisk,
   buildHandoffPreviewDirective,
+  evaluateHandoffAutoTriage,
   extractStructuredHandoffVerdict,
   initialHandoffStageForRoute,
   planNextHandoffTransition,
@@ -42,6 +43,7 @@ export interface HandoffDriverSettings {
   fixerEscalationAttempts?: number;
   parentChatNotifications?: "errors-and-human" | "all" | "off";
   parallelResearchEnabled?: boolean;
+  slopFreeZones?: readonly string[];
   maxFixRoundsBlockers?: number;
   maxFixRoundsZeroBug?: number;
   allowGreenAutoAdvance?: boolean;
@@ -586,8 +588,35 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
         : qualityLoopMode === "zero-bug-hunt"
           ? settings.maxFixRoundsZeroBug ?? DEFAULT_MAX_FIX_ROUNDS_ZERO_BUG
           : settings.maxFixRoundsBlockers ?? DEFAULT_MAX_FIX_ROUNDS_BLOCKERS);
-    const resolvedParallelResearch =
-      parsed.parallelResearchEnabled ?? settings.parallelResearchEnabled;
+    const triage = evaluateHandoffAutoTriage({
+      requestedRouteKind: parsed.routeKind,
+      requestedWorkType: parsed.workType,
+      title: parsed.title,
+      goal: parsed.goal,
+      waveTasks: parsed.waveTasks ?? [],
+      slopFreeZones: settings.slopFreeZones ?? [],
+      ...(parsed.parallelResearchEnabled !== undefined
+        ? { parallelResearchEnabled: parsed.parallelResearchEnabled }
+        : {}),
+      ...(settings.parallelResearchEnabled !== undefined
+        ? { defaultParallelResearchEnabled: settings.parallelResearchEnabled }
+        : {}),
+    });
+    const effectiveRouteKind = triage.effectiveRouteKind;
+    const effectiveWorkType = triage.effectiveWorkType;
+    const resolvedParallelResearch = triage.effectiveParallelResearch;
+    if (triage.upgraded) {
+      logger.info("startPipeline", "Auto-triage escalated pipeline route before start", {
+        runId: parsed.runId,
+        requestedRouteKind: triage.requestedRouteKind,
+        effectiveRouteKind,
+        requestedWorkType: triage.requestedWorkType,
+        effectiveWorkType,
+        sizeTier: triage.sizeTier,
+        riskTier: triage.riskTier,
+        reasons: triage.reasons,
+      });
+    }
     let pipeline = handoffRepo.createPipeline({
       runId: parsed.runId,
       projectId: parsed.projectId,
@@ -595,8 +624,8 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
       workspaceRoot: resolvedWorkspaceRoot,
       hostId: resolvedHostId,
       parentThreadId: parsed.parentThreadId ?? null,
-      routeKind: parsed.routeKind,
-      workType: parsed.workType,
+      routeKind: effectiveRouteKind,
+      workType: effectiveWorkType,
       title: parsed.title,
       goal: parsed.goal,
       qualityLoopMode,
@@ -615,8 +644,8 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
         : {}),
       allowGreenAutoAdvance: settings.allowGreenAutoAdvance ?? true,
       stage: initialHandoffStageForRoute(
-        parsed.routeKind,
-        parsed.workType,
+        effectiveRouteKind,
+        effectiveWorkType,
         resolvedParallelResearch === true,
       ),
       waveTasks: parsed.waveTasks ?? [],
@@ -666,6 +695,7 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
         reasonCode: "started",
         pipeline: current,
         previewDirective: buildHandoffPreviewDirective(pipeline.runId),
+        triage,
       };
     });
   }

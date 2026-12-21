@@ -377,6 +377,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
         fixerEscalationAttempts: settings.fixerEscalationAttempts ?? 2,
         parentChatNotifications: settings.parentChatNotifications ?? "errors-and-human",
         parallelResearchEnabled: settings.parallelResearchEnabled ?? true,
+        slopFreeZones: settings.slopFreeZones,
         maxFixRoundsBlockers: settings.maxFixRoundsBlockers,
         maxFixRoundsZeroBug: settings.maxFixRoundsZeroBug,
         allowGreenAutoAdvance: settings.allowGreenAutoAdvance,

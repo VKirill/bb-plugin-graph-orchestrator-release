@@ -163,11 +163,37 @@ export const handoffStageThreadRecordSchema = z.strictObject({
 export type HandoffStageThreadRecord = z.input<typeof handoffStageThreadRecordSchema>;
 export type HandoffStageThreadRecordInput = z.input<typeof handoffStageThreadRecordSchema>;
 
+export const handoffAutoTriageSignalsSchema = z.strictObject({
+  touchedFileCount: z.number().int().nonnegative(),
+  touchedModuleCount: z.number().int().nonnegative(),
+  highRiskHits: z.array(z.string().min(1)),
+  multiPartGoal: z.boolean(),
+  rootCauseUncertain: z.boolean(),
+  uiSignals: z.array(z.string().min(1)),
+});
+export type HandoffAutoTriageSignals = z.infer<typeof handoffAutoTriageSignalsSchema>;
+
+export const handoffAutoTriageDecisionSchema = z.strictObject({
+  requestedRouteKind: handoffRouteKindSchema,
+  effectiveRouteKind: handoffRouteKindSchema,
+  requestedWorkType: handoffWorkTypeSchema,
+  effectiveWorkType: handoffWorkTypeSchema,
+  effectiveParallelResearch: z.boolean(),
+  upgraded: z.boolean(),
+  sizeTier: z.enum(["small", "medium", "large"]),
+  riskTier: z.enum(["low", "medium", "high"]),
+  designNeeded: z.boolean(),
+  signals: handoffAutoTriageSignalsSchema,
+  reasons: z.array(z.string().min(1)),
+});
+export type HandoffAutoTriageDecision = z.infer<typeof handoffAutoTriageDecisionSchema>;
+
 export const handoffStartPipelineOutputSchema = z.strictObject({
   ok: z.boolean(),
   reasonCode: z.string().min(1),
   pipeline: handoffPipelineRecordSchema.nullable(),
   previewDirective: z.string().min(1).optional(),
+  triage: handoffAutoTriageDecisionSchema.optional(),
 });
 export type HandoffStartPipelineOutput = z.input<typeof handoffStartPipelineOutputSchema>;
 export type HandoffStartPipelineOutputInput = z.input<typeof handoffStartPipelineOutputSchema>;
