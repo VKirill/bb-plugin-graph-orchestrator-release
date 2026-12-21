@@ -5068,89 +5068,119 @@
 }
 
 .go-composer-popup.go-composer-mini-popover {
-  inline-size: min(300px, calc(100dvw - 24px));
-  max-inline-size: min(300px, 100%);
-  gap: 9px;
-  padding: 10px;
+  inline-size: min(340px, 100%);
+  max-inline-size: 100%;
+  gap: 10px;
+  padding: 12px;
   overflow-x: clip;
   color: var(--go-side-ink);
 }
 
 .go-composer-mini-popover-shell {
-  inline-size: min(300px, calc(100dvw - 24px));
+  inline-size: min(340px, calc(100dvw - 24px));
   max-inline-size: calc(100dvw - 24px);
   overflow-x: clip;
+}
+
+.go-mini-head-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.go-mini-status-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--go-side-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--go-side-hover) 55%, transparent);
+  color: var(--go-side-muted);
+  font-size: 0.66rem;
+  font-weight: 650;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.go-mini-status-pill-on {
+  border-color: color-mix(in srgb, var(--go-side-primary) 42%, var(--go-side-border));
+  background: color-mix(in srgb, var(--go-side-primary) 12%, transparent);
+  color: var(--go-side-primary);
 }
 
 .go-mini-master-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   min-width: 0;
-  padding: 8px;
+  padding: 10px 12px;
   border: 1px solid var(--go-side-border);
-  border-radius: var(--go-side-radius);
-  background: color-mix(in srgb, var(--go-side-hover) 42%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--go-side-hover) 40%, transparent);
 }
 
 .go-mini-copy {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   min-width: 0;
 }
 
 .go-mini-copy strong {
   color: var(--go-side-ink);
-  font-size: 0.76rem;
+  font-size: 0.82rem;
+  font-weight: 680;
 }
 
 .go-mini-copy span {
   color: var(--go-side-muted);
-  font-size: 0.66rem;
-  line-height: 1.25;
+  font-size: 0.72rem;
+  line-height: 1.3;
   overflow-wrap: anywhere;
 }
 
 .go-mini-switch {
   flex: 0 0 auto;
-  min-width: 48px;
-  min-height: 27px;
-  padding: 3px 8px;
+  min-width: 52px;
+  min-height: 30px;
+  padding: 4px 12px;
   border: 1px solid var(--go-side-border);
   border-radius: 999px;
   background: var(--go-side-surface);
   color: var(--go-side-muted);
   cursor: pointer;
   font: inherit;
-  font-size: 0.68rem;
-  font-weight: 750;
+  font-size: 0.74rem;
+  font-weight: 720;
 }
 
 .go-mini-switch-on {
-  border-color: color-mix(in srgb, var(--go-side-primary) 48%, var(--go-side-border));
-  background: color-mix(in srgb, var(--go-side-primary) 10%, var(--go-side-surface));
+  border-color: color-mix(in srgb, var(--go-side-primary) 50%, var(--go-side-border));
+  background: color-mix(in srgb, var(--go-side-primary) 14%, var(--go-side-surface));
   color: var(--go-side-primary);
 }
 
 .go-mini-checks {
   display: grid;
   grid-template-columns: 1fr;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
 }
 
 .go-check-card {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  gap: 8px;
-  align-items: start;
+  gap: 10px;
+  align-items: center;
   min-width: 0;
-  padding: 8px;
+  padding: 10px 12px;
   border: 1px solid var(--go-side-border);
-  border-radius: var(--go-side-radius);
-  background: var(--go-side-surface);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--go-side-hover) 24%, transparent);
   cursor: pointer;
 }
 
@@ -5159,32 +5189,59 @@
 }
 
 .go-check-card-on {
-  border-color: color-mix(in srgb, var(--go-side-primary) 46%, var(--go-side-border));
-  background: color-mix(in srgb, var(--go-side-primary) 7%, var(--go-side-surface));
+  border-color: color-mix(in srgb, var(--go-side-primary) 48%, var(--go-side-border));
+  background: color-mix(in srgb, var(--go-side-primary) 10%, transparent);
 }
 
 .go-check-card input {
-  width: 15px;
-  height: 15px;
-  margin: 2px 0 0;
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  border: 1.5px solid color-mix(in srgb, var(--go-side-muted) 55%, var(--go-side-border));
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--go-side-hover) 55%, transparent);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.go-check-card input:checked {
+  border-color: var(--go-side-primary);
+  background: var(--go-side-primary);
+}
+
+.go-check-card input:checked::after {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 2px;
+  width: 5px;
+  height: 9px;
+  border: solid var(--go-side-primary-fg, #141418);
+  border-width: 0 2px 2px 0;
+  transform: rotate(42deg);
 }
 
 .go-check-card span {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   min-width: 0;
 }
 
 .go-check-card strong {
   color: var(--go-side-ink);
-  font-size: 0.74rem;
+  font-size: 0.82rem;
+  font-weight: 680;
 }
 
 .go-check-card small {
   color: var(--go-side-muted);
-  font-size: 0.65rem;
-  line-height: 1.25;
+  font-size: 0.72rem;
+  line-height: 1.3;
   overflow-wrap: anywhere;
 }
 
@@ -5193,42 +5250,80 @@
   opacity: 0.62;
 }
 
-.go-mini-project-row {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 6px;
+.go-mini-actions-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   min-width: 0;
+  padding-top: 2px;
 }
 
-.go-mini-status {
-  overflow: hidden;
-  color: var(--go-side-muted);
-  font-size: 0.66rem;
-  font-weight: 650;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.go-mini-primary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: var(--go-side-primary);
+  color: var(--go-side-primary-fg, #141418);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
 }
 
-.go-mini-status-on {
-  color: var(--go-side-primary);
+.go-mini-primary-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.go-mini-primary-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .go-mini-panel-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   width: 100%;
-  min-height: 31px;
-  padding: 5px 8px;
+  min-height: 36px;
+  padding: 7px 12px;
   border: 1px solid color-mix(in srgb, var(--go-side-primary) 42%, var(--go-side-border));
-  border-radius: calc(var(--go-side-radius) - 1px);
-  background: color-mix(in srgb, var(--go-side-primary) 8%, var(--go-side-surface));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--go-side-primary) 9%, transparent);
   color: var(--go-side-primary);
   cursor: pointer;
   font: inherit;
-  font-size: 0.72rem;
-  font-weight: 720;
+  font-size: 0.78rem;
+  font-weight: 680;
 }
 
 .go-mini-panel-btn:hover {
-  background: color-mix(in srgb, var(--go-side-primary) 13%, var(--go-side-surface));
+  background: color-mix(in srgb, var(--go-side-primary) 16%, transparent);
+}
+
+.go-mini-btn-icon {
+  flex: 0 0 auto;
+  display: block;
+}
+
+@media (max-width: 640px) {
+  .go-composer-popup.go-composer-mini-popover {
+    inline-size: 100%;
+    max-inline-size: 100%;
+    padding: 8px 14px 16px;
+    gap: 10px;
+  }
+
+  .go-mini-primary-btn,
+  .go-mini-panel-btn {
+    min-height: 42px;
+  }
 }
 
 /* ── Live in-chat card (::graph-orch{run="..."}) ─────────────────────────── */

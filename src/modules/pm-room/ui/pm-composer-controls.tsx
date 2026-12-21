@@ -433,17 +433,22 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
   }, [composer, passportState.passport?.connected, props]);
 
   const projectStatus = effectiveProjectId === null
-    ? "Проект не выбран"
+    ? "Нет проекта"
     : passportState.loading && passportState.passport === null
-      ? "Проверяем проект…"
+      ? "Проверяем…"
       : passportState.passport?.connected === true
-        ? "Проект подключён"
-        : "Проект не подключён";
+        ? "Подключён"
+        : "Не подключён";
 
   return (
     <div className="go-composer-popup go-composer-mini-popover" aria-label="Управление граф-оркестратором">
       <div className="go-composer-popup-head">
-        <span className="go-composer-popup-title">Граф-оркестратор</span>
+        <div className="go-mini-head-left">
+          <span className="go-composer-popup-title">Граф-оркестратор</span>
+          <span className={passportState.passport?.connected === true ? "go-mini-status-pill go-mini-status-pill-on" : "go-mini-status-pill"}>
+            {projectStatus}
+          </span>
+        </div>
         {props.onClose === undefined ? null : (
           <button
             type="button"
@@ -499,25 +504,36 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
         </label>
       </div>
 
-      <div className="go-mini-project-row">
-        <span className={passportState.passport?.connected === true ? "go-mini-status go-mini-status-on" : "go-mini-status"}>
-          {projectStatus}
-        </span>
+      <div className="go-mini-actions-row">
+        {effectiveProjectId !== null ? (
+          <button
+            type="button"
+            className="go-mini-primary-btn"
+            disabled={disabled}
+            onClick={startProjectAudit}
+          >
+            {passportState.passport?.connected === true ? "Обновить аудит проекта" : "Подключить проект"}
+          </button>
+        ) : null}
         <button type="button" className="go-mini-panel-btn" onClick={openRightPanel}>
-          Открыть панель ↗
+          <span>Открыть панель</span>
+          <svg
+            className="go-mini-btn-icon"
+            viewBox="0 0 24 24"
+            width="14"
+            height="14"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M7 17 17 7" />
+            <path d="M8 7h9v9" />
+          </svg>
         </button>
       </div>
-
-      {effectiveProjectId !== null ? (
-        <button
-          type="button"
-          className="go-sidebar-primary-btn"
-          disabled={disabled}
-          onClick={startProjectAudit}
-        >
-          {passportState.passport?.connected === true ? "Обновить аудит проекта" : "Подключить и проанализировать проект"}
-        </button>
-      ) : null}
 
       {loading || saving || error !== "" || panelError !== "" || passportState.error !== "" ? (
         <div className="go-composer-status" aria-live="polite">
