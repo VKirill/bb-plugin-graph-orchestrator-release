@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   experimental_useAppPanel,
   useBbContext,
+  useBbNavigate,
   useComposer,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
@@ -302,31 +303,57 @@ function useOptionalAppPanel(): ExperimentalPanelController | null {
   }
 }
 
-function toggleGraphOrchestratorPanel(panel: ExperimentalPanelController, threadId: string | null): boolean {
+function useOptionalNavigate(): ReturnType<typeof useBbNavigate> | null {
   try {
-    if (threadId !== null) {
-      const fixedOpened = panel.toggleTab({
+    return useBbNavigate();
+  } catch {
+    return null;
+  }
+}
+
+function openGraphOrchestratorPanel(
+  panel: ExperimentalPanelController | null,
+  navigate: ReturnType<typeof useBbNavigate> | null,
+  threadId: string | null,
+): boolean {
+  if (panel !== null) {
+    try {
+      if (threadId !== null) {
+        const fixedOpened = panel.openTab({
+          tab: {
+            id: GRAPH_ORCHESTRATOR_SIDEBAR_TAB_ID,
+            context: { kind: "thread" },
+            availability: "fixed",
+          },
+        });
+        if (fixedOpened) {
+          return true;
+        }
+      }
+      const actionOpened = panel.openTab({
         tab: {
-          id: GRAPH_ORCHESTRATOR_SIDEBAR_TAB_ID,
+          id: GRAPH_ORCHESTRATOR_NEW_THREAD_ACTION_ID,
           context: { kind: "thread" },
-          availability: "fixed",
+          availability: "action",
         },
+        title: "Граф",
       });
-      if (fixedOpened) {
+      if (actionOpened) {
         return true;
       }
+    } catch {
+      // Fall back to navigating to the full plugin panel below.
     }
-    return panel.toggleTab({
-      tab: {
-        id: GRAPH_ORCHESTRATOR_NEW_THREAD_ACTION_ID,
-        context: { kind: "thread" },
-        availability: "action",
-      },
-      title: "Граф",
-    });
-  } catch {
-    return false;
   }
+  if (navigate !== null) {
+    try {
+      navigate.toPluginPanel("graph-orchestrator");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 interface ControlsPanelProps {
@@ -336,10 +363,13 @@ interface ControlsPanelProps {
 
 function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
   const { prefs, loading, saving, error, updatePrefs } = useComposerPrefsState(props.threadId);
+  const composer = useComposer();
   const context = useBbContext();
   const panel = useOptionalAppPanel();
+  const navigate = useOptionalNavigate();
   const effectiveThreadId = props.threadId ?? context.threadId;
-  const passportState = useProjectPassportState(context.projectId, effectiveThreadId);
+  const effectiveProjectId = composer.scope.projectId ?? context.projectId;
+  const passportState = useProjectPassportState(effectiveProjectId, effectiveThreadId);
   const [panelError, setPanelError] = useState("");
   const disabled = loading || saving;
   const masterEnabled = prefs.participationMode !== "plain-chat";
@@ -368,18 +398,47 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
 
   const openRightPanel = useCallback(() => {
     setPanelError("");
-    if (panel === null || !toggleGraphOrchestratorPanel(panel, effectiveThreadId)) {
-      setPanelError("Панель недоступна в этой версии BB.");
-      return;
-    }
+    // Close composer popup BEFORE opening the side panel so mobile full-screen drawers never trap popup state.
+    setHostPopupOpen(composer.key, false);
     props.onClose?.();
-  }, [effectiveThreadId, panel, props]);
+    if (!openGraphOrchestratorPanel(panel, navigate, effectiveThreadId)) {
+      setPanelError("Не удалось открыть панель на этом экране.");
+    }
+  }, [composer.key, effectiveThreadId, navigate, panel, props]);
 
-  const projectStatus = passportState.loading && passportState.passport === null
-    ? "Проверяем проект…"
-    : passportState.passport?.connected === true
-      ? "Проект подключён"
-      : "Проект не подключён";
+  const startProjectAudit = useCallback(() => {
+    setPanelError("");
+    const connected = passportState.passport?.connected === true;
+    const auditPrompt = connected
+      ? "Проведи аудит этого проекта через Graph Orchestrator: обнови паспорт, проверь архитектуру и риски, затем предложи самый безопасный следующий шаг."
+      : "Подключи этот проект к Graph Orchestrator. Проведи аудит репозитория, импортируй контекст .ai-factory/, если он есть, уточни у меня главную цель, если она неочевидна, и запиши паспорт проекта в .orchestrator/wiki/.";
+    const wasEmpty = composer.isEmpty;
+    setHostPopupOpen(composer.key, false);
+    props.onClose?.();
+    try {
+      if (wasEmpty) {
+        composer.replace({ text: auditPrompt, mentions: [] });
+      } else {
+        composer.insert(auditPrompt, { at: "end", block: true });
+      }
+      composer.focus();
+      if (wasEmpty) {
+        setTimeout(() => {
+          void composer.submit().catch(() => undefined);
+        }, 60);
+      }
+    } catch {
+      setPanelError("Не удалось отправить запрос в поле ввода.");
+    }
+  }, [composer, passportState.passport?.connected, props]);
+
+  const projectStatus = effectiveProjectId === null
+    ? "Проект не выбран"
+    : passportState.loading && passportState.passport === null
+      ? "Проверяем проект…"
+      : passportState.passport?.connected === true
+        ? "Проект подключён"
+        : "Проект не подключён";
 
   return (
     <div className="go-composer-popup go-composer-mini-popover" aria-label="Управление граф-оркестратором">
@@ -445,9 +504,20 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
           {projectStatus}
         </span>
         <button type="button" className="go-mini-panel-btn" onClick={openRightPanel}>
-          Открыть панель справа ↗
+          Открыть панель ↗
         </button>
       </div>
+
+      {effectiveProjectId !== null ? (
+        <button
+          type="button"
+          className="go-sidebar-primary-btn"
+          disabled={disabled}
+          onClick={startProjectAudit}
+        >
+          {passportState.passport?.connected === true ? "Обновить аудит проекта" : "Подключить и проанализировать проект"}
+        </button>
+      ) : null}
 
       {loading || saving || error !== "" || panelError !== "" || passportState.error !== "" ? (
         <div className="go-composer-status" aria-live="polite">
@@ -475,8 +545,9 @@ export function PmComposerControlsPopup(): React.JSX.Element {
   }, [composerKey]);
 
   const handleClose = useCallback(() => {
+    setHostPopupOpen(composerKey, false);
     composer.experimental_closePopup();
-  }, [composer]);
+  }, [composer, composerKey]);
 
   return <PmComposerControlsPanel threadId={threadId} onClose={handleClose} />;
 }
@@ -533,11 +604,16 @@ export function PmComposerControls(): React.JSX.Element {
 
   const handleToggle = useCallback(() => {
     if (openPopupKeys.has(composerKey)) {
-      composer.experimental_closePopup();
-      return;
+      const closed = composer.experimental_closePopup();
+      setHostPopupOpen(composerKey, false);
+      if (closed) {
+        return;
+      }
+      // Host already dismissed or hid the popup without unmounting — fall through and reopen cleanly.
     }
     const openedInHost = composer.experimental_openPopup(PM_COMPOSER_POPUP_ID);
     if (openedInHost) {
+      setHostPopupOpen(composerKey, true);
       return;
     }
     const el = fallbackPopoverRef.current as (HTMLDivElement & {

@@ -4,6 +4,7 @@ import {
   experimental_Icon as BbIcon,
   experimental_ProviderModelPicker as ProviderModelPicker,
   experimental_useActiveComposer,
+  experimental_useAppPanel,
   experimental_useProviders,
   experimental_useThread,
   useBbContext,
@@ -12,6 +13,7 @@ import {
   useRpc,
 } from "@get-bb/plugin-sdk/app";
 import type {
+  ExperimentalPanelController,
   ExperimentalProviderModelPickerValue,
   ExperimentalThreadState,
   ExperimentalThreadTabProps,
@@ -171,6 +173,14 @@ function useMountedRef(): { current: boolean } {
 function useOptionalNavigate(): ReturnType<typeof useBbNavigate> | null {
   try {
     return useBbNavigate();
+  } catch {
+    return null;
+  }
+}
+
+function useOptionalAppPanel(): ExperimentalPanelController | null {
+  try {
+    return experimental_useAppPanel();
   } catch {
     return null;
   }
@@ -413,18 +423,34 @@ function useOptionalThreadState(threadId: string): ExperimentalThreadState | nul
   }
 }
 
-function insertComposerPrompt(composer: PluginComposerApi | null, text: string): boolean {
+function insertComposerPrompt(
+  composer: PluginComposerApi | null,
+  text: string,
+  options?: { autoSubmit?: boolean; closeMobilePanel?: () => void },
+): { ok: boolean; submitted: boolean } {
   if (composer === null) {
-    return false;
+    return { ok: false, submitted: false };
   }
   try {
-    composer.insert(text, { at: "end", block: true });
+    const wasEmpty = composer.isEmpty;
+    if (wasEmpty) {
+      composer.replace({ text, mentions: [] });
+    } else {
+      composer.insert(text, { at: "end", block: true });
+    }
+    options?.closeMobilePanel?.();
     composer.focus();
-    return true;
+    const shouldSubmit = options?.autoSubmit === true && wasEmpty;
+    if (shouldSubmit) {
+      setTimeout(() => {
+        void composer.submit().catch(() => undefined);
+      }, 80);
+    }
+    return { ok: true, submitted: shouldSubmit };
   } catch (err) {
     const message = errorMessage(err, "Failed to write the prompt to the active composer.");
     console.warn("[GraphOrchestratorSidebar.composer]", { action: "replace", message });
-    return false;
+    return { ok: false, submitted: false };
   }
 }
 
@@ -732,7 +758,7 @@ function ProjectTab(props: {
   loading: boolean;
   error: string;
   promptAvailable: boolean;
-  onPrompt(text: string): void;
+  onPrompt(text: string, options?: { autoSubmit?: boolean }): void;
 }): React.JSX.Element {
   const passport = props.passport;
   const connected = passport?.connected === true;
@@ -790,7 +816,7 @@ function ProjectTab(props: {
           type="button"
           className="go-sidebar-primary-btn"
           disabled={!props.promptAvailable}
-          onClick={() => props.onPrompt(connectPrompt)}
+          onClick={() => props.onPrompt(connectPrompt, { autoSubmit: true })}
         >
           <BbIcon name={connected ? "RefreshCw" : "Sparkles"} className="go-sidebar-btn-icon" aria-hidden="true" />
           <span>{connected ? "Обновить аудит" : "Подключить проект"}</span>
@@ -801,7 +827,7 @@ function ProjectTab(props: {
       <section className="go-sidebar-card" aria-label="Быстрые действия">
         <h3>Быстрые действия</h3>
         <div className="go-sidebar-actions">
-          <button type="button" className="go-sidebar-action" disabled={!props.promptAvailable} onClick={() => props.onPrompt(connectPrompt)}>
+          <button type="button" className="go-sidebar-action" disabled={!props.promptAvailable} onClick={() => props.onPrompt(connectPrompt, { autoSubmit: true })}>
             <BbIcon name="Search" className="go-sidebar-action-icon" aria-hidden="true" />
             <div>
               <strong>Подключить / Аудит</strong>
@@ -1709,7 +1735,9 @@ function GraphOrchestratorSidebarView(props: { projectId: string | null; threadI
   const passportState = useSidebarPassport(props.projectId, props.threadId);
   const activeComposer = experimental_useActiveComposer();
   const navigate = useOptionalNavigate();
+  const panel = useOptionalAppPanel();
   const [promptError, setPromptError] = useState("");
+  const [promptNotice, setPromptNotice] = useState("");
 
   const selectTab = useCallback((tabId: SidebarTabId, focus: boolean) => {
     setActiveTab(tabId);
@@ -1736,10 +1764,28 @@ function GraphOrchestratorSidebarView(props: { projectId: string | null; threadI
     }
   }, [selectTab]);
 
-  const writePrompt = useCallback((text: string) => {
-    const inserted = insertComposerPrompt(activeComposer, text);
-    setPromptError(inserted ? "" : "Поле ввода недоступно на этом экране.");
-  }, [activeComposer]);
+  const writePrompt = useCallback((text: string, options?: { autoSubmit?: boolean }) => {
+    const closeMobilePanel = (): void => {
+      if (panel !== null && typeof window !== "undefined" && window.innerWidth < 900) {
+        try {
+          panel.close();
+        } catch {
+          // Best-effort close on narrow viewports.
+        }
+      }
+    };
+    const result = insertComposerPrompt(activeComposer, text, {
+      autoSubmit: options?.autoSubmit,
+      closeMobilePanel,
+    });
+    if (!result.ok) {
+      setPromptNotice("");
+      setPromptError("Поле ввода недоступно на этом экране.");
+      return;
+    }
+    setPromptError("");
+    setPromptNotice(result.submitted ? "Запрос аудита отправлен в чат." : "Текст вставлен в поле ввода.");
+  }, [activeComposer, panel]);
 
   const connected = props.projectId === null ? null : passportState.passport?.connected === true;
   const activeTabMeta = SIDEBAR_TABS.find((tab) => tab.id === activeTab) ?? SIDEBAR_TABS[0];
@@ -1809,6 +1855,7 @@ function GraphOrchestratorSidebarView(props: { projectId: string | null; threadI
       </div>
 
       {promptError !== "" ? <div className="go-sidebar-error" role="alert">{promptError}</div> : null}
+      {promptNotice !== "" ? <p className="go-sidebar-notice" role="status">{promptNotice}</p> : null}
 
       <div
         className="go-sidebar-body"
@@ -1851,5 +1898,8 @@ export function ThreadRightSidebarPanel(props: ExperimentalThreadTabProps): Reac
 }
 
 export function NewThreadRightSidebarPanel(props: PluginNewThreadPanelProps): React.JSX.Element {
-  return <GraphOrchestratorSidebarView projectId={props.projectId} threadId={null} />;
+  const context = useBbContext();
+  const activeComposer = experimental_useActiveComposer();
+  const effectiveProjectId = props.projectId ?? activeComposer?.scope.projectId ?? context.projectId;
+  return <GraphOrchestratorSidebarView projectId={effectiveProjectId} threadId={null} />;
 }
