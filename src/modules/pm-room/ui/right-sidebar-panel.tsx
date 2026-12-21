@@ -41,7 +41,7 @@ import type {
 import type { M9OverviewOutput } from "@/src/contracts/m9-growth-packs-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
 import { extractComposerWorkspaceTarget, type ExtractedComposerWorkspaceTarget } from "./composer-target";
-import { ModelDisplayChip, resolveModelDisplay } from "./model-display";
+import { ModelDisplayChip, ModelProviderLogo, resolveModelDisplay } from "./model-display";
 
 export const GRAPH_ORCHESTRATOR_SIDEBAR_TAB_ID = "graph-orchestrator-panel";
 export const GRAPH_ORCHESTRATOR_NEW_THREAD_ACTION_ID = "graph-orchestrator-new-thread";
@@ -1102,16 +1102,24 @@ function PipelineCard(props: {
                   : "done";
             const chipDot = chipState === "running" ? "●" : chipState === "warn" ? "!" : "✓";
             const label = item.nodeId ?? STAGE_LABELS[item.stage] ?? item.stageKey;
+            const itemModel = resolveModelDisplay(item, props.providers);
             return (
               <button
                 key={item.threadId}
                 type="button"
                 className={"go-live-thread-chip go-live-thread-chip-" + chipState}
                 onClick={() => props.onOpenThread?.(item.threadId)}
-                title={"Открыть чат: " + item.stageKey}
+                title={"Открыть чат: " + item.stageKey + (itemModel !== null ? " · " + itemModel.modelLabel : "")}
               >
-                <span className="go-live-thread-chip-dot" aria-hidden="true">{chipDot}</span>
+                {itemModel !== null ? (
+                  <ModelProviderLogo entry={itemModel} className="go-model-icon" />
+                ) : (
+                  <span className="go-live-thread-chip-dot" aria-hidden="true">{chipDot}</span>
+                )}
                 <span>{label}</span>
+                {chipState !== "running" ? (
+                  <span className="go-live-thread-chip-dot" aria-hidden="true">{chipDot}</span>
+                ) : null}
                 <span className="go-live-thread-chip-arrow" aria-hidden="true">↗</span>
               </button>
             );

@@ -20,6 +20,8 @@ import type { rpcContract } from "@/src/contracts/rpc";
 import type { SpecGetRunArtifactsOutput } from "@/src/contracts/spec-schemas";
 import {
   ModelDisplayChip,
+  ModelProviderLogo,
+  resolveModelDisplay,
   resolveStageModelEntries,
   useOptionalProviderCatalog,
   type ModelDisplayEntry,
@@ -77,6 +79,7 @@ export interface StageThreadChipItem {
   label: string;
   status: HandoffStageThreadRecord["status"];
   verdict: HandoffStageThreadRecord["verdict"];
+  modelEntry: ModelDisplayEntry | null;
 }
 
 interface LiveStageRow {
@@ -297,6 +300,7 @@ function buildLiveStageRows(
       label: formatStageThreadChipLabel(record, threadIdx, navigable.length),
       status: record.status,
       verdict: record.verdict,
+      modelEntry: resolveModelDisplay(record, providers),
     }));
 
     return {
@@ -674,16 +678,24 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
                             : "done";
                       const chipDot =
                         chipState === "running" ? "●" : chipState === "warn" ? "!" : "✓";
+                      const modelTitle = thread.modelEntry !== null ? " · " + thread.modelEntry.modelLabel : "";
                       return (
                         <button
                           key={thread.threadId}
                           type="button"
                           className={"go-live-thread-chip go-live-thread-chip-" + chipState}
                           onClick={() => navigate.toThread(thread.threadId, { split: true })}
-                          title={"Открыть чат: " + thread.label}
+                          title={"Открыть чат: " + thread.label + modelTitle}
                         >
-                          <span className="go-live-thread-chip-dot" aria-hidden="true">{chipDot}</span>
+                          {thread.modelEntry !== null ? (
+                            <ModelProviderLogo entry={thread.modelEntry} className="go-model-icon" />
+                          ) : (
+                            <span className="go-live-thread-chip-dot" aria-hidden="true">{chipDot}</span>
+                          )}
                           <span>{thread.label}</span>
+                          {chipState !== "running" ? (
+                            <span className="go-live-thread-chip-dot" aria-hidden="true">{chipDot}</span>
+                          ) : null}
                           <span className="go-live-thread-chip-arrow" aria-hidden="true">↗</span>
                         </button>
                       );

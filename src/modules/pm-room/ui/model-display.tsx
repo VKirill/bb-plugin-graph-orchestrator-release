@@ -272,6 +272,27 @@ export function resolveStageModelEntries(
   return [...grouped.values()];
 }
 
+export function ModelProviderLogo(props: {
+  entry: ModelDisplayEntry | null;
+  className?: string;
+}): React.JSX.Element | null {
+  const { entry, className = "go-model-icon" } = props;
+  if (entry === null) {
+    return null;
+  }
+  if (entry.isLocalCheck) {
+    return <BbIcon name="ShieldCheck" className={className} aria-hidden="true" />;
+  }
+  return (
+    <ProviderIcon
+      providerKind="agent"
+      provider={entry.providerIcon}
+      className={className}
+      aria-hidden
+    />
+  );
+}
+
 export function ModelDisplayChip(props: {
   entry: ModelDisplayEntry;
   compact?: boolean;

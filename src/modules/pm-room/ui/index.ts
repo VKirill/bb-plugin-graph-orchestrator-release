@@ -22,6 +22,7 @@ export {
 } from "./graph-orch-directive-card";
 export {
   ModelDisplayChip,
+  ModelProviderLogo,
   humanizeModelId,
   inferProviderIdFromModel,
   resolveModelDisplay,
