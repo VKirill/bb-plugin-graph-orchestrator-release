@@ -659,8 +659,59 @@ function spawnReviewFanoutActions(
   ];
 }
 
+export interface FixTierBudget {
+  twoTier: boolean;
+  coderAttempts: number;
+  fixerAttempts: number;
+  totalBudget: number;
+}
+
+export function resolveFixTierBudget(pipeline: HandoffPipelineRecord): FixTierBudget {
+  if (pipeline.coderFixAttempts !== undefined || pipeline.fixerEscalationAttempts !== undefined) {
+    const coderAttempts = Math.max(0, pipeline.coderFixAttempts ?? 0);
+    const fixerAttempts = Math.max(0, pipeline.fixerEscalationAttempts ?? 0);
+    return {
+      twoTier: true,
+      coderAttempts,
+      fixerAttempts,
+      totalBudget: coderAttempts + fixerAttempts,
+    };
+  }
+  return {
+    twoTier: false,
+    coderAttempts: 0,
+    fixerAttempts: pipeline.maxFixRounds,
+    totalBudget: pipeline.maxFixRounds,
+  };
+}
+
 function fixerModelRole(pipeline: HandoffPipelineRecord, round: number): string {
+  const budget = resolveFixTierBudget(pipeline);
+  if (budget.twoTier) {
+    if (round <= budget.coderAttempts) {
+      return waveWorkerModelRole(pipeline.routeKind, effectivePipelineWorkType(pipeline));
+    }
+    return "fixer";
+  }
   return round >= pipeline.autoEscalateFailures ? "fixer-strong" : "fixer";
+}
+
+function fixerStageTitle(pipeline: HandoffPipelineRecord, round: number, forceStrong: boolean): string {
+  const budget = resolveFixTierBudget(pipeline);
+  if (budget.twoTier && !forceStrong) {
+    if (round <= budget.coderAttempts) {
+      return pipeline.title + " — coder fix " + String(round) + "/" + String(budget.coderAttempts);
+    }
+    const escalatedRound = round - budget.coderAttempts;
+    return (
+      pipeline.title +
+      " — fixer escalation " +
+      String(escalatedRound) +
+      "/" +
+      String(Math.max(1, budget.fixerAttempts))
+    );
+  }
+  return pipeline.title + " — fixer round " + String(round);
 }
 
 function spawnFixerActions(
@@ -681,7 +732,7 @@ function spawnFixerActions(
       stageKey: singletonStageKey("fixer", round),
       role: "code-worker",
       modelRole: forceStrong ? "fixer-strong" : fixerModelRole(pipeline, round),
-      title: pipeline.title + " — fixer round " + String(round),
+      title: fixerStageTitle(pipeline, round, forceStrong),
       waveIndex: null,
       nodeId: null,
       promptContext: { blockers, ...(error === undefined ? {} : { error }) },
@@ -769,6 +820,7 @@ export function detectRepeatedBlockerLoop(
 const MAX_TOTAL_STAGE_SPAWNS = 24;
 
 function canSpawnRecoveryArchitect(
+  pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
   blockers: readonly string[],
   currentRound: number,
@@ -777,6 +829,10 @@ function canSpawnRecoveryArchitect(
     return false;
   }
   if (stageThreads.some((record) => record.stage === "recovery_architect")) {
+    return false;
+  }
+  const budget = resolveFixTierBudget(pipeline);
+  if (budget.twoTier && budget.fixerAttempts > 0 && currentRound <= budget.coderAttempts) {
     return false;
   }
   return detectRepeatedBlockerLoop(stageThreads, blockers, currentRound);
@@ -1065,10 +1121,11 @@ function progressReviewFanout(
   if (clean) {
     return spawnMergeJudgeActions(pipeline);
   }
-  if (canSpawnRecoveryArchitect(stageThreads, blockers, pipeline.fixRound)) {
+  if (canSpawnRecoveryArchitect(pipeline, stageThreads, blockers, pipeline.fixRound)) {
     return spawnRecoveryArchitectActions(pipeline, blockers);
   }
-  if (pipeline.fixRound < pipeline.maxFixRounds && stageThreads.length < MAX_TOTAL_STAGE_SPAWNS) {
+  const fixBudget = resolveFixTierBudget(pipeline).totalBudget;
+  if (pipeline.fixRound < fixBudget && stageThreads.length < MAX_TOTAL_STAGE_SPAWNS) {
     return spawnFixerActions(pipeline, pipeline.fixRound + 1, blockers);
   }
   return spawnMergeJudgeActions(pipeline, blockers);
@@ -1109,10 +1166,11 @@ function progressStage0Verify(
     ...(error === undefined ? [] : [error]),
     ...(blockers.length === 0 && error === undefined ? ["Stage-0 verification did not pass"] : []),
   ]);
-  if (canSpawnRecoveryArchitect(stageThreads, effectiveBlockers, pipeline.fixRound)) {
+  if (canSpawnRecoveryArchitect(pipeline, stageThreads, effectiveBlockers, pipeline.fixRound)) {
     return spawnRecoveryArchitectActions(pipeline, effectiveBlockers, error);
   }
-  if (pipeline.fixRound < pipeline.maxFixRounds && stageThreads.length < MAX_TOTAL_STAGE_SPAWNS) {
+  const fixBudget = resolveFixTierBudget(pipeline).totalBudget;
+  if (pipeline.fixRound < fixBudget && stageThreads.length < MAX_TOTAL_STAGE_SPAWNS) {
     return spawnFixerActions(pipeline, pipeline.fixRound + 1, effectiveBlockers, error);
   }
   return spawnMergeJudgeActions(pipeline, effectiveBlockers);
@@ -1130,8 +1188,9 @@ function progressFixer(
   if (record.status === "running") {
     return [];
   }
+  const fixBudget = resolveFixTierBudget(pipeline).totalBudget;
   if (record.status === "failed" || record.status === "archived") {
-    if (pipeline.fixRound < pipeline.maxFixRounds) {
+    if (pipeline.fixRound < fixBudget) {
       return spawnFixerActions(pipeline, pipeline.fixRound + 1, record.blockers, recordFailureReason(record), true);
     }
     return failPipelineActions(pipeline, "fixer thread failed at the hard round cap: " + recordFailureReason(record));
@@ -1143,10 +1202,10 @@ function progressFixer(
     ...record.blockers,
     ...(record.verdict === "pass" ? [] : ["fixer did not return a passing verdict"]),
   ]);
-  if (canSpawnRecoveryArchitect(stageThreads, blockers, pipeline.fixRound)) {
+  if (canSpawnRecoveryArchitect(pipeline, stageThreads, blockers, pipeline.fixRound)) {
     return spawnRecoveryArchitectActions(pipeline, blockers, recordFailureReason(record));
   }
-  if (pipeline.fixRound < pipeline.maxFixRounds && stageThreads.length < MAX_TOTAL_STAGE_SPAWNS) {
+  if (pipeline.fixRound < fixBudget && stageThreads.length < MAX_TOTAL_STAGE_SPAWNS) {
     return spawnFixerActions(pipeline, pipeline.fixRound + 1, blockers, recordFailureReason(record));
   }
   return spawnMergeJudgeActions(pipeline, blockers);
@@ -1600,7 +1659,8 @@ export function planNextHandoffTransition(
     if (record === null || record.stage !== pipeline.stage) {
       return [];
     }
-    if (record.stage === "fixer" && pipeline.fixRound < pipeline.maxFixRounds) {
+    const fixBudget = resolveFixTierBudget(pipeline).totalBudget;
+    if (record.stage === "fixer" && pipeline.fixRound < fixBudget) {
       const error = event.type === "thread.failed"
         ? event.error ?? "fixer thread failed"
         : "fixer thread archived while running";

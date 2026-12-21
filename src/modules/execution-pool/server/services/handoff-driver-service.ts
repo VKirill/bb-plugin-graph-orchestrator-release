@@ -38,6 +38,9 @@ import type { ExecutionPoolService } from "./execution-pool-service";
 export interface HandoffDriverSettings {
   maxParallelWorkers?: number;
   autoEscalateFailures?: number;
+  coderFixAttempts?: number;
+  fixerEscalationAttempts?: number;
+  parentChatNotifications?: "errors-and-human" | "all" | "off";
   maxFixRoundsBlockers?: number;
   maxFixRoundsZeroBug?: number;
   allowGreenAutoAdvance?: boolean;
@@ -224,6 +227,23 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
     action: Extract<HandoffPlannerAction, { type: "notify_parent" }>,
   ): Promise<void> {
     if (pipeline.parentThreadId === null) {
+      return;
+    }
+    const settings = await resolveSettings();
+    const notifyMode = settings.parentChatNotifications;
+    if (notifyMode === "off") {
+      logger.debug("notifyParent", "Suppressed parent chat notice (notifications off)", {
+        pipelineId: pipeline.pipelineId,
+        level: action.level,
+        title: action.title,
+      });
+      return;
+    }
+    if (notifyMode === "errors-and-human" && action.level === "info") {
+      logger.debug("notifyParent", "Suppressed info parent chat notice (errors-and-human mode)", {
+        pipelineId: pipeline.pipelineId,
+        title: action.title,
+      });
       return;
     }
     await coreBridgeService.notifyThread({
@@ -547,6 +567,24 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
         });
       }
     }
+    const useTwoTierFixer =
+      parsed.coderFixAttempts !== undefined ||
+      parsed.fixerEscalationAttempts !== undefined ||
+      (parsed.maxFixRounds === undefined &&
+        (settings.coderFixAttempts !== undefined || settings.fixerEscalationAttempts !== undefined));
+    const resolvedCoderFixAttempts = useTwoTierFixer
+      ? (parsed.coderFixAttempts ?? settings.coderFixAttempts ?? 2)
+      : undefined;
+    const resolvedFixerEscalationAttempts = useTwoTierFixer
+      ? (parsed.fixerEscalationAttempts ?? settings.fixerEscalationAttempts ?? 2)
+      : undefined;
+    const resolvedMaxFixRounds =
+      parsed.maxFixRounds ??
+      (useTwoTierFixer
+        ? Math.max(1, (resolvedCoderFixAttempts ?? 0) + (resolvedFixerEscalationAttempts ?? 0))
+        : qualityLoopMode === "zero-bug-hunt"
+          ? settings.maxFixRoundsZeroBug ?? DEFAULT_MAX_FIX_ROUNDS_ZERO_BUG
+          : settings.maxFixRoundsBlockers ?? DEFAULT_MAX_FIX_ROUNDS_BLOCKERS);
     let pipeline = handoffRepo.createPipeline({
       runId: parsed.runId,
       projectId: parsed.projectId,
@@ -559,10 +597,11 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
       title: parsed.title,
       goal: parsed.goal,
       qualityLoopMode,
-      maxFixRounds: parsed.maxFixRounds ??
-        (qualityLoopMode === "zero-bug-hunt"
-          ? settings.maxFixRoundsZeroBug ?? DEFAULT_MAX_FIX_ROUNDS_ZERO_BUG
-          : settings.maxFixRoundsBlockers ?? DEFAULT_MAX_FIX_ROUNDS_BLOCKERS),
+      maxFixRounds: resolvedMaxFixRounds,
+      ...(resolvedCoderFixAttempts !== undefined ? { coderFixAttempts: resolvedCoderFixAttempts } : {}),
+      ...(resolvedFixerEscalationAttempts !== undefined
+        ? { fixerEscalationAttempts: resolvedFixerEscalationAttempts }
+        : {}),
       autoEscalateFailures: parsed.autoEscalateFailures ??
         settings.autoEscalateFailures ?? DEFAULT_AUTO_ESCALATE_FAILURES,
       maxParallelWorkers: parsed.maxParallelWorkers ??

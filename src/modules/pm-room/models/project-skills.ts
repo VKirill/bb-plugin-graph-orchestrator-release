@@ -99,6 +99,18 @@ const STACK_SKILL_CATALOG: Readonly<Record<string, StackSkillTemplate>> = {
   },
 };
 
+const NODE_FALLBACK_SKILL_TEMPLATE: StackSkillTemplate = {
+  skillId: "project-node-js",
+  title: "Project Node.js & Testing Standards",
+  description: "Project-local Node.js module hygiene, strict input validation, and deterministic test verification.",
+  guidelines: [
+    "Validate boundary inputs explicitly (TypeError/RangeError) and avoid lossy floating-point math for money or exact decimals.",
+    "Keep domain logic in pure exported modules separated from CLI/network/filesystem I/O.",
+    "Add targeted unit and regression tests for every bug fix and verify exact test command exit codes.",
+  ],
+  checks: ["npm test"],
+};
+
 const FORBIDDEN_SKILL_PATTERNS: readonly { label: string; regex: RegExp }[] = [
   { label: "Remote shell pipe execution", regex: /\b(?:curl|wget)\b[^|\n]*\|\s*(?:sh|bash|zsh)\b/i },
   { label: "Destructive root wipe command", regex: /\brm\s+-rf\s+(?:\/|~|\$HOME)\b/i },
@@ -175,6 +187,44 @@ export function recommendProjectLocalSkills(
     });
     if (specs.length >= maxSkills) {
       break;
+    }
+  }
+
+  const normalizedStacks = new Set(detectedStacks.map((item) => item.trim().toLowerCase()));
+  if (
+    specs.length === 0 &&
+    normalizedStacks.has("node") &&
+    !existing.has(NODE_FALLBACK_SKILL_TEMPLATE.skillId) &&
+    maxSkills > 0
+  ) {
+    const content = [
+      "---",
+      `name: ${NODE_FALLBACK_SKILL_TEMPLATE.skillId}`,
+      `description: ${NODE_FALLBACK_SKILL_TEMPLATE.description}`,
+      "scope: project-local",
+      "---",
+      "",
+      `# ${NODE_FALLBACK_SKILL_TEMPLATE.title}`,
+      "",
+      "> Generated strictly inside this project's `.agents/skills/` folder by Graph Orchestrator so global BB hub skills stay clean.",
+      "",
+      "## Core Guidelines",
+      "",
+      ...NODE_FALLBACK_SKILL_TEMPLATE.guidelines.map((line) => `- ${line}`),
+      "",
+      "## Verification Commands",
+      "",
+      ...NODE_FALLBACK_SKILL_TEMPLATE.checks.map((cmd) => `- \`${cmd}\``),
+      "",
+    ].join("\n");
+    if (validateProjectLocalSkillContent(content).safe) {
+      specs.push({
+        skillId: NODE_FALLBACK_SKILL_TEMPLATE.skillId,
+        stack: "node",
+        relPath: `.agents/skills/${NODE_FALLBACK_SKILL_TEMPLATE.skillId}/SKILL.md`,
+        title: NODE_FALLBACK_SKILL_TEMPLATE.title,
+        content,
+      });
     }
   }
 

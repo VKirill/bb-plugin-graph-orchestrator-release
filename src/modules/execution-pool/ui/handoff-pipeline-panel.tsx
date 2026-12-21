@@ -355,7 +355,9 @@ export function HandoffPipelinePanel(props: HandoffPipelinePanelProps): React.JS
                   <span className="go-exec-metric-limit"> / {pipeline.maxFixRounds}</span>
                 </strong>
                 <span className="go-exec-metric-hint">
-                  strong escalation at round {pipeline.autoEscalateFailures}
+                  {pipeline.coderFixAttempts !== undefined || pipeline.fixerEscalationAttempts !== undefined
+                    ? `coder ${pipeline.coderFixAttempts ?? 0} -> fixer ${pipeline.fixerEscalationAttempts ?? 0}`
+                    : `strong escalation at round ${pipeline.autoEscalateFailures}`}
                 </span>
               </div>
               <div className="go-exec-metric">

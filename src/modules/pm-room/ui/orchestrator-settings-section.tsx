@@ -10,6 +10,7 @@ import {
   orchestratorSettingsSchema,
   type GitDeliverySettings,
   type OrchestratorSettings,
+  type ParentChatNotificationsMode,
   type QualityLoopMode,
   type RoleModelBinding,
   type SettingsGetOutput,
@@ -575,7 +576,58 @@ export function OrchestratorSettingsSection(): React.JSX.Element {
             </select>
           </div>
           <div className="go-field">
-            <label htmlFor="go-max-fix-blockers">Max fix rounds · blockers</label>
+            <label htmlFor="go-coder-fix-attempts">Coder fix attempts (N)</label>
+            <input
+              id="go-coder-fix-attempts"
+              type="number"
+              min={0}
+              max={10}
+              value={settings.coderFixAttempts ?? 2}
+              disabled={disabled}
+              onChange={(event) =>
+                patchSettings({
+                  coderFixAttempts: Math.min(10, Math.max(0, numericInputValue(event.target.value, 0))),
+                })
+              }
+            />
+            <span className="go-muted">Attempts on the coder model before escalating to the dedicated Fixer model.</span>
+          </div>
+          <div className="go-field">
+            <label htmlFor="go-fixer-escalation-attempts">Fixer escalation attempts (M)</label>
+            <input
+              id="go-fixer-escalation-attempts"
+              type="number"
+              min={0}
+              max={10}
+              value={settings.fixerEscalationAttempts ?? 2}
+              disabled={disabled}
+              onChange={(event) =>
+                patchSettings({
+                  fixerEscalationAttempts: Math.min(10, Math.max(0, numericInputValue(event.target.value, 0))),
+                })
+              }
+            />
+            <span className="go-muted">Additional attempts on the Fixer model after all coder attempts are exhausted.</span>
+          </div>
+          <div className="go-field">
+            <label htmlFor="go-parent-chat-notifications">Parent chat notifications</label>
+            <select
+              id="go-parent-chat-notifications"
+              value={settings.parentChatNotifications ?? "errors-and-human"}
+              disabled={disabled}
+              onChange={(event) =>
+                patchSettings({
+                  parentChatNotifications: event.target.value as ParentChatNotificationsMode,
+                })
+              }
+            >
+              <option value="errors-and-human">Only errors & human decisions (no completion spam)</option>
+              <option value="all">All pipeline notices (including completion)</option>
+              <option value="off">Off (live card & sidebar only)</option>
+            </select>
+          </div>
+          <div className="go-field">
+            <label htmlFor="go-max-fix-blockers">Max fix rounds · blockers (fallback)</label>
             <input
               id="go-max-fix-blockers"
               type="number"

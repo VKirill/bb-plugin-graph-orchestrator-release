@@ -61,6 +61,7 @@ export {
 } from "./handlers/execution-tools";
 export {
   HANDOFF_MIGRATION_STATEMENTS,
+  HANDOFF_TWO_TIER_MIGRATION_STATEMENTS,
   createHandoffSqliteRepo,
   type CompleteHandoffStageThreadInput,
   type CreateHandoffPipelineInput,

@@ -40,6 +40,11 @@ export const HANDOFF_MIGRATION_STATEMENTS: readonly string[] = [
   "ALTER TABLE handoff_pipelines ADD COLUMN work_type TEXT NOT NULL DEFAULT 'backend'",
 ];
 
+export const HANDOFF_TWO_TIER_MIGRATION_STATEMENTS: readonly string[] = [
+  "ALTER TABLE handoff_pipelines ADD COLUMN coder_fix_attempts INTEGER",
+  "ALTER TABLE handoff_pipelines ADD COLUMN fixer_escalation_attempts INTEGER",
+];
+
 export interface HandoffSqliteRepoOptions {
   db?: Database.Database;
   nowFn?: () => number;
@@ -59,6 +64,8 @@ export interface CreateHandoffPipelineInput {
   goal: string;
   qualityLoopMode: HandoffQualityLoopMode;
   maxFixRounds: number;
+  coderFixAttempts?: number;
+  fixerEscalationAttempts?: number;
   autoEscalateFailures: number;
   maxParallelWorkers: number;
   pilotFirstRequired: boolean;
@@ -144,6 +151,8 @@ interface HandoffPipelineRow {
   goal: string;
   quality_loop_mode: string;
   max_fix_rounds: number;
+  coder_fix_attempts: number | null;
+  fixer_escalation_attempts: number | null;
   auto_escalate_failures: number;
   max_parallel_workers: number;
   pilot_first_required: number;
@@ -211,6 +220,10 @@ function toPipelineRecord(row: HandoffPipelineRow): HandoffPipelineRecord {
     goal: row.goal,
     qualityLoopMode: row.quality_loop_mode,
     maxFixRounds: row.max_fix_rounds,
+    ...(typeof row.coder_fix_attempts === "number" ? { coderFixAttempts: row.coder_fix_attempts } : {}),
+    ...(typeof row.fixer_escalation_attempts === "number"
+      ? { fixerEscalationAttempts: row.fixer_escalation_attempts }
+      : {}),
     autoEscalateFailures: row.auto_escalate_failures,
     maxParallelWorkers: row.max_parallel_workers,
     pilotFirstRequired: row.pilot_first_required !== 0,
@@ -255,7 +268,8 @@ function toStageThreadRecord(row: HandoffStageThreadRow): HandoffStageThreadReco
 
 function pipelineSelectColumns(): string {
   return "pipeline_id, run_id, project_id, environment_id, workspace_root, host_id, parent_thread_id, " +
-    "route_kind, work_type, title, goal, quality_loop_mode, max_fix_rounds, auto_escalate_failures, " +
+    "route_kind, work_type, title, goal, quality_loop_mode, max_fix_rounds, coder_fix_attempts, " +
+    "fixer_escalation_attempts, auto_escalate_failures, " +
     "max_parallel_workers, pilot_first_required, allow_green_auto_advance, stage, status, fix_round, " +
     "current_wave_index, wave_tasks_json, error, created_at, updated_at, completed_at";
 }
@@ -317,6 +331,7 @@ export function createHandoffSqliteRepo(
       ...REVIEW_GATE_MIGRATION_STATEMENTS,
       ...DISTILLER_MIGRATION_STATEMENTS,
       ...HANDOFF_MIGRATION_STATEMENTS,
+      ...HANDOFF_TWO_TIER_MIGRATION_STATEMENTS,
     ];
     bb.storage.migrate(target, statements);
     logger.info("migrate", "Handoff SQLite migrations applied", {
@@ -331,10 +346,11 @@ export function createHandoffSqliteRepo(
     const insert = database.transaction(() => {
       database.prepare(
         "INSERT INTO handoff_pipelines (pipeline_id, run_id, project_id, environment_id, workspace_root, host_id, " +
-          "parent_thread_id, route_kind, work_type, title, goal, quality_loop_mode, max_fix_rounds, auto_escalate_failures, " +
+          "parent_thread_id, route_kind, work_type, title, goal, quality_loop_mode, max_fix_rounds, " +
+          "coder_fix_attempts, fixer_escalation_attempts, auto_escalate_failures, " +
           "max_parallel_workers, pilot_first_required, allow_green_auto_advance, stage, status, fix_round, " +
           "current_wave_index, wave_tasks_json, error, created_at, updated_at, completed_at) VALUES " +
-          "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, ?, NULL, ?, ?, NULL)",
+          "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, ?, NULL, ?, ?, NULL)",
       ).run(
         pipelineId,
         input.runId,
@@ -349,6 +365,8 @@ export function createHandoffSqliteRepo(
         input.goal,
         input.qualityLoopMode,
         input.maxFixRounds,
+        input.coderFixAttempts ?? null,
+        input.fixerEscalationAttempts ?? null,
         input.autoEscalateFailures,
         input.maxParallelWorkers,
         input.pilotFirstRequired ? 1 : 0,

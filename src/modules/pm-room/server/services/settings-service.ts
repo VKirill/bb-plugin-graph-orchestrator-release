@@ -54,6 +54,9 @@ export const DEFAULT_ORCHESTRATOR_SETTINGS: OrchestratorSettings = {
   },
   freePoolGateways: [],
   autoEscalateFailures: 2,
+  coderFixAttempts: 2,
+  fixerEscalationAttempts: 2,
+  parentChatNotifications: "errors-and-human",
   defaultQualityLoopMode: "blockers-only",
   maxFixRoundsBlockers: 2,
   maxFixRoundsZeroBug: 5,
@@ -137,7 +140,8 @@ export function parseResilientOrchestratorSettings(raw: unknown): OrchestratorSe
       }
       output[field] = mergedGit as GitDeliverySettings;
     } else {
-      output[field] = parsed.success ? parsed.data : cloneJsonValue(defaults[field]);
+      output[field] =
+        parsed.success && parsed.data !== undefined ? parsed.data : cloneJsonValue(defaults[field]);
     }
   }
   return output as OrchestratorSettings;

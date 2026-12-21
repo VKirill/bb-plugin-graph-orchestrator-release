@@ -583,8 +583,29 @@ function stageMission(
     return criticMission(context.criticKind ?? "unknown");
   }
   if (stage === "fixer") {
+    const hasTwoTier =
+      pipeline.coderFixAttempts !== undefined || pipeline.fixerEscalationAttempts !== undefined;
+    const coderAttempts = Math.max(0, pipeline.coderFixAttempts ?? 0);
+    const fixerAttempts = Math.max(0, pipeline.fixerEscalationAttempts ?? 0);
+    const tierLines = hasTwoTier
+      ? pipeline.fixRound <= coderAttempts
+        ? [
+            "Stage: coder fix attempt " + String(pipeline.fixRound) + "/" + String(coderAttempts) + " (on coder model).",
+            "If blockers remain after all " + String(coderAttempts) + " coder attempts, the pipeline escalates to the dedicated fixer model.",
+          ]
+        : [
+            "Stage: escalated fixer attempt " +
+              String(pipeline.fixRound - coderAttempts) +
+              "/" +
+              String(Math.max(1, fixerAttempts)) +
+              " (dedicated fixer model).",
+            "The coder model exhausted its " +
+              String(coderAttempts) +
+              " fix attempt(s). Inspect prior failed edits in <handoff_context> and fix the deeper root cause without repeating failed patches.",
+          ]
+      : ["Stage: fixer round " + String(pipeline.fixRound) + "."];
     return [
-      "Stage: fixer round " + String(pipeline.fixRound) + ".",
+      ...tierLines,
       "Repair the smallest root cause of the verified blockers in <handoff_context>.",
       "Do not weaken tests, hide failures, rewrite unaffected slices, expand scope, or use blanket refactors to make the gate pass.",
       "Run the narrowest meaningful verification and report command plus exit-code evidence.",

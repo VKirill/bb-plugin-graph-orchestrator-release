@@ -38,6 +38,7 @@ import {
   EXECUTION_POOL_MIGRATION_STATEMENTS,
   EXECUTION_POOL_TOOL_NAMES,
   HANDOFF_MIGRATION_STATEMENTS,
+  HANDOFF_TWO_TIER_MIGRATION_STATEMENTS,
   HANDOFF_TOOL_NAMES,
   createExecutionHostClientRepo,
   createExecutionPoolService,
@@ -124,6 +125,7 @@ export const ALL_MIGRATION_STATEMENTS = [
   ...PLAYBOOK_DREAMER_MIGRATION_STATEMENTS,
   ...M8_PORTFOLIO_MIGRATION_STATEMENTS,
   ...M9_GROWTH_PACKS_MIGRATION_STATEMENTS,
+  ...HANDOFF_TWO_TIER_MIGRATION_STATEMENTS,
 ] as const;
 const logger = createLogger("GraphOrchestratorServer");
 let activeLifecycleHandler: LifecycleHandler | null = null;
@@ -362,6 +364,9 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
       return {
         maxParallelWorkers: settings.maxParallelWorkers,
         autoEscalateFailures: settings.autoEscalateFailures,
+        coderFixAttempts: settings.coderFixAttempts ?? 2,
+        fixerEscalationAttempts: settings.fixerEscalationAttempts ?? 2,
+        parentChatNotifications: settings.parentChatNotifications ?? "errors-and-human",
         maxFixRoundsBlockers: settings.maxFixRoundsBlockers,
         maxFixRoundsZeroBug: settings.maxFixRoundsZeroBug,
         allowGreenAutoAdvance: settings.allowGreenAutoAdvance,

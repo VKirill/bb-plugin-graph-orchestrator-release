@@ -406,8 +406,19 @@ export function createMemoryHubService(options: MemoryHubServiceOptions): Memory
           query: episodeQuery,
           limit: 50,
         });
+        let candidateEpisodes = episodeResult.episodes;
+        if (candidateEpisodes.length < 3) {
+          const recentFallback = repo.searchEpisodesFts({
+            limit: 50,
+          });
+          const seenIds = new Set(candidateEpisodes.map((ep) => ep.episodeId));
+          candidateEpisodes = [
+            ...candidateEpisodes,
+            ...recentFallback.episodes.filter((ep) => !seenIds.has(ep.episodeId)),
+          ];
+        }
         const rankedPitfalls = rankFederatedPitfalls({
-          candidates: episodeResult.episodes,
+          candidates: candidateEpisodes,
           targetStackTags: parsedInput.stackTags,
           targetArchetype: parsedInput.taskArchetype,
           targetProjectId: parsedInput.projectId,
