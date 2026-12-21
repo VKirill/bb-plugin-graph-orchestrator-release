@@ -58,6 +58,8 @@ export interface Stage0ChangeManifestInput {
   hostId: string;
   workspaceRoot: string;
   headSha?: string | null;
+  branchName?: string | null;
+  commitRange?: string | null;
   numstatStdout?: string;
   untrackedStdout?: string;
   maxListedFiles?: number;
@@ -142,11 +144,19 @@ export function formatStage0ChangeManifest(input: Stage0ChangeManifestInput): st
     return a.path.localeCompare(b.path);
   });
 
+  const branchPart = input.branchName !== undefined && input.branchName !== null && input.branchName.trim() !== ""
+    ? ", branch " + input.branchName.trim()
+    : "";
+  const rangePart = input.commitRange !== undefined && input.commitRange !== null && input.commitRange.trim() !== ""
+    ? ", range " + input.commitRange.trim()
+    : "";
   const header =
     "Stage-0 Zero-Leak host check passed (git diff --check exit 0 on " +
     input.hostId +
+    branchPart +
     ", HEAD " +
     headText +
+    rangePart +
     ", workspace " +
     input.workspaceRoot +
     ").";
@@ -168,6 +178,9 @@ export function formatStage0ChangeManifest(input: Stage0ChangeManifestInput): st
     return "  - " + entry.path + " (+" + String(entry.added) + "/-" + String(entry.deleted) + ")";
   });
   const remainder = allEntries.length - listed.length;
+  const inspectCmd = input.commitRange !== undefined && input.commitRange !== null && input.commitRange.trim() !== ""
+    ? "git diff " + input.commitRange.trim() + " -- <path>"
+    : "git diff -- <path>";
   const lines = [
     header,
     "Changed files manifest: " +
@@ -177,7 +190,7 @@ export function formatStage0ChangeManifest(input: Stage0ChangeManifestInput): st
       "/-" +
       String(totalDeleted) +
       (untrackedCount > 0 ? ", " + String(untrackedCount) + " untracked" : "") +
-      "). Inspect directly inside the shared workspace via git diff -- <path>, ast-grep outline, or read_file; raw multi-file diffs are intentionally omitted.",
+      "). Inspect directly inside the shared workspace via " + inspectCmd + ", ast-grep outline, or read_file; raw multi-file diffs are intentionally omitted.",
     ...listed,
     ...(remainder > 0
       ? ["  ... and " + String(remainder) + " more files (run git diff --stat in workspace to list all)."]
@@ -767,6 +780,7 @@ function stageMission(
       "Shared Plan Contract Ruler (same checklist used by plan_critic): decompose the goal into 2-5 focused executable wave tasks. Keep EACH task prompt lean (400-1800 characters; hard target <= 2400 characters) with strictly 4 fields: (1) Goal (observable outcome), (2) Files & Boundaries (ownsPaths + non-goals), (3) Key External/API Contracts & Invariants only, (4) Exact Verification Command.",
       "Plan Diet (CRITICAL): NEVER pre-write full implementation code, helper bodies, internal mocking mechanics, or verbose essays inside task prompts. Coders and code-critics own code-level details; plans own contracts, boundaries, wave order, and verification commands.",
       "Every node must declare an accurate workType: backend, frontend-design, content-post, marketing-ads, or research-docs. Parallel nodes must have disjoint ownsPaths. Shared integration work belongs in a later dependent wave. Mark exactly one first-wave task as isPilot when pilot-first execution is useful.",
+      "Workspace isolation rule: Do NOT prescribe manual git worktree creation commands (such as git worktree add .worktrees/...) inside task prompts; the BB orchestrator manages workspace and branch isolation. Keep task prompts focused on files inside the Shared workspace root.",
       ...(revRound > 0
         ? [
             "Revision Mode: fix ONLY the previous plan_critic blockers listed under Known blockers. Preserve all unflagged tasks, shrink bloated prompts instead of expanding them, and do NOT introduce new scope.",
@@ -807,6 +821,7 @@ function stageMission(
         ? ["Use the recommended skills when available: " + profile.recommendedSkills.join(", ") + "."]
         : []),
       "Run real verification commands appropriate to the slice and report command plus exit code evidence.",
+      "Verdict contract (CRITICAL): return HANDOFF_STATUS: pass when your assigned ownsPaths slice and its slice-scoped checks pass. Mention any pre-existing out-of-scope repo warnings (e.g. untouched folders) or future owner rollout/deploy prerequisites in HANDOFF_SUMMARY rather than HANDOFF_STATUS: blocked, so Stage-0, cold critics, and Merge Judge evaluate them cleanly. Use HANDOFF_STATUS: blocked ONLY when a missing secret, missing access, or contradictory requirement literally prevents completing or verifying your own assigned slice.",
       "Explicitly list anything unverified. Zero fabricated checks, zero invented output, zero claims without evidence.",
     ];
   }

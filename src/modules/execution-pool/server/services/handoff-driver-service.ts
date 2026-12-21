@@ -864,6 +864,21 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
           pipeline: handoffRepo.getPipelineById(pipeline.pipelineId),
         };
       }
+      if (parsed.action === "retry") {
+        if (pipeline.status !== "failed") {
+          return { ok: false, reasonCode: "pipeline_not_failed", pipeline };
+        }
+        const actions = await planActionsForPipeline(pipeline, { type: "manual.retry" });
+        if (actions.length === 0) {
+          return { ok: false, reasonCode: "retry_not_available", pipeline };
+        }
+        await executeActions(pipeline, actions);
+        return {
+          ok: true,
+          reasonCode: "retried",
+          pipeline: handoffRepo.getPipelineById(pipeline.pipelineId),
+        };
+      }
       if (pipeline.status !== "awaiting_human") {
         return { ok: false, reasonCode: "pipeline_not_awaiting_human", pipeline };
       }

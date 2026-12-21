@@ -483,13 +483,20 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
           }
 
           // 3. Emit bounded changed-files manifest pointer (zero raw diff lines).
+          // When wave workers committed cleanly to a feature branch, automatically fall back to merge-base..HEAD!
           let headSha: string | null = null;
+          let branchName: string | null = null;
+          let commitRange: string | null = null;
           let numstatStdout = "";
           let untrackedStdout = "";
           try {
-            const [headRes, numstatHeadRes, untrackedRes] = await Promise.all([
+            const [headRes, branchRes, numstatHeadRes, untrackedRes] = await Promise.all([
               executionHostClientRepo.runZeroLeakWorker(
                 { workspaceRoot, argv: ["git", "rev-parse", "--short", "HEAD"], timeoutMs: 10000 },
+                { hostId, timeoutMs: 15000 },
+              ),
+              executionHostClientRepo.runZeroLeakWorker(
+                { workspaceRoot, argv: ["git", "rev-parse", "--abbrev-ref", "HEAD"], timeoutMs: 10000 },
                 { hostId, timeoutMs: 15000 },
               ),
               executionHostClientRepo.runZeroLeakWorker(
@@ -503,6 +510,12 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
             ]);
             if (headRes.exitCode === 0) {
               headSha = headRes.stdoutSnippet.trim();
+            }
+            if (branchRes.exitCode === 0) {
+              const b = branchRes.stdoutSnippet.trim();
+              if (b !== "" && b !== "HEAD") {
+                branchName = b;
+              }
             }
             if (numstatHeadRes.exitCode === 0) {
               numstatStdout = numstatHeadRes.stdoutSnippet;
@@ -518,6 +531,65 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
             if (untrackedRes.exitCode === 0) {
               untrackedStdout = untrackedRes.stdoutSnippet;
             }
+            if (numstatStdout.trim() === "" && untrackedStdout.trim() === "" && headSha !== null) {
+              // Working tree is clean — inspect committed changes on the feature branch vs main/master/HEAD~1.
+              let baseShort: string | null = null;
+              for (const baseRef of ["main", "master", "origin/main", "origin/master"]) {
+                if (branchName === baseRef) {
+                  continue;
+                }
+                const mb = await executionHostClientRepo.runZeroLeakWorker(
+                  { workspaceRoot, argv: ["git", "merge-base", "HEAD", baseRef], timeoutMs: 10000 },
+                  { hostId, timeoutMs: 15000 },
+                );
+                if (mb.exitCode === 0) {
+                  const sha = mb.stdoutSnippet.trim().slice(0, 12);
+                  if (sha !== "" && !sha.startsWith(headSha) && !headSha.startsWith(sha)) {
+                    baseShort = sha;
+                    break;
+                  }
+                }
+              }
+              if (baseShort === null) {
+                const parentRes = await executionHostClientRepo.runZeroLeakWorker(
+                  { workspaceRoot, argv: ["git", "rev-parse", "--short", "HEAD~1"], timeoutMs: 10000 },
+                  { hostId, timeoutMs: 15000 },
+                );
+                if (parentRes.exitCode === 0) {
+                  const pSha = parentRes.stdoutSnippet.trim();
+                  if (pSha !== "" && pSha !== headSha) {
+                    baseShort = pSha;
+                  }
+                }
+              }
+              if (baseShort !== null) {
+                const range = baseShort + ".." + headSha;
+                const [branchNumstat, branchAddedDiff] = await Promise.all([
+                  executionHostClientRepo.runZeroLeakWorker(
+                    { workspaceRoot, argv: ["git", "diff", "--numstat", range], timeoutMs: 15000 },
+                    { hostId, timeoutMs: 20000 },
+                  ),
+                  executionHostClientRepo.runZeroLeakWorker(
+                    { workspaceRoot, argv: ["git", "diff", "--unified=0", "--no-color", range], timeoutMs: 15000 },
+                    { hostId, timeoutMs: 20000 },
+                  ),
+                ]);
+                if (branchNumstat.exitCode === 0 && branchNumstat.stdoutSnippet.trim() !== "") {
+                  numstatStdout = branchNumstat.stdoutSnippet;
+                  commitRange = range;
+                }
+                if (branchAddedDiff.exitCode === 0 && branchAddedDiff.stdoutSnippet.trim() !== "") {
+                  const branchLeaks = scanAddedLinesForSecretLeaks(branchAddedDiff.stdoutSnippet);
+                  if (branchLeaks.length > 0) {
+                    return {
+                      ok: false,
+                      blockers: branchLeaks,
+                      summary: "Stage-0 blocked: potential secret detected in committed branch diff (" + range + ").",
+                    };
+                  }
+                }
+              }
+            }
           } catch {
             // Manifest stats are best-effort; Stage-0 passes even if git metadata lookup fails.
           }
@@ -525,6 +597,8 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
             hostId,
             workspaceRoot,
             headSha,
+            branchName,
+            commitRange,
             numstatStdout,
             untrackedStdout,
           });

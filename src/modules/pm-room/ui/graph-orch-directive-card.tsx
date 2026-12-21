@@ -501,7 +501,7 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
   }, [briefId, refresh, runId]);
   useRealtime("graph-orchestrator", handleRealtime);
 
-  const runPipelineControl = useCallback(async (action: "pause" | "resume" | "advance") => {
+  const runPipelineControl = useCallback(async (action: "pause" | "resume" | "advance" | "retry") => {
     if (handoffPipeline === null || busyAction) {
       return;
     }
@@ -521,7 +521,11 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
             ? "Работа поставлена на паузу."
             : action === "resume"
               ? "Работа продолжена."
-              : "Задача подтверждена и завершена.",
+              : action === "retry"
+                ? "Этап перезапущен — работа продолжается."
+                : handoffPipeline.stage === "merge_judge"
+                  ? "Задача подтверждена и завершена."
+                  : "Работа переведена на следующий этап.",
         );
       }
       await refresh();
@@ -561,6 +565,15 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
     const statusLabel = STATUS_LABELS[handoffPipeline.status];
     const canPauseOrResume = handoffPipeline.status === "running" || handoffPipeline.status === "paused";
     const canAdvance = handoffPipeline.status === "awaiting_human";
+    const canRetry = handoffPipeline.status === "failed";
+    const advanceLabel =
+      handoffPipeline.stage === "plan_critic"
+        ? "Запустить план в работу"
+        : handoffPipeline.stage === "wave_exec"
+          ? "Продолжить к проверке"
+          : handoffPipeline.stage === "spec_architect"
+            ? "Повторить планирование"
+            : "Подтвердить и завершить";
 
     return (
       <div className="go-directive-card go-live-card" data-message-id={props.message.id} role="region" aria-label="Живая карточка граф-оркестратора">
@@ -725,7 +738,17 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
                 disabled={busyAction}
                 onClick={() => void runPipelineControl("advance")}
               >
-                {busyAction ? "Завершаем…" : "Подтвердить и завершить"}
+                {busyAction ? "Переводим…" : advanceLabel}
+              </button>
+            ) : null}
+            {canRetry ? (
+              <button
+                type="button"
+                className="go-live-btn go-live-btn-primary"
+                disabled={busyAction}
+                onClick={() => void runPipelineControl("retry")}
+              >
+                {busyAction ? "Запускаем…" : "Повторить / Продолжить"}
               </button>
             ) : null}
             {canPauseOrResume ? (

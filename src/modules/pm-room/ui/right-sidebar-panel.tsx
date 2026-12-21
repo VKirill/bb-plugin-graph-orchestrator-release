@@ -1058,7 +1058,9 @@ function PipelineCard(props: {
   const stageThread = activeStageThread(props.stageThreads);
   const navigableThreads = props.stageThreads.filter(isNavigableStageThread);
   const modelEntry = stageThread === null ? null : resolveModelDisplay(stageThread, props.providers);
-  const canPause = pipeline.status === "running" || pipeline.status === "awaiting_human" || pipeline.status === "paused";
+  const canPause = pipeline.status === "running" || pipeline.status === "paused";
+  const canAdvance = pipeline.status === "awaiting_human";
+  const canRetry = pipeline.status === "failed";
   return (
     <article className="go-sidebar-work-card">
       <div className="go-sidebar-work-head">
@@ -1077,9 +1079,9 @@ function PipelineCard(props: {
               Чат
             </button>
           ) : null}
-          {canPause ? (
+          {canAdvance || canRetry || canPause ? (
             <button type="button" className="go-sidebar-small-btn" disabled={props.busy} onClick={() => props.onPauseOrResume(pipeline)}>
-              {pipeline.status === "paused" ? "Продолжить" : "Пауза"}
+              {canAdvance ? "Продолжить" : canRetry ? "Повторить" : pipeline.status === "paused" ? "Продолжить" : "Пауза"}
             </button>
           ) : null}
         </div>
@@ -1148,7 +1150,14 @@ function WorkTab(props: {
   }, [navigate]);
 
   const pauseOrResume = useCallback(async (pipeline: HandoffPipelineRecord) => {
-    const action = pipeline.status === "paused" ? "resume" : "pause";
+    const action: "pause" | "resume" | "advance" | "retry" =
+      pipeline.status === "awaiting_human"
+        ? "advance"
+        : pipeline.status === "failed"
+          ? "retry"
+          : pipeline.status === "paused"
+            ? "resume"
+            : "pause";
     setBusyKey(pipeline.runId);
     setNotice("");
     work.setError("");
@@ -1157,7 +1166,13 @@ function WorkTab(props: {
       if (!result.ok) {
         work.setError("Не удалось изменить работу: " + result.reasonCode);
       } else {
-        setNotice(action === "pause" ? "Работа поставлена на паузу." : "Работа продолжена.");
+        setNotice(
+          action === "pause"
+            ? "Работа поставлена на паузу."
+            : action === "retry"
+              ? "Этап перезапущен."
+              : "Работа продолжена.",
+        );
       }
       await work.refresh();
     } catch (err) {

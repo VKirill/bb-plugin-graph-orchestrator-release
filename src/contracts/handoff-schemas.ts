@@ -250,7 +250,7 @@ export type HandoffListPipelinesOutputInput = z.input<typeof handoffListPipeline
 
 export const handoffPauseOrResumeInputSchema = z.strictObject({
   runId: z.string().min(1).max(160),
-  action: z.enum(["pause", "resume", "advance"]),
+  action: z.enum(["pause", "resume", "advance", "retry"]),
 });
 export type HandoffPauseOrResumeInput = z.infer<typeof handoffPauseOrResumeInputSchema>;
 export type HandoffPauseOrResumeCallInput = z.input<typeof handoffPauseOrResumeInputSchema>;

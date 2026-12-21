@@ -56,7 +56,8 @@ export type HandoffPlannerEvent =
       draftText: string;
     }
   | { type: "manual.resume" }
-  | { type: "manual.advance" };
+  | { type: "manual.advance" }
+  | { type: "manual.retry" };
 
 export interface HandoffSpawnThreadPlan {
   stageKey: string;
@@ -1078,6 +1079,23 @@ function progressSpecArchitect(
   if (record.status === "running") {
     return [];
   }
+  if (record.status === "completed" && record.verdict === "blocked") {
+    const blockers = record.blockers.length > 0 ? record.blockers : [recordFailureReason(record)];
+    return [
+      {
+        type: "mark_status",
+        stage: "spec_architect",
+        status: "awaiting_human",
+        error: null,
+      },
+      notifyAction(
+        pipeline,
+        "warn",
+        "Spec architect needs a human decision",
+        "Spec architect paused with blockers: " + blockers.slice(0, 4).join("; ") + ". Reply or click Retry/Advance.",
+      ),
+    ];
+  }
   if (record.status !== "completed" || record.verdict !== "pass") {
     return failPipelineActions(pipeline, "spec architect did not pass: " + recordFailureReason(record));
   }
@@ -1250,12 +1268,65 @@ function progressWaveExecution(
     ? pipeline.currentWaveIndex
     : waveIndexes[0]!;
   const waveRecords = stageThreads.filter(record => record.stage === "wave_exec");
-  const unsuccessful = waveRecords.find(record =>
+  const runningNodeIds = runningWaveNodeIds(stageThreads, currentWaveIndex);
+  const archivedRecord = waveRecords.find(record => record.status === "archived");
+  if (archivedRecord !== undefined) {
+    return failPipelineActions(
+      pipeline,
+      "wave worker " + (archivedRecord.nodeId ?? archivedRecord.stageKey) + " did not pass: " + recordFailureReason(archivedRecord),
+    );
+  }
+  const blockedRecord = waveRecords.find(record =>
+    record.status === "completed" && record.verdict === "blocked");
+  if (blockedRecord !== undefined) {
+    if (runningNodeIds.length > 0) {
+      return [];
+    }
+    const blockers = blockedRecord.blockers.length > 0
+      ? blockedRecord.blockers
+      : [recordFailureReason(blockedRecord)];
+    return [
+      {
+        type: "mark_status",
+        stage: "wave_exec",
+        status: "awaiting_human",
+        error: null,
+      },
+      notifyAction(
+        pipeline,
+        "warn",
+        "Wave task needs a human decision before continuing",
+        "Wave worker " + (blockedRecord.nodeId ?? blockedRecord.stageKey) +
+          " reported blocked: " + blockers.slice(0, 3).join("; ") +
+          ". Click Advance / Продолжить к проверке to send the work to Stage-0 & cold review.",
+      ),
+    ];
+  }
+  const failedWaveRecord = waveRecords.find(record =>
     record.status === "failed" ||
-    record.status === "archived" ||
-    (record.status === "completed" && record.verdict !== "pass"));
-  if (unsuccessful !== undefined) {
-    return failPipelineActions(pipeline, "wave worker " + (unsuccessful.nodeId ?? unsuccessful.stageKey) + " did not pass: " + recordFailureReason(unsuccessful));
+    (record.status === "completed" && record.verdict === "fail"));
+  if (failedWaveRecord !== undefined) {
+    if (runningNodeIds.length > 0) {
+      return [];
+    }
+    const blockers = uniqueStrings([
+      ...failedWaveRecord.blockers,
+      ...(failedWaveRecord.blockers.length === 0
+        ? ["wave worker " + (failedWaveRecord.nodeId ?? failedWaveRecord.stageKey) + " failed: " + recordFailureReason(failedWaveRecord)]
+        : []),
+    ]);
+    const fixBudget = resolveFixTierBudget(pipeline).totalBudget;
+    if (
+      failedWaveRecord.status === "completed" &&
+      pipeline.fixRound < fixBudget &&
+      stageThreads.length < MAX_TOTAL_STAGE_SPAWNS
+    ) {
+      return spawnFixerActions(pipeline, pipeline.fixRound + 1, blockers, recordFailureReason(failedWaveRecord));
+    }
+    return failPipelineActions(
+      pipeline,
+      "wave worker " + (failedWaveRecord.nodeId ?? failedWaveRecord.stageKey) + " did not pass: " + recordFailureReason(failedWaveRecord),
+    );
   }
 
   const completedNodeIds = completedPassNodeIds(stageThreads);
@@ -1283,7 +1354,6 @@ function progressWaveExecution(
     return progressAfterWaveExecution(pipeline);
   }
 
-  const runningNodeIds = runningWaveNodeIds(stageThreads, currentWaveIndex);
   const selected = selectNextWaveTasksToDispatch({
     tasks,
     waveIndex: currentWaveIndex,
@@ -1345,12 +1415,20 @@ function progressReviewFanout(
     })))];
   }
   const { records, blockers, clean } = collectReviewEvidence(stageThreads, pipeline);
-  const failedRecord = records.find(record => record.status === "failed" || record.status === "archived");
-  if (failedRecord !== undefined) {
-    return failPipelineActions(pipeline, "review critic " + failedRecord.modelRole + " ended abnormally: " + recordFailureReason(failedRecord));
-  }
   if (records.some(record => record.status === "running")) {
     return [];
+  }
+  const failedRecords = records.filter(record => record.status === "failed" || record.status === "archived");
+  if (failedRecords.length > 0 && failedRecords.length === records.length) {
+    const firstFailed = failedRecords[0]!;
+    return failPipelineActions(pipeline, "review critic " + firstFailed.modelRole + " ended abnormally: " + recordFailureReason(firstFailed));
+  }
+  if (failedRecords.length > 0) {
+    const degradedBlockers = uniqueStrings([
+      ...blockers,
+      ...failedRecords.map(r => r.modelRole + " review unavailable: " + recordFailureReason(r)),
+    ]);
+    return spawnMergeJudgeActions(pipeline, degradedBlockers);
   }
   if (pipeline.routeKind === "docs") {
     return spawnMergeJudgeActions(pipeline, blockers);
@@ -1876,8 +1954,81 @@ export function planNextHandoffTransition(
   const finish = (actions: readonly HandoffPlannerAction[]): HandoffPlannerAction[] =>
     enrichSpawnActionsWithUpstreamContext(actions, pipeline, overlayEventOutcome(stageThreads, event), runtimeContext);
 
-  if (pipeline.status === "completed" || pipeline.status === "failed") {
+  if (pipeline.status === "completed") {
     return [];
+  }
+  if (pipeline.status === "failed") {
+    if (event.type !== "manual.retry") {
+      return [];
+    }
+    const resumed: HandoffPipelineRecord = { ...pipeline, status: "running", error: null };
+    const lastThread = stageThreads.length > 0 ? stageThreads[stageThreads.length - 1]! : null;
+    if (lastThread === null) {
+      return finish([
+        { type: "mark_status", status: "running", error: null },
+        ...progressPipeline(resumed, stageThreads, { type: "pipeline.started" }),
+      ]);
+    }
+    if (lastThread.stage === "wave_exec") {
+      const tasks = effectiveWaveTasks(resumed);
+      const acceptedIds = stageThreads
+        .filter(r => r.stage === "wave_exec" && r.status === "completed" && (r.verdict === "pass" || r.verdict === "blocked") && r.nodeId !== null)
+        .map(r => r.nodeId as string);
+      const waveIndexes = [...new Set(tasks.map(t => t.waveIndex))].sort((a, b) => a - b);
+      const nextWaveIndex = waveIndexes.find(idx =>
+        tasks.filter(t => t.waveIndex === idx).some(t => !acceptedIds.includes(t.nodeId)),
+      );
+      if (lastThread.verdict === "blocked" && nextWaveIndex === undefined) {
+        return finish([
+          { type: "mark_status", status: "running", error: null },
+          ...progressAfterWaveExecution(resumed),
+        ]);
+      }
+      if (lastThread.verdict === "blocked" && nextWaveIndex !== undefined) {
+        const selectedNext = selectNextWaveTasksToDispatch({
+          tasks,
+          waveIndex: nextWaveIndex,
+          completedNodeIds: acceptedIds,
+          runningNodeIds: [],
+          maxParallelWorkers: resumed.maxParallelWorkers,
+          pilotFirstRequired: resumed.pilotFirstRequired,
+        });
+        if (selectedNext.length > 0) {
+          return finish([
+            { type: "mark_status", stage: "wave_exec", status: "running", currentWaveIndex: nextWaveIndex, error: null },
+            spawnWaveTasksAction({ ...resumed, currentWaveIndex: nextWaveIndex }, selectedNext),
+          ]);
+        }
+      }
+      const nextFixRound = resumed.fixRound + 1;
+      const blockers = lastThread.blockers.length > 0 ? lastThread.blockers : [recordFailureReason(lastThread)];
+      return finish([
+        { type: "mark_status", status: "running", error: null },
+        ...spawnFixerActions(resumed, nextFixRound, blockers, recordFailureReason(lastThread)),
+      ]);
+    }
+    if (lastThread.stage === "spec_architect" || lastThread.stage === "plan_critic") {
+      const nextRound = latestPlanRevisionRound(stageThreads) + 1;
+      return finish([
+        { type: "mark_status", stage: "spec_architect", status: "running", error: null },
+        ...spawnSingletonActions(resumed, "spec_architect", "pm-readonly", "spec-architect", nextRound, {
+          planRevisionRound: nextRound,
+          ...(lastThread.blockers.length > 0 ? { blockers: lastThread.blockers } : {}),
+        }),
+      ]);
+    }
+    if (lastThread.stage === "review_fanout" || lastThread.stage === "merge_judge" || lastThread.stage === "stage0_verify") {
+      return finish([
+        { type: "mark_status", status: "running", error: null },
+        ...runStage0Actions(resumed),
+      ]);
+    }
+    const nextFixRound = resumed.fixRound + 1;
+    const blockers = lastThread.blockers.length > 0 ? lastThread.blockers : [recordFailureReason(lastThread)];
+    return finish([
+      { type: "mark_status", status: "running", error: null },
+      ...spawnFixerActions(resumed, nextFixRound, blockers, recordFailureReason(lastThread)),
+    ]);
   }
   if (event.type === "manual.advance") {
     if (pipeline.status !== "awaiting_human") {
@@ -1887,6 +2038,47 @@ export function planNextHandoffTransition(
       return finish([
         { type: "mark_status", status: "running", error: null },
         ...startWaveExecutionActions({ ...pipeline, status: "running" }, effectiveWaveTasks(pipeline)),
+      ]);
+    }
+    if (pipeline.stage === "spec_architect") {
+      const nextRound = latestPlanRevisionRound(stageThreads) + 1;
+      const resumed: HandoffPipelineRecord = { ...pipeline, status: "running", error: null };
+      return finish([
+        { type: "mark_status", stage: "spec_architect", status: "running", error: null },
+        ...spawnSingletonActions(resumed, "spec_architect", "pm-readonly", "spec-architect", nextRound, {
+          planRevisionRound: nextRound,
+        }),
+      ]);
+    }
+    if (pipeline.stage === "wave_exec") {
+      const resumed: HandoffPipelineRecord = { ...pipeline, status: "running", error: null };
+      const tasks = effectiveWaveTasks(resumed);
+      const acceptedIds = stageThreads
+        .filter(r => r.stage === "wave_exec" && r.status === "completed" && (r.verdict === "pass" || r.verdict === "blocked") && r.nodeId !== null)
+        .map(r => r.nodeId as string);
+      const waveIndexes = [...new Set(tasks.map(t => t.waveIndex))].sort((a, b) => a - b);
+      const nextWaveIndex = waveIndexes.find(idx =>
+        tasks.filter(t => t.waveIndex === idx).some(t => !acceptedIds.includes(t.nodeId)),
+      );
+      if (nextWaveIndex !== undefined) {
+        const selectedNext = selectNextWaveTasksToDispatch({
+          tasks,
+          waveIndex: nextWaveIndex,
+          completedNodeIds: acceptedIds,
+          runningNodeIds: [],
+          maxParallelWorkers: resumed.maxParallelWorkers,
+          pilotFirstRequired: resumed.pilotFirstRequired,
+        });
+        if (selectedNext.length > 0) {
+          return finish([
+            { type: "mark_status", stage: "wave_exec", status: "running", currentWaveIndex: nextWaveIndex, error: null },
+            spawnWaveTasksAction({ ...resumed, currentWaveIndex: nextWaveIndex }, selectedNext),
+          ]);
+        }
+      }
+      return finish([
+        { type: "mark_status", status: "running", error: null },
+        ...progressAfterWaveExecution(resumed),
       ]);
     }
     return finish(completePipelineActions(pipeline, "human operator advanced the merge decision"));
@@ -1904,7 +2096,10 @@ export function planNextHandoffTransition(
     if (record === null || record.stage !== pipeline.stage) {
       return [];
     }
-    if (record.stage === "research_fanout") {
+    if (
+      record.stage === "research_fanout" ||
+      (record.stage === "review_fanout" && event.type === "thread.failed")
+    ) {
       return finish(progressPipeline({ ...pipeline, status: "running" }, overlaidThreads, event));
     }
     const fixBudget = resolveFixTierBudget(pipeline).totalBudget;
