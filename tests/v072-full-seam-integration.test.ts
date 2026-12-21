@@ -45,21 +45,41 @@ describe("v0.7.2 full seam integration (Stage-0, cold-start AI-PM prompt, taste/
     try {
       registerPluginServer(patchedBb as unknown as typeof host.bb);
 
-      // 1. Unrelated thread without composer prefs stays clean (no prompt leakage)
+      // 1. Foreign child subthread (spawned by another plugin, parentThreadId !== null) stays clean (no AI-PM leakage)
       expect(configureCallback).not.toBeNull();
-      const unrelatedCfg = configureCallback!({ thread: { id: "thr_unrelated_other" } }) as {
+      const foreignSubthreadCfg = configureCallback!({
+        thread: { id: "thr_foreign_sub", parentThreadId: "thr_other_parent" },
+      }) as {
         tools: string[];
         instructions?: string;
       };
-      expect(unrelatedCfg.tools.length).toBe(26);
-      expect(unrelatedCfg.instructions).toBeUndefined();
+      expect(foreignSubthreadCfg.tools.length).toBe(26);
+      expect(foreignSubthreadCfg.instructions).toBeUndefined();
 
-      // 1b. Live thread where composer mounted (pmGetComposerPrefs) immediately receives full v0.7 AI-PM instructions
+      // 1b. Brand-new top-level user thread on Turn 1 (BEFORE pmGetComposerPrefs RPC is called)
+      // immediately inherits default composer prefs + active thread/project/workspace context
+      const turn1Cfg = configureCallback!({
+        thread: { id: "thr_turn1_fresh", parentThreadId: null },
+        project: { id: "proj_feedgen" },
+        environment: { id: "env_feedgen", path: "/tmp/feed-gen" },
+      }) as {
+        tools: string[];
+        instructions?: string;
+      };
+      expect(turn1Cfg.tools.length).toBe(26);
+      expect(turn1Cfg.instructions).toContain("NEVER silently edit application code files");
+      expect(turn1Cfg.instructions).toContain("graph_orchestrator_handoff_start");
+      expect(turn1Cfg.instructions).toContain("parentThreadId=thr_turn1_fresh");
+      expect(turn1Cfg.instructions).toContain("projectId=proj_feedgen");
+      expect(turn1Cfg.instructions).toContain("environmentId=env_feedgen");
+      expect(turn1Cfg.instructions).toContain("workspaceRoot=/tmp/feed-gen");
+
+      // 1c. Live thread where composer mounted (pmGetComposerPrefs) also receives full v0.7 AI-PM instructions
       const callRpc = async <T>(method: string, input: unknown): Promise<T> =>
         await host.harness.behavior.callRpc(method, input) as T;
 
       await callRpc("pmGetComposerPrefs", { threadId: "thr_brand_new" });
-      const freshCfg = configureCallback!({ thread: { id: "thr_brand_new" } }) as {
+      const freshCfg = configureCallback!({ thread: { id: "thr_brand_new", parentThreadId: null } }) as {
         tools: string[];
         instructions?: string;
       };
@@ -68,6 +88,35 @@ describe("v0.7.2 full seam integration (Stage-0, cold-start AI-PM prompt, taste/
       expect(freshCfg.instructions).toContain("graph_orchestrator_dreamer_digest");
       expect(freshCfg.instructions).toContain("graph_orchestrator_m8_portfolio");
       expect(freshCfg.instructions).toContain("graph_orchestrator_m9_unblock_card");
+
+      // 1d. When default composer prefs are toggled to plain-chat on New Thread screen, Turn 1 stays clean
+      await callRpc("pmSetComposerPrefs", {
+        threadId: null,
+        prefs: {
+          participationMode: "plain-chat",
+          routeOverride: "auto",
+          qualityLoopMode: "blockers-only",
+          appetitePreset: "small",
+        },
+      });
+      const turn1PlainCfg = configureCallback!({
+        thread: { id: "thr_turn1_plain", parentThreadId: null },
+      }) as {
+        tools: string[];
+        instructions?: string;
+      };
+      expect(turn1PlainCfg.tools).toEqual([]);
+      expect(turn1PlainCfg.instructions).toBeUndefined();
+      // Restore default pm-and-graph for remaining checks
+      await callRpc("pmSetComposerPrefs", {
+        threadId: null,
+        prefs: {
+          participationMode: "pm-and-graph",
+          routeOverride: "auto",
+          qualityLoopMode: "blockers-only",
+          appetitePreset: "small",
+        },
+      });
 
       // 2. Restarted thread recovers persisted pluginMetadata.composerPrefs (plain-chat & grill-me)
       const plainCfg = configureCallback!({

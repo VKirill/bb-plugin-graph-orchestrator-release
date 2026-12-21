@@ -64,6 +64,10 @@ export interface ResolvedComposerAgentConfig {
 export interface ResolveComposerConfigContext {
   metadataComposerPrefs?: unknown;
   allowDefaultFallback?: boolean;
+  isChildThread?: boolean;
+  projectId?: string | null;
+  environmentId?: string | null;
+  workspacePath?: string | null;
 }
 
 export interface RegisterSessionPoliciesOptions {
@@ -638,6 +642,28 @@ export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOpti
       return typeof rec?.["threadId"] === "string" ? rec["threadId"] : "";
     };
 
+    const extractConfigureParentThreadId = (ctx: unknown): string | null => {
+      const rec = asRecord(ctx);
+      const thread = asRecord(rec?.["thread"]);
+      const raw = thread?.["parentThreadId"] ?? rec?.["parentThreadId"];
+      return typeof raw === "string" && raw.trim() !== "" ? raw.trim() : null;
+    };
+
+    const extractConfigureProjectId = (ctx: unknown): string | null => {
+      const rec = asRecord(ctx);
+      const project = asRecord(rec?.["project"]);
+      const raw = project?.["id"] ?? rec?.["projectId"];
+      return typeof raw === "string" && raw.trim() !== "" ? raw.trim() : null;
+    };
+
+    const extractConfigureEnvironment = (ctx: unknown): { id: string | null; path: string | null } => {
+      const rec = asRecord(ctx);
+      const env = asRecord(rec?.["environment"]);
+      const id = typeof env?.["id"] === "string" && env["id"].trim() !== "" ? env["id"].trim() : null;
+      const path = typeof env?.["path"] === "string" && env["path"].trim() !== "" ? env["path"].trim() : null;
+      return { id, path };
+    };
+
     const extractConfigureMetadataComposerPrefs = (ctx: unknown): unknown => {
       const rec = asRecord(ctx);
       const thread = asRecord(rec?.["thread"]);
@@ -662,10 +688,17 @@ export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOpti
               : { tools: [...pluginToolNames], skills: [] };
           }
           const threadId = extractConfigureThreadId(ctx);
+          const isChildThread = extractConfigureParentThreadId(ctx) !== null;
+          const projectId = extractConfigureProjectId(ctx);
+          const env = extractConfigureEnvironment(ctx);
           if (resolveComposerConfig !== undefined) {
             const composerCfg = resolveComposerConfig(threadId, {
               metadataComposerPrefs: extractConfigureMetadataComposerPrefs(ctx),
-              allowDefaultFallback: false,
+              allowDefaultFallback: !isChildThread,
+              isChildThread,
+              projectId,
+              environmentId: env.id,
+              workspacePath: env.path,
             });
             if (composerCfg !== null) {
               return composerCfg.instructions !== undefined

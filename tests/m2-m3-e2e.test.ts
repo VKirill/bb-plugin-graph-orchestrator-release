@@ -295,11 +295,20 @@ describe("m2-m3 composed server host and UI end-to-end", () => {
         "graph_orchestrator_m9_unblock_card",
       ]);
 
-      const unrelatedResolution = await env.host.harness.behavior.resolveAgentConfiguration(
+      const topLevelResolution = await env.host.harness.behavior.resolveAgentConfiguration(
         makePluginAgentConfigurationContext({ pluginMetadata: {} }),
       );
-      expect(unrelatedResolution.tools.map((tool) => tool.name).sort()).toEqual([...ALL_PLUGIN_TOOL_NAMES].sort());
-      expect(unrelatedResolution.instructions).toBeNull();
+      expect(topLevelResolution.tools.map((tool) => tool.name).sort()).toEqual([...ALL_PLUGIN_TOOL_NAMES].sort());
+      expect(topLevelResolution.instructions).toContain("Graph Orchestrator dialog mode");
+
+      const foreignSubthreadResolution = await env.host.harness.behavior.resolveAgentConfiguration(
+        makePluginAgentConfigurationContext({
+          pluginMetadata: {},
+          thread: { id: "thr_foreign_child", title: null, parentThreadId: "thr_other_parent", sourceThreadId: null },
+        }),
+      );
+      expect(foreignSubthreadResolution.tools.map((tool) => tool.name).sort()).toEqual([...ALL_PLUGIN_TOOL_NAMES].sort());
+      expect(foreignSubthreadResolution.instructions).toBeNull();
 
       const roleResolution = await env.host.harness.behavior.resolveAgentConfiguration(
         makePluginAgentConfigurationContext({ pluginMetadata: { role: "code-worker" } }),
