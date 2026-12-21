@@ -252,6 +252,7 @@ export function buildDefaultProjectRulesMarkdown(input: {
     "## Standing Boundaries",
     "",
     ...noGoLines,
+    "- Keep all system docs (AGENTS.md, .orchestrator/wiki/*, .orchestrator/patches/*, .agents/skills/*, specs, ADRs) and code comments in concise English to minimize token spend; reply to the owner in their configured chat language.",
     "- Always run narrow empirical verification (`typecheck`, `lint`, `test`) and cite exit codes.",
     "- Keep project-specific skills inside `.agents/skills/` of this repository, never in the global BB hub.",
     "",

@@ -61,6 +61,8 @@ export const DEFAULT_ORCHESTRATOR_SETTINGS: OrchestratorSettings = {
   fixerEscalationAttempts: 2,
   parentChatNotifications: "errors-and-human",
   parallelResearchEnabled: true,
+  docsLanguage: "en",
+  chatLanguage: "ru",
   defaultQualityLoopMode: "blockers-only",
   maxFixRoundsBlockers: 2,
   maxFixRoundsZeroBug: 5,
@@ -84,6 +86,7 @@ export interface SettingsServiceOptions {
 
 export interface SettingsService {
   getSettings(): Promise<OrchestratorSettings>;
+  getCachedSettings(): OrchestratorSettings;
   getSettingsWithEnvStatus(signal?: AbortSignal): Promise<SettingsGetOutput>;
   updateSettings(input: OrchestratorSettings): Promise<OrchestratorSettings>;
   getComposerPrefs(threadId: string | null): Promise<ComposerPrefs>;
@@ -187,16 +190,28 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
   const coreBridgeService = options.coreBridgeService;
   const explicitThreadPrefs = new Map<string, ComposerPrefs>();
   let cachedDefaultPrefs: ComposerPrefs = defaultComposerPrefs();
+  let cachedSettings: OrchestratorSettings = defaultOrchestratorSettings();
 
-  // Warm default composer prefs from KV asynchronously so fresh threads use saved global defaults.
+  // Warm default composer prefs and settings from KV asynchronously so fresh threads use saved global defaults.
   void settingsKvRepo.readRawComposerPrefs(null).then((raw) => {
     if (raw !== null && raw !== undefined) {
       cachedDefaultPrefs = parseResilientComposerPrefs(raw);
     }
   }).catch(() => undefined);
+  void settingsKvRepo.readRawSettings().then((raw) => {
+    if (raw !== null && raw !== undefined) {
+      cachedSettings = parseResilientOrchestratorSettings(raw);
+    }
+  }).catch(() => undefined);
 
   async function getSettings(): Promise<OrchestratorSettings> {
-    return parseResilientOrchestratorSettings(await settingsKvRepo.readRawSettings());
+    const resolved = parseResilientOrchestratorSettings(await settingsKvRepo.readRawSettings());
+    cachedSettings = resolved;
+    return resolved;
+  }
+
+  function getCachedSettings(): OrchestratorSettings {
+    return cachedSettings;
   }
 
   async function getSettingsWithEnvStatus(signal?: AbortSignal): Promise<SettingsGetOutput> {
@@ -218,6 +233,7 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
       (field) => !sameJsonValue(current[field], validated[field]),
     );
     await settingsKvRepo.writeSettings(validated);
+    cachedSettings = validated;
     if (typeof coreBridgeService.publishRealtime === "function") {
       coreBridgeService.publishRealtime("graph-orchestrator", {
         type: "settings.updated",
@@ -269,6 +285,7 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
 
   return {
     getSettings,
+    getCachedSettings,
     getSettingsWithEnvStatus,
     updateSettings,
     getComposerPrefs,

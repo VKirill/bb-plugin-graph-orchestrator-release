@@ -9,6 +9,7 @@ import type { ExperimentalProviderModelPickerValue } from "@get-bb/plugin-sdk/ap
 import {
   orchestratorSettingsSchema,
   type GitDeliverySettings,
+  type OrchestratorLanguageMode,
   type OrchestratorSettings,
   type ParentChatNotificationsMode,
   type QualityLoopMode,
@@ -580,6 +581,42 @@ export function OrchestratorSettingsSection(): React.JSX.Element {
               <option value="blockers-only">Blockers Only</option>
               <option value="zero-bug-hunt">Zero-Bug Hunt</option>
             </select>
+          </div>
+          <div className="go-field">
+            <label htmlFor="go-docs-language">System docs &amp; AGENTS.md language</label>
+            <select
+              id="go-docs-language"
+              value={settings.docsLanguage ?? "en"}
+              disabled={disabled}
+              onChange={(event) =>
+                patchSettings({
+                  docsLanguage: event.target.value as OrchestratorLanguageMode,
+                })
+              }
+            >
+              <option value="en">English (recommended · ~2× fewer tokens)</option>
+              <option value="ru">Russian</option>
+              <option value="auto">Auto (match repository)</option>
+            </select>
+            <span className="go-muted">Applies to AGENTS.md, .orchestrator/wiki/*, patches, skills, specs, and ADRs.</span>
+          </div>
+          <div className="go-field">
+            <label htmlFor="go-chat-language">Owner chat language</label>
+            <select
+              id="go-chat-language"
+              value={settings.chatLanguage ?? "ru"}
+              disabled={disabled}
+              onChange={(event) =>
+                patchSettings({
+                  chatLanguage: event.target.value as OrchestratorLanguageMode,
+                })
+              }
+            >
+              <option value="ru">Russian (plain language)</option>
+              <option value="en">English</option>
+              <option value="auto">Auto (match user message)</option>
+            </select>
+            <span className="go-muted">Applies to AI-PM replies, questions, and status updates in chat.</span>
           </div>
           <div className="go-field">
             <label htmlFor="go-coder-fix-attempts">Coder fix attempts (N)</label>

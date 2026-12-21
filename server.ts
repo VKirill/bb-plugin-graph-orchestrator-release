@@ -674,10 +674,14 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
           ].join("\n"),
         };
       }
+      const cachedSettings = settingsService.getCachedSettings();
       return {
         tools: [...ALL_PLUGIN_TOOL_NAMES],
         instructions: [
-          buildDialogModeInstructions(prefs),
+          buildDialogModeInstructions(prefs, {
+            docsLanguage: cachedSettings.docsLanguage ?? "en",
+            chatLanguage: cachedSettings.chatLanguage ?? "ru",
+          }),
           "Core workflow: (1) inspect passport/grounding via graph_orchestrator_pm_passport or graph_orchestrator_pm_ground and check memory via graph_orchestrator_memory_search; (2) if the project is not onboarded yet, guide onboarding via graph_orchestrator_pm_onboard; (3) check graph_orchestrator_playbook_list for a matching domain playbook and graph_orchestrator_dreamer_digest for learned taste rules; (4) for feature work, propose 3 concrete A/B/C options with appetite and No-Gos via graph_orchestrator_pm_propose_brief (never self-approve G1); (5) after G1 approval or for standalone content/fix/research/marketing work, launch graph_orchestrator_handoff_start with matching routeKind and workType (backend | frontend-design | content-post | marketing-ads | research-docs); (6) for creative/marketing divergence or delayed metrics use graph_orchestrator_m8_portfolio and graph_orchestrator_m8_kpi, and for missing tools or login/CAPTCHA/spend blockers use graph_orchestrator_m9_resolve_capability and graph_orchestrator_m9_unblock_card; (7) emit ::graph-orch{run=\"<runId>\" brief=\"<briefId>\"} on milestones and record lessons via graph_orchestrator_distiller_record_event.",
         ].join("\n"),
       };

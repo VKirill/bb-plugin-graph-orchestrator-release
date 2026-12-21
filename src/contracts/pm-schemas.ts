@@ -248,6 +248,9 @@ export type GitDeliverySettings = z.infer<typeof gitDeliverySettingsSchema>;
 export const parentChatNotificationsModeSchema = z.enum(["errors-and-human", "all", "off"]);
 export type ParentChatNotificationsMode = z.infer<typeof parentChatNotificationsModeSchema>;
 
+export const orchestratorLanguageModeSchema = z.enum(["en", "ru", "auto"]);
+export type OrchestratorLanguageMode = z.infer<typeof orchestratorLanguageModeSchema>;
+
 export const orchestratorSettingsSchema = z.strictObject({
   roleModels: z.record(z.string().min(1), roleModelBindingSchema.nullable()),
   freePoolGateways: z.array(freePoolGatewaySchema),
@@ -256,6 +259,8 @@ export const orchestratorSettingsSchema = z.strictObject({
   fixerEscalationAttempts: z.number().int().min(0).max(10).optional(),
   parentChatNotifications: parentChatNotificationsModeSchema.optional(),
   parallelResearchEnabled: z.boolean().optional(),
+  docsLanguage: orchestratorLanguageModeSchema.optional(),
+  chatLanguage: orchestratorLanguageModeSchema.optional(),
   defaultQualityLoopMode: qualityLoopModeSchema,
   maxFixRoundsBlockers: z.number().int().positive(),
   maxFixRoundsZeroBug: z.number().int().positive(),

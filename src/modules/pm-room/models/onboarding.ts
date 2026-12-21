@@ -138,12 +138,26 @@ function markdownBodyExcerpt(markdown: string | null, maxChars = IMPORT_EXCERPT_
   if (markdown === null) {
     return "";
   }
-  const body = stripLeadingFrontmatter(markdown)
+  const lines = stripLeadingFrontmatter(markdown)
     .split("\n")
-    .filter((line) => !line.trim().startsWith("<!--"))
-    .join("\n")
-    .trim();
-  return truncateAtWord(body, maxChars);
+    .filter((line) => !line.trim().startsWith("<!--"));
+  const kept: string[] = [];
+  let length = 0;
+  let truncated = false;
+  for (const line of lines) {
+    const addition = (kept.length === 0 ? 0 : 1) + line.length;
+    if (length + addition > maxChars && kept.length > 0) {
+      truncated = true;
+      break;
+    }
+    kept.push(line);
+    length += addition;
+  }
+  const body = kept.join("\n").trim();
+  if (!truncated) {
+    return body;
+  }
+  return body;
 }
 
 export function extractMarkdownSummary(markdown: string | null, maxChars = DEFAULT_SUMMARY_CHARS): string {
@@ -452,12 +466,40 @@ function defaultStranglerRules(pattern: string): string[] {
   ];
 }
 
-function renderImportedExcerpt(title: string, markdown: string | null): string {
+function renderImportedExcerpt(
+  title: string,
+  markdown: string | null,
+  sourcePath?: string,
+): string {
   const excerpt = markdownBodyExcerpt(markdown);
   if (excerpt === "") {
     return "";
   }
-  return "\n## " + title + "\n\n" + excerpt + "\n";
+  const pointer = sourcePath === undefined ? "" : "\n\n_Full source: `" + sourcePath + "` (read on demand)._";
+  return "\n## " + title + "\n\n" + excerpt + pointer + "\n";
+}
+
+function extractPackageScriptCommands(packageJsonRaw: string | null | undefined): string[] {
+  if (packageJsonRaw === null || packageJsonRaw === undefined || packageJsonRaw.trim() === "") {
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(packageJsonRaw) as { scripts?: Record<string, unknown> };
+    if (parsed.scripts === undefined || parsed.scripts === null || typeof parsed.scripts !== "object") {
+      return [];
+    }
+    const wanted = ["dev", "build", "typecheck", "lint", "test"] as const;
+    const commands: string[] = [];
+    for (const key of wanted) {
+      const value = parsed.scripts[key];
+      if (typeof value === "string" && value.trim() !== "") {
+        commands.push(`\`npm ${key === "test" ? "test" : "run " + key}\` — \`${value.trim().slice(0, 90)}\``);
+      }
+    }
+    return commands;
+  } catch {
+    return [];
+  }
 }
 
 function renderArchitectureBody(params: {
@@ -470,8 +512,10 @@ function renderArchitectureBody(params: {
   stranglerRules: readonly string[];
   noGos: readonly string[];
   aiFactoryArchitectureMarkdown: string | null;
+  packageJsonRaw?: string | null;
 }): string {
   const label = targetArchitectureLabel(params.targetArchitecture);
+  const scriptCommands = extractPackageScriptCommands(params.packageJsonRaw);
   return [
     "# Architecture: " + params.productTitle,
     "",
@@ -484,6 +528,14 @@ function renderArchitectureBody(params: {
     "- Mode: " + params.mode,
     "- Detected stacks: " + (params.detectedStacks.length === 0 ? "none detected" : params.detectedStacks.join(", ")),
     "- Entry points: " + (params.entryPoints.length === 0 ? "none detected" : params.entryPoints.join(", ")),
+    ...(scriptCommands.length > 0
+      ? [
+          "",
+          "## Build & Verification Commands",
+          "",
+          ...scriptCommands.map((cmd) => "- " + cmd),
+        ]
+      : []),
     "",
     "## Target Architecture & Strangler Fig Migration Rules",
     "",
@@ -497,7 +549,11 @@ function renderArchitectureBody(params: {
     "",
     listOrPlaceholder(params.noGos, "_No No-Gos recorded yet._"),
     "",
-    renderImportedExcerpt("Imported `.ai-factory` Architecture Excerpt", params.aiFactoryArchitectureMarkdown),
+    renderImportedExcerpt(
+      "Imported `.ai-factory` Architecture Excerpt",
+      params.aiFactoryArchitectureMarkdown,
+      ".ai-factory/ARCHITECTURE.md",
+    ),
   ].join("\n").replace(/\n{4,}/g, "\n\n\n");
 }
 
@@ -635,13 +691,21 @@ export function generateOnboardingArtifacts(params: GenerateOnboardingArtifactsP
   const productTitle = params.productTitle ?? "Project " + params.projectId;
   const detectedStacks = [...(params.detectedStacks ?? inspection?.detectedStacks ?? [])];
   const entryPoints = [...(params.entryPoints ?? inspection?.entryPoints ?? [])];
-  const targetArchitecture = normalizeTargetArchitecture(params.targetArchitecture, params.mode);
-  const stranglerRules = [...(params.stranglerRules ?? defaultStranglerRules(targetArchitecture))];
-  const noGos = [...(params.noGos ?? [])];
   const importAiFactory = params.importAiFactory !== false;
   const aiFactoryDescription = importAiFactory ? params.aiFactoryDescriptionMarkdown ?? inspection?.aiFactoryDescriptionMarkdown ?? null : null;
   const aiFactoryArchitecture = importAiFactory ? params.aiFactoryArchitectureMarkdown ?? inspection?.aiFactoryArchitectureMarkdown ?? null : null;
   const aiFactoryRoadmap = importAiFactory ? params.aiFactoryRoadmapMarkdown ?? inspection?.aiFactoryRoadmapMarkdown ?? null : null;
+  const importedArchitecturePattern =
+    aiFactoryArchitecture !== null ? extractTargetArchitecture(aiFactoryArchitecture) : null;
+  const requestedArchitecture =
+    params.targetArchitecture === null ||
+    params.targetArchitecture === undefined ||
+    params.targetArchitecture === "keep-existing"
+      ? importedArchitecturePattern ?? params.targetArchitecture
+      : params.targetArchitecture;
+  const targetArchitecture = normalizeTargetArchitecture(requestedArchitecture, params.mode);
+  const stranglerRules = [...(params.stranglerRules ?? defaultStranglerRules(targetArchitecture))];
+  const noGos = [...(params.noGos ?? [])];
   const existingRoadmap = params.existingRoadmapMarkdown ?? inspection?.roadmapMarkdown ?? null;
   const existingIdeas = params.existingIdeasMarkdown ?? inspection?.ideasMarkdown ?? null;
   const initialMilestones = params.initialMilestones ?? (params.mode === "greenfield"
@@ -658,7 +722,11 @@ export function generateOnboardingArtifacts(params: GenerateOnboardingArtifactsP
     nowMs,
     sourceRun: "pm-room:onboarding",
   });
-  const importedDescription = renderImportedExcerpt("Imported `.ai-factory` Description Excerpt", aiFactoryDescription);
+  const importedDescription = renderImportedExcerpt(
+    "Imported `.ai-factory` Description Excerpt",
+    aiFactoryDescription,
+    ".ai-factory/DESCRIPTION.md",
+  );
   if (importedDescription !== "") {
     productMapMarkdown = productMapMarkdown.trimEnd() + "\n" + importedDescription;
   }
@@ -679,6 +747,7 @@ export function generateOnboardingArtifacts(params: GenerateOnboardingArtifactsP
       stranglerRules,
       noGos,
       aiFactoryArchitectureMarkdown: aiFactoryArchitecture,
+      packageJsonRaw: inspection?.packageJsonRaw ?? null,
     }),
     nowMs,
     scopePaths: entryPoints,
@@ -919,7 +988,33 @@ export function buildProjectPassport(params: BuildProjectPassportParams): PmGetP
   };
 }
 
-export function buildDialogModeInstructions(prefs: ComposerPrefs): string {
+export interface LanguagePolicyOptions {
+  docsLanguage?: "en" | "ru" | "auto";
+  chatLanguage?: "en" | "ru" | "auto";
+}
+
+export function buildLanguagePolicyInstruction(options: LanguagePolicyOptions = {}): string {
+  const docsLanguage = options.docsLanguage ?? "en";
+  const chatLanguage = options.chatLanguage ?? "ru";
+  const docsClause =
+    docsLanguage === "en"
+      ? "Write ALL repository and system artifacts (AGENTS.md, .orchestrator/wiki/*.md, .orchestrator/patches/*.md, .agents/skills/*/SKILL.md, specs, ADRs, commit messages, code comments, and tool arguments like primaryGoal/noGos/initialMilestones) strictly in concise English (~2x fewer tokens than Cyrillic). Never overwrite or degrade an existing rich English AGENTS.md — preserve it and keep only a lean progressive-disclosure pointer to .orchestrator/wiki/."
+      : docsLanguage === "ru"
+        ? "Write repository and system docs (AGENTS.md, .orchestrator/wiki/*.md, specs, ADRs) in concise Russian."
+        : "Match repository and system docs to the repository's existing language (defaulting to concise English when unspecified to save tokens).";
+  const chatClause =
+    chatLanguage === "ru"
+      ? "Reply to the human operator in plain Russian (unless writing requested copy in another target language)."
+      : chatLanguage === "en"
+        ? "Reply to the human operator in plain English."
+        : "Reply to the human operator in the language they use in chat.";
+  return "Language & token-efficiency policy: " + docsClause + " " + chatClause;
+}
+
+export function buildDialogModeInstructions(
+  prefs: ComposerPrefs,
+  languageOptions: LanguagePolicyOptions = {},
+): string {
   const dialogMode = prefs.dialogMode ?? "standard";
   const graphParticipationActive = prefs.participationMode !== "plain-chat";
   const grillMeEnabled = graphParticipationActive && (prefs.grillMeEnabled === true || dialogMode === "grill-me");
@@ -927,6 +1022,7 @@ export function buildDialogModeInstructions(prefs: ComposerPrefs): string {
   const lines = [
     "Graph Orchestrator dialog mode: " + dialogMode + ".",
     "Active composer preferences: participation=" + prefs.participationMode + ", route=" + prefs.routeOverride + ", qualityLoop=" + prefs.qualityLoopMode + ", appetite=" + prefs.appetitePreset + ", grillMe=" + String(grillMeEnabled) + ", ideas=" + String(ideasEnabled) + ".",
+    buildLanguagePolicyInstruction(languageOptions),
     "Layer 1 — Owner dialogue: communicate in plain, non-technical language. Explain what changed or what decision is needed, not internal orchestration mechanics; keep every question short and concrete.",
     "When a decision or clarification is needed, prefer an interactive bb-bridge:AskUserQuestion choice card when that tool is available. Otherwise present concise A/B/C options in chat, mark one as the recommendation, and say why in one sentence.",
     "Layer 2 — Work-type routing: before calling graph_orchestrator_handoff_start or graph_orchestrator_spawn_role, check graph_orchestrator_playbook_list when matching a repeatable domain workflow, and classify the request as exactly one workType: backend | frontend-design | content-post | marketing-ads | research-docs. Pass that workType in the tool input when the tool supports it; otherwise state it explicitly in the goal or discovery brief.",

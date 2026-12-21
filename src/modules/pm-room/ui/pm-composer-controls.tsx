@@ -410,8 +410,8 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
     setPanelError("");
     const connected = passportState.passport?.connected === true;
     const auditPrompt = connected
-      ? "Проведи аудит этого проекта через Graph Orchestrator: обнови паспорт, проверь архитектуру и риски, затем предложи самый безопасный следующий шаг."
-      : "Подключи этот проект к Graph Orchestrator. Проведи аудит репозитория, импортируй контекст .ai-factory/, если он есть, уточни у меня главную цель, если она неочевидна, и запиши паспорт проекта в .orchestrator/wiki/.";
+      ? "Проведи аудит этого проекта через Graph Orchestrator: проверь AGENTS.md, .ai-factory/, package.json и структуру кода, обнови паспорт и .orchestrator/wiki/ строго на лаконичном английском (для экономии токенов, не затирая существующий AGENTS.md), затем ответь мне на русском с главным риском и следующим шагом."
+      : "Подключи этот проект к Graph Orchestrator. Сначала изучи структуру репозитория, команды сборки/тестов, существующий AGENTS.md и .ai-factory/. Всю системную документацию (.orchestrator/wiki/*, primaryGoal, noGos, initialMilestones, RULES.md, локальные навыки в .agents/skills/ и при необходимости компактный AGENTS.md) пиши строго на лаконичном английском для экономии токенов (существующий хороший AGENTS.md не затирай, только бережно дополняй ссылкой на .orchestrator/wiki/). Мне в чат отвечай на русском.";
     const wasEmpty = composer.isEmpty;
     setHostPopupOpen(composer.key, false);
     props.onClose?.();

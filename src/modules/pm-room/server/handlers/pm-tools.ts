@@ -161,7 +161,7 @@ export function registerPmTools(bb: BbPluginApi, options: PmToolsOptions): void 
 
     bb.agents.registerTool({
       name: "graph_orchestrator_pm_onboard",
-      description: "Connect a project in one click and write the .orchestrator/wiki passport, architecture, roadmap, ideas, in-flight, and ADR onboarding package.",
+      description: "Connect a project in one click and write the .orchestrator/wiki passport, architecture, roadmap, ideas, in-flight, RULES.md, local .agents/skills/, and ADR onboarding package. Pass primaryGoal, noGos, and initialMilestones in concise English (unless docsLanguage=ru) to save tokens, and preserve any existing rich AGENTS.md.",
       parameters: pmOnboardProjectInputSchema,
       async execute(params, ctx) {
         const caller = extractVkCaller(ctx);
@@ -189,7 +189,7 @@ export function registerPmTools(bb: BbPluginApi, options: PmToolsOptions): void 
 
     bb.agents.registerTool({
       name: "graph_orchestrator_pm_save_idea",
-      description: "Append a brainstorm idea or roadmap milestone to .orchestrator/wiki/IDEAS.md or ROADMAP.md without launching implementation work.",
+      description: "Append a brainstorm idea or roadmap milestone to .orchestrator/wiki/IDEAS.md or ROADMAP.md without launching implementation work. Write title and summary in concise English (unless docsLanguage=ru) to keep system docs token-efficient.",
       parameters: pmSaveIdeaOrMilestoneInputSchema,
       async execute(params, ctx) {
         const caller = extractVkCaller(ctx);
