@@ -250,10 +250,11 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
       });
       return;
     }
+    const boundedBody = action.body.length > 260 ? action.body.slice(0, 257).trimEnd() + "…" : action.body;
     await coreBridgeService.notifyThread({
       threadId: pipeline.parentThreadId,
       title: action.title,
-      body: action.body,
+      body: boundedBody,
       level: action.level,
     });
   }

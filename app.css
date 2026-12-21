@@ -5749,17 +5749,50 @@
   font-size: 0.68rem;
 }
 
-@container go-live-card (max-width: 360px) {
+.go-live-error-details {
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--go-warn, #b45309) 35%, var(--go-lc-border));
+  border-radius: calc(var(--go-lc-radius) - 3px);
+  background: color-mix(in srgb, var(--go-warn, #b45309) 8%, var(--go-lc-surface));
+  color: var(--go-lc-ink);
+  font-size: 0.76rem;
+  line-height: 1.38;
+  overflow-wrap: anywhere;
+}
+
+.go-live-error-summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.go-live-error-body {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--go-lc-border) 60%, transparent);
+  color: var(--go-lc-muted);
+  font-size: 0.73rem;
+}
+
+@container go-live-card (max-width: 420px) {
   .go-live-card {
     padding: 10px;
   }
 
   .go-live-card-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     inline-size: 100%;
+    gap: 6px;
   }
 
   .go-live-btn {
-    flex: 1 1 auto;
+    inline-size: 100%;
+    white-space: normal;
+    text-align: center;
+  }
+
+  .go-live-btn-primary {
+    grid-column: 1 / -1;
   }
 }
 

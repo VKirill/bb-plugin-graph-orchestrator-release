@@ -266,8 +266,14 @@ function buildLiveStageRows(
     const latest = matching.length > 0 ? matching[matching.length - 1]! : null;
     const isCurrent = item.stage === pipeline.stage;
 
+    const hasUnresolvedFailure =
+      latest !== null &&
+      (latest.status === "failed" ||
+        latest.status === "archived" ||
+        (latest.status === "completed" && latest.verdict !== "pass"));
+
     let state: StepState = "pending";
-    if (pipeline.status === "completed" || item.stage === "done" && pipeline.stage === "done") {
+    if (pipeline.status === "completed" || (item.stage === "done" && pipeline.stage === "done")) {
       state = "done";
     } else if (isCurrent) {
       if (pipeline.status === "failed") {
@@ -279,8 +285,12 @@ function buildLiveStageRows(
       }
     } else if (currentIndex >= 0 && index < currentIndex) {
       state = "done";
+    } else if (matching.some((record) => record.status === "running")) {
+      state = "active";
+    } else if (pipeline.status === "failed" && hasUnresolvedFailure) {
+      state = "blocked";
     } else if (matching.some((record) => record.status === "completed")) {
-      state = matching.some((record) => record.status === "running") ? "active" : "done";
+      state = "done";
     }
 
     let detail: string | null = null;
@@ -595,7 +605,18 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
 
         {error !== "" ? <div className="go-sidebar-error" role="alert">{error}</div> : null}
         {notice !== "" ? <div className="go-sidebar-notice" role="status">{notice}</div> : null}
-        {handoffPipeline.error !== null ? <div className="go-sidebar-error" role="alert">{handoffPipeline.error}</div> : null}
+        {handoffPipeline.error !== null ? (
+          handoffPipeline.error.length > 150 ? (
+            <details className="go-live-error-details" role="alert">
+              <summary className="go-live-error-summary">
+                {handoffPipeline.error.slice(0, 140).trim()}…
+              </summary>
+              <div className="go-live-error-body">{handoffPipeline.error}</div>
+            </details>
+          ) : (
+            <div className="go-sidebar-error" role="alert">{handoffPipeline.error}</div>
+          )
+        ) : null}
 
         <ol className="go-live-steps" aria-label="Этапы работы">
           {rows.map((row, index) => {
@@ -722,15 +743,6 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
 
         <div className="go-live-card-foot">
           <div className="go-live-card-actions">
-            {activeThread !== null && navigate !== null ? (
-              <button
-                type="button"
-                className="go-live-btn go-live-btn-primary"
-                onClick={() => navigate.toThread(activeThread.threadId, { split: true })}
-              >
-                Открыть чат этапа
-              </button>
-            ) : null}
             {canAdvance ? (
               <button
                 type="button"
@@ -749,6 +761,15 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
                 onClick={() => void runPipelineControl("retry")}
               >
                 {busyAction ? "Запускаем…" : "Повторить / Продолжить"}
+              </button>
+            ) : null}
+            {activeThread !== null && navigate !== null ? (
+              <button
+                type="button"
+                className={canAdvance || canRetry ? "go-live-btn" : "go-live-btn go-live-btn-primary"}
+                onClick={() => navigate.toThread(activeThread.threadId, { split: true })}
+              >
+                Открыть чат этапа
               </button>
             ) : null}
             {canPauseOrResume ? (
