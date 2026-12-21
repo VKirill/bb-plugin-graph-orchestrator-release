@@ -480,6 +480,58 @@ function renderImportedExcerpt(
   return "\n## " + title + "\n\n" + excerpt + pointer + "\n";
 }
 
+function extractArchitectureSummary(
+  architectureMarkdown: string | null,
+  aiFactoryArchitecture: string | null,
+  maxChars = 240,
+): string {
+  if (architectureMarkdown !== null) {
+    const body = stripLeadingFrontmatter(architectureMarkdown);
+    const lines = body.split("\n");
+    const preferredHeadings = [
+      /^##\s+Target Architecture\b/i,
+      /^##\s+(?:System\s+)?Architecture(?:\s+Overview|\s+Summary)?\b/i,
+      /^##\s+Imported\s+`?\.ai-factory`?\s+Architecture\b/i,
+      /^##\s+Repository Reality\b/i,
+    ];
+    for (const headingRe of preferredHeadings) {
+      const idx = lines.findIndex((line) => headingRe.test(line.trim()));
+      if (idx < 0) {
+        continue;
+      }
+      let end = lines.length;
+      for (let i = idx + 1; i < lines.length; i += 1) {
+        if (/^##\s+/.test((lines[i] ?? "").trim())) {
+          end = i;
+          break;
+        }
+      }
+      const sectionText = lines.slice(idx + 1, end).join("\n");
+      const summary = extractMarkdownSummary(sectionText, maxChars);
+      if (summary !== "") {
+        return summary;
+      }
+    }
+    // Strip ## Primary Goal / ## Product Goal before generic fallback so goal text never leaks as architecture summary
+    const filtered: string[] = [];
+    let skippingGoal = false;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (/^##\s+/.test(trimmed)) {
+        skippingGoal = /^##\s+(?:Primary|Product)\s+Goal\b/i.test(trimmed);
+      }
+      if (!skippingGoal) {
+        filtered.push(line);
+      }
+    }
+    const nonGoalSummary = extractMarkdownSummary(filtered.join("\n"), maxChars);
+    if (nonGoalSummary !== "") {
+      return nonGoalSummary;
+    }
+  }
+  return extractMarkdownSummary(aiFactoryArchitecture, maxChars);
+}
+
 function extractPackageScriptCommands(packageJsonRaw: string | null | undefined): string[] {
   if (packageJsonRaw === null || packageJsonRaw === undefined || packageJsonRaw.trim() === "") {
     return [];
@@ -489,12 +541,23 @@ function extractPackageScriptCommands(packageJsonRaw: string | null | undefined)
     if (parsed.scripts === undefined || parsed.scripts === null || typeof parsed.scripts !== "object") {
       return [];
     }
-    const wanted = ["dev", "build", "typecheck", "lint", "test"] as const;
+    const wanted = [
+      "dev",
+      "build",
+      "typecheck",
+      "lint",
+      "test",
+      "test:architecture",
+      "verify",
+      "check",
+    ] as const;
     const commands: string[] = [];
     for (const key of wanted) {
       const value = parsed.scripts[key];
       if (typeof value === "string" && value.trim() !== "") {
-        commands.push(`\`npm ${key === "test" ? "test" : "run " + key}\` — \`${value.trim().slice(0, 90)}\``);
+        const cleaned = value.trim();
+        const clipped = cleaned.length > 180 ? truncateAtWord(cleaned, 180) : cleaned;
+        commands.push(`\`npm ${key === "test" ? "test" : "run " + key}\` — \`${clipped}\``);
       }
     }
     return commands;
@@ -974,7 +1037,7 @@ export function buildProjectPassport(params: BuildProjectPassportParams): PmGetP
     detectedStacks: [...(params.detectedStacks ?? inspection?.detectedStacks ?? [])],
     entryPoints: [...(params.entryPoints ?? inspection?.entryPoints ?? [])],
     productSummary: extractMarkdownSummary(productMapMarkdown) || extractMarkdownSummary(aiFactoryDescription),
-    architectureSummary: extractMarkdownSummary(architectureMarkdown) || extractMarkdownSummary(aiFactoryArchitecture),
+    architectureSummary: extractArchitectureSummary(architectureMarkdown, aiFactoryArchitecture),
     targetArchitecture: extractTargetArchitecture(architectureMarkdown) ?? extractTargetArchitecture(aiFactoryArchitecture),
     noGos: parsedProductMap.noGos,
     adrCount: params.adrCount ?? inspection?.adrFiles.length ?? 0,

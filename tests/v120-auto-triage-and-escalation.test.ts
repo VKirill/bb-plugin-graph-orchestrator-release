@@ -12,7 +12,7 @@ import {
   HANDOFF_RESEARCH_FANOUT_MIGRATION_STATEMENTS,
   HANDOFF_TWO_TIER_MIGRATION_STATEMENTS,
 } from "@/src/modules/execution-pool/server";
-import { buildDialogModeInstructions } from "@/src/modules/pm-room";
+import { buildDialogModeInstructions, buildProjectPassport } from "@/src/modules/pm-room";
 
 function createTestDriver() {
   const db = new Database(":memory:");
@@ -261,5 +261,31 @@ describe("v1.2.0 deterministic server-side auto-triage & tighten-only escalation
     });
     expect(instructions).toContain("NEVER make the owner manually ask for research or planning");
     expect(instructions).toContain("the server automatically enforces this floor and upgrades fix -> feature");
+  });
+
+  it("extracts real architectureSummary instead of duplicating Primary Goal from ARCHITECTURE.md", () => {
+    const passport = buildProjectPassport({
+      projectId: "proj_selfystudio",
+      connected: true,
+      mode: "brownfield",
+      workspaceRoot: "/tmp/selfystudio",
+      hostId: "host_mac",
+      productMapMarkdown: "# Product Map: SelfyStudio\n\n## Product Goal\n\nGrow organic and paid traffic.\n",
+      architectureMarkdown: [
+        "# Architecture: SelfyStudio",
+        "",
+        "## Primary Goal",
+        "",
+        "Grow organic and paid traffic.",
+        "",
+        "## Target Architecture & Strangler Fig Migration Rules",
+        "",
+        "Target architecture: **Keep Existing** (`keep-existing`).",
+      ].join("\n"),
+    });
+
+    expect(passport.productSummary).toBe("Grow organic and paid traffic.");
+    expect(passport.architectureSummary).toContain("Keep Existing");
+    expect(passport.architectureSummary).not.toBe(passport.productSummary);
   });
 });
