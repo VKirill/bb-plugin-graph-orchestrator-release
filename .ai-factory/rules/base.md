@@ -13,3 +13,4 @@ status: active
 - Store credentials exclusively in `bb env-catalog` or BB plugin secrets; reference only secret names in code and docs. Enforce `Zero-Leak` environment filtering when spawning worker processes.
 - Use isolated temporary directories (`fs.mkdtempSync(path.join(os.tmpdir(), ...))`) in all tests. Never hardcode `/tmp/<fixed>` or `/Users/...` paths.
 - Before every commit/push, run `npm run typecheck`, `npm test` (includes `eslint --max-warnings 0`), and `npm run build` (`bb plugin build .`). Before any release, run `test-bench .` across Linux (`ovh-ci`), macOS (`mini-ci`), and Windows (`win-ci`). Live BB installs are GitHub-only.
+- Update `CHANGELOG.md` on every release/feature/fix (documenting what, why, root cause, and referenced engineering talks/ADRs) and add or update an ADR in `docs/adr/` for every architectural or policy change.

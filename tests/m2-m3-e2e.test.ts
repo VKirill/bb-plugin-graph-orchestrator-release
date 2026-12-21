@@ -261,7 +261,7 @@ describe("m2-m3 composed server host and UI end-to-end", () => {
         .prepare("SELECT id FROM _bb_migrations ORDER BY id ASC")
         .all() as Array<{ id: number }>;
       const migrationIds = migrationRows.map((row) => row.id);
-      expect(migrationIds).toEqual(Array.from({ length: 92 }, (_unused, index) => index));
+      expect(migrationIds).toEqual(Array.from({ length: 98 }, (_unused, index) => index));
       expect(migrationIds.slice(0, 25)).toEqual(Array.from({ length: 25 }, (_unused, index) => index));
 
       const registeredNames = env.host.harness.inspection.registrations.agentTools.map((tool) => tool.name);

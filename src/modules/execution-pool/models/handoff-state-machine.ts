@@ -16,6 +16,10 @@ import {
   resolveCriticModelRolesForPipeline,
   resolveWorkerModelRoleForWorkType,
 } from "./handoff-prompts";
+import {
+  classifyStage0Failure,
+  filterAcceptedFindings,
+} from "./autonomy-and-feedback";
 
 export interface StructuredHandoffVerdict {
   status: HandoffVerdictStatus;
@@ -638,6 +642,7 @@ function makeSpawnAction(
 
 export interface HandoffTransitionRuntimeContext {
   projectContextSummary?: string;
+  acceptedFindingIds?: ReadonlySet<string>;
 }
 
 function stripInternalPromptMetadata(
@@ -791,7 +796,7 @@ function spawnReviewFanoutActions(
   pipeline: HandoffPipelineRecord,
   blockers: readonly string[] = [],
 ): HandoffPlannerAction[] {
-  const criticKinds = handoffReviewCriticKindsForRoute(pipeline.routeKind, effectivePipelineWorkType(pipeline));
+  const criticKinds = effectiveReviewCriticKinds(pipeline);
   return [
     { type: "mark_status", stage: "review_fanout" },
     makeSpawnAction("review_fanout", pipeline, criticKinds.map(criticKind => ({
@@ -1506,20 +1511,34 @@ function progressWaveExecution(
   return failPipelineActions(pipeline, "wave scheduler made no progress in wave " + String(currentWaveIndex));
 }
 
+function effectiveReviewCriticKinds(pipeline: HandoffPipelineRecord): string[] {
+  const workType = effectivePipelineWorkType(pipeline);
+  // Two-Way Door Quick-Loop (ADR-006): low-risk small reversible fixes run a single focused critic
+  // instead of a multi-critic fan-out while preserving Stage-0 and Merge Judge safety checks.
+  if (pipeline.quickLoopEligible === true && pipeline.routeKind === "fix") {
+    return workType === "frontend-design" ? ["visual-critic"] : ["code-critic"];
+  }
+  return handoffReviewCriticKindsForRoute(pipeline.routeKind, workType);
+}
+
 function collectReviewEvidence(
   stageThreads: readonly HandoffStageThreadRecord[],
   pipeline: HandoffPipelineRecord,
-): { records: HandoffStageThreadRecord[]; blockers: string[]; advisories: string[]; clean: boolean } {
-  const criticKinds = handoffReviewCriticKindsForRoute(pipeline.routeKind, effectivePipelineWorkType(pipeline));
+  acceptedFindingIds?: ReadonlySet<string>,
+): { records: HandoffStageThreadRecord[]; blockers: string[]; advisories: string[]; suppressed: string[]; clean: boolean } {
+  const criticKinds = effectiveReviewCriticKinds(pipeline);
   const records = criticKinds
     .map(criticKind => findStageThread(stageThreads, reviewStageKey(criticKind, pipeline.fixRound)))
     .filter((record): record is HandoffStageThreadRecord => record !== null);
   const blockers: string[] = [];
   const advisories: string[] = [];
+  const suppressed: string[] = [];
   let clean = true;
   for (const record of records) {
+    const filtered = filterAcceptedFindings(record.blockers, acceptedFindingIds);
+    suppressed.push(...filtered.suppressed);
     const actionableForRecord: string[] = [];
-    for (const item of record.blockers) {
+    for (const item of filtered.remaining) {
       if (record.verdict === "pass" && classifyBlockerSeverity(item) === "advisory") {
         advisories.push(item);
       } else {
@@ -1527,7 +1546,12 @@ function collectReviewEvidence(
         blockers.push(item);
       }
     }
-    if (record.verdict !== "pass" || actionableForRecord.length > 0) {
+    const onlySuppressedFailures =
+      record.verdict !== "pass" &&
+      record.blockers.length > 0 &&
+      filtered.remaining.length === 0 &&
+      filtered.suppressed.length > 0;
+    if (!onlySuppressedFailures && (record.verdict !== "pass" || actionableForRecord.length > 0)) {
       clean = false;
       if (actionableForRecord.length === 0) {
         blockers.push(record.modelRole + " did not return a passing verdict");
@@ -1538,6 +1562,7 @@ function collectReviewEvidence(
     records,
     blockers: uniqueStrings(blockers),
     advisories: uniqueStrings(advisories),
+    suppressed: uniqueStrings(suppressed),
     clean,
   };
 }
@@ -1545,8 +1570,9 @@ function collectReviewEvidence(
 function progressReviewFanout(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
+  acceptedFindingIds?: ReadonlySet<string>,
 ): HandoffPlannerAction[] {
-  const criticKinds = handoffReviewCriticKindsForRoute(pipeline.routeKind, effectivePipelineWorkType(pipeline));
+  const criticKinds = effectiveReviewCriticKinds(pipeline);
   if (criticKinds.length === 0) {
     return completePipelineActions(pipeline, "route completed without a review fanout");
   }
@@ -1563,7 +1589,7 @@ function progressReviewFanout(
       promptContext: { criticKind },
     })))];
   }
-  const { records, blockers, clean } = collectReviewEvidence(stageThreads, pipeline);
+  const { records, blockers, clean } = collectReviewEvidence(stageThreads, pipeline, acceptedFindingIds);
   if (records.some(record => record.status === "running")) {
     return [];
   }
@@ -1630,6 +1656,18 @@ function progressStage0Verify(
     ...(error === undefined ? [] : [error]),
     ...(blockers.length === 0 && error === undefined ? ["Stage-0 verification did not pass"] : []),
   ]);
+  // CI Failure Classifier (ADR-006 / Sonar Gitar): auto-retry flaky Stage-0 once before waking a fixer.
+  const failureKind = classifyStage0Failure(effectiveBlockers, error);
+  const retryKey = stageKey + ":retry1";
+  const alreadyRetriedStage0 = stageThreads.some((r) => r.stageKey === retryKey);
+  if (failureKind === "flaky_test" && !alreadyRetriedStage0) {
+    return [{
+      type: "run_host_stage0",
+      stageKey: retryKey,
+      waveIndex: pipeline.currentWaveIndex,
+      round: pipeline.fixRound,
+    }];
+  }
   if (canSpawnRecoveryArchitect(pipeline, stageThreads, effectiveBlockers, pipeline.fixRound)) {
     return spawnRecoveryArchitectActions(pipeline, effectiveBlockers, error);
   }
@@ -1713,6 +1751,7 @@ function derivedMergeLane(record: HandoffStageThreadRecord): HandoffMergeLane {
 function progressMergeJudge(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
+  acceptedFindingIds?: ReadonlySet<string>,
 ): HandoffPlannerAction[] {
   const stageKey = singletonStageKey("merge_judge", pipeline.fixRound);
   const record = findStageThread(stageThreads, stageKey);
@@ -1726,7 +1765,7 @@ function progressMergeJudge(
     return failPipelineActions(pipeline, "merge judge ended abnormally: " + recordFailureReason(record));
   }
   const lane = derivedMergeLane(record);
-  const currentRoundReview = collectReviewEvidence(stageThreads, pipeline);
+  const currentRoundReview = collectReviewEvidence(stageThreads, pipeline, acceptedFindingIds);
   const hasUnresolvedCriticBlockers =
     currentRoundReview.records.length > 0 && !currentRoundReview.clean;
   if (
@@ -2071,6 +2110,7 @@ function progressPipeline(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
   event: HandoffPlannerEvent,
+  acceptedFindingIds?: ReadonlySet<string>,
 ): HandoffPlannerAction[] {
   switch (pipeline.stage) {
     case "research_fanout":
@@ -2084,13 +2124,13 @@ function progressPipeline(
     case "stage0_verify":
       return progressStage0Verify(pipeline, stageThreads, event);
     case "review_fanout":
-      return progressReviewFanout(pipeline, stageThreads);
+      return progressReviewFanout(pipeline, stageThreads, acceptedFindingIds);
     case "fixer":
       return progressFixer(pipeline, stageThreads);
     case "recovery_architect":
       return progressRecoveryArchitect(pipeline, stageThreads);
     case "merge_judge":
-      return progressMergeJudge(pipeline, stageThreads);
+      return progressMergeJudge(pipeline, stageThreads, acceptedFindingIds);
     case "content_draft":
       return progressContentDraft(pipeline, stageThreads);
     case "content_voice_review":
@@ -2262,7 +2302,7 @@ export function planNextHandoffTransition(
       record.stage === "research_fanout" ||
       (record.stage === "review_fanout" && event.type === "thread.failed")
     ) {
-      return finish(progressPipeline({ ...pipeline, status: "running" }, overlaidThreads, event));
+      return finish(progressPipeline({ ...pipeline, status: "running" }, overlaidThreads, event, runtimeContext.acceptedFindingIds));
     }
     if (
       event.type === "thread.failed" &&
@@ -2320,7 +2360,7 @@ export function planNextHandoffTransition(
     return finish(failPipelineActions(pipeline, error));
   }
 
-  return finish(progressPipeline({ ...pipeline, status: "running" }, overlaidThreads, event));
+  return finish(progressPipeline({ ...pipeline, status: "running" }, overlaidThreads, event, runtimeContext.acceptedFindingIds));
 }
 
 export function buildHandoffPreviewDirective(runId: string): string {

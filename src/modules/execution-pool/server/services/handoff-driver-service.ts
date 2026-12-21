@@ -21,7 +21,9 @@ import {
 import {
   analyzeAiSlopRisk,
   buildHandoffPreviewDirective,
+  evaluateAutonomyTrackRecord,
   evaluateHandoffAutoTriage,
+  extractHandoffFrictionEntries,
   extractStructuredHandoffVerdict,
   initialHandoffStageForRoute,
   planNextHandoffTransition,
@@ -33,6 +35,7 @@ import {
 } from "@/src/modules/execution-pool";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import type { AutonomyLedgerSqliteRepo } from "../repositories/autonomy-ledger-sqlite-repo";
 import type { HandoffSqliteRepo } from "../repositories/handoff-sqlite-repo";
 import type { ExecutionPoolService } from "./execution-pool-service";
 
@@ -85,6 +88,12 @@ export interface HandoffDriverServiceDeps {
     pipeline: HandoffPipelineRecord;
     stageThreads: readonly HandoffStageThreadRecord[];
   }) => Promise<GitDeliveryReceipt>;
+  verifyPostDelivery?: (input: {
+    pipeline: HandoffPipelineRecord;
+    deliveryReceipt: GitDeliveryReceipt | null;
+  }) => Promise<{ ok: boolean; summary: string }>;
+  autonomyLedgerRepo?: AutonomyLedgerSqliteRepo;
+  staleThreadTimeoutMs?: number;
   onPipelineSettled?: (input: {
     pipeline: HandoffPipelineRecord;
     stageThreads: readonly HandoffStageThreadRecord[];
@@ -274,11 +283,15 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
         });
       }
     }
+    const acceptedFindingIds = deps.autonomyLedgerRepo?.listActiveAcceptedFindingIds(pipeline.projectId);
     return planNextHandoffTransition(
       pipeline,
       handoffRepo.listStageThreads(pipeline.pipelineId),
       event,
-      projectContextSummary === null ? {} : { projectContextSummary },
+      {
+        ...(projectContextSummary === null ? {} : { projectContextSummary }),
+        ...(acceptedFindingIds !== undefined && acceptedFindingIds.size > 0 ? { acceptedFindingIds } : {}),
+      },
     );
   }
 
@@ -490,7 +503,62 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
             return;
           }
         }
+        if (action.status === "completed" && deps.verifyPostDelivery !== undefined) {
+          try {
+            const postVerify = await deps.verifyPostDelivery({
+              pipeline,
+              deliveryReceipt: latestDeliveryReceipt,
+            });
+            deliverySummarySuffix += " | post-verify: " + postVerify.summary;
+            if (!postVerify.ok) {
+              pipeline = await executeMarkStatus(pipeline, {
+                type: "mark_status",
+                status: "awaiting_human",
+                error: "Post-delivery verification failed: " + postVerify.summary,
+              });
+              await executeNotifyParent(pipeline, {
+                type: "notify_parent",
+                level: "error",
+                title: "Post-delivery verification failed",
+                body: postVerify.summary,
+              });
+              return;
+            }
+          } catch (error) {
+            const msg = "Post-delivery verification exception: " + normalizeError(error);
+            pipeline = await executeMarkStatus(pipeline, {
+              type: "mark_status",
+              status: "awaiting_human",
+              error: msg,
+            });
+            await executeNotifyParent(pipeline, {
+              type: "notify_parent",
+              level: "error",
+              title: "Post-delivery verification failed",
+              body: msg,
+            });
+            return;
+          }
+        }
         pipeline = await executeMarkStatus(pipeline, action);
+        if (
+          (action.status === "completed" || action.status === "failed") &&
+          deps.autonomyLedgerRepo !== undefined
+        ) {
+          try {
+            deps.autonomyLedgerRepo.recordRunOutcome({
+              projectId: pipeline.projectId,
+              workType: pipeline.workType ?? "backend",
+              riskTier: pipeline.riskTier ?? "medium",
+              outcome: action.status === "completed" ? "clean_pass" : "failed",
+            });
+          } catch (error) {
+            logger.warn("autonomyLedger", "Failed to record autonomy track record outcome", {
+              pipelineId: pipeline.pipelineId,
+              error: normalizeError(error),
+            });
+          }
+        }
         if (
           (action.status === "completed" || action.status === "failed") &&
           deps.onPipelineSettled !== undefined
@@ -664,6 +732,27 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
       ...(resolvedParallelResearch !== undefined
         ? { parallelResearchEnabled: resolvedParallelResearch }
         : {}),
+      riskTier: triage.riskTier,
+      quickLoopEligible: (() => {
+        if (triage.quickLoopEligible !== true || deps.autonomyLedgerRepo === undefined) {
+          return false;
+        }
+        const track = deps.autonomyLedgerRepo.getTrackRecord(
+          parsed.projectId,
+          effectiveWorkType,
+          triage.riskTier,
+        );
+        if (track === null) {
+          return false;
+        }
+        return evaluateAutonomyTrackRecord({
+          riskTier: triage.riskTier,
+          cleanStreak: track.cleanStreak,
+          totalClean: track.totalClean,
+          totalFailures: track.totalFailures,
+          totalReverts: track.totalReverts,
+        }).autoMergeEligible;
+      })(),
       allowGreenAutoAdvance: settings.allowGreenAutoAdvance ?? true,
       stage: initialHandoffStageForRoute(
         effectiveRouteKind,
@@ -755,6 +844,27 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
         waveTasks: verdict.waveTasks,
         error: null,
       });
+      if (deps.autonomyLedgerRepo !== undefined) {
+        const frictionEntries = extractHandoffFrictionEntries(input.lastAssistantText);
+        if (frictionEntries.length > 0) {
+          const owningPipeline = handoffRepo.getPipelineById(existing.pipelineId);
+          if (owningPipeline !== null) {
+            try {
+              deps.autonomyLedgerRepo.recordFrictionEntries({
+                projectId: owningPipeline.projectId,
+                runId: owningPipeline.runId,
+                stageKey: current.stageKey,
+                entries: frictionEntries,
+              });
+            } catch (error) {
+              logger.warn("frictionLog", "Failed to persist HANDOFF_FRICTION entries", {
+                pipelineId: existing.pipelineId,
+                error: normalizeError(error),
+              });
+            }
+          }
+        }
+      }
       publishPipelineUpdated(existing.pipelineId);
       await planAndExecute(existing.pipelineId, {
         type: "thread.idle",
@@ -979,6 +1089,24 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
               threadId: stageThread.threadId,
             });
             reconciledThreads += 1;
+          } else {
+            const staleLimitMs = deps.staleThreadTimeoutMs ?? 25 * 60_000;
+            const ageMs = nowFn() - stageThread.createdAt;
+            if (staleLimitMs > 0 && ageMs >= staleLimitMs) {
+              logger.warn("reconcileRunningPipelines", "Detected silent hung stage thread past stale timeout", {
+                runId: pipeline.runId,
+                stage: stageThread.stage,
+                stageKey: stageThread.stageKey,
+                threadId: stageThread.threadId,
+                ageMs,
+                staleLimitMs,
+              });
+              await handleThreadFailed({
+                threadId: stageThread.threadId,
+                error: "stage thread stalled / timed out after " + String(Math.round(ageMs / 1000)) + "s",
+              });
+              reconciledThreads += 1;
+            }
           }
         } catch (error) {
           logger.debug("reconcileRunningPipelines", "Stage thread reconciliation skipped", {

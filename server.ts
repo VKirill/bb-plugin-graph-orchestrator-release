@@ -40,7 +40,9 @@ import {
   HANDOFF_MIGRATION_STATEMENTS,
   HANDOFF_RESEARCH_FANOUT_MIGRATION_STATEMENTS,
   HANDOFF_TWO_TIER_MIGRATION_STATEMENTS,
+  HANDOFF_V160_MIGRATION_STATEMENTS,
   HANDOFF_TOOL_NAMES,
+  createAutonomyLedgerSqliteRepo,
   createExecutionHostClientRepo,
   createExecutionPoolService,
   createExecutionPoolSqliteRepo,
@@ -128,6 +130,7 @@ export const ALL_MIGRATION_STATEMENTS = [
   ...M9_GROWTH_PACKS_MIGRATION_STATEMENTS,
   ...HANDOFF_TWO_TIER_MIGRATION_STATEMENTS,
   ...HANDOFF_RESEARCH_FANOUT_MIGRATION_STATEMENTS,
+  ...HANDOFF_V160_MIGRATION_STATEMENTS,
 ] as const;
 const logger = createLogger("GraphOrchestratorServer");
 let activeLifecycleHandler: LifecycleHandler | null = null;
@@ -736,6 +739,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     },
     provisionWorktree: (input) => gitDeliveryService.provisionWorktree(input),
     deliverAndCleanup: (input) => gitDeliveryService.deliverAndCleanup(input),
+    autonomyLedgerRepo: createAutonomyLedgerSqliteRepo(bb),
     onPipelineSettled: (input) => learningLoopService.recordRunLearningAndSyncWiki(input),
     nowFn,
   });

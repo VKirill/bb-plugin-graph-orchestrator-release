@@ -314,6 +314,16 @@ export function evaluateHandoffAutoTriage(input: HandoffAutoTriageInput): Handof
     );
   }
 
+  const quickLoopEligible =
+    effectiveRouteKind === "fix" &&
+    riskTier === "low" &&
+    sizeTier === "small" &&
+    touchedFileCount <= 2 &&
+    touchedModuleCount <= 1 &&
+    highRiskHits.length === 0 &&
+    !designNeeded &&
+    !rootCauseUncertain;
+
   return {
     requestedRouteKind: input.requestedRouteKind,
     effectiveRouteKind,
@@ -324,6 +334,7 @@ export function evaluateHandoffAutoTriage(input: HandoffAutoTriageInput): Handof
     sizeTier,
     riskTier,
     designNeeded,
+    quickLoopEligible,
     signals: {
       touchedFileCount,
       touchedModuleCount,

@@ -73,6 +73,14 @@ export {
   type UpdateHandoffPipelineStateInput,
 } from "./repositories/handoff-sqlite-repo";
 export {
+  HANDOFF_V160_MIGRATION_STATEMENTS,
+  createAutonomyLedgerSqliteRepo,
+  type AutonomyLedgerSqliteRepo,
+  type AutonomyLedgerSqliteRepoOptions,
+  type FindingDecisionRecord,
+  type FrictionLogRecord,
+} from "./repositories/autonomy-ledger-sqlite-repo";
+export {
   createHandoffDriverService,
   type HandoffDriverService,
   type HandoffDriverServiceDeps,

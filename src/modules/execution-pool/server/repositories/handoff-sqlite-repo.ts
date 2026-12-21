@@ -30,6 +30,7 @@ import { REVIEW_GATE_MIGRATION_STATEMENTS } from "@/src/modules/review-gate/serv
 import { SPEC_PLANNER_MIGRATION_STATEMENTS } from "@/src/modules/spec-planner/server";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
 import { EXECUTION_POOL_MIGRATION_STATEMENTS } from "./execution-pool-sqlite-repo";
+import { HANDOFF_V160_MIGRATION_STATEMENTS } from "./autonomy-ledger-sqlite-repo";
 
 export const HANDOFF_MIGRATION_STATEMENTS: readonly string[] = [
   "CREATE TABLE IF NOT EXISTS handoff_pipelines (pipeline_id TEXT PRIMARY KEY, run_id TEXT NOT NULL UNIQUE, project_id TEXT NOT NULL, environment_id TEXT, workspace_root TEXT, host_id TEXT, parent_thread_id TEXT, route_kind TEXT NOT NULL, title TEXT NOT NULL, goal TEXT NOT NULL, quality_loop_mode TEXT NOT NULL, max_fix_rounds INTEGER NOT NULL, auto_escalate_failures INTEGER NOT NULL, max_parallel_workers INTEGER NOT NULL, pilot_first_required INTEGER NOT NULL, allow_green_auto_advance INTEGER NOT NULL, stage TEXT NOT NULL, status TEXT NOT NULL, fix_round INTEGER NOT NULL, current_wave_index INTEGER NOT NULL, wave_tasks_json TEXT NOT NULL, error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, completed_at INTEGER)",
@@ -74,6 +75,8 @@ export interface CreateHandoffPipelineInput {
   maxParallelWorkers: number;
   pilotFirstRequired: boolean;
   parallelResearchEnabled?: boolean;
+  riskTier?: "low" | "medium" | "high";
+  quickLoopEligible?: boolean;
   allowGreenAutoAdvance: boolean;
   stage: HandoffStage;
   waveTasks: HandoffWaveTask[];
@@ -162,6 +165,8 @@ interface HandoffPipelineRow {
   max_parallel_workers: number;
   pilot_first_required: number;
   parallel_research_enabled: number | null;
+  risk_tier: string | null;
+  quick_loop_eligible: number | null;
   allow_green_auto_advance: number;
   stage: string;
   status: string;
@@ -236,6 +241,12 @@ function toPipelineRecord(row: HandoffPipelineRow): HandoffPipelineRecord {
     ...(typeof row.parallel_research_enabled === "number"
       ? { parallelResearchEnabled: row.parallel_research_enabled !== 0 }
       : {}),
+    ...(row.risk_tier === "low" || row.risk_tier === "medium" || row.risk_tier === "high"
+      ? { riskTier: row.risk_tier }
+      : {}),
+    ...(typeof row.quick_loop_eligible === "number"
+      ? { quickLoopEligible: row.quick_loop_eligible !== 0 }
+      : {}),
     allowGreenAutoAdvance: row.allow_green_auto_advance !== 0,
     stage: row.stage,
     status: row.status,
@@ -279,7 +290,7 @@ function pipelineSelectColumns(): string {
   return "pipeline_id, run_id, project_id, environment_id, workspace_root, host_id, parent_thread_id, " +
     "route_kind, work_type, title, goal, quality_loop_mode, max_fix_rounds, coder_fix_attempts, " +
     "fixer_escalation_attempts, auto_escalate_failures, " +
-    "max_parallel_workers, pilot_first_required, parallel_research_enabled, allow_green_auto_advance, stage, status, fix_round, " +
+    "max_parallel_workers, pilot_first_required, parallel_research_enabled, risk_tier, quick_loop_eligible, allow_green_auto_advance, stage, status, fix_round, " +
     "current_wave_index, wave_tasks_json, error, created_at, updated_at, completed_at";
 }
 
@@ -318,11 +329,30 @@ export function createHandoffSqliteRepo(
   const nowFn = options?.nowFn ?? (() => Date.now());
   let db: Database.Database | null = options?.db ?? null;
 
+  let v160ColumnsEnsured = false;
+
   function ensureDb(): Database.Database {
     if (db === null) {
       db = bb.storage.database();
     }
     db.pragma("foreign_keys = ON");
+    if (!v160ColumnsEnsured) {
+      try {
+        const cols = db.prepare("PRAGMA table_info(handoff_pipelines)").all() as Array<{ name: string }>;
+        if (cols.length > 0) {
+          const names = new Set(cols.map((c) => c.name));
+          if (!names.has("risk_tier")) {
+            db.exec("ALTER TABLE handoff_pipelines ADD COLUMN risk_tier TEXT");
+          }
+          if (!names.has("quick_loop_eligible")) {
+            db.exec("ALTER TABLE handoff_pipelines ADD COLUMN quick_loop_eligible INTEGER");
+          }
+          v160ColumnsEnsured = true;
+        }
+      } catch {
+        // Table may not exist yet before migrate() runs.
+      }
+    }
     return db;
   }
 
@@ -342,6 +372,7 @@ export function createHandoffSqliteRepo(
       ...HANDOFF_MIGRATION_STATEMENTS,
       ...HANDOFF_TWO_TIER_MIGRATION_STATEMENTS,
       ...HANDOFF_RESEARCH_FANOUT_MIGRATION_STATEMENTS,
+      ...HANDOFF_V160_MIGRATION_STATEMENTS,
     ];
     bb.storage.migrate(target, statements);
     logger.info("migrate", "Handoff SQLite migrations applied", {
@@ -358,9 +389,9 @@ export function createHandoffSqliteRepo(
         "INSERT INTO handoff_pipelines (pipeline_id, run_id, project_id, environment_id, workspace_root, host_id, " +
           "parent_thread_id, route_kind, work_type, title, goal, quality_loop_mode, max_fix_rounds, " +
           "coder_fix_attempts, fixer_escalation_attempts, auto_escalate_failures, " +
-          "max_parallel_workers, pilot_first_required, parallel_research_enabled, allow_green_auto_advance, stage, status, fix_round, " +
+          "max_parallel_workers, pilot_first_required, parallel_research_enabled, risk_tier, quick_loop_eligible, allow_green_auto_advance, stage, status, fix_round, " +
           "current_wave_index, wave_tasks_json, error, created_at, updated_at, completed_at) VALUES " +
-          "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, ?, NULL, ?, ?, NULL)",
+          "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, ?, NULL, ?, ?, NULL)",
       ).run(
         pipelineId,
         input.runId,
@@ -381,6 +412,8 @@ export function createHandoffSqliteRepo(
         input.maxParallelWorkers,
         input.pilotFirstRequired ? 1 : 0,
         input.parallelResearchEnabled === undefined ? null : input.parallelResearchEnabled ? 1 : 0,
+        input.riskTier ?? null,
+        input.quickLoopEligible === undefined ? null : input.quickLoopEligible ? 1 : 0,
         input.allowGreenAutoAdvance ? 1 : 0,
         input.stage,
         stringifyJsonArray(input.waveTasks),

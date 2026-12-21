@@ -123,6 +123,8 @@ export const handoffPipelineRecordSchema = z.strictObject({
   maxParallelWorkers: z.number().int().positive(),
   pilotFirstRequired: z.boolean(),
   parallelResearchEnabled: z.boolean().optional(),
+  riskTier: z.enum(["low", "medium", "high"]).optional(),
+  quickLoopEligible: z.boolean().optional(),
   allowGreenAutoAdvance: z.boolean(),
   stage: handoffStageSchema,
   status: handoffPipelineStatusSchema,
@@ -183,6 +185,7 @@ export const handoffAutoTriageDecisionSchema = z.strictObject({
   sizeTier: z.enum(["small", "medium", "large"]),
   riskTier: z.enum(["low", "medium", "high"]),
   designNeeded: z.boolean(),
+  quickLoopEligible: z.boolean().optional(),
   signals: handoffAutoTriageSignalsSchema,
   reasons: z.array(z.string().min(1)),
 });

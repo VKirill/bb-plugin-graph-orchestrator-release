@@ -1,0 +1,18 @@
+# Architecture Decision Records (ADRs)
+
+Every architectural decision in `bb-plugin-graph-orchestrator` is recorded here with **context**, **external talks / empirical evidence**, **decision**, and **consequences**.
+
+> [!IMPORTANT]
+> **Maintenance Rule:** Any change that alters pipeline routing, state-machine transitions, review/verification gates, memory/storage schemas, or autonomy policies MUST add or update an ADR here and record an entry in [CHANGELOG.md](../../CHANGELOG.md).
+
+## Index
+
+| ADR | Status | Title | Key Sources / Talks |
+|---|---|---|---|
+| [ADR-001](ADR-001-server-driven-handoff-and-model-inversion.md) | Accepted | Server-Driven Handoff State Machine & Cross-Family Model Inversion | Factory (`PEkRWqhBbl4`), PostHog (`bQp756z71R0`), Qodo (`u97zh6Rx8to`), Rexmore (`dYh7TQkuYFE`) |
+| [ADR-002](ADR-002-managed-worktrees-and-git-delivery.md) | Accepted | Native BB Managed Worktrees & Configurable Git Delivery | Sonar (`c3Zw3I_aowU`), Factory (`PEkRWqhBbl4`), DeepMind (`GURwzKssTnk`) |
+| [ADR-003](ADR-003-stage-thread-ui-formatting.md) | Accepted | Non-Destructive Content Script Formatting for Stage Threads | Live BB operator UX audit (2026-12-21) |
+| [ADR-004](ADR-004-typed-review-triage-and-resilient-planner.md) | Accepted | Typed Review Triage, Safety Override, Transient Retries & Opus 5.6 | Anthropic (`_uyN-ie7L9g`), Databricks (`TqWEJhxcWzk`), Kiro (`dhlpFrzDyoU`), 3-model live planner audit |
+| [ADR-005](ADR-005-autonomy-envelope-and-finding-ledger.md) | Accepted | Finding Decision Ledger & Earned Autonomy Track Record | Aviator (`Hs6nyeN5-bw`), Anthropic (`_uyN-ie7L9g`), Qodo (`u97zh6Rx8to`) |
+| [ADR-006](ADR-006-two-way-door-quick-loop-and-ci-classifier.md) | Accepted | Two-Way Door Quick-Loop, CI Failure Classifier & Hung-Thread Watchdog | Kent C. Dodds (`Zo4hSRXD1Ww`), Sonar Gitar (`d9EXwn1Eshs`), DeepMind (`AnUH-wLTizU`), UiPath (`L7hEflQAQeg`), Kiro (`dhlpFrzDyoU`) |
+| [ADR-007](ADR-007-friction-log-and-post-delivery-verification.md) | Accepted | Structured Friction Log & Post-Delivery Outcome Verification | Cognition/Devin (`G5HSZdJKzCQ`), Kent C. Dodds (`Zo4hSRXD1Ww`), DeepMind (`GURwzKssTnk`) |

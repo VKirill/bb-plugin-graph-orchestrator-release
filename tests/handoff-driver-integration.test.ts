@@ -328,7 +328,7 @@ describe("handoff driver SQLite, RPC, and tool integration", () => {
       const rows = database
         .prepare("SELECT id FROM _bb_migrations ORDER BY id ASC")
         .all() as Array<{ id: number }>;
-      expect(rows.map(row => row.id)).toEqual(Array.from({ length: 73 }, (_unused, index) => index));
+      expect(rows.map(row => row.id)).toEqual(Array.from({ length: 79 }, (_unused, index) => index));
 
       const started = await env.host.harness.behavior.callRpc("handoffStartPipeline", {
         runId: "run-handoff-rpc",

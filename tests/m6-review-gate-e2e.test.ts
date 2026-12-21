@@ -265,12 +265,12 @@ describe("m6 review-gate composed server and host end-to-end", () => {
   it("boots with 64 migrations, 14 tools, 50 RPCs, 17 host methods, and a SQLite-free host bundle", async () => {
     const env = createComposedEnv();
     try {
-      expect(ALL_MIGRATION_STATEMENTS).toHaveLength(92);
+      expect(ALL_MIGRATION_STATEMENTS).toHaveLength(98);
       const migrationRows = env.host.bb.storage.database()
         .prepare("SELECT id FROM _bb_migrations ORDER BY id ASC")
         .all() as Array<{ id: number }>;
       expect(migrationRows.map(row => row.id)).toEqual(
-        Array.from({ length: 92 }, (_unused, index) => index),
+        Array.from({ length: 98 }, (_unused, index) => index),
       );
 
       expect(ALL_PLUGIN_TOOL_NAMES).toHaveLength(26);

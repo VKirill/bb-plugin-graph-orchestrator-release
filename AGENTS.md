@@ -7,6 +7,7 @@ Follow the `~/workspace/getbb-service` workspace standards. Keep all system docu
 - `reference/sma/` and `reference/sma-analysis/` are strictly read-only reference archives. Never import from, modify, or include `reference/**` in `tsconfig.json`, `vitest`, `eslint`, or plugin build artifacts.
 - Feature-detect optional `VKirill/bb` (`vk/experimental`) hooks inside `src/modules/core-bridge/` and preserve working stock-BB `0.52.0` fallbacks so clean-slate `test-bench` passes on Linux (`ovh-ci`), macOS (`mini-ci`), and Windows (`win-ci`).
 - Store credentials only in `bb env-catalog` or BB plugin secrets (reference only secret names). Run `npm run typecheck`, `npm test`, and `npm run build` before pushing. Live BB installs are GitHub-only.
+- **Changelog & ADR Discipline (mandatory):** Every behavioral change, bug fix, or release MUST update `CHANGELOG.md` (recording what changed, why / what incident triggered it, and which talks or sources informed it) and add/update an ADR in `docs/adr/` whenever routing, state-machine, review/verification, storage, or autonomy policy changes.
 - BB owns `.bb/chats`; never edit or commit chat history.
 <!-- bb-project-folders:agents:end -->
 
