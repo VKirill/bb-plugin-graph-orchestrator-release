@@ -15,6 +15,7 @@ import {
   type CreateManagedWorktreeParams,
   type CreateManagedWorktreeResult,
   type EnvCatalogKeyStatus,
+  type InspectThreadCompletionParams,
   type ListManagedWorktreesParams,
   type ManagedWorktreeSummary,
   type ProbeEnvCatalogKeysParams,
@@ -30,6 +31,7 @@ import {
   type ResolvedThreadWorkspace,
   type SendSystemNoticeResult,
   type SpawnKeyedThreadResult,
+  type ThreadCompletionSnapshot,
   type UpdateThreadPluginMetadataParams,
 } from "../repositories/bb-runtime-repo";
 
@@ -111,6 +113,7 @@ export interface CoreBridgeService {
     options?: RequestUserInputOptions,
   ): Promise<RequestUserInputResult<TValue>>;
   resolveThreadWorkspace(params: ResolveThreadWorkspaceParams): Promise<ResolvedThreadWorkspace>;
+  inspectThreadCompletion(params: InspectThreadCompletionParams): Promise<ThreadCompletionSnapshot>;
   resolveEnvironmentWorkspace(params: ResolveEnvironmentWorkspaceParams): Promise<ResolvedEnvironmentWorkspace>;
   resolveProjectWorkspace(params: ResolveProjectWorkspaceParams): Promise<ResolvedProjectWorkspace>;
   createManagedWorktree(params: CreateManagedWorktreeParams): Promise<CreateManagedWorktreeResult>;
@@ -342,6 +345,10 @@ export function createCoreBridgeService(
 
     resolveThreadWorkspace(params: ResolveThreadWorkspaceParams): Promise<ResolvedThreadWorkspace> {
       return runTrackedOperation("resolveThreadWorkspace", () => repo.resolveThreadWorkspace(params));
+    },
+
+    inspectThreadCompletion(params: InspectThreadCompletionParams): Promise<ThreadCompletionSnapshot> {
+      return runTrackedOperation("inspectThreadCompletion", () => repo.inspectThreadCompletion(params));
     },
 
     resolveEnvironmentWorkspace(params: ResolveEnvironmentWorkspaceParams): Promise<ResolvedEnvironmentWorkspace> {

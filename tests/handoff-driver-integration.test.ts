@@ -107,6 +107,7 @@ function createHandoffIntegrationEnv(): HandoffIntegrationEnv {
     threads: {
       spawn: (args: unknown) => Promise<unknown>;
       get: (args: unknown) => Promise<unknown>;
+      output: (args: unknown) => Promise<unknown>;
       send: (...args: unknown[]) => Promise<unknown>;
     };
   };
@@ -139,6 +140,7 @@ function createHandoffIntegrationEnv(): HandoffIntegrationEnv {
       threads: {
         spawn: (args: unknown) => proxiedSdk.threads.spawn(args),
         get: (args: unknown) => proxiedSdk.threads.get(args),
+        output: (args: unknown) => proxiedSdk.threads.output(args),
         send: (...args: unknown[]) => proxiedSdk.threads.send(...args),
       },
     },
@@ -621,6 +623,73 @@ describe("handoff driver SQLite, RPC, and tool integration", () => {
       expect(threadByStageKey(stateAfter.stageThreads, "wave_exec:w0:main").status).toBe("archived");
       expect(stateAfter.pipeline).toMatchObject({ stage: "failed", status: "failed" });
       expect(stateAfter.pipeline.error).toContain("archived");
+    } finally {
+      await disposeHandoffIntegrationEnv(env);
+    }
+  });
+
+  it("reconciles missed thread.idle completions on restart and skips empty fresh threads", async () => {
+    const env = createHandoffIntegrationEnv();
+    try {
+      const started = await env.handoffDriverService.startPipeline({
+        runId: "run-handoff-reconcile",
+        projectId: "proj-handoff-test",
+        parentThreadId: "thr-parent",
+        routeKind: "feature",
+        title: "Restart-proof reconcile test",
+        goal: "Recover a completed spec_architect stage whose thread.idle event fired during plugin restart.",
+        pilotFirstRequired: false,
+      });
+      expect(started.ok).toBe(true);
+      const before = statusFor(env, "run-handoff-reconcile");
+      const specThread = threadByStageKey(before.stageThreads, "spec_architect");
+      expect(specThread.status).toBe("running");
+
+      // Case 1: Fresh thread showing idle with null output (<30s old) must NOT be finalized early.
+      env.host.harness.sdk.stub("threads.get", async () =>
+        makeThreadResponse(specThread.threadId, "proj-handoff-test", "idle"),
+      );
+      env.host.harness.sdk.stub("threads.output", async () => ({ output: null }));
+
+      const skipped = await env.handoffDriverService.reconcileRunningPipelines();
+      expect(skipped).toEqual({ checkedPipelines: 1, reconciledThreads: 0 });
+      expect(statusFor(env, "run-handoff-reconcile").pipeline).toMatchObject({
+        stage: "spec_architect",
+        status: "running",
+      });
+
+      // Case 2: Thread completed with real assistant output while plugin was reloading.
+      const wavePlan: HandoffWaveTask[] = [
+        {
+          nodeId: "guard-core",
+          title: "Core guard",
+          waveIndex: 0,
+          ownsPaths: ["src/guard.php"],
+          dependsOn: [],
+          isPilot: true,
+          prompt: "Add anti-spam core guard.",
+        },
+      ];
+      env.host.harness.sdk.stub("threads.output", async () => ({
+        output: [
+          "HANDOFF_STATUS: pass",
+          "HANDOFF_SUMMARY: Built 1-task plan.",
+          "HANDOFF_BLOCKERS: []",
+          "HANDOFF_WAVE_TASKS:",
+          JSON.stringify(wavePlan),
+        ].join("\n"),
+      }));
+
+      const recovered = await env.handoffDriverService.reconcileRunningPipelines();
+      expect(recovered).toEqual({ checkedPipelines: 1, reconciledThreads: 1 });
+
+      const after = statusFor(env, "run-handoff-reconcile");
+      expect(after.pipeline).toMatchObject({
+        stage: "plan_critic",
+        status: "running",
+      });
+      expect(threadByStageKey(after.stageThreads, "spec_architect").status).toBe("completed");
+      expect(threadByStageKey(after.stageThreads, "plan_critic").status).toBe("running");
     } finally {
       await disposeHandoffIntegrationEnv(env);
     }

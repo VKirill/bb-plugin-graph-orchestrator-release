@@ -806,9 +806,9 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
   registerGrowthPacksTools(bb, { service: growthPacksService, coreBridgeService });
   coreBridgeService.scheduleIsolatedJob({
     name: "watchdog-24x7",
-    cron: "*/2 * * * *",
+    cron: "*/1 * * * *",
     timeoutMs: 30000,
-    run: () => {
+    run: async (signal) => {
       const activeRuns = dagRunService.listRuns({ status: "active" });
       for (const run of activeRuns) {
         try {
@@ -820,8 +820,35 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
           });
         }
       }
+      try {
+        const reconciled = await handoffDriverService.reconcileRunningPipelines(signal);
+        if (reconciled.reconciledThreads > 0) {
+          logger.info("schedule", "Watchdog reconciled missed handoff completions", reconciled);
+        }
+      } catch (error) {
+        logger.warn("schedule", "Handoff reconciliation sweep failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     },
   });
+  const startupReconcileTimer = setTimeout(() => {
+    void handoffDriverService.reconcileRunningPipelines().then(
+      (reconciled) => {
+        if (reconciled.reconciledThreads > 0) {
+          logger.info("startup", "Startup sweep reconciled missed handoff completions", reconciled);
+        }
+      },
+      (error) => {
+        logger.debug("startup", "Startup handoff reconciliation skipped", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      },
+    );
+  }, 3000);
+  if (typeof startupReconcileTimer.unref === "function") {
+    startupReconcileTimer.unref();
+  }
   coreBridgeService.scheduleIsolatedJob({
     name: "sleep-distiller-nightly",
     cron: "0 3 * * *",

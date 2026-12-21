@@ -177,6 +177,18 @@ export interface ResolvedThreadWorkspace {
   branchName: string | null;
 }
 
+export interface InspectThreadCompletionParams {
+  threadId: string;
+  signal?: AbortSignal;
+}
+
+export interface ThreadCompletionSnapshot {
+  threadId: string;
+  state: "running" | "idle" | "failed" | "archived" | "unknown";
+  output: string | null;
+  error: string | null;
+}
+
 export interface ResolveThreadWorkspaceParams {
   threadId: string;
   signal?: AbortSignal;
@@ -302,6 +314,7 @@ export interface BbRuntimeRepo {
     options?: RequestUserInputOptions,
   ): Promise<RequestUserInputResult<TValue>>;
   resolveThreadWorkspace(params: ResolveThreadWorkspaceParams): Promise<ResolvedThreadWorkspace>;
+  inspectThreadCompletion(params: InspectThreadCompletionParams): Promise<ThreadCompletionSnapshot>;
   resolveEnvironmentWorkspace(params: ResolveEnvironmentWorkspaceParams): Promise<ResolvedEnvironmentWorkspace>;
   resolveProjectWorkspace(params: ResolveProjectWorkspaceParams): Promise<ResolvedProjectWorkspace>;
   createManagedWorktree(params: CreateManagedWorktreeParams): Promise<CreateManagedWorktreeResult>;
@@ -1425,6 +1438,80 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     return resolved;
   }
 
+  async function inspectThreadCompletion(
+    params: InspectThreadCompletionParams,
+  ): Promise<ThreadCompletionSnapshot> {
+    const unknown: ThreadCompletionSnapshot = {
+      threadId: params.threadId,
+      state: "unknown",
+      output: null,
+      error: null,
+    };
+    const sdk = safeRead(() => bb.sdk);
+    const threads = sdk?.threads;
+    if (threads === undefined || typeof threads.get !== "function") {
+      return unknown;
+    }
+    try {
+      const rawThread = await threads.get({
+        threadId: params.threadId,
+        ...(params.signal === undefined ? {} : { signal: params.signal }),
+      });
+      const rec = asRecord(rawThread);
+      const threadObj = asRecord(rec?.["thread"]) ?? rec;
+      if (threadObj === undefined) {
+        return unknown;
+      }
+      if (
+        (threadObj["archivedAt"] !== null && threadObj["archivedAt"] !== undefined) ||
+        (threadObj["deletedAt"] !== null && threadObj["deletedAt"] !== undefined)
+      ) {
+        return { threadId: params.threadId, state: "archived", output: null, error: null };
+      }
+      const status = typeof threadObj["status"] === "string" ? threadObj["status"].toLowerCase() : "";
+      const runtime = asRecord(threadObj["runtime"]);
+      const displayStatus = typeof runtime?.["displayStatus"] === "string"
+        ? runtime["displayStatus"].toLowerCase()
+        : "";
+      const failure = asRecord(runtime?.["failure"]) ?? asRecord(threadObj["failedTurn"]);
+      if (status === "failed" || status === "error" || displayStatus === "failed" || failure !== undefined) {
+        const errMsg =
+          typeof failure?.["message"] === "string"
+            ? failure["message"]
+            : typeof failure?.["error"] === "string"
+              ? failure["error"]
+              : "thread failed";
+        return { threadId: params.threadId, state: "failed", output: null, error: errMsg };
+      }
+      if (status === "idle" || displayStatus === "idle") {
+        let output: string | null = null;
+        if (typeof threads.output === "function") {
+          try {
+            const outRes = await threads.output({
+              threadId: params.threadId,
+              ...(params.signal === undefined ? {} : { signal: params.signal }),
+            });
+            const outRec = asRecord(outRes);
+            output = typeof outRec?.["output"] === "string" ? outRec["output"] : null;
+          } catch {
+            output = null;
+          }
+        }
+        return { threadId: params.threadId, state: "idle", output, error: null };
+      }
+      if (status === "active" || status === "running" || status === "pending") {
+        return { threadId: params.threadId, state: "running", output: null, error: null };
+      }
+      return unknown;
+    } catch (error) {
+      logger.debug("inspectThreadCompletion", "Thread completion probe failed", {
+        threadId: params.threadId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return unknown;
+    }
+  }
+
   async function resolveEnvironmentWorkspace(
     params: ResolveEnvironmentWorkspaceParams,
   ): Promise<ResolvedEnvironmentWorkspace> {
@@ -1969,6 +2056,7 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     publishRealtime,
     requestUserInput,
     resolveThreadWorkspace,
+    inspectThreadCompletion,
     resolveEnvironmentWorkspace,
     resolveProjectWorkspace,
     createManagedWorktree,

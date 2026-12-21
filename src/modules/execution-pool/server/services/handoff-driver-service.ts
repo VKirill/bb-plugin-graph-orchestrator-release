@@ -67,7 +67,7 @@ export interface HandoffDriverServiceDeps {
   handoffRepo: HandoffSqliteRepo;
   executionPoolService: Pick<ExecutionPoolService, "spawnRoleThread">;
   coreBridgeService: Pick<CoreBridgeService, "notifyThread" | "publishRealtime"> &
-    Partial<Pick<CoreBridgeService, "resolveThreadWorkspace">>;
+    Partial<Pick<CoreBridgeService, "resolveThreadWorkspace" | "inspectThreadCompletion">>;
   runStage0Check?: (input: HandoffStage0CheckInput) => Promise<HandoffStage0CheckResult> | HandoffStage0CheckResult;
   resolveProjectContext?: (pipeline: HandoffPipelineRecord) => Promise<string | null>;
   runContentAiDetect?: (text: string) => Promise<AiSlopAnalysisResult>;
@@ -104,6 +104,7 @@ export interface HandoffDriverService {
   listPipelines(input?: HandoffListPipelinesCallInput): HandoffListPipelinesOutput;
   pauseOrResume(input: HandoffPauseOrResumeCallInput): Promise<HandoffPauseOrResumeOutput>;
   getSidebarThreadStatuses(input: HandoffSidebarThreadStatusesCallInput): HandoffSidebarThreadStatusesOutput;
+  reconcileRunningPipelines(signal?: AbortSignal): Promise<{ checkedPipelines: number; reconciledThreads: number }>;
 }
 
 const DEFAULT_MAX_PARALLEL_WORKERS = 3;
@@ -879,6 +880,82 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
     });
   }
 
+  async function reconcileRunningPipelines(
+    signal?: AbortSignal,
+  ): Promise<{ checkedPipelines: number; reconciledThreads: number }> {
+    if (typeof coreBridgeService.inspectThreadCompletion !== "function") {
+      return { checkedPipelines: 0, reconciledThreads: 0 };
+    }
+    const runningPipelines = handoffRepo.listPipelines({ status: "running", limit: 50 });
+    let reconciledThreads = 0;
+    const isAborted = (): boolean => signal?.aborted === true;
+    for (const pipeline of runningPipelines) {
+      if (isAborted()) {
+        break;
+      }
+      const runningStages = handoffRepo
+        .listStageThreads(pipeline.pipelineId)
+        .filter((st) => st.status === "running");
+      for (const stageThread of runningStages) {
+        if (isAborted()) {
+          break;
+        }
+        try {
+          const snap = await coreBridgeService.inspectThreadCompletion({
+            threadId: stageThread.threadId,
+            ...(signal === undefined ? {} : { signal }),
+          });
+          if (snap.state === "idle") {
+            const hasOutput = typeof snap.output === "string" && snap.output.trim() !== "";
+            const ageMs = nowFn() - stageThread.createdAt;
+            if (!hasOutput && ageMs < 30_000) {
+              continue;
+            }
+            logger.info("reconcileRunningPipelines", "Recovered missed thread.idle completion", {
+              runId: pipeline.runId,
+              stage: stageThread.stage,
+              stageKey: stageThread.stageKey,
+              threadId: stageThread.threadId,
+            });
+            await handleThreadIdle({
+              threadId: stageThread.threadId,
+              lastAssistantText: snap.output,
+            });
+            reconciledThreads += 1;
+          } else if (snap.state === "failed") {
+            logger.warn("reconcileRunningPipelines", "Recovered missed thread.failed completion", {
+              runId: pipeline.runId,
+              stage: stageThread.stage,
+              threadId: stageThread.threadId,
+            });
+            await handleThreadFailed({
+              threadId: stageThread.threadId,
+              error: snap.error,
+            });
+            reconciledThreads += 1;
+          } else if (snap.state === "archived") {
+            logger.warn("reconcileRunningPipelines", "Recovered missed thread.archived completion", {
+              runId: pipeline.runId,
+              stage: stageThread.stage,
+              threadId: stageThread.threadId,
+            });
+            await handleThreadArchived({
+              threadId: stageThread.threadId,
+            });
+            reconciledThreads += 1;
+          }
+        } catch (error) {
+          logger.debug("reconcileRunningPipelines", "Stage thread reconciliation skipped", {
+            runId: pipeline.runId,
+            threadId: stageThread.threadId,
+            error: normalizeError(error),
+          });
+        }
+      }
+    }
+    return { checkedPipelines: runningPipelines.length, reconciledThreads };
+  }
+
   return {
     startPipeline,
     handleThreadIdle,
@@ -888,5 +965,6 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
     listPipelines,
     pauseOrResume,
     getSidebarThreadStatuses,
+    reconcileRunningPipelines,
   };
 }

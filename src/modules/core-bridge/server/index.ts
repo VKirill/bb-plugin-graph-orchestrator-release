@@ -30,6 +30,7 @@ export {
   type DetachToolCallResult,
   type EnvCatalogKeyStatus,
   type FoundKeyedThread,
+  type InspectThreadCompletionParams,
   type ProbeEnvCatalogKeysParams,
   type RegisterIsolatedScheduleParams,
   type RegisterIsolatedScheduleResult,
@@ -49,6 +50,7 @@ export {
   type SendSystemNoticeResult,
   type SpawnKeyedThreadParams,
   type SpawnKeyedThreadResult,
+  type ThreadCompletionSnapshot,
   type ThreadKeyRecord,
   type UpdateThreadPluginMetadataParams,
 } from "./repositories/bb-runtime-repo";
