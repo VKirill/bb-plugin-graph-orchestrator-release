@@ -148,6 +148,62 @@ function stageOrderForPipeline(
   ];
 }
 
+export function formatWaveExecutionDetail(
+  pipeline: Pick<HandoffPipelineRecord, "waveTasks">,
+  matchingThreads: readonly Pick<HandoffStageThreadRecord, "status" | "verdict" | "nodeId" | "waveIndex">[],
+): string {
+  const totalTasks = pipeline.waveTasks.length;
+  const doneCount = matchingThreads.filter((record) => record.status === "completed" && record.verdict === "pass").length;
+  const baseTasks = String(doneCount) + "/" + String(totalTasks) + " задач";
+  if (totalTasks <= 1) {
+    return baseTasks;
+  }
+  const waveIndices = [...new Set(pipeline.waveTasks.map((task) => task.waveIndex))].sort((a, b) => a - b);
+  if (waveIndices.length <= 1) {
+    return baseTasks + " (" + String(totalTasks) + " параллельно)";
+  }
+  const passedNodeIds = new Set(
+    matchingThreads
+      .filter((record) => record.status === "completed" && record.verdict === "pass" && record.nodeId !== null)
+      .map((record) => record.nodeId!),
+  );
+  let activeWavePos = waveIndices.length - 1;
+  for (let i = 0; i < waveIndices.length; i += 1) {
+    const waveTasks = pipeline.waveTasks.filter((task) => task.waveIndex === waveIndices[i]);
+    if (waveTasks.some((task) => !passedNodeIds.has(task.nodeId))) {
+      activeWavePos = i;
+      break;
+    }
+  }
+  const activeWaveIndex = waveIndices[activeWavePos]!;
+  const activeWaveTasks = pipeline.waveTasks.filter((task) => task.waveIndex === activeWaveIndex);
+  const isPilotWave = activeWaveTasks.length === 1 && activeWaveTasks[0]?.isPilot === true;
+  const waveMode =
+    isPilotWave
+      ? " (пилот)"
+      : activeWaveTasks.length > 1
+        ? " (" + String(activeWaveTasks.length) + " параллельно)"
+        : "";
+  const nextWaveIndex = waveIndices[activeWavePos + 1];
+  const nextWaveCount = nextWaveIndex === undefined
+    ? 0
+    : pipeline.waveTasks.filter((task) => task.waveIndex === nextWaveIndex).length;
+  const nextHint =
+    activeWaveTasks.length === 1 && nextWaveCount > 1
+      ? " · далее " + String(nextWaveCount) + " параллельно"
+      : "";
+  return (
+    "волна " +
+    String(activeWavePos + 1) +
+    "/" +
+    String(waveIndices.length) +
+    waveMode +
+    " · " +
+    baseTasks +
+    nextHint
+  );
+}
+
 function buildLiveStageRows(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
@@ -185,8 +241,7 @@ function buildLiveStageRows(
       } else if (matching.length > 1 && (item.stage === "content_voice_review" || item.stage === "content_revise" || item.stage === "fixer")) {
         detail = "круг " + String(matching.length);
       } else if (item.stage === "wave_exec" && pipeline.waveTasks.length > 0) {
-        const doneCount = matching.filter((record) => record.status === "completed" && record.verdict === "pass").length;
-        detail = String(doneCount) + "/" + String(pipeline.waveTasks.length) + " задач";
+        detail = formatWaveExecutionDetail(pipeline, matching);
       }
     }
 

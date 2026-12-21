@@ -295,14 +295,7 @@ export function createLearningLoopService(deps: LearningLoopServiceDeps): Learni
         );
         const rules = grounding.rulesMarkdown?.trim() ?? "";
         if (rules !== "") {
-          sections.push("Project Standing Rules (.orchestrator/wiki/RULES.md):\n" + rules.slice(0, 1200));
-        }
-        const localSkills = grounding.projectLocalSkills ?? [];
-        if (localSkills.length > 0) {
-          sections.push(
-            "Project-Local Skills (inside this repo's .agents/skills/ — prefer over generic assumptions):\n" +
-              localSkills.slice(0, 12).map((s) => `- ${s}`).join("\n"),
-          );
+          sections.push("Project Standing Rules (.orchestrator/wiki/RULES.md):\n" + rules.slice(0, 900));
         }
       } catch {
         // Best-effort workspace warmup.

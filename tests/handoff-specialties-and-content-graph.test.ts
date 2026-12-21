@@ -211,7 +211,7 @@ describe("specialty routing across parallel wave tasks", () => {
       ["ui", "frontend-worker"],
     ]);
     expect(spawned[0]?.threads[0]?.prompt).toContain("src/server/api");
-    expect(spawned[0]?.threads[0]?.prompt).toContain("approved mixed-specialty wave decomposition");
+    expect(spawned[0]?.threads[0]?.prompt).not.toContain("approved mixed-specialty wave decomposition");
     expect(spawned[0]?.threads[0]?.prompt).toContain("Passport: mixed specialty verification context.");
     expect(spawned[0]?.threads[1]?.prompt).toContain("src/ui/screens");
     expect(spawned[0]?.threads[1]?.prompt).toContain("Act as the frontend-worker specialist for workType frontend-design.");
@@ -481,7 +481,7 @@ describe("2026-2027 hierarchical stage prompts", () => {
 
   it("embeds project context, specialty skills, upstream verdicts, and a hard handoff_context bound", () => {
     const longSummary = "upstream evidence " + "x".repeat(30000);
-    const upstream = Array.from({ length: 5 }, (_unused, index) => makeStageThread({
+    const upstream = Array.from({ length: 10 }, (_unused, index) => makeStageThread({
       stage: "wave_exec",
       stageKey: "wave_exec:w0:api-" + String(index),
       threadId: "thr-upstream-" + String(index),
@@ -491,10 +491,10 @@ describe("2026-2027 hierarchical stage prompts", () => {
       blockers: ["missing migration rollback evidence"],
     }));
     const pipeline = makePipeline({
-      workType: "backend",
-      waveTasks: [makeTask("api", { workType: "backend" })],
+      workType: "frontend-design",
+      waveTasks: [makeTask("ui", { workType: "frontend-design" })],
     });
-    const prompt = buildHierarchicalStagePrompt("wave_exec", pipeline, {
+    const prompt = buildHierarchicalStagePrompt("merge_judge", pipeline, {
       task: pipeline.waveTasks[0],
       upstreamStageThreads: upstream,
       projectContextSummary: "Passport summary: preserve stock BB fallbacks.",
@@ -503,8 +503,8 @@ describe("2026-2027 hierarchical stage prompts", () => {
     expect(prompt).toContain("<handoff_context>");
     expect(prompt).toContain("<stage_mission>");
     expect(prompt).toContain("Passport summary: preserve stock BB fallbacks.");
-    expect(prompt).toContain("Active workType: backend");
-    expect(prompt).toContain("ast-grep-outline, ci-testing");
+    expect(prompt).toContain("Active workType: frontend-design");
+    expect(prompt).toContain("modern-web-guidance, ui-review");
     expect(prompt).toContain("verdict=pass");
     expect(prompt).toContain("missing migration rollback evidence");
     const contextMatch = prompt.match(/<handoff_context>\n([\s\S]*?)\n<\/handoff_context>/);

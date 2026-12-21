@@ -558,6 +558,26 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     },
     resolveProjectContext: async (pipeline) => {
       const sections: string[] = [];
+      const activeWorkType = pipeline.workType ?? "backend";
+      const domainMap: Record<string, string> = {
+        backend: "engineering",
+        "frontend-design": "design-ui",
+        "content-post": "organic-social",
+        "marketing-ads": "paid-ads",
+        "research-docs": "research",
+      };
+      const workDomain = domainMap[activeWorkType] ?? "engineering";
+      const geneComponentsByWorkType: Record<string, readonly string[]> = {
+        backend: ["code-worker", "backend", "fixer", "code-critic", "spec-architect", "all"],
+        "frontend-design": ["frontend-worker", "frontend-design", "visual-critic", "fixer", "all"],
+        "content-post": ["content-writer", "content-editor", "content-post", "all"],
+        "marketing-ads": ["marketing-strategist", "content-editor", "marketing-ads", "all"],
+        "research-docs": ["pm-readonly", "research", "spec-critic", "all"],
+      };
+      const allowedGeneComponents = new Set(
+        (geneComponentsByWorkType[activeWorkType] ?? ["code-worker", "all"]).map((c) => c.toLowerCase()),
+      );
+
       try {
         const passport = await pmRoomService.getProjectPassport({
           projectId: pipeline.projectId,
@@ -566,51 +586,49 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
           ...(pipeline.hostId !== null ? { hostId: pipeline.hostId } : {}),
         });
         if (passport.connected) {
+          const compactProduct = passport.productSummary.trim().slice(0, 220);
+          const compactArch = passport.architectureSummary.trim().slice(0, 220);
           sections.push([
             `Project mode: ${passport.mode}`,
             ...(passport.detectedStacks.length > 0 ? [`Stacks: ${passport.detectedStacks.join(", ")}`] : []),
             ...(passport.targetArchitecture !== null ? [`Target architecture: ${passport.targetArchitecture}`] : []),
-            ...(passport.productSummary !== "" ? [`Product: ${passport.productSummary}`] : []),
-            ...(passport.architectureSummary !== "" ? [`Architecture: ${passport.architectureSummary}`] : []),
+            ...(compactProduct !== "" ? [`Product: ${compactProduct}`] : []),
+            ...(compactArch !== "" ? [`Architecture: ${compactArch}`] : []),
             ...(passport.noGos.length > 0 ? [`No-Gos: ${passport.noGos.join("; ")}`] : []),
+            "Wiki pointers: .orchestrator/wiki/PRODUCT-MAP.md, .orchestrator/wiki/ARCHITECTURE.md, .orchestrator/wiki/RULES.md",
           ].join("\n"));
         }
       } catch {
         // Passport lookup is best-effort.
       }
       try {
-        const matchedPlaybook = playbookDreamerService.matchPlaybook(pipeline.goal);
-        if (matchedPlaybook !== null) {
+        const matchedPlaybook = playbookDreamerService.matchPlaybook(pipeline.goal, workDomain);
+        if (matchedPlaybook !== null && matchedPlaybook.domain.toLowerCase() === workDomain) {
           const stageHints = matchedPlaybook.stages.map((s) => s.label).join(" -> ");
           sections.push(
             `Matched playbook: ${matchedPlaybook.title} (${matchedPlaybook.slug}, domain=${matchedPlaybook.domain})` +
               (stageHints !== "" ? `\nPlaybook stages: ${stageHints}` : ""),
           );
         }
-        const domainMap: Record<string, string> = {
-          backend: "engineering",
-          "frontend-design": "design-ui",
-          "content-post": "organic-social",
-          "marketing-ads": "paid-ads",
-          "research-docs": "research",
-        };
-        const workDomain = domainMap[pipeline.workType ?? "backend"];
-        const primaryDomain = matchedPlaybook?.domain ?? workDomain;
-        let taste = playbookDreamerService.listTasteExemplars(
-          primaryDomain === undefined ? {} : { domain: primaryDomain },
+        const isPersonalVoiceDomain = workDomain === "organic-social" || workDomain === "paid-ads";
+        const rawTaste = playbookDreamerService.listTasteExemplars({
+          domain: workDomain,
+          ...(isPersonalVoiceDomain ? {} : { projectId: pipeline.projectId }),
+        });
+        const cleanTaste = rawTaste.filter(
+          (item) =>
+            !/repo pulse\s*—\s*pr review stage/i.test(item.reason ?? "") &&
+            !/^repo pulse pr:/i.test(item.excerpt.trim()),
         );
-        if (taste.length === 0 && workDomain !== undefined && workDomain !== primaryDomain) {
-          taste = playbookDreamerService.listTasteExemplars({ domain: workDomain });
-        }
-        const approved = taste.filter((item) => item.polarity === "approved").slice(0, 3);
-        const rejected = taste.filter((item) => item.polarity === "rejected").slice(0, 3);
+        const approved = cleanTaste.filter((item) => item.polarity === "approved").slice(0, 2);
+        const rejected = cleanTaste.filter((item) => item.polarity === "rejected").slice(0, 2);
         if (approved.length > 0 || rejected.length > 0) {
           const tasteLines: string[] = ["Learned owner taste exemplars (15/15 window):"];
           for (const item of approved) {
-            tasteLines.push("- [LIKE] " + item.excerpt.slice(0, 220));
+            tasteLines.push("- [LIKE] " + item.excerpt.slice(0, 180));
           }
           for (const item of rejected) {
-            tasteLines.push("- [AVOID] " + item.excerpt.slice(0, 220) + (item.reason ? " (reason: " + item.reason.slice(0, 140) + ")" : ""));
+            tasteLines.push("- [AVOID] " + item.excerpt.slice(0, 180) + (item.reason ? " (reason: " + item.reason.slice(0, 120) + ")" : ""));
           }
           sections.push(tasteLines.join("\n"));
         }
@@ -619,7 +637,9 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
       }
       try {
         const m8 = creativePortfolioService.getOverview();
-        const topGenes = m8.promotedGenes.slice(0, 3);
+        const topGenes = m8.promotedGenes
+          .filter((g) => allowedGeneComponents.has(g.component.trim().toLowerCase()))
+          .slice(0, 3);
         if (topGenes.length > 0) {
           sections.push(
             "Promoted Harness Genes (paired-2σ verified):\n" +
@@ -638,7 +658,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
         // Warmup context is best-effort.
       }
       const joined = sections.join("\n\n").trim();
-      return joined === "" ? null : joined.slice(0, 4200);
+      return joined === "" ? null : joined.slice(0, 2400);
     },
     provisionWorktree: (input) => gitDeliveryService.provisionWorktree(input),
     deliverAndCleanup: (input) => gitDeliveryService.deliverAndCleanup(input),

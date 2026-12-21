@@ -384,14 +384,129 @@ function blockerLines(blockers: readonly string[] | undefined): string[] {
     : [];
 }
 
-function upstreamThreadLines(
-  stageThreads: readonly HandoffStageThreadRecord[] | undefined,
-): string[] {
-  if (stageThreads === undefined || stageThreads.length === 0) {
-    return ["Upstream stage evidence: none yet."];
+function compactOwnedPathsForSibling(paths: readonly string[]): string {
+  if (paths.length === 0) {
+    return "none";
   }
-  const lines: string[] = ["Upstream stage evidence (cold handoff ledger):"];
-  for (const record of stageThreads) {
+  if (paths.length <= 3) {
+    return paths.join(", ");
+  }
+  const head = paths.slice(0, 2).join(", ");
+  return head + ", +" + String(paths.length - 2) + " more";
+}
+
+function selectUpstreamStageThreads(
+  stage: HandoffStage,
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[] | undefined,
+  task?: HandoffWaveTask,
+): { records: HandoffStageThreadRecord[]; summaryCap: number; omitWhenEmpty: boolean } {
+  if (stageThreads === undefined || stageThreads.length === 0) {
+    return {
+      records: [],
+      summaryCap: 1200,
+      omitWhenEmpty: stage === "wave_exec" || stage === "review_fanout",
+    };
+  }
+  if (stage === "wave_exec") {
+    if (pipeline.routeKind === "research" || task?.nodeId === "research-synthesis") {
+      const researchRecords = stageThreads.filter((record) => record.stage === "research_fanout");
+      if (researchRecords.length > 0) {
+        return { records: researchRecords, summaryCap: 3200, omitWhenEmpty: false };
+      }
+    }
+    const depSet = new Set(task?.dependsOn ?? []);
+    if (depSet.size === 0) {
+      return { records: [], summaryCap: 400, omitWhenEmpty: true };
+    }
+    const depRecords = stageThreads.filter(
+      (record) =>
+        record.stage === "wave_exec" &&
+        record.status === "completed" &&
+        record.nodeId !== null &&
+        depSet.has(record.nodeId),
+    );
+    return { records: depRecords, summaryCap: 400, omitWhenEmpty: true };
+  }
+  if (stage === "review_fanout") {
+    const latestStage0 = [...stageThreads].reverse().find((record) => record.stage === "stage0_verify");
+    const completedWorkers = stageThreads.filter(
+      (record) => record.stage === "wave_exec" && record.status === "completed",
+    );
+    const latestFixer = [...stageThreads].reverse().find(
+      (record) => (record.stage === "fixer" || record.stage === "recovery_architect") && record.status === "completed",
+    );
+    return {
+      records: [
+        ...(latestStage0 !== undefined ? [latestStage0] : []),
+        ...completedWorkers,
+        ...(latestFixer !== undefined ? [latestFixer] : []),
+      ],
+      summaryCap: 2000,
+      omitWhenEmpty: true,
+    };
+  }
+  if (stage === "spec_architect" || stage === "plan_critic") {
+    const research = stageThreads.filter((record) => record.stage === "research_fanout");
+    const latestCritic = [...stageThreads].reverse().find((record) => record.stage === "plan_critic");
+    const latestSpec = stage === "plan_critic"
+      ? [...stageThreads].reverse().find((record) => record.stage === "spec_architect")
+      : undefined;
+    const picked = [
+      ...research,
+      ...(latestSpec !== undefined ? [latestSpec] : []),
+      ...(latestCritic !== undefined ? [latestCritic] : []),
+    ];
+    return { records: picked, summaryCap: 3200, omitWhenEmpty: picked.length === 0 };
+  }
+  if (stage === "content_voice_review" || stage === "content_revise") {
+    const latestDraft = [...stageThreads].reverse().find(
+      (record) => record.stage === "content_revise" || record.stage === "content_draft",
+    );
+    const latestReview = [...stageThreads].reverse().find(
+      (record) => record.stage === "content_voice_review",
+    );
+    const latestDetect = [...stageThreads].reverse().find(
+      (record) => record.stage === "content_ai_detect",
+    );
+    const picked = [
+      ...(latestDraft !== undefined ? [latestDraft] : []),
+      ...(latestReview !== undefined ? [latestReview] : []),
+      ...(latestDetect !== undefined ? [latestDetect] : []),
+    ];
+    return { records: picked, summaryCap: 3200, omitWhenEmpty: false };
+  }
+  if (stage === "fixer") {
+    const latestStage0 = [...stageThreads].reverse().find((record) => record.stage === "stage0_verify");
+    const reviewWithBlockers = stageThreads.filter(
+      (record) => record.stage === "review_fanout" && (record.blockers.length > 0 || record.verdict === "fail"),
+    );
+    const latestFixer = [...stageThreads].reverse().find((record) => record.stage === "fixer");
+    const picked = [
+      ...(latestStage0 !== undefined ? [latestStage0] : []),
+      ...reviewWithBlockers.slice(-3),
+      ...(latestFixer !== undefined ? [latestFixer] : []),
+    ];
+    return { records: picked, summaryCap: 600, omitWhenEmpty: false };
+  }
+  return { records: [...stageThreads], summaryCap: 1600, omitWhenEmpty: false };
+}
+
+function upstreamThreadLines(
+  stage: HandoffStage,
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[] | undefined,
+  task?: HandoffWaveTask,
+): string[] {
+  const { records, summaryCap, omitWhenEmpty } = selectUpstreamStageThreads(stage, pipeline, stageThreads, task);
+  if (records.length === 0) {
+    return omitWhenEmpty ? [] : ["Upstream stage evidence: none yet."];
+  }
+  const heading = stage === "wave_exec"
+    ? "Completed dependency outputs (upstream waves):"
+    : "Upstream stage evidence (cold handoff ledger):";
+  const lines: string[] = [heading];
+  for (const record of records) {
     lines.push(
       "- stageKey=" + record.stageKey +
         " stage=" + record.stage +
@@ -400,7 +515,7 @@ function upstreamThreadLines(
         " modelRole=" + record.modelRole,
     );
     if (record.summary !== null && record.summary.trim() !== "") {
-      lines.push("  summary: " + truncateText(record.summary.trim(), 3200));
+      lines.push("  summary: " + truncateText(record.summary.trim(), summaryCap));
     }
     if (record.blockers.length > 0) {
       lines.push("  blockers: " + record.blockers.map(blocker => truncateText(blocker, 500)).join(" | "));
@@ -446,7 +561,7 @@ function compactWaveGraphLines(
       ...siblings.map(task =>
         "- w" + String(task.waveIndex) + " " + task.nodeId +
         " [" + (task.workType ?? "backend") + "]" +
-        " owns=[" + task.ownsPaths.join(", ") + "]" +
+        " owns=[" + compactOwnedPathsForSibling(task.ownsPaths) + "]" +
         " deps=[" + task.dependsOn.join(", ") + "] — " + task.title,
       ),
     ];
@@ -479,18 +594,35 @@ function buildHandoffContext(
     stage === "plan_critic" || stage === "spec_architect"
       ? PLANNING_HANDOFF_CONTEXT_CHAR_BUDGET
       : HANDOFF_CONTEXT_CHAR_BUDGET;
+  const includeSkillHints =
+    workType === "content-post" || workType === "marketing-ads" || workType === "frontend-design";
   const lines = [
     "Pipeline title: " + pipeline.title,
     "Run ID: " + pipeline.runId,
     "Route: " + pipeline.routeKind,
     "Active workType: " + workType,
-    "Recommended skills for this workType: " + profile.recommendedSkills.join(", "),
+    ...(includeSkillHints ? ["Recommended skills for this workType: " + profile.recommendedSkills.join(", ")] : []),
     ...(pipeline.workspaceRoot !== null ? ["Shared workspace root: " + pipeline.workspaceRoot] : []),
     ...(pipeline.environmentId !== null ? ["Shared BB environmentId: " + pipeline.environmentId] : []),
-    "Quality loop: " + pipeline.qualityLoopMode + "; fix round cap: " + String(pipeline.maxFixRounds) + ".",
+    ...(stage === "wave_exec"
+      ? []
+      : ["Quality loop: " + pipeline.qualityLoopMode + "; fix round cap: " + String(pipeline.maxFixRounds) + "."]),
     "Goal:",
     pipeline.goal,
   ];
+  if (stage === "wave_exec") {
+    lines.push(...taskContextLines(context.task));
+    lines.push(...compactWaveGraphLines(stage, pipeline.waveTasks, context.task?.nodeId));
+    lines.push(...blockerLines(context.blockers));
+    if (context.error !== undefined && context.error !== "") {
+      lines.push("Previous failure: " + context.error);
+    }
+    if (context.projectContextSummary !== undefined && context.projectContextSummary.trim() !== "") {
+      lines.push("Project passport summary:", context.projectContextSummary.trim());
+    }
+    lines.push(...upstreamThreadLines(stage, pipeline, context.upstreamStageThreads, context.task));
+    return truncateHandoffContext(neutralizeHandoffContextBoundary(lines.join("\n")), budget);
+  }
   if (context.projectContextSummary !== undefined && context.projectContextSummary.trim() !== "") {
     lines.push("Project passport summary:", context.projectContextSummary.trim());
   }
@@ -503,7 +635,7 @@ function buildHandoffContext(
   if (context.stage0Summary !== undefined && context.stage0Summary.trim() !== "") {
     lines.push("Stage-0 summary:", context.stage0Summary.trim());
   }
-  lines.push(...upstreamThreadLines(context.upstreamStageThreads));
+  lines.push(...upstreamThreadLines(stage, pipeline, context.upstreamStageThreads, context.task));
   return truncateHandoffContext(neutralizeHandoffContextBoundary(lines.join("\n")), budget);
 }
 
@@ -664,11 +796,16 @@ function stageMission(
     ];
   }
   if (stage === "wave_exec") {
+    const effective = context.task?.workType ?? workType;
+    const needsStyleSkills =
+      effective === "content-post" || effective === "marketing-ads" || effective === "frontend-design";
     return [
       "Stage: wave execution worker.",
-      "Act as the " + profile.workerModelRole + " specialist for workType " + (context.task?.workType ?? workType) + ".",
+      "Act as the " + profile.workerModelRole + " specialist for workType " + effective + ".",
       "Stay strictly inside the assigned ownsPaths boundary. Do not edit another node's files or expand scope.",
-      "Use the recommended skills when available: " + profile.recommendedSkills.join(", ") + ".",
+      ...(needsStyleSkills
+        ? ["Use the recommended skills when available: " + profile.recommendedSkills.join(", ") + "."]
+        : []),
       "Run real verification commands appropriate to the slice and report command plus exit code evidence.",
       "Explicitly list anything unverified. Zero fabricated checks, zero invented output, zero claims without evidence.",
     ];

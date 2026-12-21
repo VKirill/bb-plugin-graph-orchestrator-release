@@ -14,7 +14,7 @@ export {
   NewThreadRightSidebarPanel,
   ThreadRightSidebarPanel,
 } from "./right-sidebar-panel";
-export { GraphOrchDirectiveCard } from "./graph-orch-directive-card";
+export { GraphOrchDirectiveCard, formatWaveExecutionDetail } from "./graph-orch-directive-card";
 export {
   ModelDisplayChip,
   humanizeModelId,
