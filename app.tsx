@@ -4,6 +4,7 @@ import {
   GRAPH_ORCHESTRATOR_NEW_THREAD_ACTION_ID,
   GRAPH_ORCHESTRATOR_SIDEBAR_TAB_ID,
   GraphOrchDirectiveCard,
+  GraphThreadHeaderRow,
   GraphThreadRowBadge,
   NewThreadRightSidebarPanel,
   OrchestratorSettingsSection,
@@ -63,6 +64,13 @@ export default definePluginApp(app => {
       order: 25,
       useData: useGraphThreadRowStatuses,
       component: GraphThreadRowBadge,
+    });
+  }
+  if (typeof app.slots.experimental_threadHeaderRow === "function") {
+    app.slots.experimental_threadHeaderRow({
+      id: "graph-orchestrator-thread-header-strip",
+      order: 20,
+      component: GraphThreadHeaderRow,
     });
   }
   app.slots.pendingInteraction({ id: "pm-discovery-choice", component: PmAbcInteractionForm });

@@ -88,6 +88,7 @@ export interface HandoffDriverServiceDeps {
     pipeline: HandoffPipelineRecord;
     stageThreads: readonly HandoffStageThreadRecord[];
   }) => Promise<GitDeliveryReceipt>;
+  cleanupPipelineWorktree?: (pipelineId: string) => Promise<void>;
   verifyPostDelivery?: (input: {
     pipeline: HandoffPipelineRecord;
     deliveryReceipt: GitDeliveryReceipt | null;
@@ -109,6 +110,7 @@ export interface HandoffDriverService {
   handleThreadIdle(input: { threadId: string; lastAssistantText: string | null }): Promise<void>;
   handleThreadFailed(input: { threadId: string; error: string | null }): Promise<void>;
   handleThreadArchived(input: { threadId: string }): Promise<void>;
+  handleParentThreadDeleted(input: { threadId: string }): Promise<{ cleanedPipelines: number }>;
   getStatus(input: HandoffGetStatusCallInput): HandoffGetStatusOutput;
   listPipelines(input?: HandoffListPipelinesCallInput): HandoffListPipelinesOutput;
   pauseOrResume(input: HandoffPauseOrResumeCallInput): Promise<HandoffPauseOrResumeOutput>;
@@ -284,6 +286,27 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
       }
     }
     const acceptedFindingIds = deps.autonomyLedgerRepo?.listActiveAcceptedFindingIds(pipeline.projectId);
+    const directQuickLoopDelivery = (() => {
+      if (pipeline.quickLoopEligible !== true || deps.autonomyLedgerRepo === undefined) {
+        return false;
+      }
+      const riskTier = pipeline.riskTier ?? "low";
+      const track = deps.autonomyLedgerRepo.getTrackRecord(
+        pipeline.projectId,
+        pipeline.workType ?? "backend",
+        riskTier,
+      );
+      if (track === null) {
+        return false;
+      }
+      return evaluateAutonomyTrackRecord({
+        riskTier,
+        cleanStreak: track.cleanStreak,
+        totalClean: track.totalClean,
+        totalFailures: track.totalFailures,
+        totalReverts: track.totalReverts,
+      }).directStage0DeliveryEligible;
+    })();
     return planNextHandoffTransition(
       pipeline,
       handoffRepo.listStageThreads(pipeline.pipelineId),
@@ -291,6 +314,7 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
       {
         ...(projectContextSummary === null ? {} : { projectContextSummary }),
         ...(acceptedFindingIds !== undefined && acceptedFindingIds.size > 0 ? { acceptedFindingIds } : {}),
+        ...(directQuickLoopDelivery ? { directQuickLoopDelivery: true } : {}),
       },
     );
   }
@@ -1144,11 +1168,50 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
     return { checkedPipelines: runningPipelines.length, reconciledThreads };
   }
 
+  async function handleParentThreadDeleted(input: { threadId: string }): Promise<{ cleanedPipelines: number }> {
+    const candidates = handoffRepo
+      .listPipelines({ limit: 200 })
+      .filter(
+        (p) =>
+          p.parentThreadId === input.threadId &&
+          (p.status === "running" || p.status === "paused" || p.status === "awaiting_human"),
+      );
+    let cleanedPipelines = 0;
+    for (const pipeline of candidates) {
+      await enqueuePipelineOp(pipeline.pipelineId, async () => {
+        const latest = handoffRepo.getPipelineById(pipeline.pipelineId);
+        if (latest === null || latest.status === "completed" || latest.status === "failed") {
+          return;
+        }
+        handoffRepo.updatePipelineState({
+          pipelineId: latest.pipelineId,
+          stage: "failed",
+          status: "failed",
+          error: "Parent thread was deleted; pipeline stopped and worktree cleanup triggered.",
+        });
+        publishPipelineUpdated(latest.pipelineId);
+        if (deps.cleanupPipelineWorktree !== undefined) {
+          try {
+            await deps.cleanupPipelineWorktree(latest.pipelineId);
+          } catch (error) {
+            logger.warn("handleParentThreadDeleted", "Managed worktree cleanup failed on parent thread deletion", {
+              pipelineId: latest.pipelineId,
+              error: normalizeError(error),
+            });
+          }
+        }
+        cleanedPipelines += 1;
+      });
+    }
+    return { cleanedPipelines };
+  }
+
   return {
     startPipeline,
     handleThreadIdle,
     handleThreadFailed,
     handleThreadArchived,
+    handleParentThreadDeleted,
     getStatus,
     listPipelines,
     pauseOrResume,

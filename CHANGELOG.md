@@ -6,6 +6,27 @@ Format: `[version] — YYYY-MM-DD` · Every release MUST update this file and re
 
 ---
 
+## [1.7.0] — 2026-12-22
+
+### Why this release exists
+Live BB stage thread audits revealed that localized small features still spawned 3-ray research, `spec_architect` invented redundant verification-only final waves duplicating Stage-0, coders ran 12–45 blind shell/browser commands without RepoWise/GitNexus guidance or upstream research file maps, `server.ts` hardcoded `disableAstGrep: true`, and deleting a parent thread left orphan managed worktrees behind. See [ADR-008](docs/adr/ADR-008-routing-coder-diet-code-intel-and-sdk.md).
+
+### Added
+- **Earned Direct Stage-0 Quick-Loop (`autonomy-and-feedback.ts`, `handoff-state-machine.ts`, `handoff-driver-service.ts`):** Low-risk fixes on projects with `cleanStreak >= 5` and `0` reverts now deliver directly after deterministic Stage-0 (`1 coder → Stage-0 → done`) with zero review/judge ceremony.
+  - *Informed by:* Anthropic — *Machine Trust* (`_uyN-ie7L9g`), Kent C. Dodds — *Closing the Agentic Loop* (`Zo4hSRXD1Ww`).
+- **BB SDK Thread Deletion & Worktree Cleanup (`server.ts`, `handoff-driver-service.ts`):** Wired `bb.events.on("thread.deleted")` and `bb.experimental_hooks.on("thread.delete_finalize")` to stop orphaned active pipelines and clean up managed git worktrees when a parent thread is deleted.
+- **Nightly `friction_log` Distillation (`server.ts`, `autonomy-ledger-sqlite-repo.ts`):** `sleep-distiller-nightly` aggregates recurring 24h `HANDOFF_FRICTION` entries (`count >= 2`) and feeds them into `distillerService.recordEvent` as rule candidates.
+- **BB SDK Thread Header Strip & Clickable File Links (`graph-thread-header-row.tsx`, `app.tsx`, `graph-orch-directive-card.tsx`):** Registered `app.slots.experimental_threadHeaderRow` showing live stage/status with a 1-click sidebar button, and added clickable `experimental_FileLink` chips for up to 5 changed files parsed from Stage-0 manifests.
+
+### Changed
+- **Three-Tier Research Routing (`auto-triage.ts`):** Localized small low-risk features with known files (`1–3` files, `1` module, known cause, non-redesign) skip 3-ray research automatically unless explicitly requested.
+- **Coder Diet, Research Map Handoff & Code Intelligence First (`handoff-prompts.ts`):** Forwarded compact `research_fanout` file maps into `wave_exec`, forbade redundant verification-only final wave nodes in `spec_architect` / `plan_critic`, restricted `modern-web-guidance` / `ui-review` hints to `feature` UI tasks, required single narrow slice verification, and added explicit `repowise`, `gitnexus`, and `ast-grep outline` instructions across all code, research, and review stages.
+
+### Fixed
+- **Host `ast-grep` Detection (`server.ts`, `repo-grounding-host-repo.ts`):** Flipped `disableAstGrep` default from `true` to `false` in `server.ts` repo grounding and added `~/.cargo/bin/ast-grep` and `~/.local/bin/ast-grep` fallbacks in `resolveAstGrepBinary`.
+
+---
+
 ## [1.6.0] — 2026-12-21
 
 ### Why this release exists

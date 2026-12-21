@@ -66,6 +66,7 @@ export interface AutonomyLedgerSqliteRepo {
     entries: readonly string[];
   }): FrictionLogRecord[];
   listFrictionEntries(projectId: string, limit?: number): FrictionLogRecord[];
+  listRecentFrictionAcrossProjects(sinceMs: number, limit?: number): FrictionLogRecord[];
 }
 
 export interface AutonomyLedgerSqliteRepoOptions {
@@ -283,6 +284,32 @@ export function createAutonomyLedgerSqliteRepo(
     }));
   }
 
+  function listRecentFrictionAcrossProjects(sinceMs: number, limit = 100): FrictionLogRecord[] {
+    ensureTables();
+    const rows = db
+      .prepare(
+        "SELECT friction_id, project_id, run_id, stage_key, category, summary, created_at FROM friction_log WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?",
+      )
+      .all(sinceMs, Math.max(1, Math.min(500, limit))) as Array<{
+      friction_id: string;
+      project_id: string;
+      run_id: string;
+      stage_key: string;
+      category: string;
+      summary: string;
+      created_at: number;
+    }>;
+    return rows.map((r) => ({
+      frictionId: r.friction_id,
+      projectId: r.project_id,
+      runId: r.run_id,
+      stageKey: r.stage_key,
+      category: r.category,
+      summary: r.summary,
+      createdAt: r.created_at,
+    }));
+  }
+
   return {
     recordFindingDecision,
     listActiveAcceptedFindingIds,
@@ -290,5 +317,6 @@ export function createAutonomyLedgerSqliteRepo(
     getTrackRecord,
     recordFrictionEntries,
     listFrictionEntries,
+    listRecentFrictionAcrossProjects,
   };
 }

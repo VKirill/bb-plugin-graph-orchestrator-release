@@ -291,6 +291,15 @@ export function evaluateHandoffAutoTriage(input: HandoffAutoTriageInput): Handof
   //   configured defaultParallelResearchEnabled (which live server defaults to true) and auto-enable
   //   on large/high-risk/uncertain-cause scopes.
   let effectiveParallelResearch: boolean;
+  const isLocalizedLowRiskFeature =
+    effectiveRouteKind === "feature" &&
+    touchedFileCount >= 1 &&
+    touchedFileCount <= 3 &&
+    touchedModuleCount === 1 &&
+    riskTier === "low" &&
+    !rootCauseUncertain &&
+    !multiPartGoal &&
+    !designNeeded;
   if (effectiveRouteKind === "feature" && effectiveRouteKind !== input.requestedRouteKind) {
     effectiveParallelResearch = input.parallelResearchEnabled ?? true;
     if (effectiveParallelResearch) {
@@ -298,6 +307,9 @@ export function evaluateHandoffAutoTriage(input: HandoffAutoTriageInput): Handof
     }
   } else if (input.parallelResearchEnabled !== undefined) {
     effectiveParallelResearch = input.parallelResearchEnabled;
+  } else if (isLocalizedLowRiskFeature) {
+    effectiveParallelResearch = false;
+    reasons.push("Skipped 3-ray research for localized small low-risk feature with known files.");
   } else if (
     (effectiveRouteKind === "feature" || effectiveRouteKind === "research") &&
     (rootCauseUncertain || sizeTier === "large" || highRiskHits.length > 0 || touchedModuleCount >= 2)
@@ -318,7 +330,7 @@ export function evaluateHandoffAutoTriage(input: HandoffAutoTriageInput): Handof
     effectiveRouteKind === "fix" &&
     riskTier === "low" &&
     sizeTier === "small" &&
-    touchedFileCount <= 2 &&
+    touchedFileCount <= 3 &&
     touchedModuleCount <= 1 &&
     highRiskHits.length === 0 &&
     !designNeeded &&

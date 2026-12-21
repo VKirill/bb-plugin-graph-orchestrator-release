@@ -358,7 +358,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
             workspaceRoot: input.workspaceRoot,
             maxFiles: input.maxFiles ?? 120,
             astGrepCandidates: input.astGrepCandidates ?? [],
-            disableAstGrep: input.disableAstGrep ?? true,
+            disableAstGrep: input.disableAstGrep ?? false,
           },
           options,
         ),
@@ -367,6 +367,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     },
     nowFn,
   });
+  const autonomyLedgerRepo = createAutonomyLedgerSqliteRepo(bb, { nowFn });
   const handoffDriverService = createHandoffDriverService({
     handoffRepo: handoffSqliteRepo,
     executionPoolService,
@@ -739,7 +740,15 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     },
     provisionWorktree: (input) => gitDeliveryService.provisionWorktree(input),
     deliverAndCleanup: (input) => gitDeliveryService.deliverAndCleanup(input),
-    autonomyLedgerRepo: createAutonomyLedgerSqliteRepo(bb),
+    cleanupPipelineWorktree: async (pipelineId) => {
+      const wt = await gitDeliveryService.getManagedWorktree(pipelineId);
+      if (wt !== null) {
+        await coreBridgeService.cleanupManagedWorktree({
+          environmentId: wt.managedEnvironmentId,
+        });
+      }
+    },
+    autonomyLedgerRepo,
     onPipelineSettled: (input) => learningLoopService.recordRunLearningAndSyncWiki(input),
     nowFn,
   });
@@ -859,6 +868,49 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
         endOp();
       }
     });
+    bbEvents.on("thread.deleted", async (payload) => {
+      const rec = payload as { thread?: { id?: string } } | null;
+      const threadId = rec?.thread?.id;
+      if (typeof threadId !== "string" || threadId === "") {
+        return;
+      }
+      const endOp = coreBridgeService.beginOperation("event.thread.deleted");
+      try {
+        await handoffDriverService.handleThreadArchived({ threadId });
+        await handoffDriverService.handleParentThreadDeleted({ threadId });
+      } catch (error) {
+        logger.error("events", "Autonomous handoff thread.deleted handler failed", {
+          threadId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      } finally {
+        endOp();
+      }
+    });
+  }
+  const bbHooks = (bb as unknown as {
+    experimental_hooks?: {
+      on?: (
+        hook: string,
+        handler: (context: { threadId?: string; projectId?: string }) => Promise<{ action: "proceed" }> | { action: "proceed" },
+      ) => void;
+    };
+  }).experimental_hooks;
+  if (typeof bbHooks?.on === "function") {
+    bbHooks.on("thread.delete_finalize", async (context) => {
+      const threadId = context?.threadId;
+      if (typeof threadId === "string" && threadId !== "") {
+        try {
+          await handoffDriverService.handleParentThreadDeleted({ threadId });
+        } catch (error) {
+          logger.warn("hooks", "Best-effort worktree cleanup during thread.delete_finalize failed", {
+            threadId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      return { action: "proceed" };
+    });
   }
   bb.rpc.register(rpcContract, {
     ...createDagRpcHandlers({
@@ -961,6 +1013,44 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
         lookbackHours: 24,
         maxThreads: 30,
       });
+      // Synthesize recurring 24h friction_log entries into distiller rule candidates.
+      try {
+        const recentFriction = autonomyLedgerRepo.listRecentFrictionAcrossProjects(
+          nowFn() - 24 * 60 * 60_000,
+          150,
+        );
+        const grouped = new Map<string, { projectId: string; runId: string; summary: string; count: number }>();
+        for (const item of recentFriction) {
+          const normKey = item.projectId + "::" + item.summary.toLowerCase().replace(/\s+/g, " ").trim().slice(0, 120);
+          const existing = grouped.get(normKey);
+          if (existing !== undefined) {
+            existing.count += 1;
+          } else {
+            grouped.set(normKey, {
+              projectId: item.projectId,
+              runId: item.runId,
+              summary: item.summary,
+              count: 1,
+            });
+          }
+        }
+        for (const [normKey, entry] of grouped.entries()) {
+          if (entry.count >= 2) {
+            distillerService.recordEvent({
+              projectId: entry.projectId,
+              runId: entry.runId,
+              routeKind: "fix",
+              sourceKind: "review_return",
+              summary: `[friction-log ×${String(entry.count)}] ${entry.summary}`,
+              failureSignature: "friction:" + normKey.slice(-60),
+            });
+          }
+        }
+      } catch (error) {
+        logger.warn("schedule", "Nightly friction_log distillation skipped", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
       const activeRuns = dagRunService.listRuns();
       const projectIds = [...new Set(activeRuns.map((run) => run.projectId))];
       for (const projectId of projectIds) {

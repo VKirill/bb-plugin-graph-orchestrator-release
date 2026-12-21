@@ -17,6 +17,7 @@ export {
 } from "./right-sidebar-panel";
 export {
   GraphOrchDirectiveCard,
+  extractStage0ChangedFiles,
   formatStageThreadChipLabel,
   formatWaveExecutionDetail,
   type StageThreadChipItem,
@@ -32,6 +33,7 @@ export {
   type ModelDisplayEntry,
 } from "./model-display";
 export { GraphThreadRowBadge, useGraphThreadRowStatuses } from "./thread-row-handoff-badge";
+export { GraphThreadHeaderRow } from "./graph-thread-header-row";
 export { PmAbcInteractionForm } from "./pm-abc-interaction-form";
 export { OrchestratorSettingsSection } from "./orchestrator-settings-section";
 export { PmWorldModelTab } from "./pm-world-model-tab";

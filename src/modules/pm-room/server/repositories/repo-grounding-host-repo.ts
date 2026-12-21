@@ -13,6 +13,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { experimental_spawnPortableOutputProcess } from "@get-bb/plugin-sdk/host";
 import type {
@@ -647,7 +648,11 @@ function executableCandidateExists(candidate: string): boolean {
 
 export function resolveAstGrepBinary(customCandidates?: readonly string[]): string | null {
   const seen = new Set<string>();
-  for (const candidate of [...(customCandidates ?? []), ...DEFAULT_AST_GREP_CANDIDATES]) {
+  const homeDir = os.homedir();
+  const userCandidates = homeDir
+    ? [path.join(homeDir, ".cargo", "bin", "ast-grep"), path.join(homeDir, ".local", "bin", "ast-grep")]
+    : [];
+  for (const candidate of [...(customCandidates ?? []), ...DEFAULT_AST_GREP_CANDIDATES, ...userCandidates]) {
     if (candidate.trim() === "" || seen.has(candidate)) {
       continue;
     }

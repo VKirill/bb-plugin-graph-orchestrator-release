@@ -24,6 +24,7 @@ export interface AutonomyTrackRecordSnapshot {
 export interface AutonomyEnvelopeEvaluation {
   level: "base" | "elevated" | "ceiling";
   autoMergeEligible: boolean;
+  directStage0DeliveryEligible: boolean;
   reason: string;
 }
 
@@ -115,6 +116,7 @@ export function evaluateAutonomyTrackRecord(input: {
     return {
       level: "base",
       autoMergeEligible: false,
+      directStage0DeliveryEligible: false,
       reason: "High-risk work always stays at base autonomy and requires human merge approval.",
     };
   }
@@ -122,6 +124,7 @@ export function evaluateAutonomyTrackRecord(input: {
     return {
       level: "base",
       autoMergeEligible: false,
+      directStage0DeliveryEligible: false,
       reason: "Prior revert recorded; autonomy demoted to base until clean track record is re-earned.",
     };
   }
@@ -129,6 +132,7 @@ export function evaluateAutonomyTrackRecord(input: {
     return {
       level: input.cleanStreak >= 8 ? "ceiling" : "elevated",
       autoMergeEligible: true,
+      directStage0DeliveryEligible: input.cleanStreak >= 5,
       reason: "Low-risk clean streak (" + String(input.cleanStreak) + ") earned autonomous delivery.",
     };
   }
@@ -136,12 +140,14 @@ export function evaluateAutonomyTrackRecord(input: {
     return {
       level: "elevated",
       autoMergeEligible: true,
+      directStage0DeliveryEligible: false,
       reason: "Zero-failure medium-risk streak (" + String(input.cleanStreak) + ") earned elevated autonomy.",
     };
   }
   return {
     level: "base",
     autoMergeEligible: false,
+    directStage0DeliveryEligible: false,
     reason: "Insufficient clean streak (" + String(input.cleanStreak) + ") for elevated autonomy.",
   };
 }

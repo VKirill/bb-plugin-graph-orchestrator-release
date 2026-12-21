@@ -643,6 +643,7 @@ function makeSpawnAction(
 export interface HandoffTransitionRuntimeContext {
   projectContextSummary?: string;
   acceptedFindingIds?: ReadonlySet<string>;
+  directQuickLoopDelivery?: boolean;
 }
 
 function stripInternalPromptMetadata(
@@ -1625,6 +1626,7 @@ function progressStage0Verify(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
   event: HandoffPlannerEvent,
+  directQuickLoopDelivery = false,
 ): HandoffPlannerAction[] {
   const stageKey = singletonStageKey("stage0_verify", pipeline.fixRound);
   const record = findStageThread(stageThreads, stageKey);
@@ -1649,6 +1651,17 @@ function progressStage0Verify(
     return failPipelineActions(pipeline, error);
   }
   if (ok) {
+    if (
+      directQuickLoopDelivery &&
+      pipeline.quickLoopEligible === true &&
+      pipeline.routeKind === "fix" &&
+      pipeline.allowGreenAutoAdvance
+    ) {
+      return completePipelineActions(
+        pipeline,
+        "Earned two-way-door quick-loop passed Stage-0 cleanly; delivered without redundant review ceremony.",
+      );
+    }
     return spawnReviewFanoutActions(pipeline);
   }
   const effectiveBlockers = uniqueStrings([
@@ -2110,8 +2123,9 @@ function progressPipeline(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
   event: HandoffPlannerEvent,
-  acceptedFindingIds?: ReadonlySet<string>,
+  runtimeContext: HandoffTransitionRuntimeContext = {},
 ): HandoffPlannerAction[] {
+  const acceptedFindingIds = runtimeContext.acceptedFindingIds;
   switch (pipeline.stage) {
     case "research_fanout":
       return progressResearchFanout(pipeline, stageThreads);
@@ -2122,7 +2136,7 @@ function progressPipeline(
     case "wave_exec":
       return progressWaveExecution(pipeline, stageThreads);
     case "stage0_verify":
-      return progressStage0Verify(pipeline, stageThreads, event);
+      return progressStage0Verify(pipeline, stageThreads, event, runtimeContext.directQuickLoopDelivery === true);
     case "review_fanout":
       return progressReviewFanout(pipeline, stageThreads, acceptedFindingIds);
     case "fixer":
@@ -2302,7 +2316,7 @@ export function planNextHandoffTransition(
       record.stage === "research_fanout" ||
       (record.stage === "review_fanout" && event.type === "thread.failed")
     ) {
-      return finish(progressPipeline({ ...pipeline, status: "running" }, overlaidThreads, event, runtimeContext.acceptedFindingIds));
+      return finish(progressPipeline({ ...pipeline, status: "running" }, overlaidThreads, event, runtimeContext));
     }
     if (
       event.type === "thread.failed" &&
@@ -2360,7 +2374,7 @@ export function planNextHandoffTransition(
     return finish(failPipelineActions(pipeline, error));
   }
 
-  return finish(progressPipeline({ ...pipeline, status: "running" }, overlaidThreads, event, runtimeContext.acceptedFindingIds));
+  return finish(progressPipeline({ ...pipeline, status: "running" }, overlaidThreads, event, runtimeContext));
 }
 
 export function buildHandoffPreviewDirective(runId: string): string {

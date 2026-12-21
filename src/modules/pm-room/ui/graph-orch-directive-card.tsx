@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  experimental_FileLink as BbFileLink,
   experimental_Icon as BbIcon,
   useBbNavigate,
   useRealtime,
@@ -104,6 +105,32 @@ const CRITIC_LABELS: Record<string, string> = {
   "visual-critic": "визуал",
   "content-editor": "редактор",
 };
+
+export function extractStage0ChangedFiles(
+  stageThreads: readonly HandoffStageThreadRecord[],
+  limit = 5,
+): string[] {
+  const latestStage0 = [...stageThreads]
+    .reverse()
+    .find((r) => r.stage === "stage0_verify" && typeof r.summary === "string" && r.summary.trim() !== "");
+  if (latestStage0?.summary === undefined || latestStage0.summary === null) {
+    return [];
+  }
+  const files: string[] = [];
+  const seen = new Set<string>();
+  for (const line of latestStage0.summary.split(/\r?\n/)) {
+    const match = line.match(/^\s*-\s+([^\s(]+)\s+\((?:\+\d+\/-\d+|untracked|binary)\)/);
+    const relPath = match?.[1]?.trim();
+    if (relPath !== undefined && relPath !== "" && !seen.has(relPath)) {
+      seen.add(relPath);
+      files.push(relPath);
+      if (files.length >= limit) {
+        break;
+      }
+    }
+  }
+  return files;
+}
 
 export function formatStageThreadChipLabel(
   record: Pick<HandoffStageThreadRecord, "stage" | "stageKey" | "nodeId" | "modelRole">,
@@ -740,6 +767,32 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
             );
           })}
         </ol>
+
+        {(() => {
+          const envId = handoffPipeline.environmentId;
+          const changedFiles = envId ? extractStage0ChangedFiles(stageThreads, 5) : [];
+          if (envId === null || envId === "" || changedFiles.length === 0 || BbFileLink === undefined) {
+            return null;
+          }
+          return (
+            <div className="go-live-files-strip" aria-label="Изменённые файлы">
+              <span className="go-live-files-label">Файлы:</span>
+              {changedFiles.map((filePath) => {
+                const shortName = filePath.split("/").pop() ?? filePath;
+                return (
+                  <BbFileLink
+                    key={filePath}
+                    className="go-live-file-chip"
+                    target={{ kind: "workspace", environmentId: envId, path: filePath }}
+                    title={filePath}
+                  >
+                    {shortName}
+                  </BbFileLink>
+                );
+              })}
+            </div>
+          );
+        })()}
 
         <div className="go-live-card-foot">
           <div className="go-live-card-actions">

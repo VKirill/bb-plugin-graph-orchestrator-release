@@ -429,17 +429,21 @@ function selectUpstreamStageThreads(
       }
     }
     const depSet = new Set(task?.dependsOn ?? []);
-    if (depSet.size === 0) {
-      return { records: [], summaryCap: 400, omitWhenEmpty: true };
-    }
-    const depRecords = stageThreads.filter(
-      (record) =>
-        record.stage === "wave_exec" &&
-        record.status === "completed" &&
-        record.nodeId !== null &&
-        depSet.has(record.nodeId),
+    const depRecords =
+      depSet.size === 0
+        ? []
+        : stageThreads.filter(
+            (record) =>
+              record.stage === "wave_exec" &&
+              record.status === "completed" &&
+              record.nodeId !== null &&
+              depSet.has(record.nodeId),
+          );
+    const researchRecords = stageThreads.filter(
+      (record) => record.stage === "research_fanout" && record.status === "completed",
     );
-    return { records: depRecords, summaryCap: 400, omitWhenEmpty: true };
+    const combined = [...researchRecords, ...depRecords];
+    return { records: combined, summaryCap: researchRecords.length > 0 ? 700 : 400, omitWhenEmpty: true };
   }
   if (stage === "review_fanout") {
     const latestStage0 = [...stageThreads].reverse().find((record) => record.stage === "stage0_verify");
@@ -636,7 +640,9 @@ function buildHandoffContext(
       ? PLANNING_HANDOFF_CONTEXT_CHAR_BUDGET
       : HANDOFF_CONTEXT_CHAR_BUDGET;
   const includeSkillHints =
-    workType === "content-post" || workType === "marketing-ads" || workType === "frontend-design";
+    workType === "content-post" ||
+    workType === "marketing-ads" ||
+    (workType === "frontend-design" && pipeline.routeKind === "feature");
   const lines = [
     "Pipeline title: " + pipeline.title,
     "Run ID: " + pipeline.runId,
@@ -701,7 +707,7 @@ function structuredOutputLines(stage: HandoffStage): string[] {
 
 function criticMission(criticKind: string): string[] {
   const sharedWorkspaceRule =
-    "Inspect only the relevant changed files listed in the Stage-0 manifest directly inside the shared workspace using your available read-only tools (targeted read_file, grep/glob, or read-only inspection; do not run shell commands if Bash is denied by role policy); do not expect raw multi-file diffs inline in <handoff_context>. Put only genuine actionable blockers in HANDOFF_BLOCKERS; keep non-blocking advisories or style notes in prose (or prefix them with [advisory]).";
+    "Inspect only the relevant changed files listed in the Stage-0 manifest directly inside the shared workspace using your available read-only tools (targeted read_file, grep/glob, or read-only inspection; do not run shell commands if Bash is denied by role policy); do not expect raw multi-file diffs inline in <handoff_context>. Code Intelligence First: when gitnexus (detect_changes, impact, context) or repowise (get_change_risk, get_symbol) MCP tools are available, call them first to inspect blast radius in one shot instead of reading untouched files or running ad-hoc JS loops. Put only genuine actionable blockers in HANDOFF_BLOCKERS; keep non-blocking advisories or style notes in prose (or prefix them with [advisory]).";
   if (criticKind === "spec-critic") {
     return [
       "Cold review ray: spec-critic.",
@@ -758,7 +764,8 @@ function criticMission(criticKind: string): string[] {
 function researchRayMission(ray: string): string[] {
   const common = [
     "You are a read-only parallel research worker. Do NOT create, edit, delete, or commit any files.",
-    "Write your concise structured findings (relevant files/lines or verified external sources, key insights, and open questions) BEFORE the HANDOFF_STATUS lines.",
+    "Code Intelligence First: start with repowise (search_codebase, get_overview, get_context), gitnexus (query, context, impact), and ast-grep outline before falling back to raw rg/fd/sed scans.",
+    "Write your concise structured findings (exact file:line map, key symbols/contracts, and open questions) BEFORE the HANDOFF_STATUS lines so downstream coders do not re-read files blindly.",
     "Never invent files, symbols, or facts; explicitly mark anything unverified.",
   ];
   if (ray === "research-arch") {
@@ -807,6 +814,8 @@ function stageMission(
       "First inspect the supplied project passport summary, wiki facts, architecture constraints, No-Gos, and any 3-ray parallel research reports (research-arch, research-patterns, research-deps) in <handoff_context>; do not plan in a vacuum.",
       "Shared Plan Contract Ruler (same checklist used by plan_critic): decompose the goal into 2-5 focused executable wave tasks. Keep EACH task prompt lean (400-1800 characters; hard target <= 2400 characters) with strictly 4 fields: (1) Goal (observable outcome), (2) Files & Boundaries (ownsPaths + non-goals), (3) Key External/API Contracts & Invariants only, (4) Exact Verification Command.",
       "Plan Diet (CRITICAL): NEVER pre-write full implementation code, helper bodies, internal mocking mechanics, or verbose essays inside task prompts. Coders and code-critics own code-level details; plans own contracts, boundaries, wave order, and verification commands.",
+      "No Redundant Verification Waves (CRITICAL): NEVER create a standalone final \"verify\", \"integration-verify\", \"smoke-test\", or \"run-tests-and-push\" wave node. Deterministic Stage-0 automatically runs typecheck, lint, tests, and diff checks right after the last implementation wave in seconds. Every wave node must own real source, config, doc, or test edits.",
+      "Code Intelligence First: when 3-ray research findings are absent, use repowise (get_overview, search_codebase), gitnexus (context, impact), and ast-grep outline to confirm real file paths and exports before finalizing ownsPaths.",
       "Every node must declare an accurate workType: backend, frontend-design, content-post, marketing-ads, or research-docs. Parallel nodes must have disjoint ownsPaths. Shared integration work belongs in a later dependent wave. Mark exactly one first-wave task as isPilot when pilot-first execution is useful.",
       "Workspace isolation rule: Do NOT prescribe manual git worktree creation commands (such as git worktree add .worktrees/...) inside task prompts; the BB orchestrator manages workspace and branch isolation. Keep task prompts focused on files inside the Shared workspace root.",
       ...(revRound > 0
@@ -827,7 +836,7 @@ function stageMission(
       "Audit the wave plan using the EXACT SAME Shared Plan Contract Ruler as spec_architect — you have no separate secret wishlist.",
       "Strict Blocker Bar: return HANDOFF_STATUS: fail ONLY for genuine structural blockers that would prevent achieving the goal: (1) missing required goal behavior or contradicted owner decision, (2) broken dependency order, cycle, or parallel ownsPaths collision, (3) violation of explicit No-Gos or ARCHITECTURE.md boundary, (4) missing runnable verification command or broken external access/contract.",
       "NEVER fail the plan for low-level implementation details (internal helper design, mock internals, coding style, naming taste, or edge cases that wave coders + code-critics verify in real code). Put non-blocking suggestions in HANDOFF_SUMMARY and return HANDOFF_STATUS: pass.",
-      "Anti-bloat guard: reject unnecessary files, unrequested scope, or broad rewrites; do NOT ask the architect to write longer implementation prose inside task prompts.",
+      "Anti-bloat guard: reject unnecessary files, unrequested scope, redundant verify-only final wave nodes (Stage-0 already runs verification automatically), or broad rewrites; do NOT ask the architect to write longer implementation prose inside task prompts.",
       ...(revRound > 0
         ? [
             "Re-Verification Rule (CRITICAL): verify ONLY whether the previous round's Known blockers are closed and no new structural collision/regression was introduced. Do NOT invent a new list of unrelated micro-nits.",
@@ -840,7 +849,9 @@ function stageMission(
   if (stage === "wave_exec") {
     const effective = context.task?.workType ?? workType;
     const needsStyleSkills =
-      effective === "content-post" || effective === "marketing-ads" || effective === "frontend-design";
+      effective === "content-post" ||
+      effective === "marketing-ads" ||
+      (effective === "frontend-design" && pipeline.routeKind === "feature");
     return [
       "Stage: wave execution worker.",
       "Act as the " + profile.workerModelRole + " specialist for workType " + effective + ".",
@@ -848,7 +859,8 @@ function stageMission(
       ...(needsStyleSkills
         ? ["Use the recommended skills when available: " + profile.recommendedSkills.join(", ") + "."]
         : []),
-      "Run real verification commands appropriate to the slice and report command plus exit code evidence.",
+      "Coder Diet & Code Intelligence First (CRITICAL): reuse the file:line map from upstream research/dependencies instead of re-scanning the repo. Use ast-grep outline <file> before reading files over 150 lines, gitnexus (context/impact) before editing shared exports, and repowise (search_codebase) instead of blind directory scans or sequential sed/cat dumps. Do NOT browse unrelated skill folders or launch ego-browser unless the goal explicitly asks for live browser QA.",
+      "Single Narrow Verification: run ONE focused verification command covering your slice (targeted test file + typecheck) instead of repeating full-repo suites or multiple redundant scripts; Stage-0 runs the full gate automatically right after waves.",
       "Verdict contract (CRITICAL): return HANDOFF_STATUS: pass when your assigned ownsPaths slice and its slice-scoped checks pass. Mention any pre-existing out-of-scope repo warnings (e.g. untouched folders) or future owner rollout/deploy prerequisites in HANDOFF_SUMMARY rather than HANDOFF_STATUS: blocked, so Stage-0, cold critics, and Merge Judge evaluate them cleanly. Use HANDOFF_STATUS: blocked ONLY when a missing secret, missing access, or contradictory requirement literally prevents completing or verifying your own assigned slice.",
       "Explicitly list anything unverified. Zero fabricated checks, zero invented output, zero claims without evidence.",
     ];
@@ -888,8 +900,9 @@ function stageMission(
     return [
       ...tierLines,
       "Repair the smallest root cause of the verified blockers in <handoff_context>.",
+      "Code Intelligence First: jump directly to the cited file:line (use ast-grep outline on large files and gitnexus impact before changing shared signatures) instead of dumping unrelated files.",
       "Do not weaken tests, hide failures, rewrite unaffected slices, expand scope, or use blanket refactors to make the gate pass.",
-      "Run the narrowest meaningful verification and report command plus exit-code evidence.",
+      "Run ONE narrow meaningful verification command covering the fix and report command plus exit-code evidence.",
     ];
   }
   if (stage === "recovery_architect") {
