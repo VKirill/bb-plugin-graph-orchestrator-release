@@ -217,13 +217,61 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
   const callHost = options.callHost;
 
   async function resolveWorkspaceTarget(input: {
+    projectId?: string;
     threadId?: string;
+    environmentId?: string;
+    sectionFolderId?: string;
     workspaceRoot?: string;
     hostId?: string;
     signal?: AbortSignal;
   }): Promise<ResolvedWorkspaceTarget> {
     let workspaceRoot = nonEmptyString(input.workspaceRoot);
     let hostId = nonEmptyString(input.hostId);
+    const requestedEnvId = nonEmptyString(input.environmentId);
+    const requestedSectionId = nonEmptyString(input.sectionFolderId);
+
+    if (
+      requestedEnvId !== null &&
+      (workspaceRoot === null || hostId === null) &&
+      typeof coreBridgeService.resolveEnvironmentWorkspace === "function"
+    ) {
+      try {
+        const envWs = await coreBridgeService.resolveEnvironmentWorkspace({
+          environmentId: requestedEnvId,
+          signal: input.signal,
+        });
+        workspaceRoot = workspaceRoot ?? nonEmptyString(envWs.workspacePath);
+        hostId = hostId ?? nonEmptyString(envWs.hostId);
+      } catch {
+        // Environment workspace resolution is best-effort.
+      }
+    }
+
+    if (
+      requestedSectionId !== null &&
+      input.projectId !== undefined &&
+      (workspaceRoot === null || hostId === null) &&
+      typeof coreBridgeService.resolveProjectWorkspace === "function"
+    ) {
+      try {
+        const sectionWs = await coreBridgeService.resolveProjectWorkspace({
+          projectId: input.projectId,
+          sectionFolderId: requestedSectionId,
+          ...(hostId === null ? {} : { hostId }),
+          signal: input.signal,
+        });
+        workspaceRoot = workspaceRoot ?? nonEmptyString(sectionWs.workspacePath);
+        hostId = hostId ?? nonEmptyString(sectionWs.hostId);
+      } catch {
+        // Section workspace resolution is best-effort.
+      }
+      // If a specific section folder was explicitly requested and couldn't be mapped,
+      // do not fall back to a different section's cached workspace.
+      if (workspaceRoot === null) {
+        return { workspaceRoot: null, hostId: null };
+      }
+    }
+
     if (input.threadId !== undefined && (workspaceRoot === null || hostId === null)) {
       const resolved = await coreBridgeService.resolveThreadWorkspace({
         threadId: input.threadId,
@@ -231,6 +279,40 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       });
       workspaceRoot = workspaceRoot ?? nonEmptyString(resolved.workspacePath);
       hostId = hostId ?? nonEmptyString(resolved.hostId);
+    }
+    if (
+      input.projectId !== undefined &&
+      requestedEnvId === null &&
+      requestedSectionId === null &&
+      (workspaceRoot === null || hostId === null)
+    ) {
+      try {
+        const cached = await coreBridgeService.kvGet<{ workspaceRoot?: string; hostId?: string }>(
+          "pm_onboarded_workspace:" + input.projectId,
+        );
+        workspaceRoot = workspaceRoot ?? nonEmptyString(cached?.workspaceRoot);
+        hostId = hostId ?? nonEmptyString(cached?.hostId);
+      } catch {
+        // KV cache lookup is best-effort.
+      }
+    }
+    if (
+      input.projectId !== undefined &&
+      requestedSectionId === null &&
+      (workspaceRoot === null || hostId === null) &&
+      typeof coreBridgeService.resolveProjectWorkspace === "function"
+    ) {
+      try {
+        const projectWs = await coreBridgeService.resolveProjectWorkspace({
+          projectId: input.projectId,
+          ...(hostId === null ? {} : { hostId }),
+          signal: input.signal,
+        });
+        workspaceRoot = workspaceRoot ?? nonEmptyString(projectWs.workspacePath);
+        hostId = hostId ?? nonEmptyString(projectWs.hostId);
+      } catch {
+        // Project workspace resolution is best-effort.
+      }
     }
     if (workspaceRoot === null) {
       return { workspaceRoot: null, hostId: null };
@@ -436,11 +518,26 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       throw new Error("Failed to write onboarding wiki artifacts: " + (writeResult.reasonCode ?? "unknown"));
     }
     const canonicalWorkspaceRoot = writeResult.canonicalWorkspaceRoot ?? inspection.canonicalWorkspaceRoot;
+    try {
+      await coreBridgeService.kvSet("pm_onboarded_workspace:" + parsed.projectId, {
+        workspaceRoot: canonicalWorkspaceRoot,
+        hostId,
+        onboardedAt: nowFn(),
+      });
+    } catch {
+      // KV cache persistence is best-effort.
+    }
     await syncOnboardedWikiBestEffort({
       projectId: parsed.projectId,
       workspaceRoot: canonicalWorkspaceRoot,
       hostId,
       ...(signal === undefined ? {} : { signal }),
+    });
+    coreBridgeService.publishRealtime("graph-orchestrator", {
+      kind: "project-onboarded",
+      projectId: parsed.projectId,
+      workspaceRoot: canonicalWorkspaceRoot,
+      hostId,
     });
     const onboardingAdrRelPath = ONBOARDING_WIKI_PATHS.decisionsDir + "/ADR-0001-architecture.md";
     const adrCount = inspection.adrFiles.filter((file) => file.relPath !== onboardingAdrRelPath).length + 1;

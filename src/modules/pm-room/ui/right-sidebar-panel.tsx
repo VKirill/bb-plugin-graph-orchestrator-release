@@ -40,6 +40,7 @@ import type {
 } from "@/src/contracts/playbook-dreamer-schemas";
 import type { M9OverviewOutput } from "@/src/contracts/m9-growth-packs-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
+import { extractComposerWorkspaceTarget, type ExtractedComposerWorkspaceTarget } from "./composer-target";
 import { ModelDisplayChip, resolveModelDisplay } from "./model-display";
 
 export const GRAPH_ORCHESTRATOR_SIDEBAR_TAB_ID = "graph-orchestrator-panel";
@@ -198,7 +199,7 @@ function useOptionalProviders(): ReturnType<typeof experimental_useProviders> {
   }
 }
 
-function useSidebarPassport(projectId: string | null, threadId: string | null): {
+function useSidebarPassport(target: ExtractedComposerWorkspaceTarget): {
   passport: PmGetProjectPassportOutput | null;
   loading: boolean;
   error: string;
@@ -210,6 +211,7 @@ function useSidebarPassport(projectId: string | null, threadId: string | null): 
   const [error, setError] = useState("");
   const requestRef = useRef(0);
   const mountedRef = useMountedRef();
+  const { projectId, threadId, environmentId, sectionFolderId, workspaceRoot, hostId } = target;
 
   const refresh = useCallback(async () => {
     const cleanProjectId = trimToNull(projectId);
@@ -226,6 +228,10 @@ function useSidebarPassport(projectId: string | null, threadId: string | null): 
       const loaded = await rpc.call("pmGetProjectPassport", {
         projectId: cleanProjectId,
         ...(threadId === null ? {} : { threadId }),
+        ...(environmentId === null ? {} : { environmentId }),
+        ...(sectionFolderId === null ? {} : { sectionFolderId }),
+        ...(workspaceRoot === null ? {} : { workspaceRoot }),
+        ...(hostId === null ? {} : { hostId }),
       });
       if (mountedRef.current && requestId === requestRef.current) {
         setPassport(loaded);
@@ -241,11 +247,22 @@ function useSidebarPassport(projectId: string | null, threadId: string | null): 
         setLoading(false);
       }
     }
-  }, [mountedRef, projectId, rpc, threadId]);
+  }, [environmentId, hostId, mountedRef, projectId, rpc, sectionFolderId, threadId, workspaceRoot]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  const handlePassportRealtime = useCallback((payload: unknown) => {
+    if (typeof payload !== "object" || payload === null) {
+      return;
+    }
+    const kind = (payload as { kind?: unknown }).kind;
+    if (kind === "project-onboarded" || kind === "wiki-synced") {
+      void refresh();
+    }
+  }, [refresh]);
+  useRealtime("graph-orchestrator", handlePassportRealtime);
 
   return { passport, loading, error, refresh };
 }
@@ -765,7 +782,7 @@ function ProjectTab(props: {
   onPrompt(text: string, options?: { autoSubmit?: boolean }): void;
 }): React.JSX.Element {
   const passport = props.passport;
-  const connected = passport?.connected === true;
+  const connected = passport?.connected === true && passport.onboarded !== false;
   const connectPrompt = connected
     ? "Проведи аудит этого проекта через Graph Orchestrator: проверь AGENTS.md, .ai-factory/, package.json и структуру кода, обнови паспорт и .orchestrator/wiki/ строго на лаконичном английском (для экономии токенов, не затирая существующий AGENTS.md), затем ответь мне на русском с главным риском и следующим шагом."
     : "Подключи этот проект к Graph Orchestrator. Сначала изучи структуру репозитория, команды сборки/тестов, существующий AGENTS.md и .ai-factory/. Всю системную документацию (.orchestrator/wiki/*, primaryGoal, noGos, initialMilestones, RULES.md, локальные навыки в .agents/skills/ и при необходимости компактный AGENTS.md) пиши строго на лаконичном английском для экономии токенов (существующий хороший AGENTS.md не затирай, только бережно дополняй ссылкой на .orchestrator/wiki/). Мне в чат отвечай на русском.";
@@ -1736,8 +1753,18 @@ function GraphOrchestratorSidebarView(props: { projectId: string | null; threadI
   const [activeTab, setActiveTab] = useState<SidebarTabId>("project");
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const idBase = useId();
-  const passportState = useSidebarPassport(props.projectId, props.threadId);
   const activeComposer = experimental_useActiveComposer();
+  const workspaceTarget = extractComposerWorkspaceTarget({
+    composer: activeComposer,
+    projectId: props.projectId,
+    threadId: props.threadId,
+  });
+  const effectiveProjectId = props.projectId ?? workspaceTarget.projectId;
+  const passportState = useSidebarPassport({
+    ...workspaceTarget,
+    projectId: effectiveProjectId,
+    threadId: props.threadId,
+  });
   const navigate = useOptionalNavigate();
   const panel = useOptionalAppPanel();
   const [promptError, setPromptError] = useState("");
@@ -1791,7 +1818,9 @@ function GraphOrchestratorSidebarView(props: { projectId: string | null; threadI
     setPromptNotice(result.submitted ? "Запрос аудита отправлен в чат." : "Текст вставлен в поле ввода.");
   }, [activeComposer, panel]);
 
-  const connected = props.projectId === null ? null : passportState.passport?.connected === true;
+  const connected = props.projectId === null
+    ? null
+    : passportState.passport?.connected === true && passportState.passport.onboarded !== false;
   const activeTabMeta = SIDEBAR_TABS.find((tab) => tab.id === activeTab) ?? SIDEBAR_TABS[0];
 
   return (
@@ -1904,6 +1933,10 @@ export function ThreadRightSidebarPanel(props: ExperimentalThreadTabProps): Reac
 export function NewThreadRightSidebarPanel(props: PluginNewThreadPanelProps): React.JSX.Element {
   const context = useBbContext();
   const activeComposer = experimental_useActiveComposer();
-  const effectiveProjectId = props.projectId ?? activeComposer?.scope.projectId ?? context.projectId;
+  const effectiveProjectId =
+    activeComposer?.selection?.projectId ??
+    props.projectId ??
+    activeComposer?.scope.projectId ??
+    context.projectId;
   return <GraphOrchestratorSidebarView projectId={effectiveProjectId} threadId={null} />;
 }

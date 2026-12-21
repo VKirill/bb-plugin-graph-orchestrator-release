@@ -62,6 +62,7 @@ export interface GeneratedOnboardingArtifacts {
 export interface BuildProjectPassportParams {
   projectId: string;
   connected?: boolean;
+  onboarded?: boolean;
   mode?: "greenfield" | "brownfield" | "unknown";
   workspaceRoot?: string | null;
   hostId?: string | null;
@@ -961,10 +962,12 @@ export function buildProjectPassport(params: BuildProjectPassportParams): PmGetP
   const roadmapMilestones = parseRoadmapMilestones(roadmapSource);
   const workspaceRoot = params.workspaceRoot ?? inspection?.canonicalWorkspaceRoot ?? null;
   const connected = params.connected ?? workspaceRoot !== null;
+  const onboarded = connected ? (params.onboarded ?? productMapMarkdown !== null) : false;
 
   return {
     projectId: params.projectId,
     connected,
+    onboarded,
     mode: params.mode ?? inferPassportMode(params, connected),
     workspaceRoot: connected ? workspaceRoot : null,
     hostId: connected ? params.hostId ?? null : null,

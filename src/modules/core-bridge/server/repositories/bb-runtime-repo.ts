@@ -178,6 +178,32 @@ export interface ResolveThreadWorkspaceParams {
   signal?: AbortSignal;
 }
 
+export interface ResolveEnvironmentWorkspaceParams {
+  environmentId: string;
+  signal?: AbortSignal;
+}
+
+export interface ResolvedEnvironmentWorkspace {
+  environmentId: string;
+  projectId: string | null;
+  workspacePath: string | null;
+  hostId: string | null;
+}
+
+export interface ResolveProjectWorkspaceParams {
+  projectId: string;
+  sectionFolderId?: string;
+  hostId?: string;
+  signal?: AbortSignal;
+}
+
+export interface ResolvedProjectWorkspace {
+  projectId: string;
+  environmentId: string | null;
+  workspacePath: string | null;
+  hostId: string | null;
+}
+
 export interface UpdateThreadPluginMetadataParams {
   threadId: string;
   patch: Record<string, unknown>;
@@ -272,6 +298,8 @@ export interface BbRuntimeRepo {
     options?: RequestUserInputOptions,
   ): Promise<RequestUserInputResult<TValue>>;
   resolveThreadWorkspace(params: ResolveThreadWorkspaceParams): Promise<ResolvedThreadWorkspace>;
+  resolveEnvironmentWorkspace(params: ResolveEnvironmentWorkspaceParams): Promise<ResolvedEnvironmentWorkspace>;
+  resolveProjectWorkspace(params: ResolveProjectWorkspaceParams): Promise<ResolvedProjectWorkspace>;
   createManagedWorktree(params: CreateManagedWorktreeParams): Promise<CreateManagedWorktreeResult>;
   cleanupManagedWorktree(params: CleanupManagedWorktreeParams): Promise<CleanupManagedWorktreeResult>;
   listManagedWorktrees(params?: ListManagedWorktreesParams): Promise<ManagedWorktreeSummary[]>;
@@ -1364,6 +1392,229 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     return resolved;
   }
 
+  async function resolveEnvironmentWorkspace(
+    params: ResolveEnvironmentWorkspaceParams,
+  ): Promise<ResolvedEnvironmentWorkspace> {
+    const empty: ResolvedEnvironmentWorkspace = {
+      environmentId: params.environmentId,
+      projectId: null,
+      workspacePath: null,
+      hostId: null,
+    };
+    const sdk = safeRead(() => bb.sdk);
+    const environments = sdk?.environments;
+    if (environments === undefined || typeof environments.get !== "function") {
+      return empty;
+    }
+    try {
+      const env = await environments.get({
+        environmentId: params.environmentId,
+        ...(params.signal === undefined ? {} : { signal: params.signal }),
+      });
+      if (env === null || env === undefined) {
+        return empty;
+      }
+      const pathVal = typeof env.path === "string" && env.path.trim() !== "" ? env.path.trim() : null;
+      const hostVal = typeof env.hostId === "string" && env.hostId.trim() !== "" ? env.hostId.trim() : null;
+      return {
+        environmentId: params.environmentId,
+        projectId: typeof env.projectId === "string" ? env.projectId : null,
+        workspacePath: pathVal,
+        hostId: hostVal,
+      };
+    } catch (error) {
+      logger.warn("resolveEnvironmentWorkspace", "Environment lookup failed", {
+        environmentId: params.environmentId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return empty;
+    }
+  }
+
+  async function resolveSectionFromProjectFolders(params: {
+    projectId: string;
+    sectionFolderId: string;
+    hostId?: string;
+    signal?: AbortSignal;
+  }): Promise<ResolvedProjectWorkspace | null> {
+    const sdk = safeRead(() => bb.sdk);
+    const plugins = sdk?.plugins;
+    if (plugins === undefined || typeof plugins.callRpc !== "function") {
+      return null;
+    }
+    try {
+      const sectionsListOutputSchema = z.object({
+        sections: z.array(z.record(z.string(), z.unknown())),
+      }).passthrough();
+      const output = await plugins.callRpc({
+        pluginId: "project-folders",
+        method: "sections_list",
+        input: { projectId: params.projectId },
+        outputSchema: sectionsListOutputSchema,
+        ...(params.signal === undefined ? {} : { signal: params.signal }),
+      });
+      const sections = asRecord(output)?.["sections"];
+      if (!Array.isArray(sections)) {
+        return null;
+      }
+      const matched = sections
+        .map((item) => asRecord(item))
+        .find((sec) => sec !== undefined && sec["id"] === params.sectionFolderId);
+      if (matched === undefined) {
+        return null;
+      }
+      const preferredHost = typeof params.hostId === "string" && params.hostId.trim() !== ""
+        ? params.hostId.trim()
+        : null;
+      const rawPaths = matched["paths"];
+      if (preferredHost !== null && Array.isArray(rawPaths)) {
+        const hostEntry = rawPaths
+          .map((item) => asRecord(item))
+          .find((entry) =>
+            entry !== undefined &&
+            entry["hostId"] === preferredHost &&
+            typeof entry["path"] === "string" &&
+            entry["path"].trim() !== "",
+          );
+        if (hostEntry !== undefined) {
+          return {
+            projectId: params.projectId,
+            environmentId: null,
+            workspacePath: String(hostEntry["path"]).trim(),
+            hostId: preferredHost,
+          };
+        }
+      }
+      const pathVal = typeof matched["path"] === "string" ? matched["path"].trim() : "";
+      const hostVal = typeof matched["hostId"] === "string" ? matched["hostId"].trim() : "";
+      if (pathVal === "" || hostVal === "") {
+        return null;
+      }
+      return {
+        projectId: params.projectId,
+        environmentId: null,
+        workspacePath: pathVal,
+        hostId: hostVal,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async function resolveProjectWorkspace(
+    params: ResolveProjectWorkspaceParams,
+  ): Promise<ResolvedProjectWorkspace> {
+    const empty: ResolvedProjectWorkspace = {
+      projectId: params.projectId,
+      environmentId: null,
+      workspacePath: null,
+      hostId: null,
+    };
+    const requestedSectionId = typeof params.sectionFolderId === "string" && params.sectionFolderId.trim() !== ""
+      ? params.sectionFolderId.trim()
+      : null;
+    const requestedHostId = typeof params.hostId === "string" && params.hostId.trim() !== ""
+      ? params.hostId.trim()
+      : null;
+    const sdk = safeRead(() => bb.sdk);
+    const environments = sdk?.environments;
+    const listFn = asFn(asRecord(environments)?.["list"]);
+    let candidates: Record<string, unknown>[] = [];
+    if (listFn !== undefined) {
+      try {
+        const rows = await listFn({
+          projectId: params.projectId,
+          limit: 50,
+          ...(params.signal === undefined ? {} : { signal: params.signal }),
+        });
+        if (Array.isArray(rows)) {
+          candidates = rows
+            .map((item) => asRecord(item))
+            .filter((rec): rec is Record<string, unknown> => {
+              if (rec === undefined) {
+                return false;
+              }
+              const status = typeof rec["status"] === "string" ? rec["status"] : "ready";
+              if (status === "destroyed" || status === "destroying" || status === "deleted") {
+                return false;
+              }
+              const pathVal = typeof rec["path"] === "string" ? rec["path"].trim() : "";
+              const hostVal = typeof rec["hostId"] === "string" ? rec["hostId"].trim() : "";
+              return pathVal !== "" && hostVal !== "";
+            });
+        }
+      } catch (error) {
+        logger.warn("resolveProjectWorkspace", "Project environment lookup failed", {
+          projectId: params.projectId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    const timestampOf = (rec: Record<string, unknown>): number => {
+      const updated = rec["updatedAt"];
+      if (typeof updated === "number" && Number.isFinite(updated)) {
+        return updated;
+      }
+      const created = rec["createdAt"];
+      return typeof created === "number" && Number.isFinite(created) ? created : 0;
+    };
+    candidates.sort((a, b) => timestampOf(b) - timestampOf(a));
+
+    const isWorktree = (rec: Record<string, unknown>): boolean =>
+      rec["isWorktree"] === true ||
+      rec["environmentProviderId"] === "git-worktree" ||
+      rec["kind"] === "git-worktree";
+    const pickBest = (pool: readonly Record<string, unknown>[]): Record<string, unknown> | undefined => {
+      if (pool.length === 0) {
+        return undefined;
+      }
+      const hostScoped = requestedHostId === null
+        ? pool
+        : pool.filter((rec) => rec["hostId"] === requestedHostId);
+      const effectivePool = hostScoped.length > 0 ? hostScoped : pool;
+      return (
+        effectivePool.find((rec) => !isWorktree(rec) && rec["status"] === "ready") ??
+        effectivePool.find((rec) => !isWorktree(rec)) ??
+        effectivePool[0]
+      );
+    };
+
+    if (requestedSectionId !== null) {
+      const sectionMatches = candidates.filter((rec) => {
+        const sel = asRecord(rec["environmentProviderSelection"]);
+        const inputs = asRecord(sel?.["inputs"]);
+        return inputs?.["folderId"] === requestedSectionId;
+      });
+      const matchedEnv = pickBest(sectionMatches);
+      if (matchedEnv !== undefined) {
+        return {
+          projectId: params.projectId,
+          environmentId: typeof matchedEnv["id"] === "string" ? matchedEnv["id"] : null,
+          workspacePath: typeof matchedEnv["path"] === "string" ? matchedEnv["path"].trim() : null,
+          hostId: typeof matchedEnv["hostId"] === "string" ? matchedEnv["hostId"].trim() : null,
+        };
+      }
+      const fromPlugin = await resolveSectionFromProjectFolders({
+        projectId: params.projectId,
+        sectionFolderId: requestedSectionId,
+        ...(requestedHostId === null ? {} : { hostId: requestedHostId }),
+        ...(params.signal === undefined ? {} : { signal: params.signal }),
+      });
+      return fromPlugin ?? empty;
+    }
+
+    const preferred = pickBest(candidates);
+    if (preferred === undefined) {
+      return empty;
+    }
+    return {
+      projectId: params.projectId,
+      environmentId: typeof preferred["id"] === "string" ? preferred["id"] : null,
+      workspacePath: typeof preferred["path"] === "string" ? preferred["path"].trim() : null,
+      hostId: typeof preferred["hostId"] === "string" ? preferred["hostId"].trim() : null,
+    };
+  }
+
   async function updateThreadPluginMetadata(
     params: UpdateThreadPluginMetadataParams,
   ): Promise<boolean> {
@@ -1685,6 +1936,8 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     publishRealtime,
     requestUserInput,
     resolveThreadWorkspace,
+    resolveEnvironmentWorkspace,
+    resolveProjectWorkspace,
     createManagedWorktree,
     cleanupManagedWorktree,
     listManagedWorktrees,

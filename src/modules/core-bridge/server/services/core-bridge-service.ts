@@ -22,7 +22,11 @@ import {
   type RegisterSessionPoliciesOptions,
   type RequestUserInputOptions,
   type RequestUserInputResult,
+  type ResolveEnvironmentWorkspaceParams,
+  type ResolveProjectWorkspaceParams,
   type ResolveThreadWorkspaceParams,
+  type ResolvedEnvironmentWorkspace,
+  type ResolvedProjectWorkspace,
   type ResolvedThreadWorkspace,
   type SendSystemNoticeResult,
   type SpawnKeyedThreadResult,
@@ -107,6 +111,8 @@ export interface CoreBridgeService {
     options?: RequestUserInputOptions,
   ): Promise<RequestUserInputResult<TValue>>;
   resolveThreadWorkspace(params: ResolveThreadWorkspaceParams): Promise<ResolvedThreadWorkspace>;
+  resolveEnvironmentWorkspace(params: ResolveEnvironmentWorkspaceParams): Promise<ResolvedEnvironmentWorkspace>;
+  resolveProjectWorkspace(params: ResolveProjectWorkspaceParams): Promise<ResolvedProjectWorkspace>;
   createManagedWorktree(params: CreateManagedWorktreeParams): Promise<CreateManagedWorktreeResult>;
   cleanupManagedWorktree(params: CleanupManagedWorktreeParams): Promise<CleanupManagedWorktreeResult>;
   listManagedWorktrees(params?: ListManagedWorktreesParams): Promise<ManagedWorktreeSummary[]>;
@@ -336,6 +342,14 @@ export function createCoreBridgeService(
 
     resolveThreadWorkspace(params: ResolveThreadWorkspaceParams): Promise<ResolvedThreadWorkspace> {
       return runTrackedOperation("resolveThreadWorkspace", () => repo.resolveThreadWorkspace(params));
+    },
+
+    resolveEnvironmentWorkspace(params: ResolveEnvironmentWorkspaceParams): Promise<ResolvedEnvironmentWorkspace> {
+      return runTrackedOperation("resolveEnvironmentWorkspace", () => repo.resolveEnvironmentWorkspace(params));
+    },
+
+    resolveProjectWorkspace(params: ResolveProjectWorkspaceParams): Promise<ResolvedProjectWorkspace> {
+      return runTrackedOperation("resolveProjectWorkspace", () => repo.resolveProjectWorkspace(params));
     },
 
     createManagedWorktree(params: CreateManagedWorktreeParams): Promise<CreateManagedWorktreeResult> {

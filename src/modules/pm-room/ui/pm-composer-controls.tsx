@@ -4,6 +4,7 @@ import {
   useBbContext,
   useBbNavigate,
   useComposer,
+  useRealtime,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
 import type { ExperimentalPanelController } from "@get-bb/plugin-sdk/app";
@@ -17,6 +18,10 @@ import {
   GRAPH_ORCHESTRATOR_NEW_THREAD_ACTION_ID,
   GRAPH_ORCHESTRATOR_SIDEBAR_TAB_ID,
 } from "./right-sidebar-panel";
+import {
+  extractComposerWorkspaceTarget,
+  type ExtractedComposerWorkspaceTarget,
+} from "./composer-target";
 
 export const PM_COMPOSER_POPUP_ID = "pm-controls-popup";
 
@@ -243,7 +248,7 @@ async function callPmCockpitRpc<T>(rpc: unknown, method: string, input: unknown)
   return await (rpc as UntypedRpcCaller).call(method, input) as T;
 }
 
-function useProjectPassportState(projectId: string | null, threadId: string | null): {
+function useProjectPassportState(target: ExtractedComposerWorkspaceTarget): {
   passport: PmGetProjectPassportOutput | null;
   loading: boolean;
   error: string;
@@ -252,7 +257,21 @@ function useProjectPassportState(projectId: string | null, threadId: string | nu
   const [passport, setPassport] = useState<PmGetProjectPassportOutput | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [refreshTick, setRefreshTick] = useState(0);
   const requestRef = useRef(0);
+
+  const handleRealtime = useCallback((payload: unknown) => {
+    if (typeof payload !== "object" || payload === null) {
+      return;
+    }
+    const kind = (payload as { kind?: unknown }).kind;
+    if (kind === "project-onboarded" || kind === "wiki-synced") {
+      setRefreshTick((n) => n + 1);
+    }
+  }, []);
+  useRealtime("graph-orchestrator", handleRealtime);
+
+  const { projectId, threadId, environmentId, sectionFolderId, workspaceRoot, hostId } = target;
 
   useEffect(() => {
     const trimmedProjectId = projectId?.trim() ?? "";
@@ -269,6 +288,10 @@ function useProjectPassportState(projectId: string | null, threadId: string | nu
     callPmCockpitRpc<PmGetProjectPassportOutput>(rpc, "pmGetProjectPassport", {
       projectId: trimmedProjectId,
       ...(threadId === null ? {} : { threadId }),
+      ...(environmentId === null ? {} : { environmentId }),
+      ...(sectionFolderId === null ? {} : { sectionFolderId }),
+      ...(workspaceRoot === null ? {} : { workspaceRoot }),
+      ...(hostId === null ? {} : { hostId }),
     })
       .then((loaded) => {
         if (!cancelled && requestId === requestRef.current) {
@@ -290,7 +313,7 @@ function useProjectPassportState(projectId: string | null, threadId: string | nu
     return () => {
       cancelled = true;
     };
-  }, [projectId, rpc, threadId]);
+  }, [environmentId, hostId, projectId, refreshTick, rpc, sectionFolderId, threadId, workspaceRoot]);
 
   return { passport, loading, error };
 }
@@ -368,8 +391,13 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
   const panel = useOptionalAppPanel();
   const navigate = useOptionalNavigate();
   const effectiveThreadId = props.threadId ?? context.threadId;
-  const effectiveProjectId = composer.scope.projectId ?? context.projectId;
-  const passportState = useProjectPassportState(effectiveProjectId, effectiveThreadId);
+  const workspaceTarget = extractComposerWorkspaceTarget({
+    composer,
+    projectId: context.projectId,
+    threadId: effectiveThreadId,
+  });
+  const effectiveProjectId = workspaceTarget.projectId;
+  const passportState = useProjectPassportState(workspaceTarget);
   const [panelError, setPanelError] = useState("");
   const disabled = loading || saving;
   const masterEnabled = prefs.participationMode !== "plain-chat";
@@ -408,7 +436,7 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
 
   const startProjectAudit = useCallback(() => {
     setPanelError("");
-    const connected = passportState.passport?.connected === true;
+    const connected = passportState.passport?.connected === true && passportState.passport.onboarded !== false;
     const auditPrompt = connected
       ? "Проведи аудит этого проекта через Graph Orchestrator: проверь AGENTS.md, .ai-factory/, package.json и структуру кода, обнови паспорт и .orchestrator/wiki/ строго на лаконичном английском (для экономии токенов, не затирая существующий AGENTS.md), затем ответь мне на русском с главным риском и следующим шагом."
       : "Подключи этот проект к Graph Orchestrator. Сначала изучи структуру репозитория, команды сборки/тестов, существующий AGENTS.md и .ai-factory/. Всю системную документацию (.orchestrator/wiki/*, primaryGoal, noGos, initialMilestones, RULES.md, локальные навыки в .agents/skills/ и при необходимости компактный AGENTS.md) пиши строго на лаконичном английском для экономии токенов (существующий хороший AGENTS.md не затирай, только бережно дополняй ссылкой на .orchestrator/wiki/). Мне в чат отвечай на русском.";
@@ -432,11 +460,14 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
     }
   }, [composer, passportState.passport?.connected, props]);
 
+  const isProjectOnboarded =
+    passportState.passport?.connected === true && passportState.passport.onboarded !== false;
+
   const projectStatus = effectiveProjectId === null
     ? "Нет проекта"
     : passportState.loading && passportState.passport === null
       ? "Проверяем…"
-      : passportState.passport?.connected === true
+      : isProjectOnboarded
         ? "Подключён"
         : "Не подключён";
 
@@ -445,7 +476,7 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
       <div className="go-composer-popup-head">
         <div className="go-mini-head-left">
           <span className="go-composer-popup-title">Граф-оркестратор</span>
-          <span className={passportState.passport?.connected === true ? "go-mini-status-pill go-mini-status-pill-on" : "go-mini-status-pill"}>
+          <span className={isProjectOnboarded ? "go-mini-status-pill go-mini-status-pill-on" : "go-mini-status-pill"}>
             {projectStatus}
           </span>
         </div>
@@ -512,7 +543,7 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
             disabled={disabled}
             onClick={startProjectAudit}
           >
-            {passportState.passport?.connected === true ? "Обновить аудит проекта" : "Подключить проект"}
+            {isProjectOnboarded ? "Обновить аудит проекта" : "Подключить проект"}
           </button>
         ) : null}
         <button type="button" className="go-mini-panel-btn" onClick={openRightPanel}>

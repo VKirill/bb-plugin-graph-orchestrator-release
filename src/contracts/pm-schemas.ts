@@ -280,6 +280,8 @@ export type OrchestratorSettings = z.infer<typeof orchestratorSettingsSchema>;
 export const pmWorkspaceTargetSchema = z.strictObject({
   projectId: z.string().min(1),
   threadId: z.string().min(1).optional(),
+  environmentId: z.string().min(1).optional(),
+  sectionFolderId: z.string().min(1).optional(),
   workspaceRoot: z.string().min(1).optional(),
   hostId: z.string().min(1).optional(),
 });
@@ -461,6 +463,8 @@ export type PmWikiPaths = z.infer<typeof pmWikiPathsSchema>;
 export const pmGetProjectPassportInputSchema = z.strictObject({
   projectId: z.string().min(1),
   threadId: z.string().min(1).optional(),
+  environmentId: z.string().min(1).optional(),
+  sectionFolderId: z.string().min(1).optional(),
   workspaceRoot: z.string().min(1).optional(),
   hostId: z.string().min(1).optional(),
 });
@@ -469,6 +473,7 @@ export type PmGetProjectPassportInput = z.infer<typeof pmGetProjectPassportInput
 export const pmGetProjectPassportOutputSchema = z.strictObject({
   projectId: z.string().min(1),
   connected: z.boolean(),
+  onboarded: z.boolean().optional(),
   mode: z.enum(["greenfield", "brownfield", "unknown"]),
   workspaceRoot: z.string().nullable(),
   hostId: z.string().nullable(),
@@ -489,6 +494,8 @@ export type PmGetProjectPassportOutput = z.infer<typeof pmGetProjectPassportOutp
 export const pmOnboardProjectInputSchema = z.strictObject({
   projectId: z.string().min(1),
   threadId: z.string().min(1).optional(),
+  environmentId: z.string().min(1).optional(),
+  sectionFolderId: z.string().min(1).optional(),
   workspaceRoot: z.string().min(1).optional(),
   hostId: z.string().min(1).optional(),
   productTitle: z.string().min(1).optional(),
@@ -515,6 +522,8 @@ export type PmOnboardProjectOutput = z.infer<typeof pmOnboardProjectOutputSchema
 export const pmSaveIdeaOrMilestoneInputSchema = z.strictObject({
   projectId: z.string().min(1),
   threadId: z.string().min(1).optional(),
+  environmentId: z.string().min(1).optional(),
+  sectionFolderId: z.string().min(1).optional(),
   workspaceRoot: z.string().min(1).optional(),
   hostId: z.string().min(1).optional(),
   kind: z.enum(["idea", "milestone"]),

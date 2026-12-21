@@ -5,6 +5,10 @@ import type { rpcContract } from "@/src/contracts/rpc";
 
 export { PM_COMPOSER_POPUP_ID, PmComposerControls, PmComposerControlsPopup } from "./pm-composer-controls";
 export {
+  extractComposerWorkspaceTarget,
+  type ExtractedComposerWorkspaceTarget,
+} from "./composer-target";
+export {
   GRAPH_ORCHESTRATOR_NEW_THREAD_ACTION_ID,
   GRAPH_ORCHESTRATOR_SIDEBAR_TAB_ID,
   NewThreadRightSidebarPanel,
