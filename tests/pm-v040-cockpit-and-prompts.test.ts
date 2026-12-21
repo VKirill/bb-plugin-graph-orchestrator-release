@@ -172,9 +172,12 @@ describe("v0.4.0 resilient composer preference storage", () => {
 });
 
 describe("v0.4.0 specialty model matrix", () => {
-  it("contains all 14 specialty role slots and the AI detector env binding", () => {
+  it("contains all 17 specialty role slots (including 3-ray researchers) and the AI detector env binding", () => {
     const expectedRoles = [
       "pm-readonly",
+      "research-arch",
+      "research-patterns",
+      "research-deps",
       "spec-architect",
       "plan-critic",
       "code-worker",
@@ -191,7 +194,7 @@ describe("v0.4.0 specialty model matrix", () => {
     ];
 
     expect(Object.keys(DEFAULT_ORCHESTRATOR_SETTINGS.roleModels).sort()).toEqual([...expectedRoles].sort());
-    expect(Object.keys(DEFAULT_ORCHESTRATOR_SETTINGS.roleModels)).toHaveLength(14);
+    expect(Object.keys(DEFAULT_ORCHESTRATOR_SETTINGS.roleModels)).toHaveLength(17);
     expect(DEFAULT_ORCHESTRATOR_SETTINGS.envCatalogBindings).toContain("AI_DETECT_API_KEY");
   });
 
@@ -216,7 +219,10 @@ describe("v0.4.0 specialty model matrix", () => {
     expect(parsed.roleModels["content-writer"]).toBeNull();
     expect(parsed.roleModels["content-editor"]).toBeNull();
     expect(parsed.roleModels["marketing-strategist"]).toBeNull();
-    expect(Object.keys(parsed.roleModels)).toHaveLength(14);
+    expect(parsed.roleModels["research-arch"]).toBeNull();
+    expect(parsed.roleModels["research-patterns"]).toBeNull();
+    expect(parsed.roleModels["research-deps"]).toBeNull();
+    expect(Object.keys(parsed.roleModels)).toHaveLength(17);
   });
 
   it("broadcasts settings.updated globally when role models change", async () => {

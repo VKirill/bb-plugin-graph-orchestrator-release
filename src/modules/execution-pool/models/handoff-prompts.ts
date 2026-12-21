@@ -189,6 +189,7 @@ export function formatStage0ChangeManifest(input: Stage0ChangeManifestInput): st
 export interface HierarchicalHandoffPromptContext {
   task?: HandoffWaveTask;
   criticKind?: string;
+  researchRay?: string;
   blockers?: readonly string[];
   error?: string;
   stage0Summary?: string;
@@ -536,6 +537,39 @@ function criticMission(criticKind: string): string[] {
   ];
 }
 
+function researchRayMission(ray: string): string[] {
+  const common = [
+    "You are a read-only parallel research worker. Do NOT create, edit, delete, or commit any files.",
+    "Write your concise structured findings (relevant files/lines or verified external sources, key insights, and open questions) BEFORE the HANDOFF_STATUS lines.",
+    "Never invent files, symbols, or facts; explicitly mark anything unverified.",
+  ];
+  if (ray === "research-arch") {
+    return [
+      "Parallel research ray 1/3: architecture & affected modules (research-arch).",
+      ...common,
+      "Focus strictly on system architecture, module boundaries, entry points, data flow, state ownership, and which files/components will be touched by the goal.",
+    ];
+  }
+  if (ray === "research-patterns") {
+    return [
+      "Parallel research ray 2/3: existing patterns, conventions & prior art (research-patterns).",
+      ...common,
+      "Focus strictly on existing code/UI/test idioms, reusable helpers, naming and error-handling conventions, .orchestrator/wiki/RULES.md, and project-local .agents/skills/ constraints.",
+    ];
+  }
+  if (ray === "research-deps") {
+    return [
+      "Parallel research ray 3/3: dependencies, integration seams & risks (research-deps).",
+      ...common,
+      "Focus strictly on cross-module contracts, RPC/API/database migrations, external SDK or web/market constraints, edge cases, and regression blast radius.",
+    ];
+  }
+  return [
+    "Parallel research ray: " + ray + ".",
+    ...common,
+  ];
+}
+
 function stageMission(
   stage: HandoffStage,
   pipeline: HandoffPipelineRecord,
@@ -543,10 +577,13 @@ function stageMission(
 ): string[] {
   const workType = effectiveWorkType(pipeline, context.task);
   const profile = WORK_TYPE_PROFILES[workType];
+  if (stage === "research_fanout") {
+    return researchRayMission(context.researchRay ?? "research-arch");
+  }
   if (stage === "spec_architect") {
     return [
       "Stage: spec architect.",
-      "First inspect the supplied project passport summary, wiki facts, architecture constraints, and No-Gos in <handoff_context>; do not plan in a vacuum.",
+      "First inspect the supplied project passport summary, wiki facts, architecture constraints, No-Gos, and any 3-ray parallel research reports (research-arch, research-patterns, research-deps) in <handoff_context>; do not plan in a vacuum.",
       "Decompose the goal into the smallest executable waves. Every node must declare an accurate workType: backend, frontend-design, content-post, marketing-ads, or research-docs.",
       "Parallel nodes must have disjoint ownsPaths. Shared integration work belongs in a later dependent wave.",
       "Mark exactly one first-wave task as isPilot when pilot-first execution is useful, and include concrete verification commands or checks in each task prompt.",

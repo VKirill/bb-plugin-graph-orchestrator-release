@@ -107,6 +107,7 @@ export type HandoffPlannerAction =
 export interface HandoffPromptContext {
   task?: HandoffWaveTask;
   criticKind?: string;
+  researchRay?: string;
   blockers?: readonly string[];
   error?: string;
   stage0Summary?: string;
@@ -316,12 +317,24 @@ function effectivePipelineWorkType(pipeline: HandoffPipelineRecord): HandoffWork
   return pipeline.workType ?? "backend";
 }
 
+export const RESEARCH_FANOUT_RAYS = [
+  "research-arch",
+  "research-patterns",
+  "research-deps",
+] as const;
+
+export type ResearchFanoutRay = (typeof RESEARCH_FANOUT_RAYS)[number];
+
 export function initialHandoffStageForRoute(
   routeKind: HandoffRouteKind,
   workType: HandoffWorkType = "backend",
+  parallelResearchEnabled = false,
 ): HandoffStage {
   if (workType === "content-post") {
     return "content_draft";
+  }
+  if (parallelResearchEnabled && (routeKind === "research" || routeKind === "feature")) {
+    return "research_fanout";
   }
   return routeKind === "feature" ? "spec_architect" : "wave_exec";
 }
@@ -430,6 +443,10 @@ function reviewStageKey(criticKind: string, round: number): string {
   return "review_fanout:r" + String(round) + ":" + criticKind;
 }
 
+function researchStageKey(ray: string): string {
+  return "research_fanout:" + ray;
+}
+
 function findStageThread(
   stageThreads: readonly HandoffStageThreadRecord[],
   stageKey: string,
@@ -454,15 +471,24 @@ function overlayEventOutcome(
     }
     if (event.type === "thread.idle") {
       const verdict = extractStructuredHandoffVerdict(event.lastAssistantText);
-      const draftText = record.stage === "content_draft" || record.stage === "content_revise"
-        ? contentDraftTextBeforeStatus(event.lastAssistantText)
-        : null;
+      const draftText =
+        record.stage === "content_draft" ||
+        record.stage === "content_revise" ||
+        record.stage === "research_fanout"
+          ? contentDraftTextBeforeStatus(event.lastAssistantText)
+          : null;
+      const boundedSummary =
+        draftText !== null && draftText !== ""
+          ? record.stage === "research_fanout"
+            ? draftText.slice(0, 2800)
+            : draftText
+          : verdict.summary;
       return {
         ...record,
         status: "completed" as const,
         verdict: verdict.status,
         mergeLane: verdict.mergeLane,
-        summary: draftText !== null && draftText !== "" ? draftText : verdict.summary,
+        summary: boundedSummary,
         blockers: verdict.blockers,
         waveTasks: verdict.waveTasks,
         error: null,
@@ -900,6 +926,75 @@ function startWaveExecutionActions(
     },
     spawnWaveTasksAction({ ...pipeline, currentWaveIndex: firstWave, waveTasks: [...tasks] }, selected),
   ];
+}
+
+const RESEARCH_RAY_TITLES: Readonly<Record<ResearchFanoutRay, string>> = {
+  "research-arch": "research · architecture & modules",
+  "research-patterns": "research · patterns & conventions",
+  "research-deps": "research · dependencies & risks",
+};
+
+function spawnResearchFanoutActions(
+  pipeline: HandoffPipelineRecord,
+  rays: readonly ResearchFanoutRay[],
+): HandoffPlannerAction[] {
+  return [
+    makeSpawnAction("research_fanout", pipeline, rays.map((ray) => ({
+      stageKey: researchStageKey(ray),
+      role: "research-readonly" as const,
+      modelRole: ray,
+      title: pipeline.title + " — " + RESEARCH_RAY_TITLES[ray],
+      waveIndex: null,
+      nodeId: null,
+      promptContext: { researchRay: ray },
+    }))),
+  ];
+}
+
+function progressResearchFanout(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+): HandoffPlannerAction[] {
+  const missingRays = RESEARCH_FANOUT_RAYS.filter(
+    (ray) => findStageThread(stageThreads, researchStageKey(ray)) === null,
+  );
+  if (missingRays.length > 0) {
+    return spawnResearchFanoutActions(pipeline, missingRays);
+  }
+  const records = RESEARCH_FANOUT_RAYS
+    .map((ray) => findStageThread(stageThreads, researchStageKey(ray)))
+    .filter((record): record is HandoffStageThreadRecord => record !== null);
+  if (records.some((record) => record.status === "running")) {
+    return [];
+  }
+  const passingCount = records.filter(
+    (record) => record.status === "completed" && record.verdict === "pass",
+  ).length;
+  if (passingCount === 0) {
+    const reasons = records.map((record) => record.modelRole + ": " + recordFailureReason(record));
+    return failPipelineActions(
+      pipeline,
+      "all 3 parallel research rays failed: " + reasons.join("; "),
+    );
+  }
+  if (pipeline.routeKind === "feature") {
+    return [
+      { type: "mark_status", stage: "spec_architect" },
+      ...spawnSingletonActions(pipeline, "spec_architect", "pm-readonly", "spec-architect"),
+    ];
+  }
+  const synthesisTask: HandoffWaveTask = {
+    nodeId: "research-synthesis",
+    title: "Synthesize 3-ray research",
+    prompt:
+      "Synthesize the 3 independent research reports (research-arch, research-patterns, research-deps) from <handoff_context> into one concise, de-duplicated, evidence-backed report answering the Goal. Clearly state: (1) Verified findings with file/source citations, (2) Contradictions or remaining unknowns, and (3) Concrete recommended next step.",
+    waveIndex: 0,
+    ownsPaths: [],
+    dependsOn: [],
+    isPilot: true,
+    workType: "research-docs",
+  };
+  return startWaveExecutionActions(pipeline, [synthesisTask]);
 }
 
 function progressSpecArchitect(
@@ -1596,6 +1691,8 @@ function progressPipeline(
   event: HandoffPlannerEvent,
 ): HandoffPlannerAction[] {
   switch (pipeline.stage) {
+    case "research_fanout":
+      return progressResearchFanout(pipeline, stageThreads);
     case "spec_architect":
       return progressSpecArchitect(pipeline, stageThreads);
     case "plan_critic":
@@ -1658,6 +1755,9 @@ export function planNextHandoffTransition(
       candidate.pipelineId === pipeline.pipelineId && candidate.threadId === event.threadId) ?? null;
     if (record === null || record.stage !== pipeline.stage) {
       return [];
+    }
+    if (record.stage === "research_fanout") {
+      return finish(progressPipeline({ ...pipeline, status: "running" }, overlaidThreads, event));
     }
     const fixBudget = resolveFixTierBudget(pipeline).totalBudget;
     if (record.stage === "fixer" && pipeline.fixRound < fixBudget) {

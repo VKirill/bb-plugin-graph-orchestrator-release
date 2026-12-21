@@ -62,8 +62,10 @@ function isHandoffRefreshPayload(payload: unknown, runId: string): boolean {
 }
 
 function stageOrderForPipeline(pipeline: HandoffPipelineRecord): HandoffStage[] {
+  const withResearch = pipeline.parallelResearchEnabled === true || pipeline.stage === "research_fanout";
   if (pipeline.routeKind === "feature") {
     return [
+      ...(withResearch ? (["research_fanout"] as const) : []),
       "spec_architect",
       "plan_critic",
       "wave_exec",
@@ -80,7 +82,7 @@ function stageOrderForPipeline(pipeline: HandoffPipelineRecord): HandoffStage[] 
   if (pipeline.routeKind === "docs") {
     return ["wave_exec", "review_fanout", "merge_judge", "done"];
   }
-  return ["wave_exec", "done"];
+  return [...(withResearch ? (["research_fanout"] as const) : []), "wave_exec", "done"];
 }
 
 function stageLabel(stage: HandoffStage): string {

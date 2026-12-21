@@ -11,6 +11,7 @@ export type HandoffWorkType = z.infer<typeof handoffWorkTypeSchema>;
 export type HandoffWorkTypeInput = z.input<typeof handoffWorkTypeSchema>;
 
 export const handoffStageSchema = z.enum([
+  "research_fanout",
   "spec_architect",
   "plan_critic",
   "tdd_lock",
@@ -96,6 +97,7 @@ export const handoffStartPipelineInputSchema = z.strictObject({
   autoEscalateFailures: z.number().int().positive().max(20).optional(),
   maxParallelWorkers: z.number().int().positive().max(32).optional(),
   pilotFirstRequired: z.boolean().optional(),
+  parallelResearchEnabled: z.boolean().optional(),
   waveTasks: z.array(handoffWaveTaskSchema).max(200).optional(),
 });
 export type HandoffStartPipelineInput = z.infer<typeof handoffStartPipelineInputSchema>;
@@ -120,6 +122,7 @@ export const handoffPipelineRecordSchema = z.strictObject({
   autoEscalateFailures: z.number().int().positive(),
   maxParallelWorkers: z.number().int().positive(),
   pilotFirstRequired: z.boolean(),
+  parallelResearchEnabled: z.boolean().optional(),
   allowGreenAutoAdvance: z.boolean(),
   stage: handoffStageSchema,
   status: handoffPipelineStatusSchema,

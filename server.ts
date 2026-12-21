@@ -38,6 +38,7 @@ import {
   EXECUTION_POOL_MIGRATION_STATEMENTS,
   EXECUTION_POOL_TOOL_NAMES,
   HANDOFF_MIGRATION_STATEMENTS,
+  HANDOFF_RESEARCH_FANOUT_MIGRATION_STATEMENTS,
   HANDOFF_TWO_TIER_MIGRATION_STATEMENTS,
   HANDOFF_TOOL_NAMES,
   createExecutionHostClientRepo,
@@ -126,6 +127,7 @@ export const ALL_MIGRATION_STATEMENTS = [
   ...M8_PORTFOLIO_MIGRATION_STATEMENTS,
   ...M9_GROWTH_PACKS_MIGRATION_STATEMENTS,
   ...HANDOFF_TWO_TIER_MIGRATION_STATEMENTS,
+  ...HANDOFF_RESEARCH_FANOUT_MIGRATION_STATEMENTS,
 ] as const;
 const logger = createLogger("GraphOrchestratorServer");
 let activeLifecycleHandler: LifecycleHandler | null = null;
@@ -198,6 +200,9 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
         "content-writer": ["spec-architect", "pm-readonly"],
         "content-editor": ["code-critic", "spec-critic"],
         "marketing-strategist": ["pm-readonly", "spec-architect"],
+        "research-arch": ["pm-readonly"],
+        "research-patterns": ["code-critic", "pm-readonly"],
+        "research-deps": ["spec-architect", "spec-critic", "pm-readonly"],
       };
       for (const candidate of fallbackMap[roleKey] ?? []) {
         const fallback = settings.roleModels[candidate];
@@ -367,6 +372,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
         coderFixAttempts: settings.coderFixAttempts ?? 2,
         fixerEscalationAttempts: settings.fixerEscalationAttempts ?? 2,
         parentChatNotifications: settings.parentChatNotifications ?? "errors-and-human",
+        parallelResearchEnabled: settings.parallelResearchEnabled ?? true,
         maxFixRoundsBlockers: settings.maxFixRoundsBlockers,
         maxFixRoundsZeroBug: settings.maxFixRoundsZeroBug,
         allowGreenAutoAdvance: settings.allowGreenAutoAdvance,

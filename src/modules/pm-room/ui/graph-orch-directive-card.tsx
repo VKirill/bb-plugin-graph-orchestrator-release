@@ -111,9 +111,14 @@ function stageOrderForPipeline(
       { stage: "done", label: "Готовый пост" },
     ];
   }
+  const hasResearchFanout =
+    pipeline.parallelResearchEnabled === true ||
+    pipeline.stage === "research_fanout" ||
+    stageThreads.some((item) => item.stage === "research_fanout");
   if (pipeline.routeKind === "research") {
     return [
-      { stage: "wave_exec", label: "Исследование" },
+      ...(hasResearchFanout ? [{ stage: "research_fanout" as const, label: "Трёхлучевой ресерч (3 модели)" }] : []),
+      { stage: "wave_exec", label: hasResearchFanout ? "Сводка отчётов" : "Исследование" },
       { stage: "done", label: "Итог" },
     ];
   }
@@ -122,6 +127,7 @@ function stageOrderForPipeline(
   const needsStage0 = pipeline.routeKind !== "docs" && workType !== "research-docs" && workType !== "marketing-ads";
   if (pipeline.routeKind === "feature") {
     return [
+      ...(hasResearchFanout ? [{ stage: "research_fanout" as const, label: "Трёхлучевой ресерч (3 модели)" }] : []),
       { stage: "spec_architect", label: "Архитектура и план" },
       { stage: "plan_critic", label: "Проверка плана" },
       { stage: "wave_exec", label: "Исполнение волн" },

@@ -47,6 +47,9 @@ const SETTINGS_TABS: readonly { id: SettingsTabId; label: string }[] = [
 
 const STANDARD_ROLE_IDS = [
   "pm-readonly",
+  "research-arch",
+  "research-patterns",
+  "research-deps",
   "spec-architect",
   "plan-critic",
   "code-worker",
@@ -64,6 +67,9 @@ const STANDARD_ROLE_IDS = [
 
 const ROLE_LABELS: Record<string, string> = {
   "pm-readonly": "AI-PM / Explore",
+  "research-arch": "Researcher 1 · Architecture & Modules",
+  "research-patterns": "Researcher 2 · Patterns & Conventions",
+  "research-deps": "Researcher 3 · Dependencies & Risks",
   "spec-architect": "Architect & Spec Planner",
   "plan-critic": "Blind Plan Critic (G4)",
   "code-worker": "Backend Wave Code Worker",
@@ -669,6 +675,16 @@ export function OrchestratorSettingsSection(): React.JSX.Element {
               disabled={disabled}
               onChange={(event) => patchSettings({ maxActiveReviews: numericInputValue(event.target.value, 1) })}
             />
+          </div>
+          <div className="go-checkbox-row">
+            <input
+              id="go-parallel-research"
+              type="checkbox"
+              checked={settings.parallelResearchEnabled ?? true}
+              disabled={disabled}
+              onChange={(event) => patchSettings({ parallelResearchEnabled: event.target.checked })}
+            />
+            <label htmlFor="go-parallel-research">3-ray parallel research (feature &amp; research routes)</label>
           </div>
           <div className="go-checkbox-row">
             <input

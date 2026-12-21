@@ -41,6 +41,7 @@ export interface HandoffDriverSettings {
   coderFixAttempts?: number;
   fixerEscalationAttempts?: number;
   parentChatNotifications?: "errors-and-human" | "all" | "off";
+  parallelResearchEnabled?: boolean;
   maxFixRoundsBlockers?: number;
   maxFixRoundsZeroBug?: number;
   allowGreenAutoAdvance?: boolean;
@@ -585,6 +586,8 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
         : qualityLoopMode === "zero-bug-hunt"
           ? settings.maxFixRoundsZeroBug ?? DEFAULT_MAX_FIX_ROUNDS_ZERO_BUG
           : settings.maxFixRoundsBlockers ?? DEFAULT_MAX_FIX_ROUNDS_BLOCKERS);
+    const resolvedParallelResearch =
+      parsed.parallelResearchEnabled ?? settings.parallelResearchEnabled;
     let pipeline = handoffRepo.createPipeline({
       runId: parsed.runId,
       projectId: parsed.projectId,
@@ -607,8 +610,15 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
       maxParallelWorkers: parsed.maxParallelWorkers ??
         settings.maxParallelWorkers ?? DEFAULT_MAX_PARALLEL_WORKERS,
       pilotFirstRequired: parsed.pilotFirstRequired ?? true,
+      ...(resolvedParallelResearch !== undefined
+        ? { parallelResearchEnabled: resolvedParallelResearch }
+        : {}),
       allowGreenAutoAdvance: settings.allowGreenAutoAdvance ?? true,
-      stage: initialHandoffStageForRoute(parsed.routeKind, parsed.workType),
+      stage: initialHandoffStageForRoute(
+        parsed.routeKind,
+        parsed.workType,
+        resolvedParallelResearch === true,
+      ),
       waveTasks: parsed.waveTasks ?? [],
     });
     // When caller did not pin an explicit environmentId, provision a native BB git-worktree if policy enables it.
@@ -671,15 +681,24 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
         return;
       }
       const verdict = extractStructuredHandoffVerdict(input.lastAssistantText);
-      const draftText = current.stage === "content_draft" || current.stage === "content_revise"
-        ? contentDraftTextBeforeStatus(input.lastAssistantText)
-        : "";
+      const draftText =
+        current.stage === "content_draft" ||
+        current.stage === "content_revise" ||
+        current.stage === "research_fanout"
+          ? contentDraftTextBeforeStatus(input.lastAssistantText)
+          : "";
+      const summaryText =
+        draftText !== ""
+          ? current.stage === "research_fanout"
+            ? draftText.slice(0, 2800)
+            : draftText
+          : verdict.summary;
       handoffRepo.completeStageThread({
         threadId: input.threadId,
         status: "completed",
         verdict: verdict.status,
         mergeLane: verdict.mergeLane,
-        summary: draftText !== "" ? draftText : verdict.summary,
+        summary: summaryText,
         blockers: verdict.blockers,
         waveTasks: verdict.waveTasks,
         error: null,

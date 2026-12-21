@@ -169,7 +169,7 @@ describe("M9: Controlled Skill/MCP Forge, Human Unblock Cards & 3 Domain Growth 
       registerPluginServer(host.bb);
 
       expect(M9_GROWTH_PACKS_MIGRATION_STATEMENTS.length).toBe(6);
-      expect(ALL_MIGRATION_STATEMENTS.length).toBe(91);
+      expect(ALL_MIGRATION_STATEMENTS.length).toBe(92);
       expect(ALL_PLUGIN_TOOL_NAMES).toContain("graph_orchestrator_m9_resolve_capability");
       expect(ALL_PLUGIN_TOOL_NAMES).toContain("graph_orchestrator_m9_unblock_card");
       expect(Object.keys(rpcContract)).toHaveLength(81);

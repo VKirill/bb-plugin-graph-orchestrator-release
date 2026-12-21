@@ -255,6 +255,7 @@ export const orchestratorSettingsSchema = z.strictObject({
   coderFixAttempts: z.number().int().min(0).max(10).optional(),
   fixerEscalationAttempts: z.number().int().min(0).max(10).optional(),
   parentChatNotifications: parentChatNotificationsModeSchema.optional(),
+  parallelResearchEnabled: z.boolean().optional(),
   defaultQualityLoopMode: qualityLoopModeSchema,
   maxFixRoundsBlockers: z.number().int().positive(),
   maxFixRoundsZeroBug: z.number().int().positive(),

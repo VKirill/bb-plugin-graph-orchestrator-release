@@ -55,6 +55,7 @@ const SIDEBAR_TABS: readonly { id: SidebarTabId; label: string }[] = [
 ];
 
 const STAGE_LABELS: Record<HandoffStage, string> = {
+  research_fanout: "Трёхлучевой ресерч",
   spec_architect: "Архитектура",
   plan_critic: "Проверка плана",
   tdd_lock: "TDD-замок",
@@ -101,6 +102,9 @@ interface SidebarRoleDescriptor {
 
 const PRIMARY_ROLE_DESCRIPTORS: readonly SidebarRoleDescriptor[] = [
   { roleId: "pm-readonly", label: "AI-PM · Диалог и идеи", hint: "обсуждение, прожарка и постановка задач" },
+  { roleId: "research-arch", label: "Ресерч 1 · Архитектура", hint: "модули, границы и затронутые файлы" },
+  { roleId: "research-patterns", label: "Ресерч 2 · Паттерны", hint: "стиль кода, тесты и правила проекта" },
+  { roleId: "research-deps", label: "Ресерч 3 · Зависимости", hint: "интеграции, миграции и внешние риски" },
   { roleId: "code-worker", label: "Backend · Код и API", hint: "сервер, логика, база данных и тесты" },
   { roleId: "frontend-worker", label: "Frontend / Design / 3D", hint: "интерфейс, вёрстка, дизайн и 3D" },
   { roleId: "content-writer", label: "Посты · Автор", hint: "тексты для Threads, Telegram и сайтов" },

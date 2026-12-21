@@ -45,6 +45,10 @@ export const HANDOFF_TWO_TIER_MIGRATION_STATEMENTS: readonly string[] = [
   "ALTER TABLE handoff_pipelines ADD COLUMN fixer_escalation_attempts INTEGER",
 ];
 
+export const HANDOFF_RESEARCH_FANOUT_MIGRATION_STATEMENTS: readonly string[] = [
+  "ALTER TABLE handoff_pipelines ADD COLUMN parallel_research_enabled INTEGER",
+];
+
 export interface HandoffSqliteRepoOptions {
   db?: Database.Database;
   nowFn?: () => number;
@@ -69,6 +73,7 @@ export interface CreateHandoffPipelineInput {
   autoEscalateFailures: number;
   maxParallelWorkers: number;
   pilotFirstRequired: boolean;
+  parallelResearchEnabled?: boolean;
   allowGreenAutoAdvance: boolean;
   stage: HandoffStage;
   waveTasks: HandoffWaveTask[];
@@ -156,6 +161,7 @@ interface HandoffPipelineRow {
   auto_escalate_failures: number;
   max_parallel_workers: number;
   pilot_first_required: number;
+  parallel_research_enabled: number | null;
   allow_green_auto_advance: number;
   stage: string;
   status: string;
@@ -227,6 +233,9 @@ function toPipelineRecord(row: HandoffPipelineRow): HandoffPipelineRecord {
     autoEscalateFailures: row.auto_escalate_failures,
     maxParallelWorkers: row.max_parallel_workers,
     pilotFirstRequired: row.pilot_first_required !== 0,
+    ...(typeof row.parallel_research_enabled === "number"
+      ? { parallelResearchEnabled: row.parallel_research_enabled !== 0 }
+      : {}),
     allowGreenAutoAdvance: row.allow_green_auto_advance !== 0,
     stage: row.stage,
     status: row.status,
@@ -270,7 +279,7 @@ function pipelineSelectColumns(): string {
   return "pipeline_id, run_id, project_id, environment_id, workspace_root, host_id, parent_thread_id, " +
     "route_kind, work_type, title, goal, quality_loop_mode, max_fix_rounds, coder_fix_attempts, " +
     "fixer_escalation_attempts, auto_escalate_failures, " +
-    "max_parallel_workers, pilot_first_required, allow_green_auto_advance, stage, status, fix_round, " +
+    "max_parallel_workers, pilot_first_required, parallel_research_enabled, allow_green_auto_advance, stage, status, fix_round, " +
     "current_wave_index, wave_tasks_json, error, created_at, updated_at, completed_at";
 }
 
@@ -332,6 +341,7 @@ export function createHandoffSqliteRepo(
       ...DISTILLER_MIGRATION_STATEMENTS,
       ...HANDOFF_MIGRATION_STATEMENTS,
       ...HANDOFF_TWO_TIER_MIGRATION_STATEMENTS,
+      ...HANDOFF_RESEARCH_FANOUT_MIGRATION_STATEMENTS,
     ];
     bb.storage.migrate(target, statements);
     logger.info("migrate", "Handoff SQLite migrations applied", {
@@ -348,9 +358,9 @@ export function createHandoffSqliteRepo(
         "INSERT INTO handoff_pipelines (pipeline_id, run_id, project_id, environment_id, workspace_root, host_id, " +
           "parent_thread_id, route_kind, work_type, title, goal, quality_loop_mode, max_fix_rounds, " +
           "coder_fix_attempts, fixer_escalation_attempts, auto_escalate_failures, " +
-          "max_parallel_workers, pilot_first_required, allow_green_auto_advance, stage, status, fix_round, " +
+          "max_parallel_workers, pilot_first_required, parallel_research_enabled, allow_green_auto_advance, stage, status, fix_round, " +
           "current_wave_index, wave_tasks_json, error, created_at, updated_at, completed_at) VALUES " +
-          "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, ?, NULL, ?, ?, NULL)",
+          "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, ?, NULL, ?, ?, NULL)",
       ).run(
         pipelineId,
         input.runId,
@@ -370,6 +380,7 @@ export function createHandoffSqliteRepo(
         input.autoEscalateFailures,
         input.maxParallelWorkers,
         input.pilotFirstRequired ? 1 : 0,
+        input.parallelResearchEnabled === undefined ? null : input.parallelResearchEnabled ? 1 : 0,
         input.allowGreenAutoAdvance ? 1 : 0,
         input.stage,
         stringifyJsonArray(input.waveTasks),

@@ -38,6 +38,9 @@ export const DEFAULT_GIT_DELIVERY_SETTINGS: GitDeliverySettings = {
 export const DEFAULT_ORCHESTRATOR_SETTINGS: OrchestratorSettings = {
   roleModels: {
     "pm-readonly": null,
+    "research-arch": null,
+    "research-patterns": null,
+    "research-deps": null,
     "spec-architect": null,
     "plan-critic": null,
     "code-worker": null,
@@ -57,6 +60,7 @@ export const DEFAULT_ORCHESTRATOR_SETTINGS: OrchestratorSettings = {
   coderFixAttempts: 2,
   fixerEscalationAttempts: 2,
   parentChatNotifications: "errors-and-human",
+  parallelResearchEnabled: true,
   defaultQualityLoopMode: "blockers-only",
   maxFixRoundsBlockers: 2,
   maxFixRoundsZeroBug: 5,
