@@ -500,11 +500,75 @@ function researchStageKey(ray: string): string {
   return "research_fanout:" + ray;
 }
 
+function baseStageKeyOf(stageKey: string): string {
+  return stageKey.replace(/:retry\d+$/, "");
+}
+
 function findStageThread(
   stageThreads: readonly HandoffStageThreadRecord[],
   stageKey: string,
 ): HandoffStageThreadRecord | null {
-  return stageThreads.find(record => record.stageKey === stageKey) ?? null;
+  const base = baseStageKeyOf(stageKey);
+  let matched: HandoffStageThreadRecord | null = null;
+  for (const record of stageThreads) {
+    if (record.stageKey === base || record.stageKey.startsWith(base + ":retry")) {
+      matched = record;
+    }
+  }
+  return matched;
+}
+
+export type BlockerSeverityKind =
+  | "actionable_blocker"
+  | "advisory"
+  | "missing_evidence"
+  | "scope_decision";
+
+const ADVISORY_BLOCKER_RE =
+  /^\s*\[(?:advisory|nit|info|non-blocking|style)\]|(?:\b(?:non[- ]?blocking|advisory only|style only|cosmetic only|naming nit|minor nit|optional suggestion|minor formatting)\b)/i;
+
+const MISSING_EVIDENCE_BLOCKER_RE =
+  /\b(?:missing\s+(?:viewport|responsive|test|runtime|verification|browser)\s+evidence|not\s+(?:independently\s+)?(?:verified|re-?run)|no\s+(?:visual|screenshot|test)\s+receipt)\b/i;
+
+const SCOPE_DECISION_BLOCKER_RE =
+  /\b(?:outside\s+(?:every\s+task'?s\s+)?ownspaths|unrequested\s+scope\s+expansion|owner\s+must\s+approve|explicit\s+owner\s+approval)\b/i;
+
+export function classifyBlockerSeverity(blocker: string): BlockerSeverityKind {
+  const trimmed = blocker.trim();
+  if (ADVISORY_BLOCKER_RE.test(trimmed)) {
+    return "advisory";
+  }
+  if (SCOPE_DECISION_BLOCKER_RE.test(trimmed)) {
+    return "scope_decision";
+  }
+  if (MISSING_EVIDENCE_BLOCKER_RE.test(trimmed)) {
+    return "missing_evidence";
+  }
+  return "actionable_blocker";
+}
+
+const TRANSIENT_EXECUTION_ERROR_RE =
+  /\b(?:429|502|503|504)\b|rate[- ]?limit|too many requests|overloaded|timed?\s*out|econnreset|etimedout|socket hang up|service unavailable|capacity/i;
+
+export function isTransientExecutionError(error: string | null | undefined): boolean {
+  if (error === null || error === undefined || error.trim() === "") {
+    return false;
+  }
+  return TRANSIENT_EXECUTION_ERROR_RE.test(error);
+}
+
+const MAX_TRANSIENT_RETRIES_PER_STAGE = 2;
+
+export function countLlmStageSpawns(
+  stageThreads: readonly HandoffStageThreadRecord[],
+): number {
+  let count = 0;
+  for (const record of stageThreads) {
+    if (record.role !== "host") {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 function overlayEventOutcome(
@@ -863,6 +927,53 @@ function normalizeBlockerFingerprint(text: string): string {
     .slice(0, 90);
 }
 
+function blockerContentTokens(text: string): Set<string> {
+  const words = text
+    .toLowerCase()
+    .replace(/[^a-zа-яё0-9._/-]+/giu, " ")
+    .split(/\s+/)
+    .filter((token) => token.length >= 3 && !/^\d+$/.test(token));
+  return new Set(words);
+}
+
+function extractBlockerFileRefs(text: string): Set<string> {
+  const matches = text.match(/[a-z0-9_.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|css|py|json|md|sql|yaml|yml)\b/gi) ?? [];
+  return new Set(matches.map((m) => m.toLowerCase()));
+}
+
+function blockersMatchSemantically(a: string, b: string): boolean {
+  const fpA = normalizeBlockerFingerprint(a);
+  const fpB = normalizeBlockerFingerprint(b);
+  if (fpA.length >= 8 && fpA === fpB) {
+    return true;
+  }
+  const tokensA = blockerContentTokens(a);
+  const tokensB = blockerContentTokens(b);
+  if (tokensA.size < 2 || tokensB.size < 2) {
+    return false;
+  }
+  let shared = 0;
+  for (const token of tokensA) {
+    if (tokensB.has(token)) {
+      shared += 1;
+    }
+  }
+  const union = tokensA.size + tokensB.size - shared;
+  if (union > 0 && shared / union >= 0.5) {
+    return true;
+  }
+  const filesA = extractBlockerFileRefs(a);
+  const filesB = extractBlockerFileRefs(b);
+  if (filesA.size > 0 && filesB.size > 0) {
+    for (const file of filesA) {
+      if (filesB.has(file) && shared >= 3) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function detectRepeatedBlockerLoop(
   stageThreads: readonly HandoffStageThreadRecord[],
   currentBlockers: readonly string[],
@@ -871,10 +982,8 @@ export function detectRepeatedBlockerLoop(
   if (currentRound < 1 || currentBlockers.length === 0) {
     return false;
   }
-  const currentSet = new Set(
-    currentBlockers.map(normalizeBlockerFingerprint).filter((fp) => fp.length >= 8),
-  );
-  if (currentSet.size === 0) {
+  const candidates = currentBlockers.filter((b) => normalizeBlockerFingerprint(b).length >= 8);
+  if (candidates.length === 0) {
     return false;
   }
   for (const record of stageThreads) {
@@ -891,8 +1000,10 @@ export function detectRepeatedBlockerLoop(
       continue;
     }
     for (const priorBlocker of record.blockers) {
-      const fp = normalizeBlockerFingerprint(priorBlocker);
-      if (fp.length >= 8 && currentSet.has(fp)) {
+      if (normalizeBlockerFingerprint(priorBlocker).length < 8) {
+        continue;
+      }
+      if (candidates.some((current) => blockersMatchSemantically(current, priorBlocker))) {
         return true;
       }
     }
@@ -900,7 +1011,7 @@ export function detectRepeatedBlockerLoop(
   return false;
 }
 
-const MAX_TOTAL_STAGE_SPAWNS = 24;
+const MAX_TOTAL_STAGE_SPAWNS = 48;
 
 function canSpawnRecoveryArchitect(
   pipeline: HandoffPipelineRecord,
@@ -908,7 +1019,7 @@ function canSpawnRecoveryArchitect(
   blockers: readonly string[],
   currentRound: number,
 ): boolean {
-  if (stageThreads.length >= MAX_TOTAL_STAGE_SPAWNS) {
+  if (countLlmStageSpawns(stageThreads) >= MAX_TOTAL_STAGE_SPAWNS) {
     return false;
   }
   if (stageThreads.some((record) => record.stage === "recovery_architect")) {
@@ -1268,15 +1379,22 @@ function progressWaveExecution(
     ? pipeline.currentWaveIndex
     : waveIndexes[0]!;
   const waveRecords = stageThreads.filter(record => record.stage === "wave_exec");
+  // Keep only the latest attempt per nodeId so transient retries supersede earlier failed runs.
+  const latestWaveRecordByNode = new Map<string, HandoffStageThreadRecord>();
+  for (const record of waveRecords) {
+    const key = record.nodeId ?? baseStageKeyOf(record.stageKey);
+    latestWaveRecordByNode.set(key, record);
+  }
+  const latestWaveRecords = [...latestWaveRecordByNode.values()];
   const runningNodeIds = runningWaveNodeIds(stageThreads, currentWaveIndex);
-  const archivedRecord = waveRecords.find(record => record.status === "archived");
+  const archivedRecord = latestWaveRecords.find(record => record.status === "archived");
   if (archivedRecord !== undefined) {
     return failPipelineActions(
       pipeline,
       "wave worker " + (archivedRecord.nodeId ?? archivedRecord.stageKey) + " did not pass: " + recordFailureReason(archivedRecord),
     );
   }
-  const blockedRecord = waveRecords.find(record =>
+  const blockedRecord = latestWaveRecords.find(record =>
     record.status === "completed" && record.verdict === "blocked");
   if (blockedRecord !== undefined) {
     if (runningNodeIds.length > 0) {
@@ -1285,6 +1403,23 @@ function progressWaveExecution(
     const blockers = blockedRecord.blockers.length > 0
       ? blockedRecord.blockers
       : [recordFailureReason(blockedRecord)];
+    // Auto-recover once when a worker finished cleanly but forgot the structured HANDOFF_STATUS footer.
+    const onlyMissingStatus =
+      blockers.length === 1 && blockers[0] === MISSING_STATUS_BLOCKER;
+    const fixBudget = resolveFixTierBudget(pipeline).totalBudget;
+    if (
+      onlyMissingStatus &&
+      pipeline.fixRound === 0 &&
+      pipeline.fixRound < fixBudget &&
+      countLlmStageSpawns(stageThreads) < MAX_TOTAL_STAGE_SPAWNS
+    ) {
+      return spawnFixerActions(
+        pipeline,
+        pipeline.fixRound + 1,
+        ["Worker " + (blockedRecord.nodeId ?? blockedRecord.stageKey) + " completed without emitting the required HANDOFF_STATUS footer; verify its workspace diff and report structured verification evidence."],
+        MISSING_STATUS_BLOCKER,
+      );
+    }
     return [
       {
         type: "mark_status",
@@ -1302,7 +1437,7 @@ function progressWaveExecution(
       ),
     ];
   }
-  const failedWaveRecord = waveRecords.find(record =>
+  const failedWaveRecord = latestWaveRecords.find(record =>
     record.status === "failed" ||
     (record.status === "completed" && record.verdict === "fail"));
   if (failedWaveRecord !== undefined) {
@@ -1319,7 +1454,7 @@ function progressWaveExecution(
     if (
       failedWaveRecord.status === "completed" &&
       pipeline.fixRound < fixBudget &&
-      stageThreads.length < MAX_TOTAL_STAGE_SPAWNS
+      countLlmStageSpawns(stageThreads) < MAX_TOTAL_STAGE_SPAWNS
     ) {
       return spawnFixerActions(pipeline, pipeline.fixRound + 1, blockers, recordFailureReason(failedWaveRecord));
     }
@@ -1374,23 +1509,37 @@ function progressWaveExecution(
 function collectReviewEvidence(
   stageThreads: readonly HandoffStageThreadRecord[],
   pipeline: HandoffPipelineRecord,
-): { records: HandoffStageThreadRecord[]; blockers: string[]; clean: boolean } {
+): { records: HandoffStageThreadRecord[]; blockers: string[]; advisories: string[]; clean: boolean } {
   const criticKinds = handoffReviewCriticKindsForRoute(pipeline.routeKind, effectivePipelineWorkType(pipeline));
   const records = criticKinds
     .map(criticKind => findStageThread(stageThreads, reviewStageKey(criticKind, pipeline.fixRound)))
     .filter((record): record is HandoffStageThreadRecord => record !== null);
   const blockers: string[] = [];
+  const advisories: string[] = [];
   let clean = true;
   for (const record of records) {
-    blockers.push(...record.blockers);
-    if (record.verdict !== "pass" || record.blockers.length > 0) {
+    const actionableForRecord: string[] = [];
+    for (const item of record.blockers) {
+      if (record.verdict === "pass" && classifyBlockerSeverity(item) === "advisory") {
+        advisories.push(item);
+      } else {
+        actionableForRecord.push(item);
+        blockers.push(item);
+      }
+    }
+    if (record.verdict !== "pass" || actionableForRecord.length > 0) {
       clean = false;
-      if (record.blockers.length === 0) {
+      if (actionableForRecord.length === 0) {
         blockers.push(record.modelRole + " did not return a passing verdict");
       }
     }
   }
-  return { records, blockers: uniqueStrings(blockers), clean };
+  return {
+    records,
+    blockers: uniqueStrings(blockers),
+    advisories: uniqueStrings(advisories),
+    clean,
+  };
 }
 
 function progressReviewFanout(
@@ -1440,7 +1589,7 @@ function progressReviewFanout(
     return spawnRecoveryArchitectActions(pipeline, blockers);
   }
   const fixBudget = resolveFixTierBudget(pipeline).totalBudget;
-  if (pipeline.fixRound < fixBudget && stageThreads.length < MAX_TOTAL_STAGE_SPAWNS) {
+  if (pipeline.fixRound < fixBudget && countLlmStageSpawns(stageThreads) < MAX_TOTAL_STAGE_SPAWNS) {
     return spawnFixerActions(pipeline, pipeline.fixRound + 1, blockers);
   }
   return spawnMergeJudgeActions(pipeline, blockers);
@@ -1485,7 +1634,7 @@ function progressStage0Verify(
     return spawnRecoveryArchitectActions(pipeline, effectiveBlockers, error);
   }
   const fixBudget = resolveFixTierBudget(pipeline).totalBudget;
-  if (pipeline.fixRound < fixBudget && stageThreads.length < MAX_TOTAL_STAGE_SPAWNS) {
+  if (pipeline.fixRound < fixBudget && countLlmStageSpawns(stageThreads) < MAX_TOTAL_STAGE_SPAWNS) {
     return spawnFixerActions(pipeline, pipeline.fixRound + 1, effectiveBlockers, error);
   }
   return spawnMergeJudgeActions(pipeline, effectiveBlockers);
@@ -1520,7 +1669,7 @@ function progressFixer(
   if (canSpawnRecoveryArchitect(pipeline, stageThreads, blockers, pipeline.fixRound)) {
     return spawnRecoveryArchitectActions(pipeline, blockers, recordFailureReason(record));
   }
-  if (pipeline.fixRound < fixBudget && stageThreads.length < MAX_TOTAL_STAGE_SPAWNS) {
+  if (pipeline.fixRound < fixBudget && countLlmStageSpawns(stageThreads) < MAX_TOTAL_STAGE_SPAWNS) {
     return spawnFixerActions(pipeline, pipeline.fixRound + 1, blockers, recordFailureReason(record));
   }
   return spawnMergeJudgeActions(pipeline, blockers);
@@ -1577,10 +1726,22 @@ function progressMergeJudge(
     return failPipelineActions(pipeline, "merge judge ended abnormally: " + recordFailureReason(record));
   }
   const lane = derivedMergeLane(record);
-  if (lane === "green" && record.verdict === "pass" && record.blockers.length === 0 && pipeline.allowGreenAutoAdvance) {
+  const currentRoundReview = collectReviewEvidence(stageThreads, pipeline);
+  const hasUnresolvedCriticBlockers =
+    currentRoundReview.records.length > 0 && !currentRoundReview.clean;
+  if (
+    lane === "green" &&
+    record.verdict === "pass" &&
+    record.blockers.length === 0 &&
+    !hasUnresolvedCriticBlockers &&
+    pipeline.allowGreenAutoAdvance
+  ) {
     return completePipelineActions(pipeline, record.summary ?? "green merge verdict auto-advanced safely");
   }
-  const laneSummary = record.summary ?? "merge judge requires a human decision";
+  const laneSummary = hasUnresolvedCriticBlockers && lane === "green"
+    ? "judge returned green, but same-round review critics still have unresolved blockers: " +
+      currentRoundReview.blockers.slice(0, 3).join("; ")
+    : (record.summary ?? "merge judge requires a human decision");
   return [
     {
       type: "mark_status",
@@ -1588,9 +1749,10 @@ function progressMergeJudge(
     },
     notifyAction(
       pipeline,
-      lane === "red" ? "error" : "warn",
+      lane === "red" || hasUnresolvedCriticBlockers ? "error" : "warn",
       "Autonomous handoff needs a human decision",
-      lane + " merge verdict: " + laneSummary,
+      (hasUnresolvedCriticBlockers && lane === "green" ? "yellow (safety override)" : lane) +
+        " merge verdict: " + laneSummary,
     ),
   ];
 }
@@ -2101,6 +2263,49 @@ export function planNextHandoffTransition(
       (record.stage === "review_fanout" && event.type === "thread.failed")
     ) {
       return finish(progressPipeline({ ...pipeline, status: "running" }, overlaidThreads, event));
+    }
+    if (
+      event.type === "thread.failed" &&
+      isTransientExecutionError(event.error) &&
+      countLlmStageSpawns(overlaidThreads) < MAX_TOTAL_STAGE_SPAWNS &&
+      (
+        record.stage === "spec_architect" ||
+        record.stage === "plan_critic" ||
+        record.stage === "wave_exec" ||
+        record.stage === "merge_judge"
+      )
+    ) {
+      const baseKey = baseStageKeyOf(record.stageKey);
+      const retryCount = overlaidThreads.filter((r) => r.stageKey.startsWith(baseKey + ":retry")).length;
+      if (retryCount < MAX_TRANSIENT_RETRIES_PER_STAGE) {
+        const nextStageKey = baseKey + ":retry" + String(retryCount + 1);
+        const task = record.nodeId !== null
+          ? effectiveWaveTasks(pipeline).find((t) => t.nodeId === record.nodeId)
+          : undefined;
+        const promptContext: HandoffPromptContext = {
+          ...(task !== undefined ? { task } : {}),
+          error: "Transient failure on previous attempt (" + (event.error ?? "rate limit/timeout") + "); retrying cleanly.",
+        };
+        const retryRole: HandoffSpawnThreadPlan["role"] =
+          record.role === "pm-readonly" ||
+          record.role === "research-readonly" ||
+          record.role === "docs-writer" ||
+          record.role === "code-worker" ||
+          record.role === "critic"
+            ? record.role
+            : "code-worker";
+        return finish([
+          makeSpawnAction(record.stage, pipeline, [{
+            stageKey: nextStageKey,
+            role: retryRole,
+            modelRole: record.modelRole,
+            title: pipeline.title + " — " + (record.nodeId ?? record.modelRole) + " (retry " + String(retryCount + 1) + ")",
+            waveIndex: record.waveIndex,
+            nodeId: record.nodeId,
+            promptContext,
+          }]),
+        ]);
+      }
     }
     const fixBudget = resolveFixTierBudget(pipeline).totalBudget;
     if (record.stage === "fixer" && pipeline.fixRound < fixBudget) {

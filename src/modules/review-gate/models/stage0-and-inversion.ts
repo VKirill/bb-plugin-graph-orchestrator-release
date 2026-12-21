@@ -141,7 +141,7 @@ export interface ModelInversionCritic {
 }
 
 export const DEFAULT_INVERSION_CRITICS: readonly ModelInversionCritic[] = [
-  { model: "claude-opus-5-5", family: "anthropic" },
+  { model: "claude-opus-5-6", family: "anthropic" },
   { model: "gpt-6.3-astra", family: "openai" },
   { model: "gemini-3.1-pro", family: "google" },
 ];

@@ -502,6 +502,34 @@ function selectUpstreamStageThreads(
     ];
     return { records: picked, summaryCap: 600, omitWhenEmpty: false };
   }
+  if (stage === "merge_judge" || stage === "recovery_architect") {
+    // Prioritize newest verification, latest review round, and latest repair attempts first
+    // while keeping earlier records after them so 14,000-char truncation drops oldest noise first
+    // and never drops the latest critics on multi-round runs.
+    const latestRoundSuffix = ":r" + String(pipeline.fixRound);
+    const latestStage0 = [...stageThreads].reverse().find((record) => record.stage === "stage0_verify");
+    const latestRoundReviews = stageThreads.filter(
+      (record) => record.stage === "review_fanout" && record.stageKey.endsWith(latestRoundSuffix),
+    );
+    const fallbackLatestReviews = latestRoundReviews.length > 0
+      ? latestRoundReviews
+      : stageThreads.filter((record) => record.stage === "review_fanout").slice(-4);
+    const latestFixers = stageThreads
+      .filter((record) => record.stage === "fixer" || record.stage === "recovery_architect")
+      .slice(-2);
+    const waveSummaries = stageThreads
+      .filter((record) => record.stage === "wave_exec")
+      .slice(-4);
+    const prioritized = [
+      ...(latestStage0 !== undefined ? [latestStage0] : []),
+      ...fallbackLatestReviews,
+      ...latestFixers,
+      ...waveSummaries,
+    ];
+    const seen = new Set(prioritized.map((r) => r.stageThreadId));
+    const remaining = stageThreads.filter((r) => !seen.has(r.stageThreadId));
+    return { records: [...prioritized, ...remaining], summaryCap: 1600, omitWhenEmpty: false };
+  }
   return { records: [...stageThreads], summaryCap: 1600, omitWhenEmpty: false };
 }
 
@@ -673,7 +701,7 @@ function structuredOutputLines(stage: HandoffStage): string[] {
 
 function criticMission(criticKind: string): string[] {
   const sharedWorkspaceRule =
-    "Inspect only the relevant changed files listed in the Stage-0 manifest directly inside the shared workspace (use git diff -- <path>, ast-grep outline, or targeted read_file); do not expect raw multi-file diffs inline in <handoff_context>.";
+    "Inspect only the relevant changed files listed in the Stage-0 manifest directly inside the shared workspace using your available read-only tools (targeted read_file, grep/glob, or read-only inspection; do not run shell commands if Bash is denied by role policy); do not expect raw multi-file diffs inline in <handoff_context>. Put only genuine actionable blockers in HANDOFF_BLOCKERS; keep non-blocking advisories or style notes in prose (or prefix them with [advisory]).";
   if (criticKind === "spec-critic") {
     return [
       "Cold review ray: spec-critic.",

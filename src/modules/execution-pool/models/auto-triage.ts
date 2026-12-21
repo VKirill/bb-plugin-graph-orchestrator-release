@@ -262,7 +262,7 @@ export function evaluateHandoffAutoTriage(input: HandoffAutoTriageInput): Handof
     if (!hasPreplannedWaves && touchedModuleCount >= 2) {
       fixEscalationReasons.push(`spans ${String(touchedModuleCount)} modules (>= 2)`);
     }
-    if (highRiskHits.length > 0 && (touchedFileCount >= 2 || multiPartGoal || rootCauseUncertain)) {
+    if (highRiskHits.length > 0) {
       fixEscalationReasons.push(`touches high-risk zones (${highRiskHits.slice(0, 3).join(", ")})`);
     }
     if (!hasPreplannedWaves && multiPartGoal) {

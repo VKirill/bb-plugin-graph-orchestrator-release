@@ -282,6 +282,17 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
     );
   }
 
+const INFRA_CI_FAILURE_RE =
+  /ERR_CHILD_PROCESS_STDIO_MAXBUFFER|maxBuffer length exceeded|ENOSPC|ENOMEM|ETIMEDOUT|ECONNRESET|spawn\s+\S+\s+ENOENT|command not found/i;
+
+function annotateStage0Blockers(blockers: readonly string[]): string[] {
+  return blockers.map((blocker) =>
+    INFRA_CI_FAILURE_RE.test(blocker) && !blocker.startsWith("[infra-ci]")
+      ? "[infra-ci] " + blocker
+      : blocker,
+  );
+}
+
   async function executeRunHostStage0(
     pipeline: HandoffPipelineRecord,
     action: Extract<HandoffPlannerAction, { type: "run_host_stage0" }>,
@@ -324,7 +335,7 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
         };
       }
     }
-    const blockers = result.blockers ?? [];
+    const blockers = annotateStage0Blockers(result.blockers ?? []);
     const passed = result.ok && blockers.length === 0 && result.error === undefined;
     handoffRepo.completeStageThread({
       threadId: hostThreadId,
@@ -562,8 +573,17 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
     ) {
       try {
         const ws = await coreBridgeService.resolveThreadWorkspace({ threadId: parsed.parentThreadId });
-        resolvedEnvironmentId = resolvedEnvironmentId ?? ws.environmentId;
-        resolvedWorkspaceRoot = resolvedWorkspaceRoot ?? ws.workspacePath;
+        const sameProject = ws.projectId === null || ws.projectId === parsed.projectId;
+        if (sameProject) {
+          resolvedEnvironmentId = resolvedEnvironmentId ?? ws.environmentId;
+          resolvedWorkspaceRoot = resolvedWorkspaceRoot ?? ws.workspacePath;
+        } else {
+          logger.info("startPipeline", "Skipped inheriting parent thread workspace from a different project", {
+            parentThreadId: parsed.parentThreadId,
+            parentProjectId: ws.projectId,
+            targetProjectId: parsed.projectId,
+          });
+        }
         resolvedHostId = resolvedHostId ?? ws.hostId;
       } catch (error) {
         logger.warn("startPipeline", "Failed to resolve parent thread workspace; proceeding with explicit inputs", {
