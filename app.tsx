@@ -12,12 +12,14 @@ import {
   PmComposerControls,
   PmComposerControlsPopup,
   ThreadRightSidebarPanel,
+  mountStageMessageFormatter,
   useGraphThreadRowStatuses,
   usePendingDecisionsBadge,
 } from "./src/modules/pm-room/ui";
 import "./app.css";
 
 export default definePluginApp(app => {
+  app.contentScripts.register({ id: "stage-message-format", mount: mountStageMessageFormatter });
   app.slots.navPanel({
     id: "graph-orchestrator",
     path: "graph-orchestrator",

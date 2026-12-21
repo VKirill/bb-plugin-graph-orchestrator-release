@@ -5865,3 +5865,166 @@
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
+
+/* ── Stage messages in the BB timeline: prompts and verdicts ───────────── */
+[data-go-stage-raw-hidden="1"] {
+  display: none !important;
+}
+
+.go-stage-fmt-body {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  margin: 0;
+  color: var(--foreground, inherit);
+  font: inherit;
+  line-height: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.go-stage-fmt-card {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--card);
+  color: var(--foreground, inherit);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.go-stage-fmt-card--prompt {
+  padding-block-end: 4px;
+}
+
+.go-stage-fmt-card--verdict {
+  margin-block-start: 10px;
+}
+
+.go-stage-fmt-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-block-end: 10px;
+}
+
+.go-stage-fmt-badge {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding: 3px 9px;
+  border-radius: 12px;
+  background: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.go-stage-fmt-badge[data-tone="neutral"] {
+  color: var(--muted-foreground);
+}
+
+.go-stage-fmt-badge[data-tone="pass"],
+.go-stage-fmt-badge[data-tone="green"] {
+  color: color-mix(in srgb, currentColor 60%, #16a34a);
+  background: color-mix(in srgb, var(--card) 86%, #16a34a);
+}
+
+.go-stage-fmt-badge[data-tone="fail"],
+.go-stage-fmt-badge[data-tone="red"] {
+  color: color-mix(in srgb, currentColor 60%, #dc2626);
+  background: color-mix(in srgb, var(--card) 88%, #dc2626);
+}
+
+.go-stage-fmt-badge[data-tone="blocked"],
+.go-stage-fmt-badge[data-tone="yellow"] {
+  color: color-mix(in srgb, currentColor 65%, #d97706);
+  background: color-mix(in srgb, var(--card) 85%, #d97706);
+}
+
+.go-stage-fmt-goal,
+.go-stage-fmt-summary {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.go-stage-fmt-goal {
+  margin-block-end: 12px;
+}
+
+.go-stage-fmt-section {
+  margin: 0;
+  border-block-start: 1px solid var(--border);
+}
+
+.go-stage-fmt-section > .go-stage-fmt-summary {
+  margin-block-end: 10px;
+}
+
+.go-stage-fmt-section > summary {
+  padding-block: 0.8125em;
+  border-radius: 8px;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.go-stage-fmt-section > summary::marker {
+  color: var(--muted-foreground);
+}
+
+.go-stage-fmt-section > summary:hover {
+  background: var(--muted);
+}
+
+.go-stage-fmt-section > summary:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--ring) 70%, currentColor);
+  outline-offset: 2px;
+}
+
+.go-stage-fmt-blockers {
+  margin: 6px 0 0;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+}
+
+.go-stage-fmt-blockers:has(li),
+.go-stage-fmt-tasks {
+  padding-inline-start: 1.4em;
+  color: var(--foreground, inherit);
+  list-style: disc;
+}
+
+.go-stage-fmt-blockers + .go-stage-fmt-section {
+  margin-block-start: 10px;
+}
+
+.go-stage-fmt-tasks {
+  margin: 0 0 8px;
+}
+
+.go-stage-fmt-tasks > li + li,
+.go-stage-fmt-blockers > li + li {
+  margin-block-start: 6px;
+}
+
+.go-stage-fmt-raw {
+  box-sizing: border-box;
+  max-inline-size: 100%;
+  max-height: min(45vh, 24rem);
+  margin: 0 0 10px;
+  padding: 10px;
+  overflow: auto;
+  border-radius: 12px;
+  background: var(--muted);
+  color: var(--foreground, inherit);
+  font: 0.8125rem/1.5 ui-monospace, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

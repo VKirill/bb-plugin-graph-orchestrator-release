@@ -12,5 +12,6 @@ export default defineConfig({
     exclude: ["node_modules/**", "dist/**", "reference/**"],
     globalSetup: ["@get-bb/plugin-sdk/testing/vitest-global-setup"],
     testTimeout: 15000,
+    silent: "passed-only",
   },
 });

@@ -3,6 +3,7 @@ import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import type { ExperimentalBadge } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "@/src/contracts/rpc";
 
+export { mountStageMessageFormatter } from "./stage-message-formatter";
 export { PM_COMPOSER_POPUP_ID, PmComposerControls, PmComposerControlsPopup } from "./pm-composer-controls";
 export {
   extractComposerWorkspaceTarget,
