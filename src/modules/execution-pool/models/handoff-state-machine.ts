@@ -300,8 +300,13 @@ export function selectNextWaveTasksToDispatch(
   }
   const dependenciesCompleted = (task: HandoffWaveTask): boolean =>
     task.dependsOn.every(nodeId => completed.has(nodeId));
+  const firstWaveIndex = params.tasks.reduce(
+    (min, task) => (task.waveIndex < min ? task.waveIndex : min),
+    params.tasks[0]?.waveIndex ?? params.waveIndex,
+  );
   const explicitPilot = waveTasks.find(task => task.isPilot === true);
-  const barrierPilot = explicitPilot ?? (params.pilotFirstRequired ? waveTasks[0] : undefined);
+  const barrierPilot = explicitPilot ??
+    (params.pilotFirstRequired && params.waveIndex === firstWaveIndex ? waveTasks[0] : undefined);
   if (
     params.pilotFirstRequired &&
     barrierPilot !== undefined &&

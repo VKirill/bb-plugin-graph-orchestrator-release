@@ -1056,6 +1056,7 @@ function PipelineCard(props: {
 }): React.JSX.Element {
   const pipeline = props.pipeline;
   const stageThread = activeStageThread(props.stageThreads);
+  const navigableThreads = props.stageThreads.filter(isNavigableStageThread);
   const modelEntry = stageThread === null ? null : resolveModelDisplay(stageThread, props.providers);
   const canPause = pipeline.status === "running" || pipeline.status === "awaiting_human" || pipeline.status === "paused";
   return (
@@ -1071,7 +1072,7 @@ function PipelineCard(props: {
               type="button"
               className="go-sidebar-small-btn"
               onClick={() => props.onOpenThread?.(stageThread.threadId)}
-              title="Открыть тред этапа"
+              title="Открыть текущий чат этапа"
             >
               Чат
             </button>
@@ -1090,6 +1091,33 @@ function PipelineCard(props: {
           {modelEntry !== null ? <ModelDisplayChip entry={modelEntry} compact showCount={false} /> : "модель уточняется"}
         </span>
       </div>
+      {navigableThreads.length > 0 && props.onOpenThread !== undefined ? (
+        <div className="go-live-step-threads go-sidebar-stage-links" aria-label="Чаты этапов">
+          {navigableThreads.map((item) => {
+            const chipState =
+              item.status === "running"
+                ? "running"
+                : item.status === "failed" || item.verdict === "fail" || item.verdict === "blocked"
+                  ? "warn"
+                  : "done";
+            const chipDot = chipState === "running" ? "●" : chipState === "warn" ? "!" : "✓";
+            const label = item.nodeId ?? STAGE_LABELS[item.stage] ?? item.stageKey;
+            return (
+              <button
+                key={item.threadId}
+                type="button"
+                className={"go-live-thread-chip go-live-thread-chip-" + chipState}
+                onClick={() => props.onOpenThread?.(item.threadId)}
+                title={"Открыть чат: " + item.stageKey}
+              >
+                <span className="go-live-thread-chip-dot" aria-hidden="true">{chipDot}</span>
+                <span>{label}</span>
+                <span className="go-live-thread-chip-arrow" aria-hidden="true">↗</span>
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
       {pipeline.error !== null ? <p className="go-sidebar-error">{pipeline.error}</p> : null}
     </article>
   );

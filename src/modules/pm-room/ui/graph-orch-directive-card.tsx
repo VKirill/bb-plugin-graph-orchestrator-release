@@ -72,12 +72,58 @@ const STEP_STATE_LABELS: Record<StepState, string> = {
   blocked: "внимание",
 };
 
+export interface StageThreadChipItem {
+  threadId: string;
+  label: string;
+  status: HandoffStageThreadRecord["status"];
+  verdict: HandoffStageThreadRecord["verdict"];
+}
+
 interface LiveStageRow {
   stage: HandoffStage;
   label: string;
   state: StepState;
   modelEntries: readonly ModelDisplayEntry[];
   detail: string | null;
+  threads: readonly StageThreadChipItem[];
+}
+
+const RESEARCH_RAY_LABELS: Record<string, string> = {
+  "research-arch": "архитектура",
+  "research-patterns": "паттерны",
+  "research-deps": "риски и связи",
+};
+
+const CRITIC_LABELS: Record<string, string> = {
+  "spec-critic": "спека",
+  "code-critic": "код",
+  "security-critic": "безопасность",
+  "visual-critic": "визуал",
+  "content-editor": "редактор",
+};
+
+export function formatStageThreadChipLabel(
+  record: Pick<HandoffStageThreadRecord, "stage" | "stageKey" | "nodeId" | "modelRole">,
+  indexInStage: number,
+  totalInStage: number,
+): string {
+  if (record.stage === "wave_exec" && record.nodeId !== null && record.nodeId.trim() !== "") {
+    return record.nodeId;
+  }
+  if (record.stage === "research_fanout") {
+    const rayKey = record.stageKey.split(":").pop() ?? record.modelRole;
+    return RESEARCH_RAY_LABELS[rayKey] ?? rayKey;
+  }
+  if (record.stage === "review_fanout") {
+    return CRITIC_LABELS[record.modelRole] ?? record.modelRole;
+  }
+  if (record.stage === "fixer") {
+    return "попытка " + String(indexInStage + 1);
+  }
+  if (totalInStage > 1) {
+    return "раунд " + String(indexInStage + 1);
+  }
+  return "чат";
 }
 
 function errorMessage(error: unknown, fallback: string): string {
@@ -245,12 +291,21 @@ function buildLiveStageRows(
       }
     }
 
+    const navigable = matching.filter(isNavigableStageThread);
+    const threads: StageThreadChipItem[] = navigable.map((record, threadIdx) => ({
+      threadId: record.threadId,
+      label: formatStageThreadChipLabel(record, threadIdx, navigable.length),
+      status: record.status,
+      verdict: record.verdict,
+    }));
+
     return {
       stage: item.stage,
       label: item.label,
       state,
       modelEntries: resolveStageModelEntries(matching, providers),
       detail,
+      threads,
     };
   });
 }
@@ -370,6 +425,7 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
   const [specArtifactsError, setSpecArtifactsError] = useState("");
   const [loading, setLoading] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
+  const [expandedStages, setExpandedStages] = useState<Record<string, boolean>>({});
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const requestRef = useRef(0);
@@ -525,32 +581,118 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
         {handoffPipeline.error !== null ? <div className="go-sidebar-error" role="alert">{handoffPipeline.error}</div> : null}
 
         <ol className="go-live-steps" aria-label="Этапы работы">
-          {rows.map((row, index) => (
-            <li key={row.stage} className={"go-live-step go-live-step-" + row.state}>
-              <span className="go-live-step-dot" aria-hidden="true">
-                {row.state === "done" ? "✓" : row.state === "active" ? "●" : row.state === "blocked" ? "!" : String(index + 1)}
-              </span>
-              <div className="go-live-step-main">
-                <span className="go-live-step-label">{row.label}</span>
-                {row.modelEntries.length > 0 || row.detail !== null ? (
-                  <span className="go-live-step-meta">
-                    {row.modelEntries.slice(0, 3).map((entry) => (
-                      <ModelDisplayChip key={entry.key} entry={entry} compact />
-                    ))}
-                    {row.detail !== null ? (
-                      <span className="go-live-step-detail">
-                        {row.modelEntries.length > 0 ? "· " : ""}
-                        {row.detail}
+          {rows.map((row, index) => {
+            const hasThreads = navigate !== null && row.threads.length > 0;
+            const hasSingleThread = hasThreads && row.threads.length === 1;
+            const hasMultiThreads = hasThreads && row.threads.length > 1;
+            const isExpanded =
+              hasMultiThreads &&
+              (row.state === "active" || row.state === "blocked" || expandedStages[row.stage] === true);
+            const handleRowClick = () => {
+              if (!hasThreads || navigate === null) {
+                return;
+              }
+              if (hasSingleThread) {
+                navigate.toThread(row.threads[0]!.threadId, { split: true });
+                return;
+              }
+              setExpandedStages((prev) => ({ ...prev, [row.stage]: !isExpanded }));
+            };
+
+            return (
+              <li
+                key={row.stage}
+                className={
+                  "go-live-step go-live-step-" +
+                  row.state +
+                  (hasThreads ? " go-live-step-clickable" : "")
+                }
+              >
+                <div
+                  className="go-live-step-row"
+                  role={hasThreads ? "button" : undefined}
+                  tabIndex={hasThreads ? 0 : undefined}
+                  aria-expanded={hasMultiThreads ? isExpanded : undefined}
+                  onClick={hasThreads ? handleRowClick : undefined}
+                  onKeyDown={
+                    hasThreads
+                      ? (event) => {
+                          if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            handleRowClick();
+                          }
+                        }
+                      : undefined
+                  }
+                  title={
+                    hasSingleThread
+                      ? "Открыть чат этапа"
+                      : hasMultiThreads
+                        ? isExpanded
+                          ? "Скрыть чаты этапа"
+                          : "Показать все чаты этапа (" + String(row.threads.length) + ")"
+                        : undefined
+                  }
+                >
+                  <span className="go-live-step-dot" aria-hidden="true">
+                    {row.state === "done" ? "✓" : row.state === "active" ? "●" : row.state === "blocked" ? "!" : String(index + 1)}
+                  </span>
+                  <div className="go-live-step-main">
+                    <span className="go-live-step-label">{row.label}</span>
+                    {row.modelEntries.length > 0 || row.detail !== null ? (
+                      <span className="go-live-step-meta">
+                        {row.modelEntries.slice(0, 3).map((entry) => (
+                          <ModelDisplayChip key={entry.key} entry={entry} compact />
+                        ))}
+                        {row.detail !== null ? (
+                          <span className="go-live-step-detail">
+                            {row.modelEntries.length > 0 ? "· " : ""}
+                            {row.detail}
+                          </span>
+                        ) : null}
+                      </span>
+                    ) : null}
+                  </div>
+                  <span className={"go-live-step-state go-live-step-state-" + row.state}>
+                    {STEP_STATE_LABELS[row.state]}
+                    {hasSingleThread ? <span className="go-live-step-affordance" aria-hidden="true"> ↗</span> : null}
+                    {hasMultiThreads ? (
+                      <span className="go-live-step-affordance" aria-hidden="true">
+                        {isExpanded ? " ▾" : " ▸"}
                       </span>
                     ) : null}
                   </span>
+                </div>
+                {isExpanded && navigate !== null ? (
+                  <div className="go-live-step-threads" role="group" aria-label={"Чаты этапа: " + row.label}>
+                    {row.threads.map((thread) => {
+                      const chipState =
+                        thread.status === "running"
+                          ? "running"
+                          : thread.status === "failed" || thread.verdict === "fail" || thread.verdict === "blocked"
+                            ? "warn"
+                            : "done";
+                      const chipDot =
+                        chipState === "running" ? "●" : chipState === "warn" ? "!" : "✓";
+                      return (
+                        <button
+                          key={thread.threadId}
+                          type="button"
+                          className={"go-live-thread-chip go-live-thread-chip-" + chipState}
+                          onClick={() => navigate.toThread(thread.threadId, { split: true })}
+                          title={"Открыть чат: " + thread.label}
+                        >
+                          <span className="go-live-thread-chip-dot" aria-hidden="true">{chipDot}</span>
+                          <span>{thread.label}</span>
+                          <span className="go-live-thread-chip-arrow" aria-hidden="true">↗</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 ) : null}
-              </div>
-              <span className={"go-live-step-state go-live-step-state-" + row.state}>
-                {STEP_STATE_LABELS[row.state]}
-              </span>
-            </li>
-          ))}
+              </li>
+            );
+          })}
         </ol>
 
         <div className="go-live-card-foot">

@@ -9,8 +9,8 @@ import type {
   HandoffStageThreadRecord,
   HandoffWaveTask,
 } from "@/src/contracts/handoff-schemas";
-import { buildHierarchicalStagePrompt } from "@/src/modules/execution-pool";
-import { formatWaveExecutionDetail } from "@/src/modules/pm-room/ui";
+import { buildHierarchicalStagePrompt, selectNextWaveTasksToDispatch } from "@/src/modules/execution-pool";
+import { formatStageThreadChipLabel, formatWaveExecutionDetail } from "@/src/modules/pm-room/ui";
 
 function makeTask(nodeId: string, overrides: Partial<HandoffWaveTask> = {}): HandoffWaveTask {
   return {
@@ -276,5 +276,73 @@ describe("v1.3.0 clean task-plan context hygiene and wave progress card", () => 
       makeStageThread({ stage: "wave_exec", nodeId: "korr-mirror-b", waveIndex: 1, status: "completed", verdict: "pass" }),
     ];
     expect(formatWaveExecutionDetail(pipeline, afterWave1)).toBe("волна 3/3 · 4/5 задач");
+  });
+
+  it("dispatches all non-overlapping Wave 1 tasks in parallel after Wave 0 pilot completes (no re-applied pilot barrier)", () => {
+    const pipeline = makePipeline({ pilotFirstRequired: true, maxParallelWorkers: 3 });
+
+    // Wave 0 still enforces pilot-first
+    const wave0 = selectNextWaveTasksToDispatch({
+      tasks: pipeline.waveTasks,
+      waveIndex: 0,
+      completedNodeIds: [],
+      runningNodeIds: [],
+      maxParallelWorkers: 3,
+      pilotFirstRequired: true,
+    });
+    expect(wave0.map((t) => t.nodeId)).toEqual(["core-guard"]);
+
+    // Wave 1 launches ALL 3 parallel tasks immediately once core-guard passes
+    const wave1 = selectNextWaveTasksToDispatch({
+      tasks: pipeline.waveTasks,
+      waveIndex: 1,
+      completedNodeIds: ["core-guard"],
+      runningNodeIds: [],
+      maxParallelWorkers: 3,
+      pilotFirstRequired: true,
+    });
+    expect(wave1.map((t) => t.nodeId)).toEqual(["metodichka-kurs", "korr-mirror-a", "korr-mirror-b"]);
+
+    // Mid-wave refill: if metodichka-kurs is already running, spawns the remaining 2 parallel tasks
+    const wave1Refill = selectNextWaveTasksToDispatch({
+      tasks: pipeline.waveTasks,
+      waveIndex: 1,
+      completedNodeIds: ["core-guard"],
+      runningNodeIds: ["metodichka-kurs"],
+      maxParallelWorkers: 3,
+      pilotFirstRequired: true,
+    });
+    expect(wave1Refill.map((t) => t.nodeId)).toEqual(["korr-mirror-a", "korr-mirror-b"]);
+  });
+
+  it("formats native clickable stage thread chip labels for wave nodes, rounds, critics, and research rays", () => {
+    expect(
+      formatStageThreadChipLabel(
+        { stage: "wave_exec", stageKey: "wave_exec:w1:korr-mirror-a", nodeId: "korr-mirror-a", modelRole: "code-worker" },
+        1,
+        3,
+      ),
+    ).toBe("korr-mirror-a");
+    expect(
+      formatStageThreadChipLabel(
+        { stage: "spec_architect", stageKey: "spec_architect:r1", nodeId: null, modelRole: "spec-architect" },
+        1,
+        2,
+      ),
+    ).toBe("раунд 2");
+    expect(
+      formatStageThreadChipLabel(
+        { stage: "review_fanout", stageKey: "review_fanout:r0:code-critic", nodeId: null, modelRole: "code-critic" },
+        0,
+        3,
+      ),
+    ).toBe("код");
+    expect(
+      formatStageThreadChipLabel(
+        { stage: "research_fanout", stageKey: "research_fanout:research-deps", nodeId: null, modelRole: "research-deps" },
+        2,
+        3,
+      ),
+    ).toBe("риски и связи");
   });
 });

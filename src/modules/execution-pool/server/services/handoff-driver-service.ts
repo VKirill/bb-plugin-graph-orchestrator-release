@@ -952,6 +952,30 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
           });
         }
       }
+      if (!isAborted() && pipeline.stage === "wave_exec") {
+        try {
+          await enqueuePipelineOp(pipeline.pipelineId, async () => {
+            const latestPipeline = handoffRepo.getPipelineById(pipeline.pipelineId);
+            if (latestPipeline === null || latestPipeline.status !== "running" || latestPipeline.stage !== "wave_exec") {
+              return;
+            }
+            const actions = await planActionsForPipeline(latestPipeline, { type: "manual.resume" });
+            const spawnWaveActions = actions.filter(
+              (a): a is Extract<HandoffPlannerAction, { type: "spawn_threads" }> =>
+                a.type === "spawn_threads" && a.stage === "wave_exec",
+            );
+            if (spawnWaveActions.length > 0) {
+              await executeActions(latestPipeline, spawnWaveActions);
+              reconciledThreads += spawnWaveActions.reduce((sum, a) => sum + a.threads.length, 0);
+            }
+          });
+        } catch (error) {
+          logger.debug("reconcileRunningPipelines", "Parallel wave refill skipped", {
+            runId: pipeline.runId,
+            error: normalizeError(error),
+          });
+        }
+      }
     }
     return { checkedPipelines: runningPipelines.length, reconciledThreads };
   }

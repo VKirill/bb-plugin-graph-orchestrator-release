@@ -5468,15 +5468,101 @@
 }
 
 .go-live-step {
-  display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   min-inline-size: 0;
   padding: 7px 9px;
   border: 1px solid color-mix(in srgb, var(--go-lc-border) 72%, transparent);
   border-radius: calc(var(--go-lc-radius) - 3px);
   background: color-mix(in srgb, var(--go-lc-muted-bg) 42%, transparent);
+}
+
+.go-live-step.go-pipeline-step {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.go-live-step-row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.go-live-step-clickable .go-live-step-row {
+  cursor: pointer;
+  border-radius: calc(var(--go-lc-radius) - 5px);
+}
+
+.go-live-step-clickable:hover {
+  border-color: color-mix(in srgb, var(--go-lc-primary) 34%, var(--go-lc-border));
+}
+
+.go-live-step-affordance {
+  opacity: 0.72;
+  font-size: 0.72rem;
+}
+
+.go-live-step-threads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-inline-start: 28px;
+  min-inline-size: 0;
+}
+
+.go-sidebar-stage-links {
+  padding-inline-start: 0;
+  margin-top: 4px;
+}
+
+.go-live-thread-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-inline-size: 100%;
+  padding: 3px 8px;
+  border: 1px solid color-mix(in srgb, var(--go-lc-border, var(--go-border-token)) 85%, transparent);
+  border-radius: 999px;
+  background: var(--go-lc-surface, var(--go-surface-token));
+  color: var(--go-lc-ink, var(--go-fg-token));
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.71rem;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.go-live-thread-chip:hover {
+  border-color: color-mix(in srgb, var(--go-lc-primary, var(--go-accent-token)) 55%, transparent);
+  background: color-mix(in srgb, var(--go-lc-primary, var(--go-accent-token)) 8%, var(--go-lc-surface, var(--go-surface-token)));
+}
+
+.go-live-thread-chip-running {
+  border-color: color-mix(in srgb, var(--go-lc-primary, var(--go-accent-token)) 48%, transparent);
+  background: color-mix(in srgb, var(--go-lc-primary, var(--go-accent-token)) 10%, var(--go-lc-surface, var(--go-surface-token)));
+}
+
+.go-live-thread-chip-running .go-live-thread-chip-dot {
+  color: var(--go-lc-primary, var(--go-accent-token));
+}
+
+.go-live-thread-chip-done .go-live-thread-chip-dot {
+  color: var(--go-ok, #15803d);
+}
+
+.go-live-thread-chip-warn .go-live-thread-chip-dot {
+  color: var(--go-warn, #b45309);
+}
+
+.go-live-thread-chip-arrow {
+  opacity: 0.58;
+  font-size: 0.68rem;
 }
 
 .go-live-step-active {
