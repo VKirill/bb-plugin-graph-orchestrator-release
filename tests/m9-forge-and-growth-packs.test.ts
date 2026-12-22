@@ -169,10 +169,10 @@ describe("M9: Controlled Skill/MCP Forge, Human Unblock Cards & 3 Domain Growth 
       registerPluginServer(host.bb);
 
       expect(M9_GROWTH_PACKS_MIGRATION_STATEMENTS.length).toBe(6);
-      expect(ALL_MIGRATION_STATEMENTS.length).toBe(98);
+      expect(ALL_MIGRATION_STATEMENTS.length).toBe(108);
       expect(ALL_PLUGIN_TOOL_NAMES).toContain("graph_orchestrator_m9_resolve_capability");
       expect(ALL_PLUGIN_TOOL_NAMES).toContain("graph_orchestrator_m9_unblock_card");
-      expect(Object.keys(rpcContract)).toHaveLength(81);
+      expect(Object.keys(rpcContract)).toHaveLength(85);
 
       const callRpc = async <T>(method: string, input: unknown): Promise<T> =>
         await host.harness.behavior.callRpc(method, input) as T;

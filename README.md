@@ -1,6 +1,6 @@
 # Graph Orchestrator for BB (`bb-plugin-graph-orchestrator`)
 
-Native BB `0.52.0+` plugin (`@get-bb/plugin-sdk@0.6.255`) for cross-project AI Product Management (`Read-Only` world model), federated Wiki-Graph memory (`<= 4 500` tokens per compiled context pack), four right-sized execution routes (`feature | fix | docs | research`), gated wave DAG orchestration, the resilient execution-pool control plane, the M6 review gate with a 3-lane merge judge, and the M7 sleep-time skill distiller.
+Native BB `0.52.0+` plugin (`@get-bb/plugin-sdk@0.6.255`) for cross-project AI Product Management (`Read-Only` world model), federated Wiki-Graph memory (`<= 4 500` tokens per compiled context pack), four right-sized execution routes (`feature | fix | docs | research`), gated wave DAG orchestration, the resilient execution-pool control plane, the M6 review gate with a 3-lane merge judge, the M7 sleep-time skill distiller, and the night reviewer that turns finished runs into checked lessons.
 
 ## Shipped Capabilities (M1-M9)
 
@@ -78,7 +78,7 @@ Native BB `0.52.0+` plugin (`@get-bb/plugin-sdk@0.6.255`) for cross-project AI P
 
 ### Unlimited Playbooks, Nocturnal Dreamer & Native BB UX (`v0.4.0–v0.5.0`)
 
-- Autonomous Handoff Driver (`handoffStartPipeline`, `handoffGetStatus`, `handoffListPipelines`, `handoffPauseOrResume`, `handoffSidebarThreadStatuses`) with 5 core work-type graphs (`backend`, `frontend-design`, `content-post` with `AI-Detect`, `marketing-ads`, `research-docs`), live interactive `::graph-orch{run="..."}` chat cards, thread-row badges, and native `bb graph-orchestrator` CLI (`status`, `list`, `inspect`, `pause`, `resume`, `playbooks`, `dream`, `digest`, `m8`, `growth`).
+- Autonomous Handoff Driver (`handoffStartPipeline`, `handoffGetStatus`, `handoffListPipelines`, `handoffPauseOrResume`, `handoffSidebarThreadStatuses`) with 5 core work-type graphs (`backend`, `frontend-design`, `content-post` with `AI-Detect`, `marketing-ads`, `research-docs`), live interactive `::graph-orch{run="..."}` chat cards, thread-row badges, and native `bb graph-orchestrator` CLI (`status`, `list`, `inspect`, `pause`, `resume`, `playbooks`, `dream`, `digest`, `lessons`, `night-review`, `m8`, `growth`, `cleanup-worktrees`).
 - Native BB Right Sidebar (Project, Work, Models, and Plan tabs) with global `experimental_ProviderModelPicker` across all 14 roles, Pokecut-safe mobile/desktop layout, Morning Digest owner-approval card, and Playbooks Registry card.
 - Unlimited Playbooks Registry (7 starter playbooks + YAML export/import + unlimited owner/dreamer playbooks) and Nocturnal Dreamer (`03:00` cron + manual run) scanning live BB threads for pushbacks/golden turns with a bounded `15 approved / 15 rejected` editorial taste window and morning owner-approval digest.
 
@@ -90,31 +90,45 @@ Native BB `0.52.0+` plugin (`@get-bb/plugin-sdk@0.6.255`) for cross-project AI P
 
 ### M9: Controlled Skill/MCP Forge, Human Unblock Cards & 3 Domain Growth Packs (`v0.7.0`)
 
-- `src/modules/growth-packs/` owns migration indexes `83..88` (`m9_forge_artifacts`, `m9_human_unblock_cards`, `m9_growth_evaluations`, `m9_social_topics` + indexes), bringing the composed append-only database to `89` migrations (`0..88`), `81` typed RPC endpoints, `26` agent tools, and `10` `bb graph-orchestrator` CLI subcommands.
+- `src/modules/growth-packs/` owns migration indexes `83..88` (`m9_forge_artifacts`, `m9_human_unblock_cards`, `m9_growth_evaluations`, `m9_social_topics` + indexes), with the composed append-only database now at `107` migrations (`0..106`), `85` typed RPC endpoints, `26` agent tools, and `13` `bb graph-orchestrator` CLI subcommands.
 - Capability Resolver across `MCPHub`, logged-in `browser-automation`, and playbooks; 2-step sandboxed `Skill & MCP Forge` (static secret/gitleaks + anti-bypass scan + automated test verification + explicit 1-click owner activation) and `Human Unblock Cards` (`login_required | captcha | antibot | spend_approval | external_oauth`) surfaced directly in the BB Right Sidebar.
 - Three domain Growth Packs: **Website & Landing-Page Pack** (fork-without-merge + mandatory desktop `1440px` & mobile `390px` overflow/error gates + outer-loop A/B winner), **Organic Social Pack** (`Threads`/`Instagram`/`Facebook`, 5–7d reader-reply question graph, 14-day topic dedupe, `15/15` taste readiness, fail-closed `PRODUCT-MAP.md` fact-check), and **Paid Acquisition Pack** (`Yandex Direct`/`Meta Ads`/`Telegram Ads`, epistemic missing-column refusal, `5×` bid/spend circuit breaker auto-opening a Human Unblock Card, guaranteed exploration impression floor, and offline CRM vs bot form-fill detection).
 
+### Night Reviewer Lessons (`v1.8.0`)
+
+- `src/modules/night-reviewer/` owns migration indexes `98..106` (`night_review_nights`, lessons, distinct lesson/run links, merge variants, and per-run evidence hashes). Migration order is append-only; each run's lesson writes and evidence hash commit in one transaction.
+- The `night-reviewer-nightly` isolated job runs at `03:30` after the `03:00` dreamer, is gated by `nightlyDistillerEnabled`, uses a 600 second timeout, passes the abort signal into the service, and allows only one running night. A normal night stops starting new runs after 10 new lessons; `--backfill` is the explicit exception.
+- Terminal `completed`, `failed`, and `awaiting_human` runs are reviewed only when their evidence hash changes. Runs without real remarks or errors are marked reviewed without a model call; running and paused runs wait.
+- `claude-haiku-5-5` (configurable through `nightReviewerModel`) runs through the Claude Code CLI on a connected enrolled host with no tools, strict MCP config, no setting sources, and an empty working directory. If no host passes the login probe, the night is skipped visibly instead of using another provider.
+- Lessons are owner-visible evidence summaries only: rejection hides a lesson while keeping it in repeat detection, `relatedTo` groups unconfirmed near-duplicates, and lessons are intentionally not fed into prompts, skills, `RULES.md`, or memory-hub episodes yet.
+- CLI: `bb graph-orchestrator lessons [--json]` and `bb graph-orchestrator night-review [--run <runId>] [--backfill] [--dry-run]`; RPC: `nightReviewerListLessons`, `nightReviewerGetLastNight`, `nightReviewerHideLesson`, and `nightReviewerRunNight`.
+
 ## Runtime Surface
 
-### Typed server RPC (`src/contracts/rpc.ts`, 50 methods)
+### Typed server RPC (`src/contracts/rpc.ts`, 85 methods)
 
 | Area | Methods |
 |---|---|
 | DAG engine (8) | `status`, `createRun`, `listRuns`, `getRun`, `rerouteRun`, `compileWaveDag`, `authorizeNode`, `submitArtifactReceipt` |
 | Memory hub (6) | `memorySyncWiki`, `memoryListWiki`, `memoryRecordEpisode`, `memorySearch`, `memoryCompileContextPack`, `memoryListDeadEnds` |
-| PM room and settings (10) | `pmGetWorldModel`, `pmGroundProject`, `pmSaveDiscoveryDraft`, `pmRequestAbcChoice`, `pmApproveDiscoveryBrief`, `pmListDiscoveryBriefs`, `pmGetComposerPrefs`, `pmSetComposerPrefs`, `settingsGet`, `settingsUpdate` |
+| PM room and settings (13) | `pmGetWorldModel`, `pmGroundProject`, `pmSaveDiscoveryDraft`, `pmRequestAbcChoice`, `pmApproveDiscoveryBrief`, `pmListDiscoveryBriefs`, `pmGetComposerPrefs`, `pmSetComposerPrefs`, `settingsGet`, `settingsUpdate`, `pmGetProjectPassport`, `pmOnboardProject`, `pmSaveIdeaOrMilestone` |
 | Spec planner (6) | `specRunCouncil`, `specGenerateDoc`, `specForkDag`, `specSubmitCritic`, `specVerifyTddLock`, `specGetRunArtifacts` |
-| Execution pool (8) | `execDispatchNode`, `execHeartbeat`, `execWatchdogTick`, `execReportArtifactConsumption`, `execTaintContainment`, `execSubmitSpecDelta`, `execResolveSpecDelta`, `execGetPoolStatus` |
+| Execution pool (9) | `execDispatchNode`, `execHeartbeat`, `execWatchdogTick`, `execReportArtifactConsumption`, `execTaintContainment`, `execSubmitSpecDelta`, `execResolveSpecDelta`, `execGetPoolStatus`, `execSpawnRoleThread` |
 | Review gate (7) | `reviewRunStage0`, `reviewPlanModelInversion`, `reviewSubmitFindings`, `reviewVerifyFindings`, `reviewComputeVerdict`, `reviewSubmitHumanDecision`, `reviewGetRunCycles` |
 | Sleep distiller (5) | `distillerRecordEvent`, `distillerEvaluateCandidate`, `distillerRunCycle`, `distillerVerifyIdentityManifest`, `distillerGetOverview` |
+| Handoff driver (5) | `handoffStartPipeline`, `handoffGetStatus`, `handoffListPipelines`, `handoffPauseOrResume`, `handoffSidebarThreadStatuses` |
+| Playbooks and dreamer (7) | `playbookList`, `playbookUpsert`, `playbookSetStatus`, `dreamerRunNow`, `dreamerGetDigest`, `dreamerDecideProposal`, `dreamerListTaste` |
+| Night reviewer (4) | `nightReviewerListLessons`, `nightReviewerGetLastNight`, `nightReviewerHideLesson`, `nightReviewerRunNight` |
+| M8 portfolio (6) | `m8CreateGoalContract`, `m8EvaluatePortfolio`, `m8RunProctorAndJudge`, `m8RegisterHarnessGene`, `m8RecordDelayedKpi`, `m8GetOverview` |
+| M9 growth packs (9) | `m9ResolveCapability`, `m9ProposeForgeArtifact`, `m9DecideForgeArtifact`, `m9CreateUnblockCard`, `m9ResolveUnblockCard`, `m9EvaluateWebsitePack`, `m9EvaluateSocialPack`, `m9EvaluatePaidAdsPack`, `m9GetOverview` |
 
-### Typed host contract (`src/contracts/host.ts`, 17 methods)
+### Typed host contract (`src/contracts/host.ts`, 19 methods)
 
-`probe`, `canonicalizePaths`, `verifyArtifactReceipt`, `readWikiDirectory`, `computeGitBlobShas`, `writeWikiPage`, `inspectRepoGrounding`, `writePmPlanningArtifacts`, `writeSpecArtifacts`, `runTddFailFirst`, `runZeroLeakWorker`, `probeWorkerProcess`, `runStage0ScratchMerge`, `verifyFindingEvidence`, `readEvolveBlockSkill`, `writeEvolveBlockSkill`, `computeIdentityManifestSha`.
+`probe`, `canonicalizePaths`, `verifyArtifactReceipt`, `readWikiDirectory`, `computeGitBlobShas`, `writeWikiPage`, `inspectRepoGrounding`, `writePmPlanningArtifacts`, `writeSpecArtifacts`, `runTddFailFirst`, `runZeroLeakWorker`, `probeWorkerProcess`, `runStage0ScratchMerge`, `verifyFindingEvidence`, `readEvolveBlockSkill`, `writeEvolveBlockSkill`, `computeIdentityManifestSha`, `runNightReviewModel`, `probeNightReviewModel`.
 
-The host bundle is pure JavaScript/TypeScript and imports no `better-sqlite3` code. `host.ts` composes the six narrow `src/modules/*/server/host.ts` barrels rather than the server-only barrels, preventing native SQLite dependencies from entering `dist/host.js`.
+The host bundle is pure JavaScript/TypeScript and imports no `better-sqlite3` code. `host.ts` composes the seven narrow `src/modules/*/server/host.ts` barrels rather than the server-only barrels, preventing native SQLite dependencies from entering `dist/host.js`.
 
-### Registered agent tools (14)
+### Registered agent tools (26)
 
 | Tool | Purpose |
 |---|---|
@@ -124,14 +138,26 @@ The host bundle is pure JavaScript/TypeScript and imports no `better-sqlite3` co
 | `graph_orchestrator_memory_search` | Search memory episodes, wiki pages, and canonical entities. |
 | `graph_orchestrator_pm_ground` | Ground a project repository through the M3 grounding waterfall. |
 | `graph_orchestrator_pm_propose_brief` | Create/update a discovery brief draft; optional `promptOwner` requests the owner A/B/C interaction but never self-approves G1. |
+| `graph_orchestrator_pm_passport` | Inspect the persisted project passport, onboarding state, and product-map grounding summary. |
+| `graph_orchestrator_pm_onboard` | Create or update the project passport during guided owner onboarding. |
+| `graph_orchestrator_pm_save_idea` | Save a promising unselected idea or milestone into the confined orchestrator wiki. |
 | `graph_orchestrator_spec_council` | Run/persist a stratified product council or generate the G2 executable spec and ADR artifacts. |
 | `graph_orchestrator_spec_verify` | Fork a SMART wave DAG, submit the G4 plan critic, verify the TDD fail-first lock, or inspect run artifacts. |
 | `graph_orchestrator_exec_dispatch` | Dispatch one wave DAG node into the execution pool with Pilot-First gating, fencing-token issuance, and provider selection. |
 | `graph_orchestrator_exec_watchdog` | Run one execution watchdog tick for stalled or quota-failed workers and provider quarantine failover. |
+| `graph_orchestrator_spawn_role` | Spawn one specialist role thread through the execution-pool control plane. |
+| `graph_orchestrator_handoff_start` | Start a handoff pipeline for a feature, fix, docs, research, content, or marketing work type. |
+| `graph_orchestrator_handoff_status` | Inspect one handoff pipeline or list current pipeline states and stage progress. |
 | `graph_orchestrator_review_stage0` | Run zero-LLM Stage-0 scratch-merge verification for one executed wave DAG node and persist its review cycle. |
 | `graph_orchestrator_review_verdict` | Compile the 3-Lane Merge Judge verdict and cryptographic acceptance key for a persisted review cycle. |
 | `graph_orchestrator_distiller_record_event` | Capture one Pass/Fail, owner-pushback, editorial-correction, or review-return training event with six-hour dedupe. |
 | `graph_orchestrator_distiller_run_cycle` | Aggregate the failure-regime histogram, select the next reachable regime/seam, and persist one regime-run record. |
+| `graph_orchestrator_playbook_list` | List owner, starter, and dreamer playbooks with their activation state. |
+| `graph_orchestrator_dreamer_digest` | Inspect the latest nocturnal-dreamer digest and bounded editorial taste exemplars. |
+| `graph_orchestrator_m8_portfolio` | Create or evaluate creative-portfolio variants, harness genes, and PROCTOR/QD-Rec decisions. |
+| `graph_orchestrator_m8_kpi` | Record delayed KPI observations used by the impatient-bandit evaluation loop. |
+| `graph_orchestrator_m9_resolve_capability` | Resolve whether a needed capability is available through MCPHub, browser automation, or a playbook. |
+| `graph_orchestrator_m9_unblock_card` | Create or resolve a Human Unblock Card for login, CAPTCHA, anti-bot, OAuth, or spend approval. |
 
 ### BB UI surfaces (`app.tsx`, 5 surfaces)
 
@@ -155,7 +181,7 @@ The structured logger recursively redacts values whose keys match `/token|key|se
 
 Default env-catalog binding **names** configured in settings are `MCP_MESH_TOKEN`, `NVIDIA_NIM_API_KEY`, and `OPENROUTER_API_KEY`. Only names are stored in settings; no credential values belong in this repository, docs, logs, or plugin state.
 
-Settings use these `bb.storage.kv` keys: `settings:v1`, `composer:default:v1`, and `composer:thread:<threadId>`. Thread-scoped composer preference writes are also mirrored into thread plugin metadata as `{ composerPrefs: prefs }`.
+Settings use these `bb.storage.kv` keys: `settings:v1`, `composer:default:v1`, and `composer:thread:<threadId>`. Thread-scoped composer preference writes are also mirrored into thread plugin metadata as `{ composerPrefs: prefs }`. The `settings:v1` field `nightReviewerModel` defaults to `claude-haiku-5-5`; the existing `nightlyDistillerEnabled` switch also gates the night reviewer.
 
 ## Architecture & Operations Guides
 

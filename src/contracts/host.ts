@@ -55,6 +55,65 @@ export const hostProbeOutputSchema = z.strictObject({
 
 export type HostProbeOutput = z.infer<typeof hostProbeOutputSchema>;
 
+export const nightReviewModelErrorCodeSchema = z.enum([
+  "not_installed",
+  "not_logged_in",
+  "timeout",
+  "model_error",
+  "malformed",
+]);
+export type NightReviewModelErrorCode = z.infer<typeof nightReviewModelErrorCodeSchema>;
+
+export const NIGHT_REVIEW_MODEL_USER_TEXT_MAX_CHARS = 200000;
+
+export const runNightReviewModelHostInputSchema = z.strictObject({
+  model: z.string().min(1).max(120),
+  systemPrompt: z.string().min(1).max(100000),
+  userText: z.string().min(1).max(NIGHT_REVIEW_MODEL_USER_TEXT_MAX_CHARS),
+  timeoutMs: z.number().int().min(100).max(300000).default(120000),
+});
+export type RunNightReviewModelHostInput = z.infer<typeof runNightReviewModelHostInputSchema>;
+export type RunNightReviewModelHostCallInput = z.input<typeof runNightReviewModelHostInputSchema>;
+
+export const nightReviewModelSuccessOutputSchema = z.strictObject({
+  ok: z.literal(true),
+  json: z.record(z.string(), z.unknown()),
+  tokensIn: z.number().int().nonnegative(),
+  tokensOut: z.number().int().nonnegative(),
+  ms: z.number().int().nonnegative(),
+});
+export type NightReviewModelSuccessOutput = z.infer<typeof nightReviewModelSuccessOutputSchema>;
+
+export const nightReviewModelFailureOutputSchema = z.strictObject({
+  ok: z.literal(false),
+  code: nightReviewModelErrorCodeSchema,
+  message: z.string().max(1000),
+});
+export type NightReviewModelFailureOutput = z.infer<typeof nightReviewModelFailureOutputSchema>;
+
+export const runNightReviewModelHostOutputSchema = z.union([
+  nightReviewModelSuccessOutputSchema,
+  nightReviewModelFailureOutputSchema,
+]);
+export type RunNightReviewModelHostOutput = z.infer<typeof runNightReviewModelHostOutputSchema>;
+
+export const probeNightReviewModelHostInputSchema = z.strictObject({
+  model: z.string().min(1).max(120),
+  timeoutMs: z.number().int().min(100).max(300000).default(120000),
+});
+export type ProbeNightReviewModelHostInput = z.infer<typeof probeNightReviewModelHostInputSchema>;
+export type ProbeNightReviewModelHostCallInput = z.input<typeof probeNightReviewModelHostInputSchema>;
+
+export const probeNightReviewModelSuccessOutputSchema = z.strictObject({
+  ok: z.literal(true),
+  ms: z.number().int().nonnegative(),
+});
+export const probeNightReviewModelHostOutputSchema = z.union([
+  probeNightReviewModelSuccessOutputSchema,
+  nightReviewModelFailureOutputSchema,
+]);
+export type ProbeNightReviewModelHostOutput = z.infer<typeof probeNightReviewModelHostOutputSchema>;
+
 const dagHostEndpoints = {
   probe: {
     input: z.null(),
@@ -130,6 +189,20 @@ export const distillerHostEndpoints = {
 export const distillerHostContract = defineRpcContract(distillerHostEndpoints);
 export type DistillerHostContract = typeof distillerHostContract;
 
+export const nightReviewerHostEndpoints = {
+  runNightReviewModel: {
+    input: runNightReviewModelHostInputSchema,
+    output: runNightReviewModelHostOutputSchema,
+  },
+  probeNightReviewModel: {
+    input: probeNightReviewModelHostInputSchema,
+    output: probeNightReviewModelHostOutputSchema,
+  },
+} as const;
+
+export const nightReviewerHostContract = defineRpcContract(nightReviewerHostEndpoints);
+export type NightReviewerHostContract = typeof nightReviewerHostContract;
+
 const m4HostEndpoints = {
   ...dagHostEndpoints,
   readWikiDirectory: {
@@ -163,6 +236,7 @@ export const hostContract = defineRpcContract({
   ...execHostEndpoints,
   ...reviewHostEndpoints,
   ...distillerHostEndpoints,
+  ...nightReviewerHostEndpoints,
 });
 export type HostContract = typeof hostContract;
 

@@ -100,6 +100,12 @@ const memoryIntegrationHostWorker = experimental_defineHostEntry({
     async writePmPlanningArtifacts() {
       return notImplemented();
     },
+    async runNightReviewModel() {
+      return notImplemented();
+    },
+    async probeNightReviewModel() {
+      return notImplemented();
+    },
     ...createSpecHostHandlers(),
     ...createExecutionHostHandlers(),
     ...createReviewHostHandlers(),

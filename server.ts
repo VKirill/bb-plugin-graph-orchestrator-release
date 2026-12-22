@@ -57,6 +57,13 @@ import {
   registerHandoffTools,
 } from "@/src/modules/execution-pool/server";
 import {
+  NIGHT_REVIEWER_MIGRATION_STATEMENTS,
+  createNightLessonsSqliteRepo,
+  createNightModelClientRepo,
+  createNightReviewerService,
+} from "@/src/modules/night-reviewer/server";
+import { createNightReviewerRpcHandlers } from "@/src/modules/night-reviewer/server/handlers";
+import {
   DISTILLER_MIGRATION_STATEMENTS,
   DISTILLER_TOOL_NAMES,
   MEMORY_HUB_BITEMPORAL_MIGRATION_STATEMENTS,
@@ -131,6 +138,7 @@ export const ALL_MIGRATION_STATEMENTS = [
   ...HANDOFF_TWO_TIER_MIGRATION_STATEMENTS,
   ...HANDOFF_RESEARCH_FANOUT_MIGRATION_STATEMENTS,
   ...HANDOFF_V160_MIGRATION_STATEMENTS,
+  ...NIGHT_REVIEWER_MIGRATION_STATEMENTS,
 ] as const;
 const logger = createLogger("GraphOrchestratorServer");
 let activeLifecycleHandler: LifecycleHandler | null = null;
@@ -223,6 +231,31 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     ...(options?.defaultLimits === undefined ? {} : { defaultLimits: options.defaultLimits }),
   });
   const handoffSqliteRepo = createHandoffSqliteRepo(bb, { nowFn });
+  const nightLessonsRepo = createNightLessonsSqliteRepo(bb, { nowFn });
+  const nightModelClientRepo = createNightModelClientRepo(bb);
+  const nightReviewerService = createNightReviewerService({
+    nightLessonsRepo,
+    handoffRepo: handoffSqliteRepo,
+    modelCaller: nightModelClientRepo,
+    listModelHostIds: async (signal) => {
+      try {
+        const hosts = await bb.sdk.hosts.list({ type: "persistent", signal });
+        return hosts
+          .filter((host) => host.status === "connected")
+          .map((host) => host.id);
+      } catch (error) {
+        logger.warn("night-reviewer", "Could not list enrolled BB hosts for the Claude CLI probe", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return [];
+      }
+    },
+    getModelName: async () => {
+      const settings = await settingsService.getSettings();
+      return settings.nightReviewerModel;
+    },
+    nowFn,
+  });
   const gitDeliveryService = createGitDeliveryService({
     coreBridgeService,
     hostCaller: executionHostClientRepo,
@@ -927,6 +960,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     ...createReviewRpcHandlers({ reviewGateService, coreBridgeService }),
     ...createDistillerRpcHandlers({ distillerService, coreBridgeService }),
     ...createPlaybookDreamerRpcHandlers({ service: playbookDreamerService, coreBridgeService }),
+    ...createNightReviewerRpcHandlers({ nightReviewerService, coreBridgeService }),
     ...createPortfolioRpcHandlers({ service: creativePortfolioService, coreBridgeService }),
     ...createGrowthPacksRpcHandlers({ service: growthPacksService, coreBridgeService }),
   });
@@ -945,6 +979,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
       return Object.values(settings.roleModels).filter((binding) => binding !== null).length;
     },
     playbookDreamer: playbookDreamerService,
+    nightReviewer: nightReviewerService,
     creativePortfolio: creativePortfolioService,
     growthPacks: growthPacksService,
     gitDelivery: gitDeliveryService,
@@ -1059,6 +1094,29 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
           projectId,
           eventCount: overview.events.length,
           candidateCount: overview.candidates.length,
+        });
+      }
+    },
+  });
+  coreBridgeService.scheduleIsolatedJob({
+    name: "night-reviewer-nightly",
+    cron: "30 3 * * *",
+    timeoutMs: 600000,
+    run: async (signal) => {
+      const settings = await settingsService.getSettings();
+      if (!settings.nightlyDistillerEnabled) {
+        return;
+      }
+      const result = await nightReviewerService.runNight({}, { signal });
+      if (!result.ok) {
+        logger.warn("schedule", "Night reviewer job did not complete", {
+          reasonCode: result.reasonCode,
+          error: result.night?.error ?? null,
+        });
+      } else if (result.night?.skipReason !== null && result.night?.skipReason !== undefined) {
+        logger.warn("schedule", "Night reviewer job skipped model review", {
+          reasonCode: result.reasonCode,
+          skipReason: result.night.skipReason,
         });
       }
     },

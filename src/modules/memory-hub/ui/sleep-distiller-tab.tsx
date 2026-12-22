@@ -12,6 +12,7 @@ import type {
   SkillEvolutionCandidateRecord,
 } from "@/src/contracts/distiller-schemas";
 import type { m7RpcContract } from "@/src/contracts/rpc";
+import { NightLessonsCard } from "@/src/modules/night-reviewer/ui";
 
 export interface SleepDistillerTabProps {
   onRefreshRuns?: () => void;
@@ -439,6 +440,7 @@ export function SleepDistillerTab({ onRefreshRuns }: SleepDistillerTabProps): Re
   const rpc = useRpc<typeof m7RpcContract>();
   const idPrefix = useId();
   const [routeFilter, setRouteFilter] = useState<RouteFilter>("all");
+  const [lessonsRefresh, setLessonsRefresh] = useState(0);
   const [overview, setOverview] = useState<DistillerGetOverviewOutput | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
@@ -489,6 +491,7 @@ export function SleepDistillerTab({ onRefreshRuns }: SleepDistillerTabProps): Re
   useRealtime("graph-orchestrator", handleRealtime);
 
   const handleRefresh = useCallback(() => {
+    setLessonsRefresh((value) => value + 1);
     void loadOverview();
     onRefreshRuns?.();
   }, [loadOverview, onRefreshRuns]);
@@ -541,6 +544,7 @@ export function SleepDistillerTab({ onRefreshRuns }: SleepDistillerTabProps): Re
       ) : null}
       {loading && overview === null ? <p className="go-loading">Loading sleep distiller overview…</p> : null}
 
+      <NightLessonsCard refreshKey={lessonsRefresh} />
       <RegimeHistogramPanel histogram={histogram} latestRun={latestRun} />
 
       <section className="go-card go-distiller-section" aria-label="Distiller training events">

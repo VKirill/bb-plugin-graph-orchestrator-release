@@ -123,6 +123,15 @@ import {
   memorySyncWikiOutputSchema,
 } from "./memory-schemas";
 import {
+  nightReviewerHideLessonInputSchema,
+  nightReviewerHideLessonOutputSchema,
+  nightReviewerListLessonsInputSchema,
+  nightReviewerListLessonsOutputSchema,
+  nightReviewerRunInputSchema,
+  nightReviewerRunOutputSchema,
+  nightReviewNightSummarySchema,
+} from "./night-reviewer-schemas";
+import {
   pmApproveDiscoveryBriefInputSchema,
   pmApproveDiscoveryBriefOutputSchema,
   pmGetComposerPrefsInputSchema,
@@ -533,6 +542,33 @@ export const playbookDreamerRpcEndpoints = {
   },
 } as const;
 
+export const nightReviewerLastNightOutputSchema = z.strictObject({
+  night: nightReviewNightSummarySchema.nullable(),
+});
+export type NightReviewerLastNightOutput = z.infer<typeof nightReviewerLastNightOutputSchema>;
+
+export const nightReviewerRpcEndpoints = {
+  nightReviewerListLessons: {
+    input: nightReviewerListLessonsInputSchema,
+    output: nightReviewerListLessonsOutputSchema,
+  },
+  nightReviewerGetLastNight: {
+    input: z.null(),
+    output: nightReviewerLastNightOutputSchema,
+  },
+  nightReviewerHideLesson: {
+    input: nightReviewerHideLessonInputSchema,
+    output: nightReviewerHideLessonOutputSchema,
+  },
+  nightReviewerRunNight: {
+    input: nightReviewerRunInputSchema,
+    output: nightReviewerRunOutputSchema,
+  },
+} as const;
+
+export const nightReviewerRpcContract = defineRpcContract(nightReviewerRpcEndpoints);
+export type NightReviewerRpcContract = typeof nightReviewerRpcContract;
+
 export const m8PortfolioRpcEndpoints = {
   m8CreateGoalContract: {
     input: goalContractInputSchema,
@@ -606,6 +642,7 @@ export const rpcContract = defineRpcContract({
   ...reviewRpcEndpoints,
   ...distillerRpcEndpoints,
   ...playbookDreamerRpcEndpoints,
+  ...nightReviewerRpcEndpoints,
   ...m8PortfolioRpcEndpoints,
   ...m9GrowthPacksRpcEndpoints,
 });

@@ -270,6 +270,7 @@ export const orchestratorSettingsSchema = z.strictObject({
   slopFreeZones: z.array(z.string().min(1)),
   nodeMemoryTokenCap: z.number().int().min(500).max(4500),
   nightlyDistillerEnabled: z.boolean(),
+  nightReviewerModel: z.string().min(1).max(120).default("claude-haiku-5-5"),
   repowiseUrl: z.string().min(1),
   gitnexusUrl: z.string().min(1),
   envCatalogBindings: z.array(z.string().min(1)),

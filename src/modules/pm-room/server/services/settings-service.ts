@@ -72,6 +72,7 @@ export const DEFAULT_ORCHESTRATOR_SETTINGS: OrchestratorSettings = {
   slopFreeZones: [...DEFAULT_SLOP_FREE_ZONES],
   nodeMemoryTokenCap: 4500,
   nightlyDistillerEnabled: true,
+  nightReviewerModel: "claude-haiku-5-5",
   repowiseUrl: "http://127.0.0.1:7339/mcp",
   gitnexusUrl: "http://127.0.0.1:7340/mcp",
   envCatalogBindings: ["MCP_MESH_TOKEN", "NVIDIA_NIM_API_KEY", "OPENROUTER_API_KEY", "AI_DETECT_API_KEY"],

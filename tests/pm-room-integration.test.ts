@@ -138,6 +138,12 @@ function createPmIntegrationHostWorker(options?: { spawnFn?: SpawnFn }) {
         return inspectRepoGroundingOnHost(input, { spawnFn });
       },
       writePmPlanningArtifacts: pmHostHandlers.writePmPlanningArtifacts,
+      async runNightReviewModel() {
+        throw new Error("Endpoint is outside the PM integration harness scope.");
+      },
+      async probeNightReviewModel() {
+        throw new Error("Endpoint is outside the PM integration harness scope.");
+      },
       ...createSpecHostHandlers(),
       ...createExecutionHostHandlers(),
       ...createReviewHostHandlers(),

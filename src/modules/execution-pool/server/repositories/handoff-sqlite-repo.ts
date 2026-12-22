@@ -121,6 +121,7 @@ export interface ListHandoffPipelinesInput {
   projectId?: string;
   status?: HandoffPipelineStatus;
   limit?: number;
+  offset?: number;
 }
 
 export interface UpdateHandoffPipelineEnvironmentInput {
@@ -453,12 +454,13 @@ export function createHandoffSqliteRepo(
     }
     const whereSql = clauses.length === 0 ? "" : " WHERE " + clauses.join(" AND ");
     const limit = input?.limit ?? 50;
+    const offset = Math.max(0, input?.offset ?? 0);
     const rows = database
       .prepare(
         "SELECT " + pipelineSelectColumns() + " FROM handoff_pipelines" + whereSql +
-          " ORDER BY created_at DESC, pipeline_id DESC LIMIT ?",
+          " ORDER BY created_at DESC, pipeline_id DESC LIMIT ? OFFSET ?",
       )
-      .all(...values, limit) as HandoffPipelineRow[];
+      .all(...values, limit, offset) as HandoffPipelineRow[];
     return rows.map(toPipelineRecord);
   }
 

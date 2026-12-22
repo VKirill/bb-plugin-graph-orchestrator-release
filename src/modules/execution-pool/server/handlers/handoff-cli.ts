@@ -1,5 +1,6 @@
 import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
+import type { NightReviewerService } from "@/src/modules/night-reviewer/server";
 import type { HandoffDriverService } from "../services/handoff-driver-service";
 
 export interface HandoffCliDeps {
@@ -40,6 +41,7 @@ export interface HandoffCliDeps {
       recentSocialTopicsCount: number;
     };
   };
+  nightReviewer?: NightReviewerService;
   gitDelivery?: {
     cleanupStaleWorktrees(options?: {
       projectId?: string;
@@ -318,6 +320,144 @@ export function registerHandoffCli(bb: BbPluginApi, deps: HandoffCliDeps): void 
                 ...(digest.latestRun === null ? ["no dream runs yet"] : ["latest run: " + digest.latestRun.summary]),
                 ...digest.proposals.map((prop) => "  - [" + prop.status + " · " + prop.kind + "] " + prop.title + " (" + prop.proposalId + ")"),
               ];
+              return { exitCode: 0, stdout: lines.join("\n") + "\n" };
+            } finally {
+              endOp();
+            }
+          },
+        }),
+
+        lessons: cliCommand({
+          summary: "List night-review lessons with the latest night first",
+          options: {
+            target: {
+              type: "enum",
+              values: ["agent", "orchestrator"] as const,
+              description: "Filter by lesson target",
+            },
+            limit: { type: "integer", min: 1, max: 500, default: 100, description: "Maximum number of lessons" },
+            "include-hidden": { type: "boolean", description: "Include lessons rejected by the owner" },
+            json: { type: "boolean", description: "Output JSON" },
+          },
+          run({ options }) {
+            const endOp = deps.coreBridgeService.beginOperation("cli.graph-orchestrator.lessons");
+            try {
+              if (deps.nightReviewer === undefined) {
+                throw new PluginCliError("Night reviewer is unavailable.", { code: "night_reviewer_unavailable" });
+              }
+              const output = deps.nightReviewer.listLessons({
+                ...(options.target === undefined ? {} : { target: options.target }),
+                includeHidden: options["include-hidden"] === true,
+                limit: options.limit ?? 100,
+              });
+              if (options.json) {
+                return { exitCode: 0, stdout: JSON.stringify(output, null, 2) + "\n" };
+              }
+              const lines: string[] = [];
+              if (output.latestNight !== null) {
+                lines.push(
+                  "last night: " + output.latestNight.status +
+                    " | runs read: " + String(output.latestNight.runsRead) +
+                    " | new lessons: " + String(output.latestNight.newLessons) +
+                    " | repeats: " + String(output.latestNight.repeats) +
+                    " | skipped: " + String(output.latestNight.skipped) +
+                    (output.latestNight.skipReason === null ? "" : " | reason: " + output.latestNight.skipReason),
+                );
+              } else {
+                lines.push("last night: none");
+              }
+              if (output.lessons.length === 0) {
+                lines.push("No night-review lessons stored.");
+              }
+              for (const lesson of output.lessons) {
+                const firstRun = lesson.runIds[0] ?? "unknown-run";
+                lines.push(
+                  "- [" + lesson.target + "/" + lesson.scope + " · seen " + String(lesson.runCount) + "x] " +
+                    lesson.ownerRu.replace(/\s+/g, " ") +
+                    " (" + lesson.lessonId + ", run " + firstRun + ")" +
+                    (lesson.relatedTo === null ? "" : " relatedTo " + lesson.relatedTo) +
+                    (lesson.hidden ? " [hidden]" : ""),
+                );
+                lines.push("  rule: " + lesson.rule.replace(/\s+/g, " "));
+              }
+              return { exitCode: 0, stdout: lines.join("\n") + "\n" };
+            } finally {
+              endOp();
+            }
+          },
+        }),
+
+        "night-review": cliCommand({
+          summary: "Start the night reviewer now, optionally for one run, backfill, or dry-run",
+          options: {
+            run: { type: "string", description: "Review only this handoff run ID" },
+            backfill: { type: "boolean", description: "Read all past runs and ignore the new-lesson limit" },
+            "dry-run": { type: "boolean", description: "Print the result without storing lessons or evidence hashes" },
+            json: { type: "boolean", description: "Output JSON" },
+          },
+          async run({ options }, ctx) {
+            const endOp = deps.coreBridgeService.beginOperation("cli.graph-orchestrator.night-review");
+            try {
+              if (deps.nightReviewer === undefined) {
+                throw new PluginCliError("Night reviewer is unavailable.", { code: "night_reviewer_unavailable" });
+              }
+              const result = await deps.nightReviewer.runNight({
+                ...(options.run === undefined ? {} : { runId: options.run }),
+                backfill: options.backfill === true,
+                dryRun: options["dry-run"] === true,
+              }, { signal: ctx.signal });
+              if (result.reasonCode === "already_running") {
+                throw new PluginCliError("Night review is already running; wait for it to finish before starting another one.", {
+                  code: "already_running",
+                });
+              }
+              if (!result.ok) {
+                throw new PluginCliError("Night review did not complete: " + result.reasonCode, {
+                  code: result.reasonCode,
+                });
+              }
+              if (options.json) {
+                return { exitCode: 0, stdout: JSON.stringify(result, null, 2) + "\n" };
+              }
+              const lines = ["night review: " + result.reasonCode];
+              if (result.night !== null) {
+                lines.push(
+                  "runs read: " + String(result.night.runsRead) +
+                    " | new lessons: " + String(result.night.newLessons) +
+                    " | repeats: " + String(result.night.repeats) +
+                    " | skipped: " + String(result.night.skipped),
+                );
+                if (result.night.skipReason !== null) {
+                  lines.push("skip reason: " + result.night.skipReason);
+                }
+                for (const skipped of result.night.skippedRuns.slice(0, 10)) {
+                  lines.push("  ! " + skipped.runId + ": " + skipped.reason);
+                }
+                if (result.night.skippedRuns.length > 10) {
+                  lines.push("  ! … " + String(result.night.skippedRuns.length - 10) + " more skipped runs");
+                }
+                if (result.night.dryRun) {
+                  const proposed = result.proposedLessons ?? [];
+                  lines.push("proposed lessons: " + String(proposed.length));
+                  for (const lesson of proposed.slice(0, 20)) {
+                    const marker = lesson.decision === "repeat" ? "=" : "+";
+                    lines.push("  " + marker + " " + lesson.title.replace(/\s+/g, " "));
+                    lines.push("    rule: " + lesson.rule.replace(/\s+/g, " "));
+                    lines.push("    owner: " + lesson.ownerRu.replace(/\s+/g, " "));
+                    if (lesson.repeatOf !== null) {
+                      lines.push("    repeat of: " + lesson.repeatOf);
+                    } else if (lesson.relatedTo !== null) {
+                      lines.push("    related to: " + lesson.relatedTo);
+                    }
+                  }
+                  if (proposed.length > 20) {
+                    lines.push("  … " + String(proposed.length - 20) + " more proposed lessons");
+                  }
+                  lines.push("dry-run: nothing was stored");
+                }
+              } else {
+                lines.push("no candidate runs were reviewed");
+              }
               return { exitCode: 0, stdout: lines.join("\n") + "\n" };
             } finally {
               endOp();

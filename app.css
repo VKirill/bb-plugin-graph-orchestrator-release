@@ -4088,6 +4088,7 @@
   }
 }
 
+.go-night-lessons,
 .go-sidebar-panel,
 .go-composer-mini-popover {
   --go-side-canvas: var(--background, var(--canvas, var(--go-card-token, #fafafa)));
@@ -4103,6 +4104,59 @@
   --go-side-hover: var(--state-hover, var(--accent, var(--go-subtle-token, #f1f1f4)));
   --go-side-radius: min(var(--radius, 10px), 12px);
   accent-color: var(--go-side-primary);
+}
+
+.go-night-lessons {
+  color: var(--go-side-ink);
+  font-size: 0.875rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.go-night-lessons article + article {
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--go-side-border);
+}
+
+.go-night-lessons article > p {
+  max-inline-size: 78ch;
+}
+
+.go-night-lessons summary {
+  cursor: pointer;
+  font-weight: 550;
+  padding-block: 4px;
+}
+
+.go-night-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-block-start: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.go-night-meta a {
+  color: var(--go-side-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.go-night-meta button {
+  margin-inline-start: auto;
+}
+
+.go-night-lessons :is(a, button, summary):focus-visible {
+  outline: 2px solid var(--go-side-ring);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .go-night-lessons :is(a, button, summary) {
+    line-height: 44px;
+    padding-block: 0;
+  }
 }
 
 .go-sidebar-panel {

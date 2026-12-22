@@ -928,6 +928,18 @@ export function OrchestratorSettingsSection(): React.JSX.Element {
             <label htmlFor="go-nightly-distiller">Enable nightly Pass + Fail distiller</label>
           </div>
           <div className="go-field">
+            <label htmlFor="go-night-reviewer-model">Модель ночного разбора</label>
+            <input
+              id="go-night-reviewer-model"
+              type="text"
+              maxLength={120}
+              spellCheck={false}
+              value={settings.nightReviewerModel}
+              disabled={disabled}
+              onChange={(event) => patchSettings({ nightReviewerModel: event.target.value })}
+            />
+          </div>
+          <div className="go-field">
             <label htmlFor="go-repowise-url">RepoWise URL</label>
             <input
               id="go-repowise-url"

@@ -22,3 +22,7 @@ Follow the `~/workspace/getbb-service` workspace standards. Keep all system docu
 | `src/modules/` | `core-bridge`, `dag-engine`, `memory-hub`, `pm-room`, `spec-planner`, `execution-pool`, `review-gate`. |
 | `docs/` | Target architecture blueprint and 20-talk `@aiDotEngineer` research dossier. |
 | `reference/` | Quarantined read-only `sma-framework/sma` snapshot (`53cc3cb`) and scout analyses. |
+
+## Graph Orchestrator Wiki
+
+Read on demand: `.orchestrator/wiki/RULES.md` (standing rules), `PRODUCT-MAP.md` (goal, No-Gos), `ARCHITECTURE.md` (module map), `ROADMAP.md` (milestones), `IN-FLIGHT.md` (active work). Engineering ADRs stay in `docs/adr/`.

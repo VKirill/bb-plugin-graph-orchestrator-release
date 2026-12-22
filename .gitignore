@@ -69,3 +69,10 @@ tmp/
 !/.ai-factory/config.yaml
 !/.ai-factory/rules/
 !/.ai-factory/rules/**
+
+# Keep project-local Graph Orchestrator skills tracked (overrides global .agents/ ignore)
+!/.agents/
+/.agents/*
+!/.agents/skills/
+/.agents/skills/*
+!/.agents/skills/project-*/
