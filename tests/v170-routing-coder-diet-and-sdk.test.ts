@@ -180,7 +180,7 @@ describe("v1.7.0 three-tier routing, coder diet, code-intelligence prompts, and 
     expect(fixVisualCritic).toContain("do NOT block solely for missing browser screenshots");
 
     const mergePrompt = buildHierarchicalStagePrompt("merge_judge", pipeline);
-    expect(mergePrompt).toContain("Non-blocking [advisory] prose notes do NOT disqualify green");
+    expect(mergePrompt).toContain("findings that hold nothing (rare_case, outside_change) do NOT disqualify green");
 
     const stage0WithBuild = detectStage0ProjectChecks(
       JSON.stringify({

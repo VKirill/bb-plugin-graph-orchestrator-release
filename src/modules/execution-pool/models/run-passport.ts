@@ -3,6 +3,7 @@ import type { HandoffPipelineRecord, HandoffStageThreadRecord } from "@/src/cont
 import { RUN_PASSPORT_DIR } from "@/src/contracts/run-workspace-schemas";
 import type { StageResult } from "@/src/contracts/stage-result-schemas";
 import { findingsOfRun } from "./handoff-state-machine";
+import { notedFindings } from "./stage-result";
 import { redactForProject } from "./stage0-checks";
 
 /** Nobody reads a passport until somebody asks why a line is there; then it has to fit on one screen or two. */
@@ -113,6 +114,9 @@ function render(input: RunPassportInput, room: Room): string {
     .map(whyOf).filter(Boolean).map((why) => "- Repair: " + short(why, room.text));
   const findings = findingsOfRun(pipeline, input.stageThreads).map((finding) =>
     "- " + finding.id + " (" + finding.reviewers.join(", ") + ") " + short(finding.text, room.text) + " — " + endOf(finding.lastRound, pipeline));
+  const noted = [...new Set(threads.filter((thread) => thread.stage === "review_fanout")
+    .flatMap((thread) => (forms.has(thread.threadId) ? notedFindings(forms.get(thread.threadId)!) : [])))]
+    .map((finding) => "- " + short(finding, room.text));
   const decision = decisionRecordOf(threads, forms);
 
   return redactForProject([
@@ -127,6 +131,7 @@ function render(input: RunPassportInput, room: Room): string {
     ...section("Not delivered", limited(left, room.items * 2)),
     ...section("Choices", limited([...plan, ...repairs], room.items)),
     ...section("Findings of the reviews", limited(findings, room.items)),
+    ...section("Noted, did not hold the run", limited(noted, Math.ceil(room.items / 2))),
     ...(decision === undefined ? [] : section("Decision record", [
       { not_needed: "Not needed: ", recorded: "Recorded: ", missing: "Still missing: " }[decision.state] + short(decision.reason, room.text),
     ])),

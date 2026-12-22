@@ -11,6 +11,7 @@ import {
   type HandoffStage,
   type HandoffStageThreadRecord,
 } from "@/src/contracts/handoff-schemas";
+import { leftOutOfRun } from "../models/set-aside";
 
 const handoffPanelRpcContract = {
   handoffGetStatus: {
@@ -193,6 +194,36 @@ function StageThreadTable({ stageThreads }: { stageThreads: readonly HandoffStag
           </table>
         </div>
       )}
+    </section>
+  );
+}
+
+function NotDelivered({ pipeline }: { pipeline: HandoffPipelineRecord }): React.JSX.Element | null {
+  const entries = leftOutOfRun(pipeline);
+  if (entries.length === 0) {
+    return null;
+  }
+  return (
+    <section className="go-card go-exec-section" aria-label="Not delivered">
+      <h3 className="go-section-title">Not delivered</h3>
+      <ul className="go-list">
+        {entries.map(entry => (
+          <li key={entry.tasks.map(task => task.nodeId).join(" ")} className="go-list-item">
+            <div className="go-exec-cell-stack">
+              {entry.tasks.map(task => (
+                <span key={task.nodeId}>
+                  <code className="go-mono">{task.nodeId}</code> {task.title}
+                  {entry.stuck.includes(task.nodeId) ? <span className="go-badge">stuck</span> : null}
+                </span>
+              ))}
+              <span className="go-exec-cell-subtle">findings: {entry.findingCount}</span>
+              <span className="go-exec-cell-subtle">
+                {entry.branchName === null ? "being taken out" : <>branch <code className="go-mono">{entry.branchName}</code></>}
+              </span>
+            </div>
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }
@@ -446,6 +477,7 @@ export function HandoffPipelinePanel(props: HandoffPipelinePanelProps): React.JS
               <div className="go-error" role="alert">{pipeline.error}</div>
             ) : null}
           </section>
+          <NotDelivered pipeline={pipeline} />
           <StageThreadTable stageThreads={status?.stageThreads ?? []} />
         </>
       ) : null}

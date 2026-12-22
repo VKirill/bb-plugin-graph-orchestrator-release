@@ -24,3 +24,5 @@ Every architectural decision in `bb-plugin-graph-orchestrator` is recorded here 
 | [ADR-013](ADR-013-stage-results-as-a-form.md) | Accepted | Stage Results Come in a Form, Text Is the Way Out | First live run with cards, owner review of v1.11, Nick, SMA, lee-to and hive orchestrators |
 | [ADR-014](ADR-014-why-a-line-exists.md) | Accepted | A Line of Code Leads to Its Reason, and AGENTS.md Stays Small | Owner questions of 2026-12-22, 16 public AGENTS.md histories, writing rules of nine systems, 59 own projects compared with git |
 | [ADR-015](ADR-015-accepted-cards-do-not-wait.md) | Accepted | Accepted Cards Do Not Wait for a Stuck One | Timings of the first three live runs with cards |
+| [ADR-016](ADR-016-the-effect-decides.md) | Accepted | The Effect of a Finding Decides What Holds a Run | 49 repeated review rounds and 15 judge calls on the live hub, first run with four cards |
+| [ADR-017](ADR-017-collisions-from-live-runs.md) | Accepted | Collision Warnings Come From the Runs That Are at Work | Run `live-collisions-and-reports-20261222` |

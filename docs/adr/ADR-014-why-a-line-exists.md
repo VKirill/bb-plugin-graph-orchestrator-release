@@ -38,8 +38,10 @@ What we looked at:
 
 - **The plugin never writes it.** When it is missing, the agent that sets the project up drafts it by fixed sections and shows it. When it is there, the agent offers corrections as a list. The file changes only after a yes.
 - **No block of ours in it.** The plugin hands its notes to the agents itself.
-- **At most 100 lines and 8 KB,** measured by the program.
-- **Git says what is out of date.** The program asks git which files are gone and which top folders are new, and searches the text for exactly those. The first line of the file names the commit it was last compared with.
+- **It has the form of AI Factory** (changed 2026-12-22 at the owner's wish): overview, stack, folder tree, entry points, commands, documents, notes for agents, and the rules last. 33 projects of the owner already have it. We add the commands, which 18 of the 33 had added themselves, and what goes wrong in this project. We leave out its one ready-made rule, never to join shell commands: it only costs calls where commands run without a question.
+- **The tree lists folders, not files.** The file tree in `.ai-factory/ARCHITECTURE.md` was eight releases behind and did not know a whole module.
+- **At most 150 lines and 12 KB,** measured by the program. The first limit, 100 lines, was meant for rules alone; 30 of the 33 files fit the new one.
+- **Git says what is out of date.** The program asks git which files are gone and which folders are new, and searches the text for exactly those. Below the top it reports a folder only where the text lists most of its neighbours, down to the third level: one folder named in passing is no map. The first line of the file names the commit it was last compared with.
 - **After a run only what this run changed is reported,** in a message of its own. Older faults come up at setup and audit, not after every task.
 - **A second setup keeps what is there,** and names what was asked for but is not in the kept notes. Where AI Factory already describes the structure, our page only names the mode and leads there.
 

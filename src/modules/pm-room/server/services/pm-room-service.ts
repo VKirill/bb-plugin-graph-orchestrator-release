@@ -97,6 +97,8 @@ export interface PmRoomServiceOptions {
   dagRunService: DagRunService;
   coreBridgeService: CoreBridgeService;
   callHost: PmHostCaller;
+  /** Files of runs at work outside the DAG engine, for the collision warning. */
+  listLiveRunFiles?: (projectId: string) => readonly { runId: string; nodeId: string; ownsPaths: readonly string[] }[];
   logger?: StructuredLogger;
   nowFn?: () => number;
 }
@@ -694,8 +696,13 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       }
     }
     for (const lock of pmSqliteRepo.listActiveInFlightLocks(projectId)) {
+      // Nothing clears a lock when its run ends, so the run decides whether it still counts.
+      if (dagRunService.getRun(lock.runId)?.summary.status !== "active") {
+        continue;
+      }
       activeNodes.push({ runId: lock.runId, nodeId: lock.lockId, ownsPaths: [...lock.claimedPaths] });
     }
+    activeNodes.push(...(options.listLiveRunFiles?.(projectId) ?? []));
     return activeNodes;
   }
 

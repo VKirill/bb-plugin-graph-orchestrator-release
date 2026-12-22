@@ -52,7 +52,6 @@ import {
 } from "@/src/modules/memory-hub/server";
 import { createMemoryHostHandlers } from "@/src/modules/memory-hub/server/host";
 import {
-  IN_FLIGHT_MARKDOWN_NODE_ID,
   WORLD_MODEL_PATHS,
   renderInFlightMarkdown,
   renderProductMapMarkdown,
@@ -620,18 +619,13 @@ describe("pm-room 3-tier grounding", () => {
       expect(report.detectedStacks).toEqual(expect.arrayContaining(["react", "typescript", "vitest"]));
       expect(report.overlappingFeatures).toContain("FEAT-CHECKOUT");
       expect(report.slopFreeHits).toEqual(["billing/checkout.ts"]);
-      expect(report.inFlightCollisions).toEqual(expect.arrayContaining([
-        {
-          runId: "run_markdown_inflight",
-          nodeId: IN_FLIGHT_MARKDOWN_NODE_ID,
-          collidingPath: "billing/checkout.ts",
-        },
+      expect(report.inFlightCollisions).toEqual([
         {
           runId: activeRunId,
           nodeId: "active-checkout-node",
           collidingPath: "billing/checkout.ts",
         },
-      ]));
+      ]);
     } finally {
       await disposePmIntegrationEnv(env, [workspaceRoot]);
     }

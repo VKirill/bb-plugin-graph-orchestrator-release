@@ -759,6 +759,10 @@ export async function runStage0DeterministicChecks(
     };
   }
   const checks = detectStage0ProjectChecks(packageJsonRaw);
+  if (checks.length === 0) {
+    evidenceNotes.push(formatNotCheckedLine("project-checks", "the project names no typecheck, lint, test or build script, " +
+      "so nothing here ran the code; that is no defect of the change, weigh the change by reading it"));
+  }
   for (const check of checks) {
     const execution = await runCommandWithTimeoutRerun(
       input.runCommand, check.argv, check.timeoutMs, check.rerunTimeoutMs,

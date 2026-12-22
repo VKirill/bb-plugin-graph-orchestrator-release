@@ -9,8 +9,29 @@ import {
 /** The only tool of the orchestrator an agent of a run gets. */
 export const STAGE_RESULT_TOOL_NAME = "graph_orchestrator_submit_result";
 
-/** Stands in `openTasks` for a problem that belongs to no single task. */
+/** Stands in `task` for a finding that belongs to no single task. */
 export const WHOLE_CHANGE = "whole_change";
+
+/** What a finding does to somebody. The reviewer names it, the program decides from it what holds the run. */
+export const FINDING_EFFECTS = [
+  "ordinary_use", "breaks_existing", "goal_point_missing", "data_loss", "secret_or_access", "rare_case", "outside_change",
+] as const;
+export type FindingEffect = (typeof FINDING_EFFECTS)[number];
+
+export const reviewFindingSchema = z.strictObject({
+  number: z.string().regex(/^[FC][1-9]\d*$/).optional().describe("The number of the listed finding this one continues, for example F2. Leave it out for a new one"),
+  problem: z.string().trim().min(1).max(2500).describe("file:line and what is wrong there"),
+  scenario: z.string().trim().min(1).max(1200).describe("Who does what, and what happens then"),
+  effect: z.enum(FINDING_EFFECTS).describe(
+    "What the scenario proves. ordinary_use: somebody meets it when using this change in the ordinary way. breaks_existing: something that worked before no longer does in ordinary use. " +
+      "goal_point_missing: a promised result is missing or a prohibition is broken. data_loss: work or data is lost. secret_or_access: a secret leaks or access opens. " +
+      "rare_case: wrong, but only for a spelling, input or state nobody meets in ordinary use, or only a test is missing. outside_change: this change neither made nor touched it",
+  ),
+  task: z.string().trim().min(1).max(160).optional().describe(
+    "In a plan of several tasks: the nodeId of the task it belongs to, or " + WHOLE_CHANGE + " when it belongs to no single one. A task no finding names counts as accepted",
+  ),
+});
+export type ReviewFinding = z.infer<typeof reviewFindingSchema>;
 
 /**
  * What an agent of a run hands in at the end. Fields instead of lines in its text: a wrong form comes
@@ -24,10 +45,11 @@ export const stageResultInputSchema = z.strictObject({
   blockers: z.array(z.string().trim().min(1).max(4000)).max(60).default([]).describe(
     "One entry per problem that holds the run, with its number when it has one and file:line. Empty when status is pass; remarks that hold nothing belong into your text",
   ),
-  openTasks: z.array(z.string().trim().min(1).max(160)).max(200).optional().describe(
-    "Only a reviewer with blockers in a plan of several tasks: the nodeId of every task a blocker belongs to, or " + WHOLE_CHANGE +
-      " when one belongs to no single task. A task that is not named counts as accepted",
+  findings: z.array(reviewFindingSchema).max(60).optional().describe(
+    "Only a reviewer: one entry per problem, also those that hold nothing. Empty when you found none",
   ),
+  /** Only in forms handed in before v1.15; still read, so that a run which was under way keeps its record. */
+  openTasks: z.array(z.string().trim().min(1).max(160)).max(200).optional(),
   lane: handoffMergeLaneSchema.optional().describe("Only the merge judge: green, yellow or red"),
   stopReason: z.enum(["none", "no_progress", "owner_input", "no_go"]).optional().describe(
     "owner_input: only the owner can supply something. no_go: going on would break a limit of the goal. no_progress: repairs no longer help. Otherwise none",

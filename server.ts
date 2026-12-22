@@ -30,6 +30,7 @@ import {
 } from "@/src/modules/dag-engine/server";
 import {
   composeProjectContext,
+  liveRunFiles,
   resolveStage0EnvironmentWorkspace,
   reviewRoundOf,
   runStage0DeterministicChecks,
@@ -428,6 +429,11 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     dagRunService,
     coreBridgeService,
     callHost: pmHostClientRepo,
+    listLiveRunFiles: (projectId) => liveRunFiles(
+      (["running", "paused", "awaiting_human"] as const).flatMap((status) =>
+        handoffSqliteRepo.listPipelines({ projectId, status, limit: 200 })),
+      nowFn(),
+    ),
   });
   const learningLoopService = createLearningLoopService({
     memoryHub: {

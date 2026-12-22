@@ -78,6 +78,7 @@ describe("the form of a stage", () => {
     expect(fields("spec_architect")).toContain("waveTasks");
     expect(fields("spec_architect")).not.toContain("lane");
     expect(fields("merge_judge")).toContain("lane");
+    expect(fields("review_fanout")).toEqual(["status", "summary", "findings", "stopReason", "ownerNeed", "friction", "decisionRecord"]);
     expect(stageResultParameters("merge_judge")["required"]).toEqual(["status", "summary", "lane"]);
   });
 
@@ -92,7 +93,7 @@ describe("the form of a stage", () => {
     ["a clean pass", "review_fanout", pass(), null],
     ["findings", "review_fanout", fail(["src/a.ts:3 crashes"]), null],
     ["a pass with findings", "review_fanout", pass({ blockers: ["src/a.ts:3 crashes"] }), /status is pass, but blockers are listed/],
-    ["a refusal without a reason", "review_fanout", fail([]), /blockers is empty/],
+    ["a refusal without a reason", "review_fanout", fail([]), /findings is empty/],
     ["an owner stop without the need", "fixer", fail(["no access"], { stopReason: "owner_input" }), /ownerNeed is missing/],
     ["an owner stop that passes", "fixer", pass({ stopReason: "no_go", ownerNeed: "Decide it" }), /but status is pass/],
     ["a green lane that fails", "merge_judge", fail(["open"], { lane: "green" }), /lane green does not fit status fail/],
@@ -196,7 +197,7 @@ function setup() {
 const start = { runId: "run-form", projectId: "proj-invented", routeKind: "fix" as const, title: "Fix", goal: "Fix src/a.ts." };
 
 describe("a stored run", () => {
-  it("walks from the coder to the judge on forms alone", async () => {
+  it("walks from the coder to the end on forms alone", async () => {
     const env = setup();
     await env.driver.startPipeline(start);
     expect(env.spawned[0]).toMatchObject({ modelRole: "code-worker", stage: "wave_exec" });
@@ -204,12 +205,9 @@ describe("a stored run", () => {
     await env.idle(1, "K1.1 is met: src/a.ts:3");
     expect(env.stored(1)).toMatchObject({ status: "completed", verdict: "pass", ownerStop: { reason: "none", need: null } });
     expect(env.stored(1)?.summary).toContain("K1.1 is met");
-    while (env.spawned.at(-1)?.modelRole !== "merge-judge") {
-      env.submit(env.spawned.length, pass());
-      await env.idle(env.spawned.length, "Nothing found.");
-    }
-    env.submit(env.spawned.length, pass({ lane: "green" }));
-    await env.idle(env.spawned.length, "Done.");
+    expect(env.spawned.map((chat) => chat.modelRole)).toEqual(["code-worker", "code-critic"]);
+    expect(env.submit(2, { ...pass(), findings: [] })).toMatchObject({ ok: true, stage: "review_fanout" });
+    await env.idle(2, "Nothing found.");
     expect(env.repo.getPipelineByRunId("run-form")?.status).toBe("completed");
     env.db.close();
   });

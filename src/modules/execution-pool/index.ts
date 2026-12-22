@@ -11,6 +11,7 @@ export * from "./models/project-context";
 export * from "./models/auto-triage";
 export * from "./models/route-plan";
 export * from "./models/set-aside";
+export * from "./models/live-run-files";
 export * from "./models/task-cards";
 export * from "./models/stage-result";
 export * from "./models/run-passport";

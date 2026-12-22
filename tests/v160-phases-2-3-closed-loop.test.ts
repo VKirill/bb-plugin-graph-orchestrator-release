@@ -332,17 +332,11 @@ describe("v1.6.0 Phases 1-3: Finding Ledger, Quick-Loop, CI Classifier, Watchdog
       expect(autonomyLedgerRepo.listFrictionEntries("proj_v160").map((f) => f.summary)).toContain("slow fixture setup");
       expect(spawnCount).toBe(3);
 
-      // Single quick-loop critic passes -> merge_judge spawns (thr_s_4)
+      // The single critic passes -> the run is done -> verifyPostDelivery fails twice -> a closing round starts.
+      expect(driver.submitStageResult("thr_s_3", { status: "pass", summary: "Read the change, found nothing.", findings: [] })).toMatchObject({ ok: true });
       await driver.handleThreadIdle({
         threadId: "thr_s_3",
         lastAssistantText: "HANDOFF_STATUS: pass\nHANDOFF_SUMMARY: Clean\nHANDOFF_BLOCKERS: []",
-      });
-      expect(spawnCount).toBe(4);
-
-      // Merge judge returns green -> transient verifyPostDelivery failure retries once, then starts a closing round.
-      await driver.handleThreadIdle({
-        threadId: "thr_s_4",
-        lastAssistantText: "HANDOFF_LANE: green\nHANDOFF_STATUS: pass\nHANDOFF_SUMMARY: Ready\nHANDOFF_BLOCKERS: []",
       });
       expect(verifyPostDelivery).toHaveBeenCalledTimes(2);
       const recovered = handoffRepo.getPipelineByRunId("run_v160_e2e");
@@ -350,7 +344,7 @@ describe("v1.6.0 Phases 1-3: Finding Ledger, Quick-Loop, CI Classifier, Watchdog
       expect(recovered?.stage).toBe("fixer");
       expect(recovered?.closingRound).toBe(1);
       expect(recovered?.closingHistory?.[0]?.openItems[0]).toContain("HTTP 503 on /health");
-      expect(spawnCount).toBe(5);
+      expect(spawnCount).toBe(4);
     } finally {
       db.close();
     }

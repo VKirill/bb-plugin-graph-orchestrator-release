@@ -6,7 +6,7 @@ import {
   type InspectProjectRulesHostInput,
   type InspectProjectRulesHostOutput,
 } from "@/src/contracts/pm-schemas";
-import { findProjectRulesDrift, measureProjectRules, verifiedCommitOf } from "../../models/project-rules";
+import { findProjectRulesDrift, MAPPED_FOLDER_DEPTH, measureProjectRules, verifiedCommitOf } from "../../models/project-rules";
 
 const RULES_FILE = "AGENTS.md";
 
@@ -28,7 +28,7 @@ function git(cwd: string, args: readonly string[], signal?: AbortSignal): Promis
 
 const entries = (output: string) => output.split("\0").filter((entry) => entry !== "");
 
-/** Deleted and renamed files, and every folder that went away with them. */
+/** Deleted and renamed files, and every folder that went away with them. A file from the top that only moved is not gone. */
 async function gonePathsBetween(root: string, since: string, until: string, signal?: AbortSignal): Promise<string[]> {
   const list = (args: readonly string[]) => git(root, args, signal).then(entries);
   const [gone, now] = await Promise.all([
@@ -37,8 +37,11 @@ async function gonePathsBetween(root: string, since: string, until: string, sign
     list(["ls-tree", "-r", "-t", "--name-only", "-z", until]),
   ]);
   const existing = new Set(now);
+  const namesNow = new Set(now.map((entry) => path.posix.basename(entry)));
   const paths = new Set<string>();
   for (const file of gone) {
+    // A text says "locate.ts" of src/server/locate.ts too, so without a folder the name proves nothing.
+    if (!file.includes("/") && namesNow.has(file)) continue;
     for (let at = file; at !== "." && !existing.has(at); at = path.posix.dirname(at)) paths.add(at);
   }
   return [...paths].sort();
@@ -78,13 +81,14 @@ export async function inspectProjectRulesOnHost(
       : await git(workspaceRoot, ["rev-parse", "--verify", "--quiet", `${marked}^{commit}`], signal).then((sha) => sha.trim(), () => null);
     const comparedWith = known ?? (lastEdit === "" ? null : lastEdit);
     if (comparedWith === null) return { ok: true, error: null, ...file };
-    const folders = (at: string) => git(workspaceRoot, ["ls-tree", "-d", "--name-only", "-z", at], signal).then(entries);
-    const [gonePaths, topFoldersThen, topFoldersNow] = await Promise.all([
+    const folders = (at: string) => git(workspaceRoot, ["ls-tree", "-r", "-d", "--name-only", "-z", at], signal)
+      .then((output) => entries(output).filter((folder) => folder.split("/").length <= MAPPED_FOLDER_DEPTH));
+    const [gonePaths, foldersThen, foldersNow] = await Promise.all([
       gonePathsBetween(workspaceRoot, comparedWith, until, signal), folders(comparedWith), folders(until),
     ]);
     return {
       ok: true, error: null, ...file, comparedWith,
-      ...findProjectRulesDrift({ text, gonePaths, topFoldersThen, topFoldersNow }),
+      ...findProjectRulesDrift({ text, gonePaths, foldersThen, foldersNow }),
     };
   } catch (error) {
     return { ok: false, error: `${RULES_FILE} could not be compared with git: ${(error as Error).message}`, ...file };

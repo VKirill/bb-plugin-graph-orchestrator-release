@@ -34,16 +34,16 @@ export function splitPlan(
  */
 export function tasksWithOpenFindings(
   reviews: ReadonlyArray<{ record: HandoffStageThreadRecord; openItems: readonly string[] }>,
-  openTasksOf: ReadonlyMap<string, readonly string[]> | undefined,
+  forms: ReadonlyMap<string, { tasksByFinding: ReadonlyMap<string, readonly string[]> }> | undefined,
 ): string[] | null {
   const stuck = new Set<string>();
   for (const { record, openItems } of reviews) {
     if (record.verdict === "pass" && openItems.length === 0) continue;
     // The owner accepted all this reviewer found.
     if (record.blockers.length > 0 && openItems.length === 0) continue;
-    const named = openTasksOf?.get(record.threadId) ?? [];
-    // With a finding the owner accepted among them, a named task may have no open one left.
-    if (named.length === 0 || named.includes(WHOLE_CHANGE) || openItems.length < record.blockers.length) return null;
+    const tasksByFinding = forms?.get(record.threadId)?.tasksByFinding;
+    const named = openItems.flatMap(item => tasksByFinding?.get(item) ?? [WHOLE_CHANGE]);
+    if (named.length === 0 || named.includes(WHOLE_CHANGE)) return null;
     for (const nodeId of named) stuck.add(nodeId);
   }
   return stuck.size === 0 ? null : [...stuck];
@@ -76,6 +76,24 @@ export function pathRootsOf(tasks: readonly HandoffWaveTask[]): string[] {
 
 export function idsOfSetAside(pipeline: HandoffPipelineRecord): string[] {
   return (pipeline.setAside ?? []).flatMap(entry => entry.tasks.map(task => task.nodeId));
+}
+
+export interface LeftOutEntry {
+  tasks: { nodeId: string; title: string }[];
+  stuck: string[];
+  findingCount: number;
+  /** Null while the work is still being taken out of the run's copy. */
+  branchName: string | null;
+}
+
+/** What the run does not deliver, one entry per time tasks left it. */
+export function leftOutOfRun(pipeline: Pick<HandoffPipelineRecord, "setAside">): LeftOutEntry[] {
+  return (pipeline.setAside ?? []).map(entry => ({
+    tasks: entry.tasks.map(({ nodeId, title }) => ({ nodeId, title })),
+    stuck: [...entry.stuck],
+    findingCount: entry.findings.length,
+    branchName: entry.branchName,
+  }));
 }
 
 export function hasFilesToTakeOut(pipeline: HandoffPipelineRecord): boolean {

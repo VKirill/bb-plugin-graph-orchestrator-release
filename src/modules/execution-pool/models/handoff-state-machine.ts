@@ -17,7 +17,9 @@ import {
   type HandoffWorkType,
 } from "@/src/contracts/handoff-schemas";
 import {
+  RESEARCH_REPORT_STORED_CHARS,
   WORK_TYPE_PROFILES,
+  boundResearchReport,
   buildHierarchicalStagePrompt,
   highestLabel,
   numberFindings,
@@ -33,7 +35,7 @@ import {
   splitFindingLabel,
   stripFindingLabel,
 } from "./autonomy-and-feedback";
-import { changeStayedTiny, classifyRepoPath, normalizeRepoPath, handoffOwnsPathsOverlap, reviewersForRoutePlan, riskTagsOfPaths } from "./route-plan";
+import { changeStayedTiny, classifyRepoPath, normalizeRepoPath, handoffOwnsPathsOverlap, reviewersForRoutePlan, riskTagsOfPaths, riskTierOfRun } from "./route-plan";
 import { idsOfSetAside, SET_ASIDE_AFTER_REPAIRS, setAsideCheck, setTasksAside, tasksWithOpenFindings } from "./set-aside";
 import { namesUncheckedParts } from "./stage0-checks";
 import { taskSizeProblems } from "./task-cards";
@@ -165,6 +167,7 @@ export interface HandoffPromptContext {
   planRevisionRound?: number;
   blockers?: readonly string[];
   previousFindings?: readonly HandoffFinding[];
+  notedFindings?: readonly string[];
   error?: string;
   stage0Summary?: string;
   upstreamStageThreads?: readonly HandoffStageThreadRecord[];
@@ -444,6 +447,22 @@ export function extractStructuredHandoffVerdict(assistantText: string | null, st
   };
 }
 
+/**
+ * Later tasks that need not wait for the rest of the wave before them: they name what they need, it is done, and
+ * no unfinished task of an earlier wave writes the same files. One that names nothing keeps the order of the plan,
+ * and where pilots go first, so do the others of a wave whose pilot is not done.
+ */
+function laterTasksReady(params: SelectNextWaveTasksToDispatchParams, completed: ReadonlySet<string>): HandoffWaveTask[] {
+  const waitsForPilot = (task: HandoffWaveTask): boolean => params.pilotFirstRequired === true && task.isPilot !== true &&
+    params.tasks.some(other => other.waveIndex === task.waveIndex && other.isPilot === true && !completed.has(other.nodeId));
+  return params.tasks
+    .filter(task => !waitsForPilot(task))
+    .filter(task => task.waveIndex > params.waveIndex && task.dependsOn.length > 0 && task.dependsOn.every(nodeId => completed.has(nodeId)))
+    .filter(task => !params.tasks.some(other =>
+      other.waveIndex < task.waveIndex && !completed.has(other.nodeId) && handoffOwnsPathsOverlap(task.ownsPaths, other.ownsPaths)))
+    .sort((left, right) => left.waveIndex - right.waveIndex);
+}
+
 export function selectNextWaveTasksToDispatch(
   params: SelectNextWaveTasksToDispatchParams,
 ): HandoffWaveTask[] {
@@ -479,8 +498,8 @@ export function selectNextWaveTasksToDispatch(
   }
 
   const selected: HandoffWaveTask[] = [];
-  const runningTasks = waveTasks.filter(task => running.has(task.nodeId));
-  for (const task of waveTasks) {
+  const runningTasks = params.tasks.filter(task => running.has(task.nodeId));
+  for (const task of [...waveTasks, ...laterTasksReady(params, completed)]) {
     if (selected.length >= capacity) {
       break;
     }
@@ -1184,7 +1203,7 @@ function overlayEventOutcome(
       const boundedSummary =
         draftText !== null && draftText !== ""
           ? record.stage === "research_fanout"
-            ? draftText.slice(0, 2800)
+            ? boundResearchReport(draftText, RESEARCH_REPORT_STORED_CHARS)
             : draftText
           : preservesReportEvidence
             ? evidencePreservingReportSummary(event.lastAssistantText ?? "", verdict.summary)
@@ -1233,12 +1252,19 @@ function makeSpawnAction(
   };
 }
 
+export interface HandoffReviewForm {
+  /** The tasks of every finding that holds the run, by its stored text. */
+  tasksByFinding: ReadonlyMap<string, readonly string[]>;
+  /** Findings that hold nothing. */
+  noted: readonly string[];
+}
+
 export interface HandoffTransitionRuntimeContext {
   projectContextSummary?: string;
   acceptedFindingIds?: ReadonlySet<string>;
   directQuickLoopDelivery?: boolean;
-  /** Tasks the reviewers named for their findings, by chat. */
-  openTasksOf?: ReadonlyMap<string, readonly string[]>;
+  /** What the reviewers handed in, by chat. */
+  reviews?: ReadonlyMap<string, HandoffReviewForm>;
   /** The architect handed in this plan as a form, so its size was already dealt with while the agent worked. */
   planCheckedByForm?: boolean;
 }
@@ -1292,6 +1318,7 @@ function enrichSpawnActionsWithUpstreamContext(
                 ),
               }
             : {}),
+          notedFindings: notedFindingsFor(action.stage, thread.modelRole, promptPipeline, upstreamStageThreads, runtimeContext.reviews),
           ...(runtimeContext.projectContextSummary === undefined
             ? {}
             : { projectContextSummary: runtimeContext.projectContextSummary }),
@@ -1526,6 +1553,27 @@ function previousFindingsOf(
       .map(({ id, text }) => ({ id, text }));
   }
   return [];
+}
+
+/**
+ * Findings that hold nothing. The fixer gets those of the review it answers to; a reviewer gets all of its own, so
+ * that a rare case does not become a blocker only because it is read a second time.
+ */
+function notedFindingsFor(
+  stage: HandoffStage,
+  modelRole: string,
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  reviews: ReadonlyMap<string, HandoffReviewForm> | undefined,
+): string[] {
+  if (reviews === undefined || (stage !== "fixer" && stage !== "review_fanout")) return [];
+  // A closing fixer answers only for the items of the judge.
+  if (stage === "fixer" && (activeClosingRound(pipeline) > 0 || pipeline.fixRound === 0)) return [];
+  return uniqueStrings(stageThreads
+    .filter(record => record.stage === "review_fanout" && (stage === "review_fanout"
+      ? record.modelRole === modelRole
+      : baseStageKeyOf(record.stageKey) === reviewStageKey(record.modelRole, pipeline.fixRound - 1)))
+    .flatMap(record => reviews.get(record.threadId)?.noted ?? []));
 }
 
 /**
@@ -2642,15 +2690,12 @@ function completedPassNodeIds(
   ]);
 }
 
-function runningWaveNodeIds(
-  stageThreads: readonly HandoffStageThreadRecord[],
-  waveIndex: number,
-): string[] {
+/** Of every wave: a task whose needs are met starts beside the wave before it. */
+function runningWaveNodeIds(stageThreads: readonly HandoffStageThreadRecord[]): string[] {
   return stageThreads
     .filter(record =>
       record.stage === "wave_exec" &&
       record.status === "running" &&
-      record.waveIndex === waveIndex &&
       record.nodeId !== null)
     .map(record => record.nodeId as string);
 }
@@ -2688,7 +2733,7 @@ function progressWaveExecution(
   const closingFixed = new Set(repairedWaveNodeIds(pipeline, stageThreads));
   const wasClosingFixed = (record: HandoffStageThreadRecord): boolean =>
     record.nodeId !== null && closingFixed.has(record.nodeId);
-  const runningNodeIds = runningWaveNodeIds(stageThreads, currentWaveIndex);
+  const runningNodeIds = runningWaveNodeIds(stageThreads);
   const ownerStop = ownerOnlyStopActions(
     pipeline,
     latestWaveRecords.filter(record =>
@@ -2779,45 +2824,27 @@ function progressWaveExecution(
   }
 
   const completedNodeIds = completedPassNodeIds(stageThreads, [...closingFixed]);
-  const currentWaveTasks = tasks.filter(task => task.waveIndex === currentWaveIndex);
-  const currentWaveComplete = currentWaveTasks.every(task => completedNodeIds.includes(task.nodeId));
-  if (currentWaveComplete) {
-    const nextWaveIndex = waveIndexes.find(waveIndex => waveIndex > currentWaveIndex);
-    if (nextWaveIndex !== undefined) {
-      const selectedNext = selectNextWaveTasksToDispatch({
-        tasks,
-        waveIndex: nextWaveIndex,
-        completedNodeIds,
-        runningNodeIds: [],
-        maxParallelWorkers: pipeline.maxParallelWorkers,
-        pilotFirstRequired: pipeline.pilotFirstRequired,
-      });
-      if (selectedNext.length === 0) {
-        return failPipelineActions(pipeline, "wave scheduler could not start wave " + String(nextWaveIndex));
-      }
-      return [
-        { type: "mark_status", currentWaveIndex: nextWaveIndex },
-        spawnWaveTasksAction({ ...pipeline, currentWaveIndex: nextWaveIndex }, selectedNext),
-      ];
-    }
+  // The first wave that is not finished; tasks of later ones may already be done or at work.
+  const waveIndex = waveIndexes.find(index => index >= currentWaveIndex &&
+    tasks.some(task => task.waveIndex === index && !completedNodeIds.includes(task.nodeId)));
+  if (waveIndex === undefined) {
     return progressAfterWaveExecution(pipeline, stageThreads);
   }
-
   const selected = selectNextWaveTasksToDispatch({
     tasks,
-    waveIndex: currentWaveIndex,
+    waveIndex,
     completedNodeIds,
     runningNodeIds,
     maxParallelWorkers: pipeline.maxParallelWorkers,
     pilotFirstRequired: pipeline.pilotFirstRequired,
   });
-  if (selected.length > 0) {
-    return [spawnWaveTasksAction(pipeline, selected)];
+  if (selected.length === 0 && runningNodeIds.length === 0) {
+    return failPipelineActions(pipeline, "wave scheduler made no progress in wave " + String(waveIndex));
   }
-  if (runningNodeIds.length > 0) {
-    return [];
-  }
-  return failPipelineActions(pipeline, "wave scheduler made no progress in wave " + String(currentWaveIndex));
+  return [
+    ...(waveIndex === pipeline.currentWaveIndex ? [] : [{ type: "mark_status" as const, currentWaveIndex: waveIndex }]),
+    ...(selected.length === 0 ? [] : [spawnWaveTasksAction({ ...pipeline, currentWaveIndex: waveIndex }, selected)]),
+  ];
 }
 
 /** Reviewers of the current round. The real change may add some to the route plan; who once reviewed the run stays. */
@@ -2992,11 +3019,40 @@ function reviewSetAsideActions(
   ];
 }
 
+/**
+ * True when a judge could only repeat what the checks and the reviewers said. Text without checks, a check that gave
+ * no answer, a reviewer who answered without the form and a change to payments, access, data or deployment still get
+ * a second look at the whole.
+ */
+function nothingLeftToWeigh(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  reviewers: readonly HandoffStageThreadRecord[],
+  forms: ReadonlyMap<string, HandoffReviewForm> | undefined,
+): boolean {
+  if (!requiresStage0Verification(pipeline) || riskTierOfRun(pipeline) === "high") return false;
+  // A pass read out of free text may be half an answer; only the form says for sure that nothing was found.
+  if (!reviewers.every(({ threadId }) => forms?.has(threadId) === true)) return false;
+  const checks = findStageThread(stageThreads, singletonStageKey("stage0_verify", pipeline.fixRound, activeClosingRound(pipeline)));
+  return checks !== null && checks.status === "completed" && checks.verdict === "pass" && checks.blockers.length === 0 &&
+    checks.error === null && !namesUncheckedParts(checks.summary);
+}
+
+/** The run is done, unless this installation wants the owner to say so. */
+function finishGreenActions(pipeline: HandoffPipelineRecord, summary: string): HandoffPlannerAction[] {
+  if (pipeline.allowGreenAutoAdvance) return completePipelineActions(pipeline, summary);
+  const approvalNeed = "Owner approval is required because green auto-advance is disabled for this installation.";
+  // Remaining human stop: explicit owner configuration disables autonomous green advancement.
+  return humanStopActions(
+    pipeline, "owner_input", approvalNeed, "Owner approval is required before delivery", approvalNeed, "warn",
+  );
+}
+
 function progressReviewFanout(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
   acceptedFindingIds?: ReadonlySet<string>,
-  openTasksOf?: ReadonlyMap<string, readonly string[]>,
+  reviews?: ReadonlyMap<string, HandoffReviewForm>,
 ): HandoffPlannerAction[] {
   const criticKinds = effectiveReviewCriticKinds(pipeline, stageThreads);
   if (criticKinds.length === 0) {
@@ -3063,10 +3119,12 @@ function progressReviewFanout(
     return spawnMergeJudgeActions(pipeline);
   }
   if (pipeline.routeKind === "docs" || clean) {
-    return spawnMergeJudgeActions(pipeline);
+    return nothingLeftToWeigh(pipeline, stageThreads, records, reviews)
+      ? finishGreenActions(pipeline, "The checks and all reviewers passed: " + criticKinds.join(", ") + ".")
+      : spawnMergeJudgeActions(pipeline);
   }
   if (repairsOfTheWhole(pipeline, stageThreads) >= SET_ASIDE_AFTER_REPAIRS) {
-    const stuck = tasksWithOpenFindings(records.map(record => ({ record, openItems: openItemsOf(record) })), openTasksOf);
+    const stuck = tasksWithOpenFindings(records.map(record => ({ record, openItems: openItemsOf(record) })), reviews);
     // The numbers of the regular rounds say nothing about what a closing round found.
     const why = activeClosingRound(pipeline) > 0 ? blockers : numbered;
     const goOn = stuck === null ? null : reviewSetAsideActions(pipeline, stageThreads, stuck, why);
@@ -3623,28 +3681,9 @@ function progressMergeJudge(
     record.verdict === "pass" &&
     record.blockers.length === 0 &&
     !hasUnresolvedCriticBlockers &&
-    stage0VerificationPassed &&
-    pipeline.allowGreenAutoAdvance
-  ) {
-    return completePipelineActions(pipeline, record.summary ?? "green merge verdict auto-advanced safely");
-  }
-  if (
-    lane === "green" &&
-    record.verdict === "pass" &&
-    record.blockers.length === 0 &&
-    !hasUnresolvedCriticBlockers &&
     stage0VerificationPassed
   ) {
-    const approvalNeed = "Owner approval is required because green auto-advance is disabled for this installation.";
-    // Remaining human stop: explicit owner configuration disables autonomous green advancement.
-    return humanStopActions(
-      pipeline,
-      "owner_input",
-      approvalNeed,
-      "Owner approval is required before delivery",
-      approvalNeed,
-      "warn",
-    );
+    return finishGreenActions(pipeline, record.summary ?? "green merge verdict auto-advanced safely");
   }
 
   const closingRound = activeClosingRound(pipeline);
@@ -4079,7 +4118,7 @@ function progressPipeline(
     case "stage0_verify":
       return progressStage0Verify(pipeline, stageThreads, event, runtimeContext.directQuickLoopDelivery === true);
     case "review_fanout":
-      return progressReviewFanout(pipeline, stageThreads, acceptedFindingIds, runtimeContext.openTasksOf);
+      return progressReviewFanout(pipeline, stageThreads, acceptedFindingIds, runtimeContext.reviews);
     case "fixer":
       return progressFixer(pipeline, stageThreads);
     case "recovery_architect":
@@ -4248,7 +4287,7 @@ export function planNextHandoffTransition(
           tasks,
           waveIndex: nextWaveIndex,
           completedNodeIds: acceptedIds,
-          runningNodeIds: runningWaveNodeIds(stageThreads, nextWaveIndex),
+          runningNodeIds: runningWaveNodeIds(stageThreads),
           maxParallelWorkers: resumed.maxParallelWorkers,
           pilotFirstRequired: resumed.pilotFirstRequired,
         });
@@ -4338,7 +4377,7 @@ export function planNextHandoffTransition(
           tasks,
           waveIndex: nextWaveIndex,
           completedNodeIds: acceptedIds,
-          runningNodeIds: runningWaveNodeIds(stageThreads, nextWaveIndex),
+          runningNodeIds: runningWaveNodeIds(stageThreads),
           maxParallelWorkers: resumed.maxParallelWorkers,
           pilotFirstRequired: resumed.pilotFirstRequired,
         });
@@ -4349,7 +4388,7 @@ export function planNextHandoffTransition(
           ]);
         }
         // The others are still at work; their results take the run on.
-        if (runningWaveNodeIds(stageThreads, nextWaveIndex).length > 0) {
+        if (runningWaveNodeIds(stageThreads).length > 0) {
           return finish([{ type: "mark_status", status: "running", currentWaveIndex: nextWaveIndex, error: null }]);
         }
       }

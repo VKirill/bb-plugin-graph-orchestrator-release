@@ -233,7 +233,7 @@ export function explainRoutePlan(routeKind: HandoffRouteKind, plan: HandoffRoute
     fromCards ? `one coder per card (${coderCount})` : withArchitect ? "coders" : "coder",
     "project checks",
     plan.reviewers.join(" + "),
-    "judge",
+    plan.reviewers.includes("security-critic") ? "judge" : "judge (only when a check or a reviewer leaves something open, or the change turns out risky)",
     "delivery",
   ];
   const leftOut = [
@@ -298,10 +298,9 @@ export function riskTierOfRun(run: {
   reviewChange?: ReviewChange | null | undefined;
 }): "low" | "medium" | "high" {
   const promised = run.riskTier ?? "medium";
-  if (run.routePlan === null || run.routePlan === undefined || run.reviewChange === null || run.reviewChange === undefined) {
-    return promised;
-  }
-  const measured = measureReviewChange(run.reviewChange, run.routePlan.riskZones);
+  if (run.reviewChange === null || run.reviewChange === undefined) return promised;
+  // Runs for texts and marketing have no route plan, but their plan may own code as well.
+  const measured = measureReviewChange(run.reviewChange, run.routePlan?.riskZones);
   if (measured.riskTags.length > 0) return "high";
   return measured.large && promised === "low" ? "medium" : promised;
 }

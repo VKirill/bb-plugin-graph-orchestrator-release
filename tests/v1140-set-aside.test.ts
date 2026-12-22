@@ -89,13 +89,19 @@ function reviewed(blockers = ["src/K3.ts:4 loses the last line"]) {
   return { code, records: [coder("K1"), coder("K2"), coder("K3"), fixer(1), fixer(2), review(2, "spec-critic"), code] };
 }
 
+/** Every finding of a reviewer belongs to the tasks named for its chat. */
+function reviewsNaming(records: readonly HandoffStageThreadRecord[], openTasks: Record<string, string[]>) {
+  return new Map(records.filter(({ threadId }) => openTasks[threadId] !== undefined).map(({ threadId, blockers }) =>
+    [threadId, { tasksByFinding: new Map(blockers.map(text => [text, openTasks[threadId]!] as const)), noted: [] }] as const));
+}
+
 function plan(
   pipeline: HandoffPipelineRecord,
   records: HandoffStageThreadRecord[],
   openTasks: Record<string, string[]> = {},
   event: HandoffPlannerEvent = { type: "manual.resume" },
 ) {
-  const actions = planNextHandoffTransition(pipeline, records, event, { openTasksOf: new Map(Object.entries(openTasks)) });
+  const actions = planNextHandoffTransition(pipeline, records, event, { reviews: reviewsNaming(records, openTasks) });
   return {
     actions,
     aside: actions.flatMap(action => (action.type === "mark_status" && action.setAside !== undefined ? [action] : []))[0],
@@ -223,9 +229,10 @@ describe("what is counted before a task leaves after a review", () => {
     const accepted = "src/K1.ts:1 has no comment";
     const code = review(2, "code-critic", finding);
     const { records } = reviewed();
+    const all = [...records.slice(0, 5), review(2, "spec-critic", [accepted]), code];
     const actions = planNextHandoffTransition(
-      run(), [...records.slice(0, 5), review(2, "spec-critic", [accepted]), code], { type: "manual.resume" },
-      { openTasksOf: new Map([[code.threadId, ["K3"]]]), acceptedFindingIds: new Set([computeFindingId(accepted)]) },
+      run(), all, { type: "manual.resume" },
+      { reviews: reviewsNaming(all, { [code.threadId]: ["K3"] }), acceptedFindingIds: new Set([computeFindingId(accepted)]) },
     );
     expect(actions.some(action => action.type === "mark_status" && action.setAside?.[0]?.stuck[0] === "K3")).toBe(true);
   });
@@ -246,13 +253,13 @@ describe("what is counted before a task leaves after a review", () => {
     );
     const alone = prompt({ closingRound: 1, closingHistory: [{ round: 1, openItems: ["item"], originStage: "review_fanout" }] });
     expect(alone).toContain("is right and no finding");
-    expect(alone).toContain("openTasks");
+    expect(alone).toContain("Name in the field task of every finding the nodeId it belongs to");
     expect(alone).not.toContain("every promised behavior");
     const later = prompt({ closingRound: 2, closingHistory: [{ round: 2, openItems: ["item"] }] });
     expect(later).toContain("every promised behavior");
     expect(later).toContain("Take what the tasks named under Left this run would have delivered out of the goal first");
     // A coder's task left before any review: the first full one has to look at what still refers to it.
-    expect(prompt({ closingRound: 0 })).toContain("anything that still refers to their results is a blocker");
+    expect(prompt({ closingRound: 0 })).toContain("anything that still refers to their results is a finding with the effect breaks_existing");
   });
 });
 
@@ -327,39 +334,6 @@ describe("a task that no coder could finish", () => {
     const next = plan(run({ stage: "recovery_architect", fixRound: 3, waveTasks: [task("K2")] }), [...stuck.slice(1), recovery]);
     expect(next.aside).toBeUndefined();
     expect(next.threads.map(({ stageKey }) => stageKey)).toEqual([expect.stringContaining("fixer")]);
-  });
-});
-
-describe("the form of a reviewer", () => {
-  const problems = (pipeline: HandoffPipelineRecord, value: StageResultInput) =>
-    stageResultProblems("review_fanout", stageResultInputSchema.parse(value), pipeline, 0);
-  const found = { status: "fail" as const, summary: "one problem", blockers: ["src/K3.ts:4 loses the last line"] };
-
-  it("asks to which task a problem belongs, and only a reviewer", () => {
-    const fields = (stage: HandoffStage) => Object.keys(stageResultParameters(stage)["properties"] as object);
-    expect(fields("review_fanout")).toContain("openTasks");
-    expect(fields("fixer")).not.toContain("openTasks");
-    expect(fields("merge_judge")).not.toContain("openTasks");
-  });
-
-  it.each([
-    ["no task", undefined, "openTasks is missing"],
-    ["an unknown task", ["K3", "K9"], "openTasks names K9"],
-  ])("comes back when it names %s", (_name, openTasks, problem) => {
-    expect(problems(run(), { ...found, ...(openTasks && { openTasks }) }).join("\n")).toContain(problem);
-  });
-
-  it("is taken with the tasks named, with a pass, and in a plan of one task", () => {
-    expect(problems(run(), { ...found, openTasks: ["K3", WHOLE_CHANGE] })).toEqual([]);
-    expect(problems(run(), { status: "pass", summary: "fine", blockers: [] })).toEqual([]);
-    expect(problems(run({ waveTasks: [task("K3")] }), found)).toEqual([]);
-  });
-
-  it("is explained to the reviewer only in a plan of several tasks", () => {
-    const prompt = (pipeline: HandoffPipelineRecord) =>
-      buildHierarchicalStagePrompt("review_fanout", pipeline, { criticKind: "code-critic" });
-    expect(prompt(run())).toContain("openTasks");
-    expect(prompt(run({ waveTasks: [task("K3")] }))).not.toContain("openTasks");
   });
 });
 
@@ -648,7 +622,8 @@ describe("the driver", () => {
       pipeline: () => repo.getPipelineById(pipelineId)!, advance: (ms: number) => { now += ms; },
       async finishReview() {
         const answer = driver.submitStageResult(reviewer, {
-          status: "fail", summary: "one problem", blockers: ["src/K3.ts:4 loses the last line"], openTasks: ["K3"],
+          status: "fail", summary: "one problem",
+          findings: [{ problem: "src/K3.ts:4", scenario: "saving a file loses the last line", effect: "ordinary_use", task: "K3" }],
         });
         expect(answer).toMatchObject({ ok: true });
         await driver.handleThreadIdle({ threadId: reviewer, lastAssistantText: "Handed in." });

@@ -201,6 +201,8 @@ function stageOrderForPipeline(
   }
   const hasFixer = pipeline.fixRound > 0 || stageThreads.some((item) => item.stage === "fixer");
   const hasRecovery = stageThreads.some((item) => item.stage === "recovery_architect");
+  // A run that is clean ends without a judge, so nobody is promised one.
+  const hasJudge = pipeline.stage === "merge_judge" || stageThreads.some((item) => item.stage === "merge_judge");
   const needsStage0 = pipeline.routeKind !== "docs" && workType !== "research-docs" && workType !== "marketing-ads";
   if (pipeline.routeKind === "feature") {
     return [
@@ -212,7 +214,7 @@ function stageOrderForPipeline(
       { stage: "review_fanout", label: "Холодное ревью" },
       ...(hasFixer ? [{ stage: "fixer" as const, label: "Исправление замечаний" }] : []),
       ...(hasRecovery ? [{ stage: "recovery_architect" as const, label: "Спасатель-архитектор" }] : []),
-      { stage: "merge_judge", label: "Решение о слиянии" },
+      ...(hasJudge ? [{ stage: "merge_judge" as const, label: "Решение о слиянии" }] : []),
     ];
   }
   return [
@@ -221,7 +223,7 @@ function stageOrderForPipeline(
     { stage: "review_fanout", label: "Холодное ревью" },
     ...(hasFixer ? [{ stage: "fixer" as const, label: "Исправление замечаний" }] : []),
     ...(hasRecovery ? [{ stage: "recovery_architect" as const, label: "Спасатель-архитектор" }] : []),
-    { stage: "merge_judge", label: "Решение о слиянии" },
+    ...(hasJudge ? [{ stage: "merge_judge" as const, label: "Решение о слиянии" }] : []),
   ];
 }
 
@@ -565,7 +567,7 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
               ? "Работа продолжена."
               : action === "retry"
                 ? "Этап перезапущен — работа продолжается."
-                : handoffPipeline.stage === "merge_judge"
+                : handoffPipeline.stage === "merge_judge" || handoffPipeline.stage === "review_fanout"
                   ? "Задача подтверждена и завершена."
                   : "Работа переведена на следующий этап.",
         );

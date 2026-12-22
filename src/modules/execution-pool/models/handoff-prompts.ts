@@ -219,6 +219,8 @@ export interface HierarchicalHandoffPromptContext {
   blockers?: readonly string[];
   /** What this reviewer found before the last repair, under the numbers the fixer got. */
   previousFindings?: readonly HandoffFinding[];
+  /** Findings of earlier reviews that hold nothing: rare cases and what lies outside this change. */
+  notedFindings?: readonly string[];
   error?: string;
   stage0Summary?: string;
   upstreamStageThreads?: readonly HandoffStageThreadRecord[];
@@ -234,6 +236,11 @@ export interface HierarchicalHandoffPromptContext {
 
 /** Longest text BB takes as the first message of a stage. */
 export const MAX_STAGE_PROMPT_CHARS = 32000;
+/** The longest research report the ledger keeps. */
+export const RESEARCH_REPORT_STORED_CHARS = 20_000;
+/** The most of one research report that the planners and a research synthesis read. */
+export const RESEARCH_REPORT_PROMPT_CHARS = 8_000;
+const RESEARCH_REPORT_CUT_LINE = "\n[report cut here: the rest of it is not included]";
 export const HANDOFF_CONTEXT_CHAR_BUDGET = 14000;
 export const PLANNING_HANDOFF_CONTEXT_CHAR_BUDGET = 24000;
 export const MERGE_JUDGE_EVIDENCE_CHAR_BUDGET = 6000;
@@ -414,6 +421,29 @@ function truncateText(value: string, maxChars: number): string {
   }
   const suffix = "…[truncated]";
   return value.slice(0, Math.max(0, maxChars - suffix.length)) + suffix;
+}
+
+/** A report that is too long loses its end, and its last line says so. */
+export function boundResearchReport(report: string, maxChars: number): string {
+  if (report.length <= maxChars) {
+    return report;
+  }
+  // Even the marker has to fit in this report's share of a crowded prompt.
+  if (maxChars <= 0) return "";
+  const marker = maxChars < RESEARCH_REPORT_CUT_LINE.length ? "…" : RESEARCH_REPORT_CUT_LINE;
+  return report.slice(0, maxChars - marker.length) + marker;
+}
+
+/** One cap for all reports that together fill `room`; what a short report leaves goes to the longer ones. */
+function evenReportCap(lengths: readonly number[], room: number): number {
+  let left = room;
+  const sorted = [...lengths].sort((a, b) => a - b);
+  for (const [index, length] of sorted.entries()) {
+    const share = Math.floor(left / (sorted.length - index));
+    if (length > share) return share;
+    left -= length;
+  }
+  return RESEARCH_REPORT_PROMPT_CHARS;
 }
 
 function shortenEvidenceTextToBudget(value: string, maxChars: number): { text: string; omittedChars: number } {
@@ -1266,7 +1296,13 @@ function selectUpstreamStageThreads(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[] | undefined,
   task?: HandoffWaveTask,
-): { records: HandoffStageThreadRecord[]; summaryCap: number; omitWhenEmpty: boolean } {
+): {
+  records: HandoffStageThreadRecord[];
+  summaryCap: number;
+  omitWhenEmpty: boolean;
+  /** This stage reads the research reports themselves, not a short note of them. */
+  wholeReports?: boolean;
+} {
   if (stageThreads === undefined || stageThreads.length === 0) {
     return {
       records: [],
@@ -1278,7 +1314,7 @@ function selectUpstreamStageThreads(
     if (pipeline.routeKind === "research" || task?.nodeId === "research-synthesis") {
       const researchRecords = stageThreads.filter((record) => record.stage === "research_fanout");
       if (researchRecords.length > 0) {
-        return { records: researchRecords, summaryCap: 3200, omitWhenEmpty: false };
+        return { records: researchRecords, summaryCap: 3200, omitWhenEmpty: false, wholeReports: true };
       }
     }
     const depSet = new Set(task?.dependsOn ?? []);
@@ -1327,7 +1363,7 @@ function selectUpstreamStageThreads(
       ...(latestSpec !== undefined ? [latestSpec] : []),
       ...(latestCritic !== undefined ? [latestCritic] : []),
     ];
-    return { records: picked, summaryCap: 3200, omitWhenEmpty: picked.length === 0 };
+    return { records: picked, summaryCap: 3200, omitWhenEmpty: picked.length === 0, wholeReports: true };
   }
   if (stage === "content_voice_review" || stage === "content_revise") {
     const latestDraft = [...stageThreads].reverse().find(
@@ -1381,13 +1417,26 @@ function selectUpstreamStageThreads(
   return { records: [...stageThreads], summaryCap: 1600, omitWhenEmpty: false };
 }
 
+/** The research reports a stage reads whole, as they appear in its text. */
+function wholeResearchReports(
+  selection: ReturnType<typeof selectUpstreamStageThreads>,
+): Map<HandoffStageThreadRecord, string> {
+  const reports = new Map<HandoffStageThreadRecord, string>();
+  if (selection.wholeReports !== true) return reports;
+  for (const record of selection.records) {
+    const report = record.stage === "research_fanout" ? (record.summary?.trim() ?? "") : "";
+    if (report !== "") reports.set(record, neutralizeHandoffContextBoundary(report));
+  }
+  return reports;
+}
+
 function upstreamThreadLines(
   stage: HandoffStage,
-  pipeline: HandoffPipelineRecord,
-  stageThreads: readonly HandoffStageThreadRecord[] | undefined,
-  task?: HandoffWaveTask,
+  selection: ReturnType<typeof selectUpstreamStageThreads>,
+  reports: ReadonlyMap<HandoffStageThreadRecord, string>,
+  reportCap: number,
 ): string[] {
-  const { records, summaryCap, omitWhenEmpty } = selectUpstreamStageThreads(stage, pipeline, stageThreads, task);
+  const { records, summaryCap, omitWhenEmpty } = selection;
   if (records.length === 0) {
     return omitWhenEmpty ? [] : ["Upstream stage evidence: none yet."];
   }
@@ -1403,7 +1452,10 @@ function upstreamThreadLines(
         " verdict=" + (record.verdict ?? "none") +
         " modelRole=" + record.modelRole,
     );
-    if (record.summary !== null && record.summary.trim() !== "") {
+    const report = reports.get(record);
+    if (report !== undefined) {
+      lines.push("  summary: " + boundResearchReport(report, reportCap));
+    } else if (record.summary !== null && record.summary.trim() !== "") {
       lines.push("  summary: " + truncateText(record.summary.trim(), summaryCap));
     }
     if (record.blockers.length > 0) {
@@ -1552,10 +1604,29 @@ function evenlyShortened(items: readonly string[], maxChars: number): string[] {
 }
 
 /** Findings keep their number from the reviewer to the fixer and back to the reviewer. */
-function findingLines(findings: readonly HandoffFinding[] | undefined): string[] {
-  return findings === undefined || findings.length === 0
-    ? []
-    : ["Findings of the previous round:", ...findings.map((finding) => "- " + finding.id + " " + finding.text)];
+function findingLines(findings: readonly HandoffFinding[] | undefined, maxChars: number): string[] {
+  if (findings === undefined || findings.length === 0) return [];
+  const texts = evenlyShortened(findings.map((finding) => finding.text), maxChars);
+  return ["Findings of the previous round:", ...findings.map((finding, index) => "- " + finding.id + " " + texts[index]!)];
+}
+
+const NOTED_FINDINGS_LISTED = 12;
+const NOTED_FINDING_CHARS = 400;
+
+/** Notes hold nothing, so they get only the room that is left; those that do not fit stay in the passport. */
+function notedLines(stage: HandoffStage, noted: readonly string[] | undefined, maxChars: number): string[] {
+  const heading = stage === "fixer"
+    ? "Noted by the reviewers, holds nothing. Take one along only when it sits in the very lines you change and needs no more than a line or two; leave the others:"
+    : "Noted by you in an earlier round, holds nothing. Do not hand them in again unless the last repair made one worse:";
+  let left = maxChars - heading.length;
+  const shown: string[] = [];
+  for (const finding of (noted ?? []).slice(0, NOTED_FINDINGS_LISTED)) {
+    const line = "- " + truncateText(finding, NOTED_FINDING_CHARS);
+    left -= line.length + 1;
+    if (left < 0) break;
+    shown.push(line);
+  }
+  return shown.length === 0 ? [] : [heading, ...shown];
 }
 
 const REVIEW_CHANGE_LISTED_FILES = 100;
@@ -1679,11 +1750,12 @@ function buildHandoffContext(
     ((pipeline.reviewChange ?? null) === null ? 0 : MIN_LISTED_FILES_CHARS) -
     (pipeline.waveTasks.some((task) => (task.doneWhen ?? []).length > 0) ? MIN_POINTS_CHARS : 0) - 900;
   // The reviewers of a closing round and the judge answer for the same numbers as the fixer.
+  const blockers = context.blockers === undefined ? undefined : evenlyShortened(context.blockers, roomForItems);
   lines.push(...blockerLines(
-    context.blockers === undefined ? undefined : evenlyShortened(context.blockers, roomForItems),
+    blockers,
     stage === "fixer" || stage === "recovery_architect" || stage === "review_fanout" || stage === "merge_judge",
   ));
-  lines.push(...findingLines(context.previousFindings));
+  lines.push(...findingLines(context.previousFindings, roomForItems - (blockers ?? []).join("\n").length));
   if (context.error !== undefined && context.error !== "") {
     lines.push("Previous failure: " + context.error);
   }
@@ -1720,18 +1792,30 @@ function buildHandoffContext(
       : goal.slice(0, goalRoom) + "\n[goal shortened to its first " + String(goalRoom) + " characters]",
     ...afterGoal,
   );
+  lines.push(...notedLines(stage, context.notedFindings, room - backgroundRoom - lines.join("\n").length - 200));
   background.push(...compactWaveGraphLines(stage, pipeline.waveTasks, context.task?.nodeId));
   if (stage !== "wave_exec" && context.stage0Summary !== undefined && context.stage0Summary.trim() !== "") {
     background.push("Stage-0 summary:", context.stage0Summary.trim());
   }
-  background.push(...upstreamThreadLines(stage, pipeline, context.upstreamStageThreads, context.task));
   const required = neutralizeHandoffContextBoundary(lines.join("\n"));
-  const boundedContext = background.length === 0
+  const selection = selectUpstreamStageThreads(stage, pipeline, context.upstreamStageThreads, context.task);
+  const reports = wholeResearchReports(selection);
+  // Research reports may use the room that is free below the longest text BB takes.
+  const backgroundChars = Math.max(backgroundRoom, (reports.size > 0 ? room : budget) - required.length);
+  const withReports = (reportCap: number): string => neutralizeHandoffContextBoundary(
+    [...background, ...upstreamThreadLines(stage, selection, reports, reportCap)].join("\n"),
+  );
+  let backgroundText = withReports(RESEARCH_REPORT_PROMPT_CHARS);
+  const over = backgroundText.length - backgroundChars;
+  if (over > 0 && reports.size > 0) {
+    // Each share includes its cut line. The cap for ordinary summaries is not a minimum for reports.
+    const lengths = [...reports.values()].map((report) => Math.min(report.length, RESEARCH_REPORT_PROMPT_CHARS));
+    const share = evenReportCap(lengths, lengths.reduce((sum, length) => sum + length, 0) - over);
+    backgroundText = withReports(share);
+  }
+  const boundedContext = backgroundText === ""
     ? required
-    : required + "\n" + truncateHandoffContext(
-        neutralizeHandoffContextBoundary(background.join("\n")),
-        Math.max(backgroundRoom, budget - required.length),
-      );
+    : required + "\n" + truncateHandoffContext(backgroundText, backgroundChars);
   return boundedContext + evidence;
 }
 
@@ -1742,7 +1826,9 @@ export const CHOOSING_STAGES: ReadonlySet<HandoffStage> = new Set([
 
 /** The one place that says how a stage hands in its result; the rest of the instructions names the fields. */
 function resultLines(stage: HandoffStage): string[] {
-  const fields = ["status pass, fail or blocked", "summary", "blockers, one entry per problem, empty with pass"];
+  const fields = ["status pass, fail or blocked", "summary", stage === "review_fanout"
+    ? "findings, one entry per problem with problem, scenario and effect, empty when you found none"
+    : "blockers, one entry per problem, empty with pass"];
   if (stage === "merge_judge") fields.push("lane green, yellow or red");
   if (stage === "spec_architect") {
     fields.push("waveTasks, the whole plan; every task has nodeId, title, prompt, waveIndex, ownsPaths, dependsOn, workType and doneWhen, sizeException only when needed");
@@ -1766,7 +1852,8 @@ function textResultLines(stage: HandoffStage): string[] {
     ...(stage === "merge_judge" ? ["HANDOFF_LANE: green|yellow|red"] : []),
     "HANDOFF_STATUS: pass|fail|blocked",
     "HANDOFF_SUMMARY: <one concise evidence-based sentence>",
-    "HANDOFF_BLOCKERS: [] or a JSON array of strings",
+    "HANDOFF_BLOCKERS: [] or a JSON array of strings" + (stage === "review_fanout"
+      ? ", without findings whose effect would be rare_case or outside_change; pass when none is left" : ""),
     "HANDOFF_STOP_REASON: none|no_progress|owner_input|no_go",
     "HANDOFF_OWNER_NEED: <one sentence, or none>",
     ...(stage === "spec_architect" ? ["HANDOFF_WAVE_TASKS: <JSON array of the tasks>"] : []),
@@ -1777,28 +1864,28 @@ const NO_CODE_MAPS_RULE =
   "Do not read code through code-map MCP tools such as gitnexus or repowise: they show another copy of the project.";
 
 const REVIEW_THE_PATCH_RULE =
-  "Read the patch file named under Change under review to its end, in parts when it is long: it is the complete change, so do not rebuild it with git. Then open the changed files and their callers in the Shared workspace root. Do not run builds, tests or anything else that writes: the checks have already run, and whatever you leave there is taken out again before the next stage. Do not read code through code-map MCP tools such as gitnexus or repowise: they show another copy of the project, not this change. Put only genuine actionable problems into blockers; keep non-blocking advisories or style notes in prose (or prefix them with [advisory]).";
+  "Read the patch file named under Change under review to its end, in parts when it is long: it is the complete change, so do not rebuild it with git. Then open the changed files and their callers in the Shared workspace root. Do not run builds, tests or anything else that writes: the checks have already run, and whatever you leave there is taken out again before the next stage. Do not read code through code-map MCP tools such as gitnexus or repowise: they show another copy of the project, not this change.";
 
 const REVIEW_THE_GOAL_TOO_RULE =
-  "No spec reviewer runs beside you: also go through the goal point by point. A promised result that is missing from the change, or an explicit prohibition the change breaks, is a blocker; quote the point.";
+  "No spec reviewer runs beside you: also go through the goal point by point. A promised result that is missing from the change, or an explicit prohibition the change breaks, is a finding with the effect goal_point_missing; quote the point.";
 
 const ANSWER_THE_POINTS_RULE =
-  "When the context lists Points that must be true, answer each one by its number with met or missing and the file:line that shows it. Then compare the sum of the points with the goal itself: a part of the goal that no point covers and the change does not hold is missing too. Every missing one is a blocker that starts with its number.";
+  "When the context lists Points that must be true, answer each one by its number with met or missing and the file:line that shows it. Then compare the sum of the points with the goal itself: a part of the goal that no point covers and the change does not hold is missing too. Every missing one is a finding with the effect goal_point_missing that names its number in problem.";
 
 /** Without a bar every round finds a rarer input, and a finished change never gets through. */
-const BLOCKER_BAR_RULE =
-  "Blocker bar: a finding holds the run only when ordinary use of this change meets it, or when it loses data, leaks a secret, opens access or breaks something that worked in ordinary use before. Say in the finding who meets it and how. A rare spelling or input beyond that goes into your prose marked [later].";
+const FINDING_EFFECT_RULE =
+  "Hand in every genuine problem as one entry of findings; taste and style are none. Write its scenario first: who does what, and what happens then. Then choose the effect that this scenario proves. The program decides from the effect what holds the run: rare_case and outside_change are written down for later, everything else is repaired now and read again. So ask who would really do this: a spelling, an input or an order of events that only a constructed test produces is rare_case, even where the code is plainly wrong. The same holds for a test that is merely missing. data_loss and secret_or_access count only when the scenario shows how it comes to that.";
 
 const DECISION_RECORD_RULE =
-  "Answer in the field decisionRecord whether this change needs a record in the project's decision folder (often docs/adr). It does only when it makes a choice that is hard to reverse or changes how the parts fit together; a repaired defect needs none. state recorded with the path of the record, not_needed or missing with the reason. A missing record alone does not hold the run: put it into this field, not into blockers.";
+  "Answer in the field decisionRecord whether this change needs a record in the project's decision folder (often docs/adr). It does only when it makes a choice that is hard to reverse or changes how the parts fit together; a repaired defect needs none. state recorded with the path of the record, not_needed or missing with the reason. A missing record alone does not hold the run: put it into this field, not into findings.";
 
-const OPEN_TASKS_RULE =
-  "This plan has several tasks. With blockers, name in the field openTasks the nodeId of every task one of them belongs to, or " + WHOLE_CHANGE + " when one belongs to no single task. A task you do not name counts as accepted: it may be delivered while the others are still open.";
+const TASK_OF_FINDING_RULE =
+  "This plan has several tasks. Name in the field task of every finding the nodeId it belongs to, or " + WHOLE_CHANGE + " when it belongs to no single task. A task that no finding names counts as accepted: it may be delivered while the others are still open.";
 
 const REPAIR_ROUND_RULES: readonly string[] = [
-  "This is a repair round. Answer first for each finding listed under Findings of the previous round, by its number: closed, or still open with the file:line that shows it. A finding that is still open is a blocker that starts with its number.",
-  "Then read the change once more. A new finding is a blocker only when it lies inside this change and names the file:line and the input or state that fails. Put anything outside this change into your prose marked [later]; it does not hold the run.",
-  "The next rare variant of a finding that was just closed is [later] as well, unless it loses data, leaks a secret or opens access.",
+  "This is a repair round. Answer first for each finding listed under Findings of the previous round, by its number: closed, or still open with the file:line that shows it. Hand in one that is still open as a finding with its number in the field number.",
+  "Then read the change once more. A new finding needs the file:line and the input or state that fails. What lies outside this change has the effect outside_change.",
+  "The next rarer variant of a finding that was just closed is rare_case, unless it loses data, leaks a secret or opens access.",
 ];
 
 function criticMission(
@@ -1808,7 +1895,7 @@ function criticMission(
   coversGoal = false,
 ): string[] {
   const sharedWorkspaceRule = hasPatch ? REVIEW_THE_PATCH_RULE :
-    "Inspect only the relevant changed files listed in the Stage-0 manifest directly inside the shared workspace using your available read-only tools (targeted read_file, grep/glob, or plain reading commands); do not expect raw multi-file diffs inline in <handoff_context>. Code Intelligence First: when gitnexus (detect_changes, impact, context) or repowise (get_change_risk, get_symbol) MCP tools are available, use them for the blast radius of code this run did not change. Put only genuine actionable problems into blockers; keep non-blocking advisories or style notes in prose (or prefix them with [advisory]).";
+    "Inspect only the relevant changed files listed in the Stage-0 manifest directly inside the shared workspace using your available read-only tools (targeted read_file, grep/glob, or plain reading commands); do not expect raw multi-file diffs inline in <handoff_context>. Code Intelligence First: when gitnexus (detect_changes, impact, context) or repowise (get_change_risk, get_symbol) MCP tools are available, use them for the blast radius of code this run did not change.";
   if (criticKind === "spec-critic") {
     return [
       "Cold review ray: spec-critic.",
@@ -1818,7 +1905,7 @@ function criticMission(
       ANSWER_THE_POINTS_RULE,
       DECISION_RECORD_RULE,
       "Do not review style, formatting, naming taste, security posture, or micro-performance; those belong to other rays.",
-      "Every blocker must cite the uncovered requirement, forbidden scope, or missing evidence exactly.",
+      "Every finding must cite the uncovered requirement, forbidden scope, or missing evidence exactly.",
     ];
   }
   if (criticKind === "code-critic") {
@@ -1827,8 +1914,7 @@ function criticMission(
       sharedWorkspaceRule,
       ...(coversGoal ? [REVIEW_THE_GOAL_TOO_RULE, ANSWER_THE_POINTS_RULE, DECISION_RECORD_RULE] : []),
       "Hunt concrete runtime bugs, race conditions, contract mismatches, edge-case failures, broken migrations, and missing tests.",
-      "Every material blocker must include a file:line citation plus the exact failing scenario or missing test evidence.",
-      BLOCKER_BAR_RULE,
+      "Every finding must include a file:line citation plus the exact failing scenario or missing test evidence.",
       "Do not report style nits, subjective naming, formatting, or speculative refactors.",
       "If you cannot execute or verify a claim, mark it unverified instead of fabricating evidence.",
     ];
@@ -1838,7 +1924,7 @@ function criticMission(
       "Cold review ray: security-critic.",
       sharedWorkspaceRule,
       "Think adversarially: auth or policy bypass, path traversal, injection, secret leakage, unsafe deserialization, dependency or supply-chain exposure, and cross-tenant data access.",
-      "Tie each blocker to an exploit path, affected input, and concrete evidence; do not edit files.",
+      "Tie each finding to an exploit path, affected input, and concrete evidence; do not edit files.",
       "Do not duplicate general correctness or style review unless the defect creates a security impact.",
     ];
   }
@@ -1869,7 +1955,7 @@ function criticMission(
   return [
     "Cold review ray: " + criticKind + ".",
     "Verify the implementation against the goal, owned paths, tests, security invariants, and evidence without editing files.",
-    "Report only material, evidence-backed blockers; use blocked when evidence is missing.",
+    "Report only material, evidence-backed findings; use blocked when evidence is missing.",
   ];
 }
 
@@ -2031,9 +2117,10 @@ function stageMission(
         reviewerCoversGoal(pipeline, context.criticKind ?? "unknown", context.upstreamStageThreads),
       ),
       ...((pipeline.setAside ?? []).length > 0
-        ? ["Take what the tasks named under Left this run would have delivered out of the goal first: that it is missing is right and no finding. What is still here has to work without them: anything that still refers to their results is a blocker."]
+        ? ["Take what the tasks named under Left this run would have delivered out of the goal first: that it is missing is right and no finding. What is still here has to work without them: anything that still refers to their results is a finding with the effect breaks_existing."]
         : []),
-      ...(pipeline.waveTasks.length > 1 ? [OPEN_TASKS_RULE] : []),
+      FINDING_EFFECT_RULE,
+      ...(pipeline.waveTasks.length > 1 ? [TASK_OF_FINDING_RULE] : []),
     ];
     const closingRound = pipeline.closingRound ?? 0;
     const closing = (pipeline.closingHistory ?? []).find(({ round }) => round === closingRound);
@@ -2043,14 +2130,15 @@ function stageMission(
         REVIEW_THE_PATCH_RULE,
         "Judge only the listed item: whether the rest of the change works without the task that left, and whether anything in it still refers to that task.",
         "The goal is not the measure in this round. That the results of the task that left are missing is right and no finding.",
-        ...(pipeline.waveTasks.length > 1 ? [OPEN_TASKS_RULE] : []),
+        FINDING_EFFECT_RULE,
+        ...(pipeline.waveTasks.length > 1 ? [TASK_OF_FINDING_RULE] : []),
       ];
     }
     if (closingRound > 0) {
       return [
         "Closing-round critic c" + String(closingRound) + "/4.",
         "Judge only whether each listed merge-judge open item is verifiably closed and whether the closing fix introduced a regression.",
-        "Do not put unrelated pre-existing or newly noticed findings into blockers; mention them as report notes unless they lose data, leak secrets, or break the approved goal.",
+        "What you notice beside them is rare_case or outside_change, unless it loses data, leaks secrets, or breaks the approved goal.",
         ...baseMission,
       ];
     }
@@ -2115,7 +2203,7 @@ function stageMission(
       "Do not claim Stage-0 output, critic verdicts, or worker checks are missing when they appear in that block; if the Evidence omissions line reports a gap, cite that gap exactly instead of inferring success or failure.",
       "Score Qodo's three orthogonal risk axes explicitly: Potential Damage, Blast Radius, and Behavioral Complexity.",
       "Treat unknown or missing evidence as red risk, never as neutral.",
-      "Green Bar (CRITICAL): when Stage-0 passed (typecheck, lint, test, build, secret scan) AND all review critics returned pass with zero unresolved actionable blockers, choose lane green for low/medium-risk work so autonomous delivery completes cleanly. Non-blocking [advisory] prose notes do NOT disqualify green. Reserve yellow for unresolved actionable blockers, high-risk zones (payments/auth/migrations/prod deploy), or genuinely missing verification of changed behavior; choose red for unsafe or unknown risk.",
+      "Green Bar (CRITICAL): when Stage-0 passed (typecheck, lint, test, build, secret scan) AND all review critics returned pass with zero unresolved actionable blockers, choose lane green for low/medium-risk work so autonomous delivery completes cleanly. Non-blocking notes and findings that hold nothing (rare_case, outside_change) do NOT disqualify green. Reserve yellow for unresolved actionable blockers, high-risk zones (payments/auth/migrations/prod deploy), or genuinely missing verification of changed behavior; choose red for unsafe or unknown risk.",
       ...(closingRound > 0
         ? [
             "Closing-round scope: judge only the open items assigned to this closing round and regressions caused by the closing fix. Treat unrelated findings as report notes unless they lose data, leak secrets, or break the approved goal.",

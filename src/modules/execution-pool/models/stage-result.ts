@@ -1,5 +1,12 @@
 import { handoffStageSchema, type HandoffPipelineRecord, type HandoffStage } from "@/src/contracts/handoff-schemas";
-import { STAGE_RESULT_TOOL_NAME, WHOLE_CHANGE, stageResultInputSchema, type StageResult } from "@/src/contracts/stage-result-schemas";
+import {
+  STAGE_RESULT_TOOL_NAME,
+  WHOLE_CHANGE,
+  stageResultInputSchema,
+  type FindingEffect,
+  type ReviewFinding,
+  type StageResult,
+} from "@/src/contracts/stage-result-schemas";
 import { z } from "zod";
 import { CHOOSING_STAGES } from "./handoff-prompts";
 import { planProblems, validateHandoffWaveTaskGraph, type StructuredHandoffVerdict } from "./handoff-state-machine";
@@ -15,15 +22,51 @@ const REPORT_STAGES: ReadonlySet<HandoffStage> = new Set([
 /** The last message of these agents is the text of the post itself, word for word. */
 const DRAFT_STAGES: ReadonlySet<HandoffStage> = new Set(["content_draft", "content_revise"]);
 
+/** These are written down for later. A repair round for each of them would never end: there is always a rarer input. */
+const EFFECTS_THAT_HOLD_NOTHING: ReadonlySet<FindingEffect> = new Set(["rare_case", "outside_change"]);
+
+function textOfFinding({ number, problem, scenario }: ReviewFinding): string {
+  return (number === undefined ? "" : number + " ") + problem + " — " + scenario;
+}
+
+function findingsOf(result: StageResult, holding: boolean): ReviewFinding[] {
+  return (result.findings ?? []).filter(finding => EFFECTS_THAT_HOLD_NOTHING.has(finding.effect) !== holding);
+}
+
+/** What a reviewer wrote down that holds nothing. The fixer may take it along, the passport of the run keeps it. */
+export function notedFindings(result: StageResult): string[] {
+  return [...new Set(findingsOf(result, false).map(({ number: _number, ...finding }) => textOfFinding(finding)))];
+}
+
+/** The tasks of every finding that holds the run, by the text under which the finding is stored. */
+export function tasksByFinding(result: StageResult): Map<string, string[]> {
+  // Forms from before v1.15 name the tasks once for all their blockers.
+  if (result.findings === undefined && (result.openTasks ?? []).length > 0) {
+    return new Map(result.blockers.map(blocker => [blocker, [...result.openTasks!]]));
+  }
+  const tasks = new Map<string, string[]>();
+  for (const finding of findingsOf(result, true)) {
+    const text = textOfFinding(finding);
+    tasks.set(text, [...(tasks.get(text) ?? []), finding.task ?? WHOLE_CHANGE]);
+  }
+  return tasks;
+}
+
 /** Every stage sees only the fields it may fill in. */
 export function stageResultParameters(stage: HandoffStage): Record<string, unknown> {
-  const { lane, waveTasks, why, decisionRecord, openTasks, ...common } = stageResultInputSchema.shape;
+  const { lane, waveTasks, why, decisionRecord, openTasks: _openTasks, findings, blockers, status, summary, ...common } = stageResultInputSchema.shape;
+  const isReview = stage === "review_fanout";
   const shape = z.strictObject({
+    status: isReview
+      ? status.describe("pass: you found nothing. fail: you hand in findings; the program decides from their effect what holds the run. blocked: you could not do the review")
+      : status,
+    summary,
+    ...(isReview ? { findings: findings.unwrap() } : { blockers }),
     ...common,
     ...(stage === "merge_judge" ? { lane: lane.unwrap() } : {}),
     ...(stage === "spec_architect" ? { waveTasks } : {}),
     ...(CHOOSING_STAGES.has(stage) ? { why } : {}),
-    ...(stage === "review_fanout" ? { openTasks, decisionRecord } : {}),
+    ...(isReview ? { decisionRecord } : {}),
   });
   return z.toJSONSchema(shape, { io: "input" }) as Record<string, unknown>;
 }
@@ -46,6 +89,29 @@ export function stageResultShapeProblems(error: z.ZodError): string[] {
   return error.issues.slice(0, 20).map(issue => (issue.path.length === 0 ? "the form" : issue.path.join(".")) + ": " + issue.message);
 }
 
+function stopsForTheOwner(result: StageResult): boolean {
+  return result.stopReason === "owner_input" || result.stopReason === "no_go";
+}
+
+function findingProblems(findings: readonly ReviewFinding[], result: StageResult, pipeline: HandoffPipelineRecord): string[] {
+  const problems: string[] = [];
+  if (result.blockers.length > 0) {
+    problems.push("blockers is not a field of a review: hand in every problem as an entry of findings");
+  }
+  if (result.status === "fail" && findings.length === 0) {
+    problems.push("status is fail, but findings is empty: hand in what you found, or choose pass");
+  }
+  const ids = pipeline.waveTasks.map(task => task.nodeId);
+  if (ids.length > 1) {
+    const allowed = `${ids.join(", ")}, or ${WHOLE_CHANGE} when it belongs to no single task`;
+    findings.forEach(({ task }, index) => {
+      if (task === undefined) problems.push(`findings.${String(index)}.task is missing: name the task it belongs to (${allowed})`);
+      else if (task !== WHOLE_CHANGE && !ids.includes(task)) problems.push(`findings.${String(index)}.task is ${task}, but the tasks are ${allowed}`);
+    });
+  }
+  return problems;
+}
+
 /** What contradicts itself in a form. The agent still works, so it can put it right at once. */
 export function stageResultProblems(
   stage: HandoffStage,
@@ -54,28 +120,20 @@ export function stageResultProblems(
   refusals: number,
 ): string[] {
   const problems: string[] = [];
-  const stopsForOwner = result.stopReason === "owner_input" || result.stopReason === "no_go";
-  if (result.status === "pass" && result.blockers.length > 0) {
+  const stopsForOwner = stopsForTheOwner(result);
+  if (stage === "review_fanout" && result.findings !== undefined) {
+    problems.push(...findingProblems(result.findings, result, pipeline));
+  } else if (result.status === "pass" && result.blockers.length > 0) {
     problems.push("status is pass, but blockers are listed: choose fail when they hold the run, otherwise move them into your text");
   }
-  if (result.status !== "pass" && result.blockers.length === 0) {
-    problems.push(`status is ${result.status}, but blockers is empty: name what holds the run, one entry per problem with file:line`);
+  if (result.findings === undefined && result.status !== "pass" && result.blockers.length === 0) {
+    problems.push(`status is ${result.status}, but ${stage === "review_fanout" ? "findings" : "blockers"} is empty: name what holds the run, one entry per problem with file:line`);
   }
   if (stopsForOwner && (result.ownerNeed ?? "") === "") {
     problems.push(`stopReason is ${result.stopReason ?? ""}, but ownerNeed is missing: name in one sentence what the owner has to supply or decide`);
   }
   if (stopsForOwner && result.status === "pass") {
     problems.push(`stopReason is ${result.stopReason ?? ""}, but status is pass: a run that waits for the owner is blocked`);
-  }
-  if (stage === "review_fanout" && result.status !== "pass" && pipeline.waveTasks.length > 1) {
-    const ids = pipeline.waveTasks.map(task => task.nodeId);
-    const named = result.openTasks ?? [];
-    const unknown = named.filter(name => name !== WHOLE_CHANGE && !ids.includes(name));
-    if (named.length === 0) {
-      problems.push(`openTasks is missing: name every task one of your blockers belongs to (${ids.join(", ")}), or ${WHOLE_CHANGE} when one belongs to no single task`);
-    } else if (unknown.length > 0) {
-      problems.push(`openTasks names ${unknown.join(", ")}, but the tasks are ${ids.join(", ")}; ${WHOLE_CHANGE} stands for a blocker that belongs to no single task`);
-    }
   }
   if (stage === "merge_judge") {
     if (result.lane === undefined) {
@@ -95,10 +153,21 @@ export function stageResultProblems(
   return problems;
 }
 
+/** A review holds the run by the effect of its findings, whatever its status says. */
+function answerOf(stage: HandoffStage, result: StageResult): Pick<StructuredHandoffVerdict, "status" | "blockers"> {
+  if (stage !== "review_fanout" || result.findings === undefined) {
+    return { status: result.status, blockers: [...new Set(result.blockers)] };
+  }
+  const holding = [...tasksByFinding(result).keys()];
+  if (result.status === "blocked" || stopsForTheOwner(result)) {
+    return { status: "blocked", blockers: holding.length > 0 ? holding : [result.summary] };
+  }
+  return { status: holding.length > 0 ? "fail" : "pass", blockers: holding };
+}
+
 export function verdictOfStageResult(stage: HandoffStage, result: StageResult): StructuredHandoffVerdict {
   return {
-    status: result.status,
-    blockers: [...new Set(result.blockers)],
+    ...answerOf(stage, result),
     summary: result.summary,
     waveTasks: stage === "spec_architect" ? result.waveTasks ?? [] : [],
     mergeLane: stage === "merge_judge" ? result.lane ?? null : null,

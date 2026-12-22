@@ -507,7 +507,7 @@ describe("handoff driver SQLite, RPC, and tool integration", () => {
 
       await emitIdle(env, specCritic.threadId, passText("spec review is clean"));
       state = statusFor(env, "run-handoff-waves");
-      expect(state.pipeline.stage).toBe("merge_judge");
+      // Both reviewers answered in text instead of the form, so a judge looks at the whole.
       const mergeJudge = threadByStageKey(state.stageThreads, "merge_judge:r0");
       expect(mergeJudge.status).toBe("running");
 

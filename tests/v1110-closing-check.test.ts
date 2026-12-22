@@ -81,8 +81,8 @@ describe("an empty list of findings", () => {
     }
   });
 
-  it("starts no repair and lets a green judge finish the run", () => {
-    const pipeline = run({}, ["code-critic"]);
+  it("starts no repair, neither before nor after a judge", () => {
+    const pipeline = run({ riskTier: "high" }, ["code-critic"]);
     const reviewer = record("review_fanout", "review_fanout:r0:code-critic", { modelRole: "code-critic" });
     const bold = footer("**HANDOFF_STATUS:** pass", "**HANDOFF_SUMMARY:** no defects", "**HANDOFF_BLOCKERS:** []");
     expect(answer(pipeline, [checks("r0")], reviewer, bold).threads.map((thread) => thread.modelRole)).toEqual(["merge-judge"]);

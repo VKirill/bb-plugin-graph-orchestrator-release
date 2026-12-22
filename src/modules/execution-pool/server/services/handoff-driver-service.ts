@@ -46,6 +46,8 @@ import {
   runPassportPath,
   MAX_CLOSING_ROUNDS,
   MAX_STAGE_PROMPT_CHARS,
+  RESEARCH_REPORT_STORED_CHARS,
+  boundResearchReport,
   MAX_INFRASTRUCTURE_INTERRUPTIONS_PER_STAGE_KEY,
   pathsCardsRelyOn,
   planNextHandoffTransition,
@@ -55,8 +57,10 @@ import {
   stageAgentAccess,
   stableHandoffThreadKey,
   stageResultAccepted,
+  notedFindings,
   stageResultProblems,
   stageResultShapeProblems,
+  tasksByFinding,
   verdictOfStageResult,
   numberClosingItems,
   ownerStopOfVerdict,
@@ -838,9 +842,8 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
     const lastPlan = pipeline.stage === "spec_architect"
       ? stageThreads.filter(record => record.stage === "spec_architect").at(-1)
       : undefined;
-    const openTasksOf = pipeline.stage === "review_fanout" && pipeline.waveTasks.length > 1
-      ? new Map([...formsOf(stageThreads)].map(([threadId, form]) => [threadId, form.openTasks ?? []] as const))
-      : undefined;
+    const reviews = new Map([...formsOf(stageThreads.filter(({ stage }) => stage === "review_fanout"))]
+      .map(([threadId, form]) => [threadId, { tasksByFinding: tasksByFinding(form), noted: notedFindings(form) }] as const));
     const planCheckedByForm = lastPlan !== undefined && handoffRepo.readStageResult(lastPlan.threadId).result !== null;
     return planNextHandoffTransition(
       pipeline,
@@ -848,7 +851,7 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
       event,
       {
         ...(planCheckedByForm ? { planCheckedByForm } : {}),
-        ...(openTasksOf === undefined ? {} : { openTasksOf }),
+        reviews,
         ...(projectContextSummary === null ? {} : { projectContextSummary }),
         ...(acceptedFindingIds !== undefined && acceptedFindingIds.size > 0 ? { acceptedFindingIds } : {}),
         ...(directQuickLoopDelivery ? { directQuickLoopDelivery: true } : {}),
@@ -1859,7 +1862,7 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
       const summaryText =
         draftText !== ""
           ? current.stage === "research_fanout"
-            ? draftText.slice(0, 2800)
+            ? boundResearchReport(draftText, RESEARCH_REPORT_STORED_CHARS)
             : draftText
           : preservesReportEvidence
             ? evidencePreservingReportSummary(reportText, verdict.summary)

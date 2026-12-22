@@ -1,6 +1,6 @@
 import type { InFlightCollision, WorldModelSnapshot } from "@/src/contracts/pm-schemas";
 import { pathsCollideOnSegments } from "@/src/modules/dag-engine";
-import { parseInFlightMarkdown, parseProductMapMarkdown } from "./world-model";
+import { parseProductMapMarkdown } from "./world-model";
 
 export const DEFAULT_SLOP_FREE_ZONES = [
   "migrations/**",
@@ -12,8 +12,6 @@ export const DEFAULT_SLOP_FREE_ZONES = [
   "AGENTS.md",
   ".ai-factory/**",
 ] as const;
-
-export const IN_FLIGHT_MARKDOWN_NODE_ID = "in-flight-markdown";
 
 export interface BrownfieldGroundingAnalysis {
   overlappingFeatures: string[];
@@ -137,35 +135,18 @@ function addCollision(
   collision: InFlightCollision,
 ): void {
   const key = collision.runId + "\u0000" + normalizedCollisionKey(collision.collidingPath);
-  const existing = collisions.get(key);
-  if (
-    existing === undefined ||
-    (existing.nodeId === IN_FLIGHT_MARKDOWN_NODE_ID && collision.nodeId !== IN_FLIGHT_MARKDOWN_NODE_ID)
-  ) {
+  if (!collisions.has(key)) {
     collisions.set(key, collision);
   }
 }
 
 function collectInFlightCollisions(params: {
   candidatePaths: readonly string[];
-  worldModel: WorldModelSnapshot;
   activeDagNodes: readonly { runId: string; nodeId: string; ownsPaths: readonly string[] }[];
 }): InFlightCollision[] {
   const collisions = new Map<string, InFlightCollision>();
-  const inFlightEntries = parseInFlightMarkdown(params.worldModel.inFlightMarkdown);
 
   for (const candidatePath of params.candidatePaths) {
-    for (const entry of inFlightEntries) {
-      for (const claimedPath of entry.claimedPaths) {
-        if (pathsCollideOnSegments(candidatePath, claimedPath)) {
-          addCollision(collisions, {
-            runId: entry.runId,
-            nodeId: IN_FLIGHT_MARKDOWN_NODE_ID,
-            collidingPath: candidatePath,
-          });
-        }
-      }
-    }
     for (const node of params.activeDagNodes) {
       for (const ownedPath of node.ownsPaths) {
         if (pathsCollideOnSegments(candidatePath, ownedPath)) {

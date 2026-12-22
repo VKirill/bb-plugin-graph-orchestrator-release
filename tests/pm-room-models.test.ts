@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   APPETITE_PRESET_DEFAULTS,
   BRIEF_AUTHORITY_KEYS,
-  IN_FLIGHT_MARKDOWN_NODE_ID,
   WORLD_MODEL_PATHS,
   analyzeBrownfieldGrounding,
   buildDagRunHandoffFromBrief,
@@ -283,7 +282,7 @@ describe("pm-room brownfield grounding", () => {
     })).toBe("greenfield");
   });
 
-  it("detects IN-FLIGHT segment collisions without confusing sibling path prefixes", () => {
+  it("detects segment collisions from active DAG nodes only, without confusing sibling path prefixes", () => {
     const inFlightMarkdown = renderInFlightMarkdown([
       {
         runId: "run-auth",
@@ -300,13 +299,13 @@ describe("pm-room brownfield grounding", () => {
       candidateKeywords: [],
       candidatePaths: ["src/auth", "src/author/index.ts"],
       worldModel: makeWorldModel({ inFlightMarkdown }),
-      activeDagNodes: [],
+      activeDagNodes: [{ runId: "run-live", nodeId: "node-auth", ownsPaths: ["src/auth/login.ts"] }],
     });
 
     expect(analysis.inFlightCollisions).toEqual([
       {
-        runId: "run-auth",
-        nodeId: IN_FLIGHT_MARKDOWN_NODE_ID,
+        runId: "run-live",
+        nodeId: "node-auth",
         collidingPath: "src/auth",
       },
     ]);

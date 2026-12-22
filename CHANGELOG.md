@@ -6,6 +6,30 @@ Format: `[version] — YYYY-MM-DD` · Every release MUST update this file and re
 
 ---
 
+## [Unreleased]
+
+## [1.15.0] — 2026-12-22
+
+### Why this release exists
+The coders of a run with cards are done within two minutes; the rounds after them take the time. The code reviewer sent the work back in 42 of 49 repeated rounds, often for cases nobody meets, and the merge judge never found a defect in a run that was already clean. See [ADR-016](docs/adr/ADR-016-the-effect-decides.md).
+
+### Added
+- **Reviewers name the effect of every finding, and the program decides what holds the run.** Rare cases and problems outside the change are noted: a fixer that is needed anyway may take them along, and the passport lists them. They no longer start a repair round.
+- **The run panel shows the cards that were left out,** how many findings they had and the branch with their work.
+
+### Changed
+- **A clean run ends without the merge judge.** It still judges changes to payments, access, data and deployment, runs with a check that could not run, projects that name no check at all, reviewers that answered in text instead of the form, documents, and what is open after the last repair. The answer to a start says so. The chat card shows the judge only when there is one.
+- **A card starts when the cards it needs are done,** not when the whole wave before it is.
+- **The report of a research stage reaches the architect whole,** up to 8,000 characters each; one that is longer says where it was cut. Before, 2,800 were kept.
+- **Collision warnings come from the runs that are at work,** not from a list nobody clears. See [ADR-017](docs/adr/ADR-017-collisions-from-live-runs.md).
+- **The draft of AGENTS.md has the form of AI Factory:** overview, stack, folder tree, entry points, commands, documents, notes for agents, rules. The owner asked for it; 33 of the owner's projects already have it, and an agent finds the same thing in the same place everywhere. For a file that exists, setup offers the missing parts. The limit is now 150 lines and 12 KB. See [ADR-014](docs/adr/ADR-014-why-a-line-exists.md).
+- **The program also follows the folder tree:** it reports a module folder that is new or gone, not only top folders, where the file lists that level.
+
+### Fixed
+- **A small fix in a project without any check is no longer delivered unreviewed,** also when earlier runs earned that trust.
+- **Runs without a route plan (texts, marketing) count as risky when they change payments, access, data or deployment.** Only the tier named at the start counted before.
+- **Many long findings no longer push the goal and the place of the change out of what a reviewer reads.**
+
 ## [1.14.0] — 2026-12-22
 
 ### Why this release exists

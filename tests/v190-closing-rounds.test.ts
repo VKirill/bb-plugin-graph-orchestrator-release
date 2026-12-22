@@ -141,7 +141,7 @@ function createClosingHarness(): ClosingHarness {
   };
 }
 
-function seedMergeJudgePipeline(harness: ClosingHarness, runId: string): {
+function seedMergeJudgePipeline(harness: ClosingHarness, runId: string, riskTier: "medium" | "high" = "medium"): {
   pipeline: HandoffPipelineRecord;
   judge: HandoffStageThreadRecord;
 } {
@@ -155,6 +155,7 @@ function seedMergeJudgePipeline(harness: ClosingHarness, runId: string): {
     routeKind: "feature",
     workType: "backend",
     title: "Invented closing-round pipeline",
+    riskTier,
     goal: "Verify autonomous closing rounds with invented evidence.",
     qualityLoopMode: "blockers-only",
     maxFixRounds: 2,
@@ -291,7 +292,7 @@ describe("v1.9.0 closing rounds", () => {
     const harness = createClosingHarness();
     try {
       const runId = "run-invented-closing-green";
-      const seeded = seedMergeJudgePipeline(harness, runId);
+      const seeded = seedMergeJudgePipeline(harness, runId, "high");
       await harness.driver.handleThreadIdle({
         threadId: seeded.judge.threadId,
         lastAssistantText: judgeText({
@@ -333,6 +334,7 @@ describe("v1.9.0 closing rounds", () => {
         });
       }
 
+      // Payments, access and the like get a judge again after the closing round.
       state = statusFor(harness, runId);
       const closingJudge = threadByStageKey(state.stageThreads, "merge_judge:c1");
       expect(closingJudge.status).toBe("running");
@@ -389,23 +391,12 @@ describe("v1.9.0 closing rounds", () => {
         record.stage === "review_fanout" && record.stageKey.startsWith("review_fanout:c1:"));
       expect(critics.length).toBeGreaterThan(0);
       for (const critic of critics) {
+        expect(harness.driver.submitStageResult(critic.threadId, { status: "pass", summary: "Read the change, found nothing.", findings: [] })).toMatchObject({ ok: true });
         await harness.driver.handleThreadIdle({
           threadId: critic.threadId,
           lastAssistantText: passText(critic.modelRole + " confirms the smoke evidence"),
         });
       }
-
-      state = statusFor(harness, runId);
-      const closingJudge = threadByStageKey(state.stageThreads, "merge_judge:c1");
-      await harness.driver.handleThreadIdle({
-        threadId: closingJudge.threadId,
-        lastAssistantText: judgeText({
-          status: "pass",
-          lane: "green",
-          summary: "the missing smoke check is now verified",
-          blockers: [],
-        }),
-      });
 
       state = statusFor(harness, runId);
       expect(state.pipeline.stage).toBe("done");
@@ -1314,6 +1305,7 @@ describe("v1.9.0 closing rounds", () => {
         routeKind: "feature",
         workType: "backend",
         title: "Invented pilot recovery then dependent wave",
+        riskTier: "high",
         goal: "Verify pilot closing recovery resets closingRound and avoids stage_key collisions.",
         qualityLoopMode: "blockers-only",
         maxFixRounds: 2,

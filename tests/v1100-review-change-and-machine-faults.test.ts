@@ -364,6 +364,7 @@ function createHarness(results: HandoffStage0CheckResult[], options: {
   restored?: Array<{ files: string[]; savedAs: string | null }>;
   uncheckedFiles?: () => string[];
   deliveredCommit?: string;
+  riskTier?: "high";
   checkProjectRules?: (commit: string) => Promise<string | null>;
 } = {}) {
   const db = new Database(":memory:");
@@ -422,7 +423,7 @@ function createHarness(results: HandoffStage0CheckResult[], options: {
   });
   const { reviewChange: _change, runWorkspace: _workspace, ...input } = makePipeline();
   const { pipelineId } = repo.createPipeline({
-    ...input, parentThreadId: "thr-owner", stage: "stage0_verify", ...(options.ownCopy === true ? { runWorkspace: OWN_COPY as never } : {}),
+    ...input, parentThreadId: "thr-owner", stage: "stage0_verify", ...(options.riskTier && { riskTier: options.riskTier }), ...(options.ownCopy === true ? { runWorkspace: OWN_COPY as never } : {}),
   });
   return {
     driver, repo, spawns, checks, order, notices, pipelineId,
@@ -466,6 +467,25 @@ describe("the driver", () => {
 
   const PASS = "Checked.\nHANDOFF_STATUS: PASS\nHANDOFF_BLOCKERS: none\nHANDOFF_MERGE_LANE: green";
 
+  it("puts the checked files back for the judge of a risky change as well", async () => {
+    const harness = createHarness([], { ownCopy: true, riskTier: "high" });
+    try {
+      await harness.driver.reconcileRunningPipelines();
+      const reviewers = [...harness.spawns];
+      harness.order.length = 0;
+      for (const reviewer of reviewers) {
+        await harness.driver.handleThreadIdle({ threadId: reviewer.threadId, lastAssistantText: PASS });
+      }
+      expect(harness.order).toEqual(["restore b", "spawn merge-judge"]);
+      harness.order.length = 0;
+      await harness.driver.handleThreadIdle({ threadId: harness.spawns.at(-1)!.threadId, lastAssistantText: PASS });
+      expect(harness.order).toEqual(["restore b", "restore b", "deliver"]);
+      expect(harness.pipeline().status).toBe("completed");
+    } finally {
+      harness.close();
+    }
+  });
+
   it("puts the checked files back after the last reviewer and right before delivery", async () => {
     const harness = createHarness([], { ownCopy: true });
     try {
@@ -476,12 +496,9 @@ describe("the driver", () => {
       harness.order.length = 0;
       for (const reviewer of reviewers) {
         harness.advance(1000);
+        expect(harness.driver.submitStageResult(reviewer.threadId, { status: "pass", summary: "Read the change, found nothing.", findings: [] })).toMatchObject({ ok: true });
         await harness.driver.handleThreadIdle({ threadId: reviewer.threadId, lastAssistantText: PASS });
       }
-      expect(harness.order).toEqual(["restore b", "spawn merge-judge"]);
-      harness.order.length = 0;
-      harness.advance(1000);
-      await harness.driver.handleThreadIdle({ threadId: harness.spawns.at(-1)!.threadId, lastAssistantText: PASS });
       expect(harness.order).toEqual(["restore b", "restore b", "deliver"]);
       expect(harness.pipeline().status).toBe("completed");
     } finally {
@@ -527,11 +544,12 @@ describe("the driver", () => {
     const harness = createHarness([], { ownCopy: true, restoreFails: () => broken });
     try {
       await harness.driver.reconcileRunningPipelines();
-      for (const reviewer of [...harness.spawns]) {
+      const reviewers = [...harness.spawns];
+      for (const reviewer of reviewers) {
+        broken = reviewer === reviewers.at(-1);
+        expect(harness.driver.submitStageResult(reviewer.threadId, { status: "pass", summary: "Read the change, found nothing.", findings: [] })).toMatchObject({ ok: true });
         await harness.driver.handleThreadIdle({ threadId: reviewer.threadId, lastAssistantText: PASS });
       }
-      broken = true;
-      await harness.driver.handleThreadIdle({ threadId: harness.spawns.at(-1)!.threadId, lastAssistantText: PASS });
       expect(harness.order).not.toContain("deliver");
       expect(harness.pipeline().status).not.toBe("completed");
     } finally {
@@ -557,7 +575,7 @@ describe("the driver", () => {
 
   it("does not deliver over edits the owner made while the run waited", async () => {
     let edited = ["src/price.ts"];
-    const harness = createHarness([], { ownCopy: true, uncheckedFiles: () => edited });
+    const harness = createHarness([], { ownCopy: true, riskTier: "high", uncheckedFiles: () => edited });
     try {
       await stopAtJudge(harness);
       const refused = await harness.driver.pauseOrResume({ runId: "run-1100", action: "advance" });

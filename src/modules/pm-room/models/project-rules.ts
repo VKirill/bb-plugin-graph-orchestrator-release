@@ -1,8 +1,11 @@
 /** Rules about AGENTS.md of a project: its size limit and the moment it no longer fits the project. */
 import type { InspectProjectRulesHostOutput, PmAgentsFileState } from "@/src/contracts/pm-schemas";
 
-/** Every chat reads the file at its start, so it has a limit. Codex stops reading at 32 KB. */
-export const PROJECT_RULES_LIMITS = { lines: 100, bytes: 8 * 1024 } as const;
+/**
+ * Every chat reads the file at its start, so it has a limit. Codex stops reading at 32 KB.
+ * 30 of the owner's 33 files in this form fit; the three longer ones had collected histories.
+ */
+export const PROJECT_RULES_LIMITS = { lines: 150, bytes: 12 * 1024 } as const;
 
 const VERIFIED_MARK = /^<!-- Verified \d{4}-\d{2}-\d{2} against ([0-9a-f]{7,40})\. -->$/m;
 
@@ -28,9 +31,12 @@ export function measureProjectRules(text: string): { lineCount: number; byteCoun
 export interface ProjectRulesDrift {
   /** Files and folders the text names although git says they are gone. */
   goneButNamed: string[];
-  /** Top folders that are newer than the text and that it does not mention. */
+  /** Folders that are newer than the text, at the top or in a level the text lists, and that it does not mention. */
   newFolders: string[];
 }
+
+/** A map lists folders, not files: this deep, like the tree in the file. */
+export const MAPPED_FOLDER_DEPTH = 3;
 
 const PATH_CHARACTER = /[\w./-]/;
 
@@ -49,6 +55,15 @@ function names(text: string, path: string): boolean {
   return false;
 }
 
+const parentOf = (folder: string) => folder.slice(0, Math.max(folder.lastIndexOf("/"), 0));
+const lastPart = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+
+/** A folder in a tree or a table stands there without the path to it: "├── jobs/" or "| `jobs` |". */
+function listsName(text: string, folder: string): boolean {
+  const name = lastPart(folder);
+  return names(text, `${name}/`) || text.includes("`" + name + "`");
+}
+
 /**
  * Git says what is gone and what is new, the text is only searched for those names.
  * The other way round, guessing which words of a text are paths, reported 79 false or doubtful
@@ -57,16 +72,42 @@ function names(text: string, path: string): boolean {
 export function findProjectRulesDrift(input: {
   text: string;
   gonePaths: readonly string[];
-  topFoldersThen: readonly string[];
-  topFoldersNow: readonly string[];
+  /** Folders with their paths, down to MAPPED_FOLDER_DEPTH. */
+  foldersThen: readonly string[];
+  foldersNow: readonly string[];
 }): ProjectRulesDrift {
-  const then = new Set(input.topFoldersThen);
+  const { text, gonePaths, foldersThen, foldersNow } = input;
+  const then = new Set(foldersThen);
+  const now = new Set(foldersNow);
+  const namesNow = new Set(foldersNow.map(lastPart));
+  const sameName = new Map<string, number>();
+  for (const folder of foldersThen) sameName.set(lastPart(folder), (sameName.get(lastPart(folder)) ?? 0) + 1);
+  // "cards/" may mean src/cards or tests/cards; a name that two folders share proves neither.
+  const lists = (folder: string) =>
+    names(text, folder) || (sameName.get(lastPart(folder)) === 1 && listsName(text, folder));
+  const levels = new Map<string, string[]>();
+  for (const folder of foldersThen) {
+    if (folder.split("/").some((part) => part.startsWith("."))) continue;
+    levels.set(parentOf(folder), [...(levels.get(parentOf(folder)) ?? []), folder]);
+  }
+  // One folder named in passing is no map; a level counts when the text lists most of it.
+  const mapped = new Set([...levels].filter(([, folders]) =>
+    folders.length > 1 && folders.filter(lists).length * 3 >= folders.length * 2)
+    .map(([parent]) => parent));
   // A single word such as "client" is also an ordinary word; only a path or a file name is proof.
   const isPath = (path: string) => path.includes("/") || path.includes(".");
   return {
-    goneButNamed: input.gonePaths.filter((path) => isPath(path) && names(input.text, path)),
-    newFolders: input.topFoldersNow.filter((folder) =>
-      !folder.startsWith(".") && !then.has(folder) && !names(input.text, folder)),
+    goneButNamed: gonePaths.filter((path) =>
+      (isPath(path) && names(text, path))
+      || (then.has(path) && mapped.has(parentOf(path)) && !namesNow.has(lastPart(path))
+        && (isPath(path) ? lists(path) : listsName(text, path)))),
+    newFolders: foldersNow.filter((folder) => {
+      if (then.has(folder) || folder.split("/").some((part) => part.startsWith("."))) return false;
+      const parent = parentOf(folder);
+      if (parent === "") return !names(text, folder);
+      // What lies in a new folder is news of that folder, not of its own.
+      return now.has(parent) && then.has(parent) && mapped.has(parent) && !names(text, folder) && !listsName(text, folder);
+    }),
   };
 }
 
@@ -86,13 +127,27 @@ export function projectRulesNotice(rules: InspectProjectRulesHostOutput): string
     : `Offer the owner a correction of AGENTS.md and change it only after a yes: ${facts.join("; ")}.`;
 }
 
+/** The form of AI Factory: a map first, rules last. */
+const RULES_SECTIONS = [
+  "Project Overview: what this is and for whom, two or three sentences.",
+  "Tech Stack: language, framework, database, tests.",
+  "Project Structure: a tree of folders, two or three levels deep, a few words for each. No list of single files, it is out of date within days.",
+  "Key Entry Points: a table of file and purpose, at most 12 rows.",
+  "Commands: how to run, test, check and build, as the project declares them.",
+  "Documentation: a table of document, path and when to open it.",
+  "AI Context Files: a table of the notes for agents that exist, such as .ai-factory/ or .orchestrator/. Leave it out when there are none.",
+  "Agent Rules: borders between parts, habits of this code that differ from the usual, what never to touch, how to commit. Keep a rule only if an agent goes wrong without it; what a test or the linter can hold belongs there.",
+] as const;
+
 const RULES_DRAFT_STEP = [
   "AGENTS.md is missing. Draft it, show it to the owner in plain words, and write the file only after a yes.",
-  "Sections: what this is and its stack; map of the top folders; where a change goes; habits of this code that differ from the usual; never; checks; commits; where to look for reasons.",
-  "Write only what you have seen in the code and in the commands the project declares. Keep a line only if an agent goes wrong without it; what a test or the linter can hold belongs there.",
-  "Link documents that exist (such as .ai-factory/ or docs/) instead of repeating them. No history and no plans.",
+  "It is a map of the project for agents. Sections in this order, with these headings in the language of the project's documents:",
+  ...RULES_SECTIONS.map((section, index) => `${index + 1}) ${section}`),
+  "Write only what you have seen in the code and in the commands the project declares. Lead to documents instead of repeating them, and say so when one is out of date. No history and no plans.",
   `At most ${PROJECT_RULES_LIMITS.lines} lines and ${PROJECT_RULES_LIMITS.bytes / 1024} KB. First line: <!-- Verified YYYY-MM-DD against COMMIT. --> with today's date and the current commit.`,
 ].join(" ");
+
+const RULES_PARTS = RULES_SECTIONS.map((section) => section.slice(0, section.indexOf(":"))).join(", ");
 
 /** What the agent that sets a project up is told about AGENTS.md. The setup never writes the file itself. */
 export function describeAgentsFile(rules: InspectProjectRulesHostOutput | null): PmAgentsFileState {
@@ -106,7 +161,7 @@ export function describeAgentsFile(rules: InspectProjectRulesHostOutput | null):
   const found = [
     ...(overLimit ? [`It has ${lineCount} lines and ${Math.ceil(rules.byteCount / 1024)} KB; every chat reads it at its start, so aim at ${PROJECT_RULES_LIMITS.lines} lines and ${PROJECT_RULES_LIMITS.bytes / 1024} KB.`] : []),
     ...(goneButNamed.length === 0 ? [] : [`It names what is gone: ${listed(goneButNamed, 5)}.`]),
-    ...(newFolders.length === 0 ? [] : [`It does not mention newer top folders: ${listed(newFolders, 5)}.`]),
+    ...(newFolders.length === 0 ? [] : [`It does not mention newer folders: ${listed(newFolders, 5)}.`]),
     ...(rules.ok ? [] : ["It could not be compared with git."]),
   ];
   return {
@@ -114,6 +169,7 @@ export function describeAgentsFile(rules: InspectProjectRulesHostOutput | null):
     nextStep: [
       "AGENTS.md belongs to the owner: do not rewrite it and do not add a section about this plugin.",
       ...found,
+      `When one of these parts is missing and nothing else in the file does its work, offer it: ${RULES_PARTS}.`,
       "Check its commands and rules against the code. Offer corrections as a list (rewrite, move, replace by a test, delete), each with its reason, and change the file only after a yes.",
     ].join(" "),
   };

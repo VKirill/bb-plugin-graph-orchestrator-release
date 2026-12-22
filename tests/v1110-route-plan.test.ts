@@ -167,7 +167,7 @@ describe("the answer to a start", () => {
 
   it("names the stages that come and says why others do not", () => {
     expect(explainRoutePlan("fix", plan({ size: "tiny" }), 0)).toBe(
-      "Stages: coder → project checks → code-critic → judge → delivery. " +
+      "Stages: coder → project checks → code-critic → judge (only when a check or a reviewer leaves something open, or the change turns out risky) → delivery. " +
       "Left out: research (nothing in the request is unknown); architect (one small task); " +
       "security-critic (no named file is a risk; it joins when the real change touches one).",
     );
@@ -303,15 +303,15 @@ describe("a stored run", () => {
   }
   const start = { runId: "run-tiny", projectId: "proj-invented", routeKind: "fix" as const, title: "Fix", goal: "Fix src/a.ts." };
 
-  it("keeps its route plan and walks the short route: coder, one reviewer, judge", async () => {
+  it("keeps its route plan and walks the short route: coder, one reviewer", async () => {
     const env = setup();
     const started = await env.driver.startPipeline(start);
     expect(started.pipeline?.routePlan).toEqual(plan());
     expect(env.repo.getPipelineByRunId("run-tiny")?.routePlan).toEqual(plan());
     await env.idle(1);
+    expect(env.driver.submitStageResult("thr-2", { status: "pass", summary: "Read the change, found nothing.", findings: [] })).toMatchObject({ ok: true });
     await env.idle(2);
-    await env.idle(3, "\nHANDOFF_MERGE_LANE: green");
-    expect(env.roles).toEqual(["code-worker", "code-critic", "merge-judge"]);
+    expect(env.roles).toEqual(["code-worker", "code-critic"]);
     expect(env.repo.getPipelineByRunId("run-tiny")?.status).toBe("completed");
     expect(env.ledger.getTrackRecord("proj-invented", "backend", "low")).toMatchObject({ cleanStreak: 1 });
     env.db.close();
@@ -342,7 +342,7 @@ describe("a stored run", () => {
     });
     expect(started).toMatchObject({ ok: true, pipeline: { stage: "wave_exec", routePlan: { size: "large", fromCards: true } } });
     expect(started.message).toBe(
-      "Stages: one coder per card (3) → project checks → spec-critic + code-critic → judge → delivery. " +
+      "Stages: one coder per card (3) → project checks → spec-critic + code-critic → judge (only when a check or a reviewer leaves something open, or the change turns out risky) → delivery. " +
       "Left out: research (the cards name the files); architect (the cards are the plan); " +
       "security-critic (no named file is a risk; it joins when the real change touches one).",
     );

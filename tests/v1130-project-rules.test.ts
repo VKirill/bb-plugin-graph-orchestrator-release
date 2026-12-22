@@ -100,6 +100,49 @@ describe("AGENTS.md compared with git", () => {
       "Offer the owner a correction of AGENTS.md and change it only after a yes: it names `src/a.ts`, now gone; it does not know the new `jobs`.");
   });
 
+  it("compares the folder tree of the file with the folders below the top", async () => {
+    write("AGENTS.md", [
+      "```text", "src/", "├── modules/", "│   ├── orders/   # orders", "│   ├── billing/  # invoices", "│   └── mail/     # letters",
+      "└── shared/", "tests/", "```", "| `src/main.ts` | start |", "",
+    ].join("\n"));
+    for (const module of ["orders", "billing", "mail"]) write(`src/modules/${module}/models/a.ts`, module);
+    write("src/shared/log.ts", "a");
+    write("src/main.ts", "b");
+    write("tests/a.test.ts", "c");
+    const before = commit("start");
+    rmSync(path.join(root, "src/modules/mail"), { recursive: true });
+    write("src/modules/stock/models/a.ts", "d");
+    write("src/modules/orders/server/a.ts", "e");
+
+    const result = await inspectProjectRulesOnHost({ workspaceRoot: root, since: before, commit: commit("the run") });
+    // Not "orders/server": the file lists the modules, not what is in them.
+    expect(result).toMatchObject({ ok: true, goneButNamed: ["src/modules/mail"], newFolders: ["src/modules/stock"] });
+  });
+
+  it("is not misled by a file that moved or by folders that share a name", async () => {
+    write("AGENTS.md", ["src/", "├── orders/", "├── billing/", "└── server/  # locate.ts, web.ts", "tests/", ""].join("\n"));
+    write("locate.ts", "a");
+    for (const part of ["orders", "billing"]) { write(`src/${part}/a.ts`, part); write(`tests/${part}/a.test.ts`, part); }
+    write("src/server/web.ts", "b");
+    const before = commit("start");
+    renameSync(path.join(root, "locate.ts"), path.join(root, "src/server/locate.ts"));
+    write("tests/deploy/a.test.ts", "c");
+
+    const result = await inspectProjectRulesOnHost({ workspaceRoot: root, since: before, commit: commit("the run") });
+    expect(result).toMatchObject({ ok: true, goneButNamed: [], newFolders: [] });
+  });
+
+  it("does not take a folder named in passing for a map of its level", async () => {
+    write("AGENTS.md", "Orders live in `src/modules/orders/`. The mail goes out at night.\n");
+    for (const module of ["orders", "billing", "mail"]) write(`src/modules/${module}/a.ts`, module);
+    const before = commit("start");
+    rmSync(path.join(root, "src/modules/mail"), { recursive: true });
+    write("src/modules/stock/a.ts", "d");
+
+    const result = await inspectProjectRulesOnHost({ workspaceRoot: root, since: before, commit: commit("the run") });
+    expect(result).toMatchObject({ ok: true, goneButNamed: [], newFolders: [] });
+  });
+
   it("knows a path written with ./ in front", async () => {
     write("AGENTS.md", "Deploy with `./scripts/deploy.sh`, see [notes](./docs/x.md). Not ../scripts/old.sh.\n");
     write("docs/x.md", "a");
@@ -155,13 +198,21 @@ describe("AGENTS.md compared with git", () => {
 describe("the text of AGENTS.md", () => {
   it("does not take a longer path or an ordinary word for a path that is gone", () => {
     const text = "Use src/rates.tsx and lib/src/rates.ts. The client pays.";
-    expect(findProjectRulesDrift({ text, gonePaths: ["src/rates.ts", "client"], topFoldersThen: [], topFoldersNow: [] }).goneButNamed).toEqual([]);
+    expect(findProjectRulesDrift({ text, gonePaths: ["src/rates.ts", "client"], foldersThen: [], foldersNow: [] }).goneButNamed).toEqual([]);
   });
 
-  it("has a limit of 100 lines and 8 KB", () => {
-    expect(measureProjectRules("x\n".repeat(100)).overLimit).toBe(false);
-    expect(measureProjectRules("x\n".repeat(101)).overLimit).toBe(true);
-    expect(measureProjectRules("ж".repeat(4097)).overLimit).toBe(true);
+  it("does not take a word of a sentence for a top folder that is gone", () => {
+    const gone = (text: string) => findProjectRulesDrift({
+      text, gonePaths: ["client"], foldersThen: ["src", "tests", "docs", "client"], foldersNow: ["src", "tests", "docs"],
+    }).goneButNamed;
+    expect(gone("src/ code, tests/ checks, docs/ texts. The client pays.")).toEqual([]);
+    expect(gone("src/ code, tests/ checks, docs/ texts, client/ the page.")).toEqual(["client"]);
+  });
+
+  it("has a limit of 150 lines and 12 KB", () => {
+    expect(measureProjectRules("x\n".repeat(150)).overLimit).toBe(false);
+    expect(measureProjectRules("x\n".repeat(151)).overLimit).toBe(true);
+    expect(measureProjectRules("ж".repeat(6145)).overLimit).toBe(true);
   });
 
   const state = (overrides: object) => describeAgentsFile({
@@ -173,11 +224,16 @@ describe("the text of AGENTS.md", () => {
     const missing = state({ exists: false, lineCount: 0, byteCount: 0 });
     expect(missing.state).toBe("missing");
     expect(missing.nextStep).toContain("write the file only after a yes");
+    const order = ["Project Overview", "Tech Stack", "Project Structure", "Key Entry Points", "Commands", "Documentation", "AI Context Files", "Agent Rules"]
+      .map((heading, index) => missing.nextStep.indexOf(`${index + 1}) ${heading}:`));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
     const old = state({ lineCount: 300, byteCount: 21000, overLimit: true, goneButNamed: ["src/a.ts"], newFolders: ["jobs"] });
     expect(old).toMatchObject({ state: "present", overLimit: true, goneButNamed: ["src/a.ts"], newFolders: ["jobs"] });
     expect(old.nextStep).toContain("do not rewrite it");
     expect(old.nextStep).toContain("300 lines and 21 KB");
     expect(old.nextStep).toContain("`src/a.ts`");
+    expect(old.nextStep).toContain("Project Structure, Key Entry Points");
   });
 
   it("is not called missing when it could not be read", () => {
