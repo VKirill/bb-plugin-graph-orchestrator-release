@@ -62,7 +62,7 @@ The title, body and comment of a pull request do not pass the scan of commits, s
 4. When BB refuses a start with limits, one limit is given up at a time: first the prepared agent, then the policy. The recorded `policyEnforcement` shows the result. A bare HTTP 500 counts as a refusal only for providers BB cannot limit; for the others it is a fault, and the stored start is repeated with all limits. When BB picks the provider itself, the same limits are asked for once more before one is given up.
 5. Every stage is also told in its own text what its role allows. BB drops the instructions of a plugin whose tools are withheld, and not every provider can withhold tools.
 
-Live probe of the exact payloads: the Claude reviewer had `Glob`, `Grep`, `Read` and one BB tool, and could neither run a command nor write a file. The Codex reviewer had no MCP servers and no plugin tools, but could still write. The coder had no code maps and no orchestrator tools.
+Live probe of the exact payloads: the Claude reviewer had `Glob`, `Grep`, `Read` and one BB tool, and could neither run a command nor write a file. The Codex reviewer had no MCP servers of BB and no plugin tools, but could still write. It also keeps the computer-use tool Codex brings itself: in the first live run a reviewer that was told not to use a shell read files through TextEdit. Since `v1.10.1` every read-only stage may read with plain commands, and no stage may operate desktop apps. The coder had no code maps and no orchestrator tools.
 
 Seeded review with the real prompt (one small change with four hidden defects, Opus 5.5, two runs each): reviewers with the new limits found 4 of 4 twice, in about 27 seconds; so did reviewers with the old rights, which had no file search tool.
 

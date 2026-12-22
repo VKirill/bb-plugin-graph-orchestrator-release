@@ -42,7 +42,7 @@ export const ROLE_POLICY_PROFILES: Readonly<Record<OrchestratorRole, RolePolicyP
     disallowedTools: ["Write", "Edit", "MultiEdit", "Bash", "NotebookEdit"],
     quietChild: false,
     instructions:
-      "Read-only coordinator. Inspect state and delegate work. Do not edit files, run shell commands, or write to any repository.",
+      "Read-only coordinator. Inspect state and delegate work. Do not edit files, run commands that change anything, or write to any repository.",
     launchTuning: { quietChild: false, role: "pm-readonly" },
   },
   "research-readonly": {
@@ -62,7 +62,7 @@ export const ROLE_POLICY_PROFILES: Readonly<Record<OrchestratorRole, RolePolicyP
     disallowedTools: ["Bash", "NotebookEdit"],
     quietChild: false,
     instructions:
-      "Documentation writer. Edit Markdown and documentation paths only (README, CHANGELOG, docs, wiki). Do not edit source code and do not run shell commands.",
+      "Documentation writer. Edit Markdown and documentation paths only (README, CHANGELOG, docs, wiki). Do not edit source code and use shell commands only to read.",
     launchTuning: { quietChild: false, role: "docs-writer" },
   },
   "code-worker": {
@@ -82,7 +82,7 @@ export const ROLE_POLICY_PROFILES: Readonly<Record<OrchestratorRole, RolePolicyP
     disallowedTools: ["Write", "Edit", "MultiEdit", "Bash", "NotebookEdit"],
     quietChild: true,
     instructions:
-      "Cold read-only reviewer. Verify claims against evidence and receipts. Do not edit files and do not run shell commands.",
+      "Cold read-only reviewer. Verify claims against evidence and receipts. Do not edit files and do not run commands that change anything.",
     launchTuning: { quietChild: true, role: "critic" },
   },
 };

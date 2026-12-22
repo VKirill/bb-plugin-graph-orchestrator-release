@@ -6,6 +6,17 @@ Format: `[version] — YYYY-MM-DD` · Every release MUST update this file and re
 
 ---
 
+## [1.10.1] — 2026-12-22
+
+### Why this release exists
+The first real run on 1.10.0 waited five minutes for its code reviewer on a 24-line change. Reviewers were told to run no shell commands, which is right for Claude Code, but a shell is the only way Codex reads files. The Codex reviewer therefore opened the files in TextEdit through its computer-use tool and got stuck in a dialog, on the owner's screen.
+
+### Fixed
+- **Every reviewer can read.** Read-only stages use their file tools, or plain reading commands (`cat`, `sed -n`, `rg`, `ls`) when they have none. Builds, tests and anything that writes stay forbidden.
+- **No stage may operate desktop apps or the screen.** Codex brings computer use on its own, so BB's limits do not remove it; every stage is told so. ADR-011, section 3, is corrected.
+
+---
+
 ## [1.10.0] — 2026-12-22
 
 ### Why this release exists
