@@ -23,3 +23,4 @@ Every architectural decision in `bb-plugin-graph-orchestrator` is recorded here 
 | [ADR-012](ADR-012-task-cards-and-route-by-files.md) | Accepted | Task Cards, a Route Chosen by Files & Findings That Keep Their Number | 21-run timing audit, 87-review prompt audit, first live run on v1.10, BMAD, SMA, Nick and hive orchestrators |
 | [ADR-013](ADR-013-stage-results-as-a-form.md) | Accepted | Stage Results Come in a Form, Text Is the Way Out | First live run with cards, owner review of v1.11, Nick, SMA, lee-to and hive orchestrators |
 | [ADR-014](ADR-014-why-a-line-exists.md) | Accepted | A Line of Code Leads to Its Reason, and AGENTS.md Stays Small | Owner questions of 2026-12-22, 16 public AGENTS.md histories, writing rules of nine systems, 59 own projects compared with git |
+| [ADR-015](ADR-015-accepted-cards-do-not-wait.md) | Accepted | Accepted Cards Do Not Wait for a Stuck One | Timings of the first three live runs with cards |

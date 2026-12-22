@@ -41,6 +41,37 @@ export function isPathPattern(path: string): boolean {
   return /[*?]|\{[^{}]*,[^{}]*\}/.test(path);
 }
 
+/** The fixed part of an owned path: `src/core/**` and `src/core/*.ts` both own `src/core`. */
+export function ownedPathRoot(path: string): string {
+  const segments = repoPathKey(path).split("/");
+  // Braces may hold a slash, so the whole path is asked first and then cut where the pattern begins.
+  const firstGlob = isPathPattern(path) ? segments.findIndex(segment => /[*?{]/.test(segment)) : -1;
+  return (firstGlob < 0 ? segments : segments.slice(0, firstGlob)).join("/");
+}
+
+export function handoffOwnsPathsOverlap(left: readonly string[], right: readonly string[]): boolean {
+  for (const leftPath of left) {
+    for (const rightPath of right) {
+      if (repoPathKey(leftPath) === "" || repoPathKey(rightPath) === "") {
+        continue;
+      }
+      const normalizedLeft = ownedPathRoot(leftPath);
+      const normalizedRight = ownedPathRoot(rightPath);
+      if (
+        // A pattern such as `**/*.test.ts` can match anywhere in the repository.
+        normalizedLeft === "" ||
+        normalizedRight === "" ||
+        normalizedLeft === normalizedRight ||
+        normalizedLeft.startsWith(normalizedRight + "/") ||
+        normalizedRight.startsWith(normalizedLeft + "/")
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** Tests, documents and lock files come along with a change; they do not make it bigger. */
 export function classifyRepoPath(rawPath: string): RepoPathKind {
   const path = normalizeRepoPath(rawPath);

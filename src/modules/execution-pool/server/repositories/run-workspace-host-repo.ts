@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
 import {
-  copyFile, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, unlink, utimes, writeFile,
+  copyFile, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, symlink, unlink, utimes, writeFile,
 } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -15,6 +15,7 @@ import {
   restoreReviewedFilesHostInputSchema,
   writeReviewChangeHostInputSchema,
   addRunPassportHostInputSchema,
+  takeOutTaskFilesHostInputSchema,
   writeRunPlanHostInputSchema,
   type CreateRunWorkspaceHostInput,
   type CreateRunWorkspaceHostOutput,
@@ -29,6 +30,8 @@ import {
   type WriteReviewChangeHostOutput,
   type AddRunPassportHostInput,
   type AddRunPassportHostOutput,
+  type TakeOutTaskFilesHostInput,
+  type TakeOutTaskFilesHostOutput,
   type WriteRunPlanHostInput,
   type WriteRunPlanHostOutput,
   RUN_FILES_DIR,
@@ -1025,6 +1028,196 @@ export async function addRunPassportOnHost(
   }
 }
 
+/** A new folder next to a copy for what is taken out of it. */
+async function newLeftoversFolder(copyRoot: string, tree: string): Promise<string> {
+  const leftovers = copyRoot + LEFTOVERS_SUFFIX;
+  if (await lstat(leftovers).then((entry) => !entry.isDirectory(), () => false)) {
+    throw new GitError(leftovers + " is not a folder, so nothing can be kept there");
+  }
+  const savedAs = path.join(leftovers, tree.slice(0, 12) + "-" + randomBytes(3).toString("hex"));
+  await mkdir(savedAs, { recursive: true });
+  return savedAs;
+}
+
+async function moveAside(copyRoot: string, savedAs: string, file: string): Promise<void> {
+  let kept = path.join(savedAs, "files", file);
+  // A folder can be emptied file by file and then be in the way itself.
+  for (let more = 2; await pathExists(kept); more += 1) kept = path.join(savedAs, "files-" + String(more), file);
+  await mkdir(path.dirname(kept), { recursive: true });
+  await rename(path.join(copyRoot, file), kept);
+}
+
+/** The first place on the way to a file where something else stands, so that git would write over it or delete it. */
+async function whatStandsInTheWay(copyRoot: string, file: string): Promise<string | null> {
+  const parts = file.split("/");
+  for (let depth = 1; depth <= parts.length; depth += 1) {
+    const place = parts.slice(0, depth).join("/");
+    const entry = await lstat(path.join(copyRoot, place)).catch(() => null);
+    if (entry === null) return null;
+    if (entry.isDirectory() !== (depth < parts.length)) return place;
+  }
+  return null;
+}
+
+/** The files as they were when the first call for these tasks kept them; later calls add commits after that one. */
+async function firstKeptTree(copyRoot: string, branchName: string, marker: string, call: GitCallOptions): Promise<string> {
+  let commit = "refs/heads/" + branchName;
+  for (;;) {
+    const parent = await gitCommitOrNull(copyRoot, commit + "^", call);
+    if (parent === null) break;
+    const message = await git(copyRoot, ["log", "-1", "--format=%B", parent], call);
+    if (!message.split(/\r?\n/).includes(marker)) break;
+    commit = parent;
+  }
+  return treeOf(copyRoot, commit, call);
+}
+
+/** The branch an earlier call for the same tasks made, when its answer was lost on the way. */
+async function findSetAsideBranch(copyRoot: string, wanted: string, marker: string, call: GitCallOptions): Promise<string | null> {
+  const names = await git(copyRoot, [
+    "for-each-ref", "--format=%(refname:short)", "refs/heads/" + wanted, "refs/heads/" + wanted + "-*",
+  ], call);
+  for (const name of names.split(/\r?\n/).filter(Boolean)) {
+    const message = await git(copyRoot, ["log", "-1", "--format=%B", "refs/heads/" + name], call);
+    if (message.split(/\r?\n/).includes(marker)) return name;
+  }
+  return null;
+}
+
+/** Adds files of a snapshot to the branch: an earlier call stopped half way, and these are not on it yet. */
+async function keepMoreOnBranch(
+  copyRoot: string, branchName: string, snapshot: string, files: readonly string[], call: GitCallOptions,
+): Promise<void> {
+  const ref = "refs/heads/" + branchName;
+  const indexFile = path.join(await gitDirOf(copyRoot, call), "graph-orchestrator-index-" + randomBytes(6).toString("hex"));
+  const own = { ...call, env: { GIT_INDEX_FILE: indexFile } };
+  try {
+    await git(copyRoot, ["read-tree", ref], own);
+    for (let start = 0; start < files.length; start += 200) {
+      const entries = splitNul(await git(copyRoot, ["ls-tree", "-z", snapshot, "--", ...files.slice(start, start + 200)], call));
+      const added = entries.flatMap((entry) => {
+        const [, mode, object, file] = /^(\d+) \w+ (\w+)\t([\s\S]+)$/.exec(entry)!;
+        return ["--cacheinfo", [mode, object, file].join(",")];
+      });
+      await git(copyRoot, ["update-index", "--add", "--replace", ...added], own);
+    }
+    const message = await git(copyRoot, ["log", "-1", "--format=%B", ref], call);
+    const commit = (await git(copyRoot, [
+      "commit-tree", await writeTree(copyRoot, own), "-p", ref, "-m", message.trim(),
+    ], call)).trim();
+    await git(copyRoot, ["update-ref", ref, commit], call);
+  } finally {
+    await unlink(indexFile).catch(() => undefined);
+    await unlink(indexFile + ".lock").catch(() => undefined);
+  }
+}
+
+/**
+ * Takes the files of tasks that left a run out of its copy: they are again as they were at the start.
+ * Everything the copy held before is kept in a commit on a branch of its own, so no work is lost. What
+ * git does not keep, such as files it ignored or a repository of its own, is moved next to the copy.
+ */
+export async function takeOutTaskFilesOnHost(
+  input: TakeOutTaskFilesHostInput,
+  options: RunWorkspaceHostOptions = {},
+): Promise<TakeOutTaskFilesHostOutput> {
+  const { workspacePath, roots, branchName: wanted, runId, ...parsed } = takeOutTaskFilesHostInputSchema.parse(input);
+  const logger = options.logger ?? createLogger("RunWorkspaceHostRepo");
+  const call = { signal: options.signal };
+  try {
+    const copyRoot = (await git(workspacePath, ["rev-parse", "--show-toplevel"], call)).replace(/\r?\n$/, "");
+    if (await readRunMeta(copyRoot, call) === null) throw new GitError("the folder was not created by the orchestrator");
+    const prefix = (await git(workspacePath, ["rev-parse", "--show-prefix"], call)).replace(/\r?\n$/, "");
+    const baseCommit = await gitCommitOrNull(copyRoot, parsed.baseCommit, call);
+    if (baseCommit === null) throw new GitError("the start commit " + parsed.baseCommit + " does not exist in " + copyRoot);
+    const isTheirs = (file: string): boolean => {
+      if (!file.startsWith(prefix)) return false;
+      const key = file.slice(prefix.length).toLowerCase();
+      return roots.some((root) => key === root || key.startsWith(root + "/"));
+    };
+    const changedBetween = async (from: string, to: string): Promise<Array<{ status: string; file: string }>> => {
+      const entries = splitNul(await git(copyRoot, [
+        "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-status", "-z", from, to,
+      ], call));
+      return entries.flatMap((status, index) => index % 2 === 0 ? [{ status, file: entries[index + 1]! }] : []);
+    };
+
+    const before = await writeFolderTree(copyRoot, options.signal);
+    const theirs = (await changedBetween(baseCommit, before)).filter(({ file }) => isTheirs(file));
+    // It names the files too: another task of the same run can have a branch of a similar name.
+    const marker = "Set-Aside-From-Run: " + runId + " files " +
+      createHash("sha256").update(JSON.stringify([...roots].sort())).digest("hex").slice(0, 16);
+    let branchName = await findSetAsideBranch(copyRoot, wanted, marker, call);
+    // An earlier call may have taken a .gitignore away already: what it had hidden is in `before` then.
+    const atFirst = branchName === null ? before : await firstKeptTree(copyRoot, branchName, marker, call);
+    if (branchName === null) {
+      const head = (await git(copyRoot, ["rev-parse", "HEAD"], call)).trim();
+      const kept = (await git(copyRoot, [
+        "commit-tree", before, "-p", head, "-m", "chore(orchestrator): work that left the run with open findings", "-m", marker,
+      ], call)).trim();
+      branchName = await claimBranch(copyRoot, wanted, kept, call);
+    } else {
+      const present = new Set(theirs.filter(({ status }) => status !== "D").map(({ file }) => file));
+      const missing = (await changedBetween("refs/heads/" + branchName, before)).map(({ file }) => file).filter((file) => present.has(file));
+      if (missing.length > 0) await keepMoreOnBranch(copyRoot, branchName, before, missing, call);
+    }
+    let savedAs: string | null = null;
+    const putNextToCopy = async (file: string): Promise<void> => {
+      savedAs ??= await newLeftoversFolder(copyRoot, before);
+      await moveAside(copyRoot, savedAs, file);
+    };
+
+    const added = theirs.filter(({ status }) => status === "A").map(({ file }) => file);
+    for (const file of added) {
+      // A repository inside the folder is one entry for git, and the branch holds only its name.
+      if ((await lstat(path.join(copyRoot, file))).isDirectory()) await putNextToCopy(file);
+      else await unlink(path.join(copyRoot, file));
+      // A folder that only they needed can stand where a file has to come back.
+      for (let folder = path.dirname(file); folder !== "."; folder = path.dirname(folder)) {
+        if (!await rmdir(path.join(copyRoot, folder)).then(() => true, () => false)) break;
+      }
+    }
+    // The index as well: where a disk does not tell upper from lower case, git keeps the spelling it finds there.
+    for (let start = 0; start < added.length; start += 200) {
+      await git(copyRoot, [
+        "--literal-pathspecs", "rm", "-r", "-f", "-q", "--cached", "--ignore-unmatch", "--", ...added.slice(start, start + 200),
+      ], call);
+    }
+    for (const { file } of theirs.filter(({ status }) => status === "D")) {
+      // Git ignores it, or it would not count as deleted; so the branch does not hold it.
+      const place = await whatStandsInTheWay(copyRoot, file) ?? (await pathExists(path.join(copyRoot, file)) ? file : null);
+      if (place !== null) await putNextToCopy(place);
+    }
+    const changed = theirs.filter(({ status }) => status !== "A").map(({ file }) => file);
+    for (let start = 0; start < changed.length; start += 200) {
+      await git(copyRoot, [
+        "--literal-pathspecs", "restore", "--source=" + baseCommit, "--staged", "--worktree", "--", ...changed.slice(start, start + 200),
+      ], call);
+    }
+
+    let after = await writeFolderTree(copyRoot, options.signal);
+    // Files their .gitignore had hidden show up now. Nobody checked them, so they do not stay.
+    const newToStart = new Set((await changedBetween(baseCommit, after)).filter(({ status }) => status === "A").map(({ file }) => file));
+    const revealed = new Set((await changedBetween(atFirst, after))
+      .filter(({ status, file }) => status === "A" && newToStart.has(file)).map(({ file }) => file));
+    for (const file of revealed) await putNextToCopy(file);
+    if (revealed.size > 0) after = await writeFolderTree(copyRoot, options.signal);
+    const left = (await changedBetween(baseCommit, after)).filter(({ file }) => isTheirs(file));
+    const touched = (await changedBetween(before, after)).filter(({ file }) => !isTheirs(file) && !revealed.has(file));
+    if (left.length + touched.length > 0) {
+      throw new GitError("the files could not be put back to the start: " +
+        [...left, ...touched].slice(0, 5).map(({ file }) => file).join(", ") + "; everything is kept on " + branchName);
+    }
+    if (savedAs !== null) {
+      logger.warn("takeOutTaskFiles", "Files that git does not keep were moved next to the copy", { runId, branchName, savedAs });
+    }
+    const files = (await changedBetween(baseCommit, "refs/heads/" + branchName)).map(({ file }) => file).filter(isTheirs);
+    return { ok: true, error: null, branchName, files: files.slice(0, OTHER_PATHS_LIMIT) };
+  } catch (error) {
+    return { ok: false, error: errorText(error), branchName: null, files: [] };
+  }
+}
+
 /**
  * Puts the files of a run's own copy back to what was checked and reviewed. A reviewer that can run
  * commands may leave reports or edits behind, and none of them was checked. Everything that is taken
@@ -1058,40 +1251,21 @@ export async function restoreReviewedFilesOnHost(
     const files = [...added, ...changed];
     if (files.length === 0 || checkOnly === true) return { ok: true, error: null, files, savedAs: null };
 
-    const leftovers = copyRoot + LEFTOVERS_SUFFIX;
-    if (await lstat(leftovers).then((entry) => !entry.isDirectory(), () => false)) {
-      throw new GitError(leftovers + " is not a folder, so nothing can be kept there");
-    }
-    const savedAs = path.join(leftovers, current.slice(0, 12) + "-" + randomBytes(3).toString("hex"));
-    await mkdir(savedAs, { recursive: true });
+    const savedAs = await newLeftoversFolder(copyRoot, current);
     await writeFile(path.join(savedAs, "change.patch"), await gitBytes(copyRoot, [...diff, "--binary", tree, current], call));
-    const setAside = async (file: string): Promise<void> => {
-      let kept = path.join(savedAs, "files", file);
-      // A folder can be emptied file by file and then be in the way itself.
-      for (let more = 2; await pathExists(kept); more += 1) kept = path.join(savedAs, "files-" + String(more), file);
-      await mkdir(path.dirname(kept), { recursive: true });
-      await rename(path.join(copyRoot, file), kept);
-    };
     // New files first: one of them can stand where a reviewed folder was. The files themselves are kept, because
     // a filter of the project can make git store, and the patch show, less than they hold.
     for (const file of added) {
-      if (await pathExists(path.join(copyRoot, file))) await setAside(file);
+      if (await pathExists(path.join(copyRoot, file))) await moveAside(copyRoot, savedAs, file);
     }
     for (const file of changed) {
       // The patch does not hold what git ignores, so whatever still stands in the way is moved, not deleted.
-      const parts = file.split("/");
-      for (let depth = 1; depth <= parts.length; depth += 1) {
-        const place = parts.slice(0, depth).join("/");
-        const entry = await lstat(path.join(copyRoot, place)).catch(() => null);
-        if (entry === null) break;
-        if (entry.isDirectory() !== (depth < parts.length)) {
-          if (depth < parts.length || entry.isDirectory()) await setAside(place);
-          break;
-        }
-        if (depth === parts.length && entry.isFile()) {
-          await mkdir(path.dirname(path.join(savedAs, "files", file)), { recursive: true });
-          await copyFile(path.join(copyRoot, file), path.join(savedAs, "files", file), constants.COPYFILE_FICLONE);
-        }
+      const place = await whatStandsInTheWay(copyRoot, file);
+      if (place !== null) {
+        await moveAside(copyRoot, savedAs, place);
+      } else if (await lstat(path.join(copyRoot, file)).then((entry) => entry.isFile(), () => false)) {
+        await mkdir(path.dirname(path.join(savedAs, "files", file)), { recursive: true });
+        await copyFile(path.join(copyRoot, file), path.join(savedAs, "files", file), constants.COPYFILE_FICLONE);
       }
     }
     for (let start = 0; start < changed.length; start += 200) {

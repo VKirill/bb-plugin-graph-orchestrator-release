@@ -415,6 +415,8 @@ export const inspectRepoGroundingHostOutputSchema = z.strictObject({
   architectureMarkdown: z.string().nullable(),
   inFlightMarkdown: z.string().nullable(),
   adrFiles: z.array(repoGroundingAdrFileSchema),
+  /** All decision records of the project; `adrFiles` leaves out the oldest of a long list. */
+  adrCount: z.number().int().nonnegative().optional(),
   roadmapMarkdown: z.string().nullable().default(null),
   ideasMarkdown: z.string().nullable().default(null),
   rulesMarkdown: z.string().nullable().default(null),

@@ -764,6 +764,15 @@ function renderAdrBody(params: {
   ].join("\n");
 }
 
+export function decisionRecordCount(inspection: InspectRepoGroundingHostOutput): number {
+  return inspection.adrCount ?? inspection.adrFiles.length;
+}
+
+function hasOwnDecisionRecords(inspection: InspectRepoGroundingHostOutput): boolean {
+  return decisionRecordCount(inspection) > inspection.adrFiles.length ||
+    inspection.adrFiles.some((file) => !file.relPath.startsWith(ONBOARDING_WIKI_PATHS.decisionsDir + "/"));
+}
+
 export function generateOnboardingArtifacts(params: GenerateOnboardingArtifactsParams): GeneratedOnboardingArtifacts {
   const nowMs = params.nowMs ?? 0;
   const inspection = params.inspection;
@@ -881,7 +890,8 @@ export function generateOnboardingArtifacts(params: GenerateOnboardingArtifactsP
     { relPath: ONBOARDING_WIKI_PATHS.roadmap, content: roadmapMarkdown },
     { relPath: ONBOARDING_WIKI_PATHS.ideas, content: ideasMarkdown },
     { relPath: ONBOARDING_WIKI_PATHS.inFlight, content: inFlightMarkdown },
-    { relPath: adrRelPath, content: adrMarkdown },
+    // Beside the project's own records a starter record would be a second, competing source.
+    ...(inspection && hasOwnDecisionRecords(inspection) ? [] : [{ relPath: adrRelPath, content: adrMarkdown }]),
   ];
 
   return {
@@ -1057,7 +1067,7 @@ export function buildProjectPassport(params: BuildProjectPassportParams): PmGetP
     architectureSummary: extractArchitectureSummary(architectureMarkdown, aiFactoryArchitecture),
     targetArchitecture: extractTargetArchitecture(architectureMarkdown) ?? extractTargetArchitecture(aiFactoryArchitecture),
     noGos: parsedProductMap.noGos,
-    adrCount: params.adrCount ?? inspection?.adrFiles.length ?? 0,
+    adrCount: params.adrCount ?? (inspection ? decisionRecordCount(inspection) : 0),
     roadmapMilestones,
     ideasCount: parseIdeasList(ideasMarkdown).length,
     hasAiFactory: [aiFactoryDescription, aiFactoryArchitecture, aiFactoryRoadmap].some((markdown) => markdown !== null),

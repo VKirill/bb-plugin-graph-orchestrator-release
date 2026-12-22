@@ -101,6 +101,12 @@ function render(input: RunPassportInput, room: Room): string {
       ...(why === undefined ? [] : ["  - Why so: " + short(why, room.text)]),
     ];
   });
+  const left = (pipeline.setAside ?? []).flatMap((entry) => [
+    ...entry.tasks.map((task) => "- **" + task.nodeId + "** " + short(task.title, room.text) +
+      (entry.stuck.includes(task.nodeId) ? "" : " (went along with " + entry.stuck.join(", ") + ")")),
+    ...(entry.branchName === null ? [] : ["  - Work kept on the local branch `" + short(entry.branchName, 200) + "`"]),
+    ...limited(entry.findings.map((finding) => "  - Open: " + short(finding, room.text)), 3),
+  ]);
   const plan = threads.filter((thread) => thread.stage === "spec_architect" || thread.stage === "recovery_architect")
     .map(whyOf).filter(Boolean).map((why) => "- Plan: " + short(why, room.text));
   const repairs = threads.filter((thread) => thread.stage === "fixer")
@@ -118,6 +124,7 @@ function render(input: RunPassportInput, room: Room): string {
     ...(coders === "" ? [] : ["- Coders: " + coders + (reviewers === "" ? "" : "; reviewers: " + reviewers)]),
     ...section("Request", [short(pipeline.goal, room.goal)]),
     ...section("Cards", limited(cards, room.items * 2)),
+    ...section("Not delivered", limited(left, room.items * 2)),
     ...section("Choices", limited([...plan, ...repairs], room.items)),
     ...section("Findings of the reviews", limited(findings, room.items)),
     ...(decision === undefined ? [] : section("Decision record", [

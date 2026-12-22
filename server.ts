@@ -757,6 +757,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     deliverAndCleanup: (input) => gitDeliveryService.deliverAndCleanup(input),
     releaseRunWorkspace: (pipeline) => runWorkspaceService.release(pipeline),
     writePlan: (pipeline) => runWorkspaceService.writePlan(pipeline),
+    takeOutTaskFiles: (pipeline, entry) => runWorkspaceService.takeOutTaskFiles(pipeline, entry),
     restoreReviewedFiles: (pipeline, tree) => runWorkspaceService.restoreReviewedFiles(pipeline, tree),
     findUncheckedFiles: (pipeline, tree) => runWorkspaceService.findUncheckedFiles(pipeline, tree),
     checkProjectRules: async (pipeline, commit) => {

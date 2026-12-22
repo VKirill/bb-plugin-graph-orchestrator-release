@@ -1,5 +1,5 @@
 import { handoffStageSchema, type HandoffPipelineRecord, type HandoffStage } from "@/src/contracts/handoff-schemas";
-import { STAGE_RESULT_TOOL_NAME, stageResultInputSchema, type StageResult } from "@/src/contracts/stage-result-schemas";
+import { STAGE_RESULT_TOOL_NAME, WHOLE_CHANGE, stageResultInputSchema, type StageResult } from "@/src/contracts/stage-result-schemas";
 import { z } from "zod";
 import { CHOOSING_STAGES } from "./handoff-prompts";
 import { planProblems, validateHandoffWaveTaskGraph, type StructuredHandoffVerdict } from "./handoff-state-machine";
@@ -17,13 +17,13 @@ const DRAFT_STAGES: ReadonlySet<HandoffStage> = new Set(["content_draft", "conte
 
 /** Every stage sees only the fields it may fill in. */
 export function stageResultParameters(stage: HandoffStage): Record<string, unknown> {
-  const { lane, waveTasks, why, decisionRecord, ...common } = stageResultInputSchema.shape;
+  const { lane, waveTasks, why, decisionRecord, openTasks, ...common } = stageResultInputSchema.shape;
   const shape = z.strictObject({
     ...common,
     ...(stage === "merge_judge" ? { lane: lane.unwrap() } : {}),
     ...(stage === "spec_architect" ? { waveTasks } : {}),
     ...(CHOOSING_STAGES.has(stage) ? { why } : {}),
-    ...(stage === "review_fanout" ? { decisionRecord } : {}),
+    ...(stage === "review_fanout" ? { openTasks, decisionRecord } : {}),
   });
   return z.toJSONSchema(shape, { io: "input" }) as Record<string, unknown>;
 }
@@ -66,6 +66,16 @@ export function stageResultProblems(
   }
   if (stopsForOwner && result.status === "pass") {
     problems.push(`stopReason is ${result.stopReason ?? ""}, but status is pass: a run that waits for the owner is blocked`);
+  }
+  if (stage === "review_fanout" && result.status !== "pass" && pipeline.waveTasks.length > 1) {
+    const ids = pipeline.waveTasks.map(task => task.nodeId);
+    const named = result.openTasks ?? [];
+    const unknown = named.filter(name => name !== WHOLE_CHANGE && !ids.includes(name));
+    if (named.length === 0) {
+      problems.push(`openTasks is missing: name every task one of your blockers belongs to (${ids.join(", ")}), or ${WHOLE_CHANGE} when one belongs to no single task`);
+    } else if (unknown.length > 0) {
+      problems.push(`openTasks names ${unknown.join(", ")}, but the tasks are ${ids.join(", ")}; ${WHOLE_CHANGE} stands for a blocker that belongs to no single task`);
+    }
   }
   if (stage === "merge_judge") {
     if (result.lane === undefined) {

@@ -9,6 +9,7 @@ import {
   type HandoffPipelineRecord,
   type HandoffPipelineStatus,
   type HandoffRouteKind,
+  type HandoffSetAside,
   type HandoffStage,
   type HandoffStageThreadRecord,
   type HandoffVerdictStatus,
@@ -32,7 +33,8 @@ import {
   splitFindingLabel,
   stripFindingLabel,
 } from "./autonomy-and-feedback";
-import { changeStayedTiny, classifyRepoPath, isPathPattern, normalizeRepoPath, repoPathKey, reviewersForRoutePlan, riskTagsOfPaths } from "./route-plan";
+import { changeStayedTiny, classifyRepoPath, normalizeRepoPath, handoffOwnsPathsOverlap, reviewersForRoutePlan, riskTagsOfPaths } from "./route-plan";
+import { idsOfSetAside, SET_ASIDE_AFTER_REPAIRS, setAsideCheck, setTasksAside, tasksWithOpenFindings } from "./set-aside";
 import { namesUncheckedParts } from "./stage0-checks";
 import { taskSizeProblems } from "./task-cards";
 
@@ -143,6 +145,7 @@ export type HandoffPlannerAction =
       humanStopReason?: HandoffHumanStopReason | null;
       ownerNeed?: string | null;
       waveTasks?: HandoffWaveTask[];
+      setAside?: HandoffSetAside[];
       error?: string | null;
     };
 
@@ -439,37 +442,6 @@ export function extractStructuredHandoffVerdict(assistantText: string | null, st
     stopReason: parsedStopReason ?? null,
     ownerNeed,
   };
-}
-
-/** The fixed part of an owned path: `src/core/**` and `src/core/*.ts` both own `src/core`. */
-function ownedPathRoot(path: string): string {
-  const segments = repoPathKey(path).split("/");
-  // Braces may hold a slash, so the whole path is asked first and then cut where the pattern begins.
-  const firstGlob = isPathPattern(path) ? segments.findIndex(segment => /[*?{]/.test(segment)) : -1;
-  return (firstGlob < 0 ? segments : segments.slice(0, firstGlob)).join("/");
-}
-
-export function handoffOwnsPathsOverlap(left: readonly string[], right: readonly string[]): boolean {
-  for (const leftPath of left) {
-    for (const rightPath of right) {
-      if (repoPathKey(leftPath) === "" || repoPathKey(rightPath) === "") {
-        continue;
-      }
-      const normalizedLeft = ownedPathRoot(leftPath);
-      const normalizedRight = ownedPathRoot(rightPath);
-      if (
-        // A pattern such as `**/*.test.ts` can match anywhere in the repository.
-        normalizedLeft === "" ||
-        normalizedRight === "" ||
-        normalizedLeft === normalizedRight ||
-        normalizedLeft.startsWith(normalizedRight + "/") ||
-        normalizedRight.startsWith(normalizedLeft + "/")
-      ) {
-        return true;
-      }
-    }
-  }
-  return false;
 }
 
 export function selectNextWaveTasksToDispatch(
@@ -932,7 +904,7 @@ function infrastructureReplacementBlockers(
     }
   }
   if (record.nodeId !== null) {
-    const worker = latestWaveRecordsByNode(stageThreads).find((candidate) => candidate.nodeId === record.nodeId);
+    const worker = latestWaveRecordsByNode(pipeline, stageThreads).find((candidate) => candidate.nodeId === record.nodeId);
     if (worker !== undefined) {
       return uniqueStrings(worker.blockers.length > 0 ? worker.blockers : [recordFailureReason(worker)]);
     }
@@ -1265,6 +1237,8 @@ export interface HandoffTransitionRuntimeContext {
   projectContextSummary?: string;
   acceptedFindingIds?: ReadonlySet<string>;
   directQuickLoopDelivery?: boolean;
+  /** Tasks the reviewers named for their findings, by chat. */
+  openTasksOf?: ReadonlyMap<string, readonly string[]>;
   /** The architect handed in this plan as a form, so its size was already dealt with while the agent worked. */
   planCheckedByForm?: boolean;
 }
@@ -1395,7 +1369,10 @@ function completePipelineActions(
       status: "completed",
       error: null,
     },
-    notifyAction(pipeline, "info", "Autonomous handoff completed", summary),
+    notifyAction(
+      pipeline, "info", "Autonomous handoff completed",
+      ((pipeline.setAside ?? []).length === 0 ? "" : "Without " + idsOfSetAside(pipeline).join(", ") + ", which left the run. ") + summary,
+    ),
   ];
 }
 
@@ -1902,6 +1879,10 @@ function waveClosingRecoveryActions(
     : round > 0 && closingNoProgressStreak(pipeline, blockers) >= 2
       ? "no_progress" as const
       : null;
+  if (originNodeId !== null && repairsOfOneTask(pipeline, stageThreads, originNodeId) >= SET_ASIDE_AFTER_REPAIRS) {
+    const goOn = waveSetAsideActions(pipeline, stageThreads, originNodeId, blockers);
+    if (goOn !== null) return goOn;
+  }
   if (stopReason !== null) {
     const reasonText = stopReason === "cap_reached"
       ? "Wave recovery stopped because the four-round closing cap was reached with open items remaining: " +
@@ -2204,6 +2185,7 @@ function canSpawnRecoveryArchitect(
   stageThreads: readonly HandoffStageThreadRecord[],
   blockers: readonly string[],
   currentRound: number,
+  isLastAttempt = false,
 ): boolean {
   if (countLlmStageSpawns(stageThreads) >= MAX_TOTAL_STAGE_SPAWNS) {
     return false;
@@ -2212,7 +2194,7 @@ function canSpawnRecoveryArchitect(
     return false;
   }
   const budget = resolveFixTierBudget(pipeline);
-  if (budget.twoTier && budget.fixerAttempts > 0 && currentRound <= budget.coderAttempts) {
+  if (!isLastAttempt && budget.twoTier && budget.fixerAttempts > 0 && currentRound <= budget.coderAttempts) {
     return false;
   }
   return detectRepeatedBlockerLoop(stageThreads, blockers, currentRound);
@@ -2597,11 +2579,13 @@ function progressPlanCritic(
 }
 
 function latestWaveRecordsByNode(
+  pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
 ): HandoffStageThreadRecord[] {
   const latestWaveRecordByNode = new Map<string, HandoffStageThreadRecord>();
+  const left = new Set(idsOfSetAside(pipeline));
   for (const record of stageThreads) {
-    if (record.stage !== "wave_exec") {
+    if (record.stage !== "wave_exec" || (record.nodeId !== null && left.has(record.nodeId))) {
       continue;
     }
     latestWaveRecordByNode.set(record.nodeId ?? baseStageKeyOf(record.stageKey), record);
@@ -2700,7 +2684,7 @@ function progressWaveExecution(
     ? pipeline.currentWaveIndex
     : waveIndexes[0]!;
   // Keep only the latest attempt per nodeId so transient retries supersede earlier failed runs.
-  const latestWaveRecords = latestWaveRecordsByNode(stageThreads);
+  const latestWaveRecords = latestWaveRecordsByNode(pipeline, stageThreads);
   const closingFixed = new Set(repairedWaveNodeIds(pipeline, stageThreads));
   const wasClosingFixed = (record: HandoffStageThreadRecord): boolean =>
     record.nodeId !== null && closingFixed.has(record.nodeId);
@@ -2911,10 +2895,108 @@ function collectReviewEvidence(
   };
 }
 
+/** The parent chat learns it at once: the task can be reworked while the rest of the run is still checked. */
+function setAsideNotice(pipeline: HandoffPipelineRecord, entry: HandoffSetAside): HandoffPlannerAction {
+  const ids = entry.tasks.map(task => task.nodeId).join(", ");
+  return notifyAction(
+    pipeline, "warn", "The run goes on without " + ids,
+    ids + " still had open findings after the repairs, so the rest is finished without it. Findings and the local branch " +
+      "with the work so far: setAside in graph_orchestrator_handoff_status. Correct the card and start it as a run of its own " +
+      "once this one is delivered.",
+  );
+}
+
+/** Lets the other coders' tasks go on without one that nobody could finish. */
+function waveSetAsideActions(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  nodeId: string,
+  blockers: readonly string[],
+): HandoffPlannerAction[] | null {
+  const without = setTasksAside(pipeline, [nodeId], blockers);
+  if (without === null) return null;
+  // Waves run one after another: when this one is empty now, all before it are done.
+  const waves = without.pipeline.waveTasks.map(task => task.waveIndex);
+  const later = waves.filter(waveIndex => waveIndex >= pipeline.currentWaveIndex);
+  const currentWaveIndex = later.length > 0 ? Math.min(...later) : Math.max(...waves);
+  const resumed: HandoffPipelineRecord = { ...without.pipeline, stage: "wave_exec", closingRound: 0, currentWaveIndex };
+  return [
+    {
+      type: "mark_status",
+      stage: "wave_exec",
+      closingRound: 0,
+      currentWaveIndex,
+      waveTasks: resumed.waveTasks,
+      setAside: resumed.setAside ?? [],
+      error: null,
+    },
+    setAsideNotice(pipeline, without.entry),
+    ...progressWaveExecution(resumed, stageThreads),
+  ];
+}
+
+function repairsOfOneTask(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  nodeId: string,
+): number {
+  return stageThreads.filter(({ stage, nodeId: own }) => own === nodeId && (stage === "fixer" || stage === "recovery_architect")).length +
+    (pipeline.closingHistory ?? []).filter(({ originStage, originNodeId }) => originStage === "wave_exec" && originNodeId === nodeId).length;
+}
+
+/**
+ * Repairs after checks or reviews, counted anew once a task left: what is open after that was not open before.
+ * Those of a single coder's task came before anybody had read the change.
+ */
+function repairsOfTheWhole(pipeline: HandoffPipelineRecord, stageThreads: readonly HandoffStageThreadRecord[]): number {
+  const history = pipeline.closingHistory ?? [];
+  const lastLeft = Math.max(0, ...history.filter(({ originStage }) => originStage === "review_fanout").map(({ round }) => round));
+  const closing = history.filter(({ round, originStage }) => round > lastLeft && originStage === undefined &&
+    findStageThread(stageThreads, singletonStageKey("fixer", 0, round)) !== null).length;
+  if (lastLeft > 0) return closing;
+  let repairs = closing;
+  for (let round = 1; round <= pipeline.fixRound; round += 1) {
+    const record = findStageThread(stageThreads, singletonStageKey("fixer", round)) ??
+      findStageThread(stageThreads, singletonStageKey("recovery_architect", round));
+    if (record !== null && record.nodeId === null) repairs += 1;
+  }
+  return repairs;
+}
+
+/** Lets the accepted tasks go on without those that still have findings after the repairs. */
+function reviewSetAsideActions(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  stuck: readonly string[],
+  findings: readonly string[],
+): HandoffPlannerAction[] | null {
+  const without = setTasksAside(pipeline, stuck, findings);
+  if (without === null) return null;
+  // The accepted tasks were read in full already; what is left to look at is how they do alone. This round repairs
+  // nothing, so it may also follow the last repair: every such round makes the plan smaller.
+  const closing = startClosingRound(
+    without.pipeline, numberClosingItems(pipeline, stageThreads, [setAsideCheck(without.entry)]), { stage: "review_fanout" },
+  );
+  return [
+    {
+      type: "mark_status",
+      stage: "stage0_verify",
+      closingRound: activeClosingRound(closing),
+      closingHistory: closing.closingHistory ?? [],
+      waveTasks: closing.waveTasks,
+      setAside: closing.setAside ?? [],
+      error: null,
+    },
+    setAsideNotice(pipeline, without.entry),
+    ...runStage0Actions(closing),
+  ];
+}
+
 function progressReviewFanout(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
   acceptedFindingIds?: ReadonlySet<string>,
+  openTasksOf?: ReadonlyMap<string, readonly string[]>,
 ): HandoffPlannerAction[] {
   const criticKinds = effectiveReviewCriticKinds(pipeline, stageThreads);
   if (criticKinds.length === 0) {
@@ -2980,10 +3062,17 @@ function progressReviewFanout(
   if (missing.length > 0) {
     return spawnMergeJudgeActions(pipeline);
   }
-  if (activeClosingRound(pipeline) > 0) {
+  if (pipeline.routeKind === "docs" || clean) {
     return spawnMergeJudgeActions(pipeline);
   }
-  if (pipeline.routeKind === "docs" || clean) {
+  if (repairsOfTheWhole(pipeline, stageThreads) >= SET_ASIDE_AFTER_REPAIRS) {
+    const stuck = tasksWithOpenFindings(records.map(record => ({ record, openItems: openItemsOf(record) })), openTasksOf);
+    // The numbers of the regular rounds say nothing about what a closing round found.
+    const why = activeClosingRound(pipeline) > 0 ? blockers : numbered;
+    const goOn = stuck === null ? null : reviewSetAsideActions(pipeline, stageThreads, stuck, why);
+    if (goOn !== null) return goOn;
+  }
+  if (activeClosingRound(pipeline) > 0) {
     return spawnMergeJudgeActions(pipeline);
   }
   if (canSpawnRecoveryArchitect(pipeline, stageThreads, blockers, pipeline.fixRound)) {
@@ -3027,6 +3116,8 @@ function progressStage0Verify(
     if (
       activeClosingRound(pipeline) === 0 &&
       directQuickLoopDelivery &&
+      // Nobody has looked at how the rest does without a task that left.
+      (pipeline.setAside ?? []).length === 0 &&
       // Once a reviewer looked at the run, its findings need an answer.
       !stageThreads.some(candidate => candidate.stage === "review_fanout") &&
       !namesUncheckedParts(summary) &&
@@ -3110,7 +3201,7 @@ function pendingWaveRepair(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
 ): HandoffStageThreadRecord | undefined {
-  const repaired = new Set(repairedWaveNodeIds(pipeline, stageThreads));
+  const repaired = new Set([...repairedWaveNodeIds(pipeline, stageThreads), ...idsOfSetAside(pipeline)]);
   const pending = (record: HandoffStageThreadRecord): boolean =>
     record.nodeId !== null && !repaired.has(record.nodeId) &&
     record.status !== "running" && record.verdict !== "pass";
@@ -3118,7 +3209,7 @@ function pendingWaveRepair(
   if (previous !== null && pending(previous)) {
     return previous;
   }
-  const workers = latestWaveRecordsByNode(stageThreads).filter(pending);
+  const workers = latestWaveRecordsByNode(pipeline, stageThreads).filter(pending);
   return workers.find(worker => worker.verdict === "blocked") ?? workers[0];
 }
 
@@ -3346,9 +3437,13 @@ function progressFixer(
     // Remaining human stop: the fixer reported owner-only input or a No-Go boundary.
     return fixerOwnerStop;
   }
-  if (canSpawnRecoveryArchitect(pipeline, stageThreads, blockers, pipeline.fixRound)) {
+  const goOnWithout = record.nodeId !== null && repairsOfOneTask(pipeline, stageThreads, record.nodeId) >= SET_ASIDE_AFTER_REPAIRS
+    ? waveSetAsideActions(pipeline, stageThreads, record.nodeId, blockers)
+    : null;
+  if (canSpawnRecoveryArchitect(pipeline, stageThreads, blockers, pipeline.fixRound, goOnWithout !== null)) {
     return spawnRecoveryArchitectActions(pipeline, blockers, recordFailureReason(record), waveOrigin);
   }
+  if (goOnWithout !== null) return goOnWithout;
   if (pipeline.fixRound < fixBudget && countLlmStageSpawns(stageThreads) < MAX_TOTAL_STAGE_SPAWNS) {
     return spawnFixerActions(
       pipeline,
@@ -3984,7 +4079,7 @@ function progressPipeline(
     case "stage0_verify":
       return progressStage0Verify(pipeline, stageThreads, event, runtimeContext.directQuickLoopDelivery === true);
     case "review_fanout":
-      return progressReviewFanout(pipeline, stageThreads, acceptedFindingIds);
+      return progressReviewFanout(pipeline, stageThreads, acceptedFindingIds, runtimeContext.openTasksOf);
     case "fixer":
       return progressFixer(pipeline, stageThreads);
     case "recovery_architect":
@@ -4123,6 +4218,14 @@ export function planNextHandoffTransition(
       return finish([
         { type: "mark_status", stage, status: "running", error: null },
         ...progressPipeline({ ...resumed, stage }, stageThreads, { type: "pipeline.started" }),
+      ]);
+    }
+    if (lastThread.nodeId !== null && idsOfSetAside(resumed).includes(lastThread.nodeId)) {
+      // The last agent worked on a task that left since; the others go on where they were.
+      const others: HandoffPipelineRecord = { ...resumed, stage: "wave_exec" };
+      return finish([
+        { type: "mark_status", stage: "wave_exec", status: "running", error: null },
+        ...progressWaveExecution(others, stageThreads),
       ]);
     }
     if (lastThread.stage === "wave_exec") {

@@ -9,6 +9,9 @@ import {
 /** The only tool of the orchestrator an agent of a run gets. */
 export const STAGE_RESULT_TOOL_NAME = "graph_orchestrator_submit_result";
 
+/** Stands in `openTasks` for a problem that belongs to no single task. */
+export const WHOLE_CHANGE = "whole_change";
+
 /**
  * What an agent of a run hands in at the end. Fields instead of lines in its text: a wrong form comes
  * back to the agent with the reason while it still works, and nothing has to be guessed from wording.
@@ -20,6 +23,10 @@ export const stageResultInputSchema = z.strictObject({
   summary: z.string().trim().min(1).max(4000).describe("One or two sentences with the evidence"),
   blockers: z.array(z.string().trim().min(1).max(4000)).max(60).default([]).describe(
     "One entry per problem that holds the run, with its number when it has one and file:line. Empty when status is pass; remarks that hold nothing belong into your text",
+  ),
+  openTasks: z.array(z.string().trim().min(1).max(160)).max(200).optional().describe(
+    "Only a reviewer with blockers in a plan of several tasks: the nodeId of every task a blocker belongs to, or " + WHOLE_CHANGE +
+      " when one belongs to no single task. A task that is not named counts as accepted",
   ),
   lane: handoffMergeLaneSchema.optional().describe("Only the merge judge: green, yellow or red"),
   stopReason: z.enum(["none", "no_progress", "owner_input", "no_go"]).optional().describe(

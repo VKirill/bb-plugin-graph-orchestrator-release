@@ -49,6 +49,8 @@ import {
   writeReviewChangeHostOutputSchema,
   addRunPassportHostInputSchema,
   addRunPassportHostOutputSchema,
+  takeOutTaskFilesHostInputSchema,
+  takeOutTaskFilesHostOutputSchema,
   writeRunPlanHostInputSchema,
   writeRunPlanHostOutputSchema,
 } from "./run-workspace-schemas";
@@ -197,6 +199,10 @@ export const execHostEndpoints = {
   addRunPassport: {
     input: addRunPassportHostInputSchema,
     output: addRunPassportHostOutputSchema,
+  },
+  takeOutTaskFiles: {
+    input: takeOutTaskFilesHostInputSchema,
+    output: takeOutTaskFilesHostOutputSchema,
   },
 } as const;
 

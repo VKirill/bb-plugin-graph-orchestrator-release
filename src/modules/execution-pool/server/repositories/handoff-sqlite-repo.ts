@@ -13,6 +13,7 @@ import {
   type HandoffPipelineStatus,
   type HandoffQualityLoopMode,
   type HandoffRouteKind,
+  type HandoffSetAside,
   type HandoffRoutePlan,
   type HandoffSidebarThreadBadge,
   type HandoffStage,
@@ -135,6 +136,7 @@ export interface UpdateHandoffPipelineStateInput {
   humanStopReason?: HandoffHumanStopReason | null;
   ownerNeed?: string | null;
   waveTasks?: HandoffWaveTask[];
+  setAside?: HandoffSetAside[];
   error?: string | null;
   completedAt?: number | null;
 }
@@ -302,6 +304,7 @@ interface HandoffPipelineRow {
   run_workspace_json: string | null;
   review_change_json: string | null;
   route_plan_json: string | null;
+  set_aside_json: string | null;
   error: string | null;
   created_at: number;
   updated_at: number;
@@ -502,6 +505,7 @@ function toPipelineRecord(row: HandoffPipelineRow): HandoffPipelineRecord {
     reviewChange: row.review_change_json === null ? null : JSON.parse(row.review_change_json) as unknown,
     routePlan: row.route_plan_json === null ? null : JSON.parse(row.route_plan_json) as unknown,
     waveTasks: parseJsonArray(row.wave_tasks_json),
+    setAside: parseJsonArray(row.set_aside_json ?? "[]"),
     error: row.error,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -562,7 +566,7 @@ function pipelineSelectColumns(): string {
     "max_parallel_workers, pilot_first_required, parallel_research_enabled, risk_tier, quick_loop_eligible, allow_green_auto_advance, stage, status, fix_round, " +
     "current_wave_index, failed_stage, closing_round, closing_history_json, infrastructure_waits_json, infrastructure_interruption_counts_json, " +
     "spawn_recovery_stage, spawn_recovery_attempts, spawn_recovery_first_attempt_at, spawn_recovery_last_attempt_at, spawn_recovery_last_error, " +
-    "human_stop_reason, owner_need, wave_tasks_json, run_workspace_json, review_change_json, route_plan_json, error, created_at, updated_at, completed_at";
+    "human_stop_reason, owner_need, wave_tasks_json, run_workspace_json, review_change_json, route_plan_json, set_aside_json, error, created_at, updated_at, completed_at";
 }
 
 function stageThreadSelectColumns(): string {
@@ -696,6 +700,9 @@ export function createHandoffSqliteRepo(
           }
           if (!names.has("route_plan_json")) {
             db.exec("ALTER TABLE handoff_pipelines ADD COLUMN route_plan_json TEXT");
+          }
+          if (!names.has("set_aside_json")) {
+            db.exec("ALTER TABLE handoff_pipelines ADD COLUMN set_aside_json TEXT");
           }
           const stageColumns = db.prepare("PRAGMA table_info(handoff_stage_threads)").all() as Array<{ name: string }>;
           if (stageColumns.length > 0 && !stageColumns.some((column) => column.name === "owner_stop_json")) {
@@ -875,6 +882,10 @@ export function createHandoffSqliteRepo(
     if (input.waveTasks !== undefined) {
       assignments.push("wave_tasks_json = ?");
       values.push(stringifyJsonArray(input.waveTasks));
+    }
+    if (input.setAside !== undefined) {
+      assignments.push("set_aside_json = ?");
+      values.push(JSON.stringify(input.setAside));
     }
     if (input.error !== undefined) {
       assignments.push("error = ?");

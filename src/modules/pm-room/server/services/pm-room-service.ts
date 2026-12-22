@@ -40,6 +40,7 @@ import {
   buildProjectPassport,
   classifyProjectMode,
   computeDiscoveryBriefSha,
+  decisionRecordCount,
   evaluateDiscoveryGateG1,
   generateOnboardingArtifacts,
   parseAdrSummary,
@@ -572,7 +573,7 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       workspaceRoot: canonicalWorkspaceRoot,
       hostId,
     });
-    const adrCount = inspection.adrFiles.filter((file) => file.relPath !== onboardingAdrRelPath).length + 1;
+    const starterWritten = writeResult.writtenFiles.some((file) => file.relPath === onboardingAdrRelPath);
     const passport = buildProjectPassport({
       projectId: parsed.projectId,
       connected: true,
@@ -588,7 +589,7 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       aiFactoryDescriptionMarkdown: inspection.aiFactoryDescriptionMarkdown,
       aiFactoryArchitectureMarkdown: inspection.aiFactoryArchitectureMarkdown,
       aiFactoryRoadmapMarkdown: inspection.aiFactoryRoadmapMarkdown,
-      adrCount,
+      adrCount: decisionRecordCount(inspection) + (starterWritten ? 1 : 0),
     });
     logger.info("onboardProject", "Project onboarding artifacts written", {
       projectId: parsed.projectId,

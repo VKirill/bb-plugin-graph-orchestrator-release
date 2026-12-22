@@ -1,6 +1,7 @@
 import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import type { NightReviewerService } from "@/src/modules/night-reviewer/server";
+import { describeRunTimes } from "../../models/run-times";
 import type { RunWorkspaceService } from "../services/run-workspace-service";
 import type { HandoffDriverService } from "../services/handoff-driver-service";
 
@@ -171,13 +172,15 @@ export function registerHandoffCli(bb: BbPluginApi, deps: HandoffCliDeps): void 
                 return { exitCode: 0, stdout: JSON.stringify(detail, null, 2) + "\n" };
               }
               const pipeline = detail.pipeline;
+              const times = describeRunTimes(pipeline, detail.stageThreads, Date.now());
               const lines = [
                 pipeline.title + " (" + pipeline.runId + ")",
                 "status=" + pipeline.status + " stage=" + pipeline.stage +
                   " route=" + pipeline.routeKind + "/" + (pipeline.workType ?? "backend") +
                   " fixRound=" + String(pipeline.fixRound) + "/" + String(pipeline.maxFixRounds),
                 ...(detail.previewDirective === undefined ? [] : ["directive: " + detail.previewDirective]),
-                ...detail.stageThreads.map(formatStageLine),
+                ...detail.stageThreads.map((stage, index) => formatStageLine(stage) + " " + times.stageTimes[index]),
+                times.totalLine,
               ];
               return { exitCode: 0, stdout: lines.join("\n") + "\n" };
             } finally {

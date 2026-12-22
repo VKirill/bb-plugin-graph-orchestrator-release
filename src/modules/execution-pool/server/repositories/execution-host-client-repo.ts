@@ -23,6 +23,8 @@ import type {
   WriteReviewChangeHostOutput,
   AddRunPassportHostInput,
   AddRunPassportHostOutput,
+  TakeOutTaskFilesHostInput,
+  TakeOutTaskFilesHostOutput,
   WriteRunPlanHostInput,
   WriteRunPlanHostOutput,
 } from "@/src/contracts/run-workspace-schemas";
@@ -34,6 +36,7 @@ import {
 } from "./execution-host-repo";
 import {
   addRunPassportOnHost,
+  takeOutTaskFilesOnHost,
   createRunWorkspaceOnHost,
   inspectRunSourceOnHost,
   removeRunWorkspaceOnHost,
@@ -90,6 +93,10 @@ export interface ExecutionHostCaller {
     input: AddRunPassportHostInput,
     options: ExecutionHostCallOptions,
   ): Promise<AddRunPassportHostOutput>;
+  takeOutTaskFiles(
+    input: TakeOutTaskFilesHostInput,
+    options: ExecutionHostCallOptions,
+  ): Promise<TakeOutTaskFilesHostOutput>;
 }
 
 export interface ExecutionHostClientRepoOptions {
@@ -428,6 +435,8 @@ export function createExecutionHostClientRepo(
       (input, call) => client.call("writeRunPlan", input, call)),
     addRunPassport: hostMethod("addRunPassport", addRunPassportOnHost,
       (input, call) => client.call("addRunPassport", input, call)),
+    takeOutTaskFiles: hostMethod("takeOutTaskFiles", takeOutTaskFilesOnHost,
+      (input, call) => client.call("takeOutTaskFiles", input, call)),
     probeWorkerProcess(
       input: ProbeWorkerProcessHostCallInput,
       callOptions: ExecutionHostCallOptions,

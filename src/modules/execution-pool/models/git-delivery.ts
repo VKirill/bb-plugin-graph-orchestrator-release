@@ -128,6 +128,11 @@ export function buildPrBody(input: {
     `### Goal`,
     redactForProject(input.pipeline.goal).slice(0, 1200),
     ``,
+    ...(input.pipeline.setAside ?? []).flatMap((entry) => [
+      `**Not in this change:** ${entry.tasks.map((task) => `${task.nodeId} (${task.title})`).join(", ")}; findings stayed open.` +
+        (entry.branchName === null ? "" : ` The work is on the local branch \`${entry.branchName}\`.`),
+      ``,
+    ]),
     `### Verification Ledger`,
   ];
   for (const stage of input.stageThreads) {

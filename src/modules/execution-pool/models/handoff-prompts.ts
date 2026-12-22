@@ -10,7 +10,7 @@ import { ROLE_POLICY_PROFILES, type OrchestratorRole } from "@/src/modules/core-
 import { RUN_PLAN_FILE, RUN_TASK_FILE } from "@/src/contracts/run-workspace-schemas";
 import { splitFindingLabel } from "./autonomy-and-feedback";
 import { PROJECT_CONTEXT_CHAR_LIMIT } from "./project-context";
-import { STAGE_RESULT_TOOL_NAME } from "@/src/contracts/stage-result-schemas";
+import { STAGE_RESULT_TOOL_NAME, WHOLE_CHANGE } from "@/src/contracts/stage-result-schemas";
 import { CARD_MAX_CHARS, reviewersForRoutePlan } from "./route-plan";
 import { CARD_MAX_DONE_POINTS, CARD_MAX_FILES, numberedPoints } from "./task-cards";
 
@@ -1619,6 +1619,14 @@ function ownWorkspaceLines(pipeline: HandoffPipelineRecord): string[] {
   ];
 }
 
+/** The goal still names their results, and the earlier reviews still hold their findings. */
+function setAsideLines(pipeline: HandoffPipelineRecord): string[] {
+  return (pipeline.setAside ?? []).map((entry) =>
+    "Left this run with open findings: " +
+    entry.tasks.map((task) => task.nodeId + " (" + truncateText(task.title, 160) + ")").join(", ") +
+    ". Their files are back to the start, and another run does their part of the goal: do not build it, do not report it as missing, and pass over earlier findings about it.");
+}
+
 function buildHandoffContext(
   stage: HandoffStage,
   pipeline: HandoffPipelineRecord,
@@ -1648,6 +1656,7 @@ function buildHandoffContext(
     ...(includeSkillHints ? ["Recommended skills for this workType: " + profile.recommendedSkills.join(", ")] : []),
     ...(pipeline.workspaceRoot !== null ? ["Shared workspace root: " + pipeline.workspaceRoot] : []),
     ...ownWorkspaceLines(pipeline),
+    ...setAsideLines(pipeline),
     ...(pipeline.environmentId !== null ? ["Shared BB environmentId: " + pipeline.environmentId] : []),
     ...(stage === "wave_exec"
       ? []
@@ -1782,6 +1791,9 @@ const BLOCKER_BAR_RULE =
 
 const DECISION_RECORD_RULE =
   "Answer in the field decisionRecord whether this change needs a record in the project's decision folder (often docs/adr). It does only when it makes a choice that is hard to reverse or changes how the parts fit together; a repaired defect needs none. state recorded with the path of the record, not_needed or missing with the reason. A missing record alone does not hold the run: put it into this field, not into blockers.";
+
+const OPEN_TASKS_RULE =
+  "This plan has several tasks. With blockers, name in the field openTasks the nodeId of every task one of them belongs to, or " + WHOLE_CHANGE + " when one belongs to no single task. A task you do not name counts as accepted: it may be delivered while the others are still open.";
 
 const REPAIR_ROUND_RULES: readonly string[] = [
   "This is a repair round. Answer first for each finding listed under Findings of the previous round, by its number: closed, or still open with the file:line that shows it. A finding that is still open is a blocker that starts with its number.",
@@ -2013,13 +2025,30 @@ function stageMission(
     ];
   }
   if (stage === "review_fanout") {
-    const baseMission = criticMission(
-      context.criticKind ?? "unknown", pipeline.routeKind, (pipeline.reviewChange ?? null) !== null,
-      reviewerCoversGoal(pipeline, context.criticKind ?? "unknown", context.upstreamStageThreads),
-    );
-    if ((pipeline.closingRound ?? 0) > 0) {
+    const baseMission = [
+      ...criticMission(
+        context.criticKind ?? "unknown", pipeline.routeKind, (pipeline.reviewChange ?? null) !== null,
+        reviewerCoversGoal(pipeline, context.criticKind ?? "unknown", context.upstreamStageThreads),
+      ),
+      ...((pipeline.setAside ?? []).length > 0
+        ? ["Take what the tasks named under Left this run would have delivered out of the goal first: that it is missing is right and no finding. What is still here has to work without them: anything that still refers to their results is a blocker."]
+        : []),
+      ...(pipeline.waveTasks.length > 1 ? [OPEN_TASKS_RULE] : []),
+    ];
+    const closingRound = pipeline.closingRound ?? 0;
+    const closing = (pipeline.closingHistory ?? []).find(({ round }) => round === closingRound);
+    if (closingRound > 0 && closing?.originStage === "review_fanout") {
       return [
-        "Closing-round critic c" + String(pipeline.closingRound) + "/4.",
+        "Review after a task left the run. Everything that is still here was reviewed in full before.",
+        REVIEW_THE_PATCH_RULE,
+        "Judge only the listed item: whether the rest of the change works without the task that left, and whether anything in it still refers to that task.",
+        "The goal is not the measure in this round. That the results of the task that left are missing is right and no finding.",
+        ...(pipeline.waveTasks.length > 1 ? [OPEN_TASKS_RULE] : []),
+      ];
+    }
+    if (closingRound > 0) {
+      return [
+        "Closing-round critic c" + String(closingRound) + "/4.",
         "Judge only whether each listed merge-judge open item is verifiably closed and whether the closing fix introduced a regression.",
         "Do not put unrelated pre-existing or newly noticed findings into blockers; mention them as report notes unless they lose data, leak secrets, or break the approved goal.",
         ...baseMission,

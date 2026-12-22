@@ -58,6 +58,11 @@ const MAX_SYMBOL_SOURCE_FILES = 25;
 const MAX_SYMBOL_SOURCE_BYTES = 32 * 1024;
 const MAX_SYMBOLS = 100;
 const AST_GREP_VERSION_TIMEOUT_MS = 2000;
+const OWN_DECISION_FOLDERS = ["docs/adr", "docs/adrs", "docs/decisions", "doc/adr"] as const;
+const MAX_OWN_DECISION_RECORDS = 200;
+const MAX_OWN_DECISION_CHARS = 16_000;
+// One UTF-16 unit takes at most three UTF-8 bytes, so this prefix always holds the characters kept.
+const MAX_OWN_DECISION_BYTES = MAX_OWN_DECISION_CHARS * 3;
 
 const IGNORED_DIRECTORY_NAMES = new Set([
   ".agents",
@@ -575,6 +580,43 @@ function readRootPackageJson(canonicalRoot: string): string | null {
   return bytes.toString("utf8");
 }
 
+function isDecisionRecordName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return lower.endsWith(".md") && lower !== "readme.md" && lower !== "index.md" && !lower.includes("template");
+}
+
+/** Count the first populated folder before limiting which files we read and return. */
+function readOwnDecisionRecords(canonicalRoot: string): { records: RepoGroundingAdrFile[]; total: number } {
+  for (const folder of OWN_DECISION_FOLDERS) {
+    const resolved = resolveContainedPath(canonicalRoot, folder);
+    if (resolved === null || !resolved.isDirectory) {
+      continue;
+    }
+    let names: string[];
+    try {
+      names = readdirSync(resolved.fullPath, { withFileTypes: true })
+        .filter((entry) => entry.isFile() && isDecisionRecordName(entry.name))
+        .map((entry) => entry.name)
+        .sort(compareBinaryStrings);
+    } catch {
+      continue;
+    }
+    if (names.length === 0) {
+      continue;
+    }
+    const records: RepoGroundingAdrFile[] = [];
+    for (const name of names.slice(-MAX_OWN_DECISION_RECORDS)) {
+      const relPath = folder + "/" + name;
+      const bytes = readWorkspaceBytes(canonicalRoot, relPath, MAX_OWN_DECISION_BYTES);
+      if (bytes !== null) {
+        records.push({ relPath, content: bytes.toString("utf8").slice(0, MAX_OWN_DECISION_CHARS) });
+      }
+    }
+    return { records, total: names.length };
+  }
+  return { records: [], total: 0 };
+}
+
 function readWikiGroundingFiles(canonicalRoot: string): {
   productMapMarkdown: string | null;
   architectureMarkdown: string | null;
@@ -588,6 +630,7 @@ function readWikiGroundingFiles(canonicalRoot: string): {
   aiFactoryArchitectureMarkdown: string | null;
   aiFactoryRoadmapMarkdown: string | null;
   adrFiles: RepoGroundingAdrFile[];
+  adrCount: number;
 } {
   const productMapMarkdown = readContainedMarkdownFile(canonicalRoot, ".orchestrator/wiki/PRODUCT-MAP.md");
   const architectureMarkdown = readContainedMarkdownFile(canonicalRoot, ".orchestrator/wiki/ARCHITECTURE.md");
@@ -600,7 +643,8 @@ function readWikiGroundingFiles(canonicalRoot: string): {
   const aiFactoryDescriptionMarkdown = readContainedMarkdownFile(canonicalRoot, ".ai-factory/DESCRIPTION.md");
   const aiFactoryArchitectureMarkdown = readContainedMarkdownFile(canonicalRoot, ".ai-factory/ARCHITECTURE.md");
   const aiFactoryRoadmapMarkdown = readContainedMarkdownFile(canonicalRoot, ".ai-factory/ROADMAP.md");
-  const adrFiles: RepoGroundingAdrFile[] = [];
+  const own = readOwnDecisionRecords(canonicalRoot);
+  const wikiRecords: RepoGroundingAdrFile[] = [];
   const decisionsPath = resolveContainedPath(canonicalRoot, ".orchestrator/wiki/DECISIONS");
   if (decisionsPath !== null && decisionsPath.isDirectory) {
     let entries: Array<{ name: string }> = [];
@@ -612,13 +656,13 @@ function readWikiGroundingFiles(canonicalRoot: string): {
       entries = [];
     }
     for (const entry of entries) {
-      if (!entry.name.endsWith(".md")) {
+      if (!isDecisionRecordName(entry.name)) {
         continue;
       }
       const relPath = ".orchestrator/wiki/DECISIONS/" + entry.name;
       const content = readContainedMarkdownFile(canonicalRoot, relPath);
       if (content !== null) {
-        adrFiles.push({ relPath, content });
+        wikiRecords.push({ relPath, content });
       }
     }
   }
@@ -634,7 +678,8 @@ function readWikiGroundingFiles(canonicalRoot: string): {
     aiFactoryDescriptionMarkdown,
     aiFactoryArchitectureMarkdown,
     aiFactoryRoadmapMarkdown,
-    adrFiles,
+    adrFiles: [...own.records, ...wikiRecords],
+    adrCount: own.total + wikiRecords.length,
   };
 }
 

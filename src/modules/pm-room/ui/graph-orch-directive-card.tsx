@@ -226,18 +226,21 @@ function stageOrderForPipeline(
 }
 
 export function formatWaveExecutionDetail(
-  pipeline: Pick<HandoffPipelineRecord, "waveTasks">,
-  matchingThreads: readonly Pick<HandoffStageThreadRecord, "status" | "verdict" | "nodeId" | "waveIndex">[],
+  pipeline: Pick<HandoffPipelineRecord, "waveTasks" | "setAside">,
+  stageThreads: readonly Pick<HandoffStageThreadRecord, "status" | "verdict" | "nodeId" | "waveIndex">[],
 ): string {
+  const left = (pipeline.setAside ?? []).flatMap((entry) => entry.tasks.map((task) => task.nodeId));
+  const matchingThreads = stageThreads.filter((record) => record.nodeId === null || !left.includes(record.nodeId));
+  const without = left.length === 0 ? "" : " · отложено: " + left.join(", ");
   const totalTasks = pipeline.waveTasks.length;
   const doneCount = matchingThreads.filter((record) => record.status === "completed" && record.verdict === "pass").length;
   const baseTasks = String(doneCount) + "/" + String(totalTasks) + " задач";
   if (totalTasks <= 1) {
-    return baseTasks;
+    return baseTasks + without;
   }
   const waveIndices = [...new Set(pipeline.waveTasks.map((task) => task.waveIndex))].sort((a, b) => a - b);
   if (waveIndices.length <= 1) {
-    return baseTasks + " (" + String(totalTasks) + " параллельно)";
+    return baseTasks + " (" + String(totalTasks) + " параллельно)" + without;
   }
   const passedNodeIds = new Set(
     matchingThreads
@@ -277,7 +280,8 @@ export function formatWaveExecutionDetail(
     waveMode +
     " · " +
     baseTasks +
-    nextHint
+    nextHint +
+    without
   );
 }
 

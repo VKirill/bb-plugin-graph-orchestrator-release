@@ -6,6 +6,21 @@ Format: `[version] — YYYY-MM-DD` · Every release MUST update this file and re
 
 ---
 
+## [1.14.0] — 2026-12-22
+
+### Why this release exists
+In the first live runs with cards the coders were done within two minutes, but one card with open findings held the accepted ones for up to 14 more minutes, and two of three runs were stopped by hand. See [ADR-015](docs/adr/ADR-015-accepted-cards-do-not-wait.md).
+
+### Added
+- **A card that still has findings after two repairs leaves the run.** The others are checked once more without it and delivered. Its work stays on a local branch, and the chat that started the run learns at once which card left and why. A second card can leave later.
+- **`bb graph-orchestrator inspect` shows the times:** when every stage started, how long it took, the length of the run and the longest stage.
+
+### Changed
+- **Reviewers name the card of every finding** in their form.
+
+### Fixed
+- **Project setup uses the decision folder the project already has** (`docs/adr`, `docs/adrs`, `docs/decisions`, `doc/adr`) instead of adding a second one with its own first record. A status written as a heading is read correctly.
+
 ## [1.13.0] — 2026-12-22
 
 ### Why this release exists

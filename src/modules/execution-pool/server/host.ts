@@ -14,6 +14,7 @@ export {
   inspectRunSourceOnHost,
   removeRunWorkspaceOnHost,
   restoreReviewedFilesOnHost,
+  takeOutTaskFilesOnHost,
   writeReviewChangeOnHost,
   type RunWorkspaceHostOptions,
 } from "./repositories/run-workspace-host-repo";

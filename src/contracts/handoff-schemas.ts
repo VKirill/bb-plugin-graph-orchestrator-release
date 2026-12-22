@@ -137,6 +137,18 @@ export const handoffWaveTaskSchema = z.strictObject({
 export type HandoffWaveTask = z.input<typeof handoffWaveTaskSchema>;
 export type HandoffWaveTaskInput = z.input<typeof handoffWaveTaskSchema>;
 
+/** Tasks that left a run because their findings stayed open; the run delivers the others without them. */
+export const handoffSetAsideSchema = z.strictObject({
+  tasks: z.array(handoffWaveTaskSchema).min(1).max(200),
+  /** Tasks with open findings. The others went along, because they need one of them or share a file with it. */
+  stuck: z.array(z.string().min(1).max(160)).min(1).max(200),
+  findings: z.array(z.string().min(1)).max(100),
+  /** Branch that keeps their work; null until their files in the run's copy are back to the start. */
+  branchName: z.string().min(1).nullable(),
+  files: z.array(z.string().min(1)).max(1000),
+});
+export type HandoffSetAside = z.input<typeof handoffSetAsideSchema>;
+
 /**
  * One piece of work for one coder. The real limits live in `task-cards.ts`: a card beyond them is refused
  * with advice where to split it, which a schema error could not give.
@@ -236,6 +248,8 @@ export const handoffPipelineRecordSchema = z.strictObject({
   /** The change file of the latest checks; reviewers read it. Null when it could not be written. */
   reviewChange: reviewChangeSchema.nullable().default(null),
   waveTasks: z.array(handoffWaveTaskSchema),
+  /** No longer part of `waveTasks`. */
+  setAside: z.array(handoffSetAsideSchema).max(60).default([]),
   error: z.string().min(1).nullable(),
   createdAt: z.number().int().nonnegative(),
   updatedAt: z.number().int().nonnegative(),

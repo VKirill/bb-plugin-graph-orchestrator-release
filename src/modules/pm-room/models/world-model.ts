@@ -575,8 +575,11 @@ function stripAdrIdFromTitle(title: string): string {
 }
 
 function parseAdrStatus(markdown: string): AdrStatus {
-  const match = normalizeMarkdown(markdown).match(/(?:^|\n)\s*(?:[-*+]\s*)?(?:\*\*)?status(?:\*\*)?\s*:\s*[*_`]*([A-Za-z]+)/i);
-  const rawStatus = (match?.[1] ?? readFrontmatterScalar(markdown, ["status"]) ?? "proposed").toLowerCase();
+  const text = normalizeMarkdown(markdown);
+  // A Status section outranks a `status:` line, which may be an example further down the record.
+  const section = text.match(/(?:^|\n)#{1,6}[ \t]+status[ \t]*\n\s*(?:[-*+]\s+)?[*_`]*(?:status[*_`]*\s*:[*_`]*\s*)?[*_`]*([A-Za-z]+)/i);
+  const line = text.match(/(?:^|\n)\s*(?:[-*+]\s*)?(?:\*\*)?status(?:\*\*)?\s*:(?:\*\*)?\s*[*_`]*([A-Za-z]+)/i);
+  const rawStatus = (section?.[1] ?? line?.[1] ?? readFrontmatterScalar(markdown, ["status"]) ?? "proposed").toLowerCase();
   if (rawStatus.startsWith("accepted")) {
     return "accepted";
   }

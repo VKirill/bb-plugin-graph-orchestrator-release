@@ -181,6 +181,28 @@ export const addRunPassportHostOutputSchema = z.strictObject({
 });
 export type AddRunPassportHostOutput = z.infer<typeof addRunPassportHostOutputSchema>;
 
+/** Takes the files of tasks that left the run out of its copy and keeps the whole state before that on a branch. */
+export const takeOutTaskFilesHostInputSchema = z.strictObject({
+  workspacePath: absolutePathSchema,
+  /** The files go back to this commit. */
+  baseCommit: commitSchema,
+  /** Files and folders of those tasks in lower case, relative to the project folder. */
+  roots: z.array(z.string().min(1).max(500)).min(1).max(2000),
+  /** Wanted name; a number is added when it is taken by other work. */
+  branchName: startRefSchema,
+  runId: z.string().min(1).max(160),
+});
+export type TakeOutTaskFilesHostInput = z.infer<typeof takeOutTaskFilesHostInputSchema>;
+
+export const takeOutTaskFilesHostOutputSchema = z.strictObject({
+  ok: z.boolean(),
+  error: z.string().nullable(),
+  branchName: z.string().nullable(),
+  /** Files of those tasks that differed from the start, relative to the repository. */
+  files: z.array(z.string()),
+});
+export type TakeOutTaskFilesHostOutput = z.infer<typeof takeOutTaskFilesHostOutputSchema>;
+
 export const restoreReviewedFilesHostInputSchema = z.strictObject({
   workspacePath: absolutePathSchema,
   /** The tree that was checked and reviewed. */

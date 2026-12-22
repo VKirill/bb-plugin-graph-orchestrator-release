@@ -13,6 +13,7 @@ import {
   type HandoffInfrastructureInterruptionKind,
   type HandoffInfrastructureWait,
   type HandoffPipelineRecord,
+  type HandoffSetAside,
   type HandoffSidebarThreadStatusesCallInput,
   type HandoffSidebarThreadStatusesOutput,
   type HandoffStageThreadRecord,
@@ -52,7 +53,6 @@ import {
   reviewedTreeToKeep,
   riskTierOfRun,
   stageAgentAccess,
-  repairedWaveNodeIds,
   stableHandoffThreadKey,
   stageResultAccepted,
   stageResultProblems,
@@ -83,6 +83,8 @@ import {
   WORKING_COPY_FAULT_MARKER,
   type DeliveryOperation,
 } from "../../models/delivery-recovery";
+import { openWork, stoppedWork, type OpenWork } from "../../models/open-work";
+import { hasFilesToTakeOut } from "../../models/set-aside";
 import type { PreparedRunWorkspace, PrepareRunWorkspaceInput, RestoredFiles } from "./run-workspace-service";
 import type { ExecutionPoolService } from "./execution-pool-service";
 
@@ -133,6 +135,8 @@ export interface HandoffDriverServiceDeps {
   releaseRunWorkspace?: (pipeline: HandoffPipelineRecord) => Promise<unknown>;
   /** Stores the plan where the stages that judge it can read it in full; throws when that did not work. */
   writePlan?: (pipeline: HandoffPipelineRecord) => Promise<void>;
+  /** Takes the files of tasks that left the run out of its copy; throws when that did not work. */
+  takeOutTaskFiles?: (pipeline: HandoffPipelineRecord, entry: HandoffSetAside) => Promise<{ branchName: string; files: string[] }>;
   /** Puts the run's own copy back to the checked files; throws when that did not work. */
   restoreReviewedFiles?: (pipeline: HandoffPipelineRecord, tree: string) => Promise<RestoredFiles>;
   /** Names the files of the copy that differ from the checked ones and leaves them alone. */
@@ -585,10 +589,32 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
       ...(action.humanStopReason === undefined ? {} : { humanStopReason: action.humanStopReason }),
       ...(action.ownerNeed === undefined ? {} : { ownerNeed: action.ownerNeed }),
       ...(action.waveTasks === undefined ? {} : { waveTasks: action.waveTasks as HandoffWaveTask[] }),
+      ...(action.setAside === undefined ? {} : { setAside: action.setAside }),
       ...(action.error === undefined ? {} : { error: action.error }),
     });
     publishPipelineUpdated(pipeline.pipelineId);
     return updated ?? pipeline;
+  }
+
+  /**
+   * Nothing may be checked, written or delivered while files of tasks that left the run are still in its copy.
+   * The stored branch says that they are out, so a repeated call does only what is still owed.
+   */
+  async function takeOutSetAside(pipelineId: string): Promise<void> {
+    const pipeline = handoffRepo.getPipelineById(pipelineId);
+    if (pipeline === null || !hasFilesToTakeOut(pipeline)) return;
+    if (deps.takeOutTaskFiles === undefined) throw new Error("taking files out of a working copy is not configured");
+    const setAside = [...(pipeline.setAside ?? [])];
+    for (const [index, entry] of setAside.entries()) {
+      if (entry.branchName !== null) continue;
+      const { branchName, files } = await deps.takeOutTaskFiles(pipeline, entry);
+      setAside[index] = { ...entry, branchName, files: files.slice(0, 1000) };
+      handoffRepo.updatePipelineState({ pipelineId, setAside: [...setAside] });
+      logger.info("takeOutSetAside", "Files of tasks that left the run are out of its copy", {
+        pipelineId, runId: pipeline.runId, tasks: entry.tasks.map(task => task.nodeId), branchName, fileCount: files.length,
+      });
+    }
+    publishPipelineUpdated(pipelineId);
   }
 
   async function executeSpawnThreads(
@@ -629,6 +655,7 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
         },
       });
     }
+    await takeOutSetAside(pipeline.pipelineId);
     if (readsPlanFile(action.stage, pipeline)) await deps.writePlan?.(pipeline);
     for (const thread of action.threads) {
       const outcome = await executionPoolService.spawnRoleThread({
@@ -811,6 +838,9 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
     const lastPlan = pipeline.stage === "spec_architect"
       ? stageThreads.filter(record => record.stage === "spec_architect").at(-1)
       : undefined;
+    const openTasksOf = pipeline.stage === "review_fanout" && pipeline.waveTasks.length > 1
+      ? new Map([...formsOf(stageThreads)].map(([threadId, form]) => [threadId, form.openTasks ?? []] as const))
+      : undefined;
     const planCheckedByForm = lastPlan !== undefined && handoffRepo.readStageResult(lastPlan.threadId).result !== null;
     return planNextHandoffTransition(
       pipeline,
@@ -818,6 +848,7 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
       event,
       {
         ...(planCheckedByForm ? { planCheckedByForm } : {}),
+        ...(openTasksOf === undefined ? {} : { openTasksOf }),
         ...(projectContextSummary === null ? {} : { projectContextSummary }),
         ...(acceptedFindingIds !== undefined && acceptedFindingIds.size > 0 ? { acceptedFindingIds } : {}),
         ...(directQuickLoopDelivery ? { directQuickLoopDelivery: true } : {}),
@@ -871,7 +902,10 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
       };
     } else {
       activeSyntheticHostThreadIds.add(hostThreadId);
+      let filesAreOut = false;
       try {
+        await takeOutSetAside(pipeline.pipelineId);
+        filesAreOut = true;
         result = await deps.runStage0Check({
           pipeline,
           stageKey: action.stageKey,
@@ -879,9 +913,10 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
           round: action.round,
         });
       } catch (error) {
+        // No agent can repair the first case; the checks are repeated until the machine manages it.
         result = {
           ok: false,
-          error: "stage0_check_exception: " + normalizeError(error),
+          error: (filesAreOut ? "stage0_check_exception: " : STAGE0_INFRASTRUCTURE_WAIT_PREFIX + " ") + normalizeError(error),
         };
       } finally {
         activeSyntheticHostThreadIds.delete(hostThreadId);
@@ -1060,28 +1095,17 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
     return handoffRepo.getPipelineById(pipeline.pipelineId) ?? refreshed;
   }
 
-  /** The stage chats of a run without the coding tasks that a fixer has put right since. */
-  function unrepairedStageThreads(pipeline: HandoffPipelineRecord): HandoffStageThreadRecord[] {
-    const stageThreads = handoffRepo.listStageThreads(pipeline.pipelineId);
-    const repaired = new Set(repairedWaveNodeIds(pipeline, stageThreads));
-    return stageThreads.filter(record => record.stage !== "wave_exec" || record.nodeId === null || !repaired.has(record.nodeId));
-  }
-
-  function collectContinueOpenItems(pipeline: HandoffPipelineRecord): string[] {
-    const stageThreads = unrepairedStageThreads(pipeline);
-    const currentStageRecords = stageThreads
-      .filter((record) => record.stage === pipeline.stage)
-      .sort((a, b) => b.createdAt - a.createdAt);
-    const latestBlockedRecord = currentStageRecords.find((record) => record.blockers.length > 0) ??
-      [...stageThreads].reverse().find((record) => record.blockers.length > 0);
-    const latestClosingItems = [...(pipeline.closingHistory ?? [])]
-      .sort((a, b) => b.round - a.round)[0]?.openItems ?? [];
+  function collectContinueOpenItems(pipeline: HandoffPipelineRecord, stopped: OpenWork | undefined): string[] {
+    const latestClosing = [...(pipeline.closingHistory ?? [])].sort((a, b) => b.round - a.round)[0];
+    // The items of a round for one coder's task end with that task.
+    const isOver = latestClosing?.originNodeId !== undefined &&
+      !openWork(pipeline, handoffRepo.listStageThreads(pipeline.pipelineId)).some(({ nodeId }) => nodeId === latestClosing.originNodeId);
     const items = uniqueOpenItems([
-      ...(latestBlockedRecord?.blockers ?? []),
+      ...(stopped?.record.blockers ?? []),
       pipeline.error,
       pipeline.ownerNeed,
-      ...latestClosingItems,
-      latestBlockedRecord?.error,
+      ...(isOver ? [] : latestClosing?.openItems ?? []),
+      stopped?.record.error,
     ]);
     return (items.length > 0
       ? items
@@ -1090,18 +1114,19 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
 
   function collectContinueOrigin(
     pipeline: HandoffPipelineRecord,
+    stopped: OpenWork | undefined,
   ): { stage: HandoffPipelineRecord["stage"]; nodeId?: string | null } | undefined {
     if (pipeline.stage === "spec_architect" || pipeline.stage === "plan_critic") {
       return { stage: pipeline.stage };
     }
+    const activeRound = pipeline.closingRound ?? 0;
+    const activeEntry = activeRound > 0
+      ? (pipeline.closingHistory ?? []).find((entry) => entry.round === activeRound)
+      : undefined;
     if (pipeline.stage === "fixer" || pipeline.stage === "recovery_architect") {
       // A repair agent that stopped (e.g. a 24 h infrastructure timeout) keeps its origin: a
       // closing round keeps the round's origin, and a wave-node repair returns to the wave so
       // unfinished dependent nodes still start after the new closing fixer passes.
-      const activeRound = pipeline.closingRound ?? 0;
-      const activeEntry = activeRound > 0
-        ? (pipeline.closingHistory ?? []).find((entry) => entry.round === activeRound)
-        : undefined;
       if (activeEntry?.originStage !== undefined) {
         return {
           stage: activeEntry.originStage,
@@ -1119,19 +1144,8 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
     if (pipeline.stage !== "wave_exec") {
       return undefined;
     }
-    const waveRecord = unrepairedStageThreads(pipeline)
-      .reverse()
-      .find((record) =>
-        record.stage === "wave_exec" &&
-        record.nodeId !== null &&
-        (
-          record.status === "failed" ||
-          record.status === "archived" ||
-          (record.status === "completed" && (record.verdict === "fail" || record.verdict === "blocked"))
-        ));
-    return waveRecord === undefined
-      ? { stage: "wave_exec" }
-      : { stage: "wave_exec", nodeId: waveRecord.nodeId };
+    const nodeId = stopped?.nodeId ?? null;
+    return nodeId === null ? { stage: "wave_exec" } : { stage: "wave_exec", nodeId };
   }
 
   async function markDeliveryOwnerStop(
@@ -1335,6 +1349,7 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
     }
     const invokeDelivery = async (): Promise<{ receipt: GitDeliveryReceipt | null; error: string | null }> => {
       try {
+        await takeOutSetAside(pipeline.pipelineId);
         await putReviewedFilesBack(pipeline.pipelineId);
       } catch (error) {
         return { receipt: null, error: WORKING_COPY_FAULT_MARKER + ": " + normalizeError(error) };
@@ -2208,12 +2223,13 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
         publishPipelineUpdated(pipeline.pipelineId);
         return { ok: true, reasonCode: "continued", pipeline: repeated ?? pipeline };
       }
-      const openItems = collectContinueOpenItems(pipeline);
+      const stopped = stoppedWork(pipeline, handoffRepo.listStageThreads(pipeline.pipelineId));
+      const openItems = collectContinueOpenItems(pipeline, stopped);
       handoffRepo.settleOwnerStops(pipeline.pipelineId);
       const continued = await startClosingRoundAndSpawnFixer(
         pipeline,
         openItems,
-        collectContinueOrigin(pipeline),
+        collectContinueOrigin(pipeline, stopped),
       );
       return {
         ok: true,

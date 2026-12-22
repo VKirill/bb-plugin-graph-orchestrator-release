@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { HandoffPipelineRecord, HandoffRouteKind, HandoffWorkType } from "@/src/contracts/handoff-schemas";
+import type { HandoffPipelineRecord, HandoffRouteKind, HandoffSetAside, HandoffWorkType } from "@/src/contracts/handoff-schemas";
 import type { GitDeliverySettings } from "@/src/contracts/pm-schemas";
 import {
   BASELINE_COPY_SUFFIX,
@@ -11,7 +11,7 @@ import {
 } from "@/src/contracts/run-workspace-schemas";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import {
-  buildFeatureBranchName, renderPlanFile, sanitizeGitBranchSegment, shouldIsolateWorktree, type Stage0StartingCodeRunner,
+  buildFeatureBranchName, pathRootsOf, renderPlanFile, sanitizeGitBranchSegment, shouldIsolateWorktree, type Stage0StartingCodeRunner,
 } from "@/src/modules/execution-pool";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
 import type { ExecutionHostCaller } from "../repositories/execution-host-client-repo";
@@ -61,7 +61,7 @@ export interface ReleaseFinishedRunWorkspacesResult {
 
 export interface RunWorkspaceServiceDeps {
   coreBridgeService: Pick<CoreBridgeService, "connectWorkingCopy" | "disconnectWorkingCopy">;
-  hostCaller: Pick<ExecutionHostCaller, "inspectRunSource" | "createRunWorkspace" | "removeRunWorkspace" | "restoreReviewedFiles" | "runZeroLeakWorker" | "writeRunPlan">;
+  hostCaller: Pick<ExecutionHostCaller, "inspectRunSource" | "createRunWorkspace" | "removeRunWorkspace" | "restoreReviewedFiles" | "runZeroLeakWorker" | "takeOutTaskFiles" | "writeRunPlan">;
   getGitDeliverySettings: () => Promise<GitDeliverySettings> | GitDeliverySettings;
   listPipelines: (input: { projectId?: string; limit: number }) => HandoffPipelineRecord[];
   markRunWorkspaceRemoved: (pipelineId: string) => void;
@@ -85,6 +85,8 @@ export interface RunWorkspaceService {
   prepare(input: PrepareRunWorkspaceInput): Promise<PreparedRunWorkspace>;
   /** Stores the plan as a file in the run's own copy. Throws when that did not work. */
   writePlan(pipeline: HandoffPipelineRecord): Promise<void>;
+  /** Takes the files of tasks that left the run out of its copy; a branch keeps the work. Throws when that did not work. */
+  takeOutTaskFiles(pipeline: HandoffPipelineRecord, entry: HandoffSetAside): Promise<{ branchName: string; files: string[] }>;
   /** Puts the run's own copy back to the checked files. Throws when that did not work. */
   restoreReviewedFiles(pipeline: HandoffPipelineRecord, tree: string): Promise<RestoredFiles>;
   /** Names the files of the copy that differ from the checked ones and leaves them alone. */
@@ -326,6 +328,28 @@ export function createRunWorkspaceService(deps: RunWorkspaceServiceDeps): RunWor
     if (!ok) throw new Error("the plan could not be stored in the run's own copy: " + (error ?? "unknown error"));
   }
 
+  async function takeOutTaskFiles(
+    pipeline: HandoffPipelineRecord, entry: HandoffSetAside,
+  ): Promise<{ branchName: string; files: string[] }> {
+    const { baseCommit, branchName: runBranch } = pipeline.runWorkspace ?? {};
+    if (pipeline.hostId === null || pipeline.workspaceRoot === null || !baseCommit) {
+      throw new Error("the place of the working copy is unknown");
+    }
+    const ids = entry.stuck.map(sanitizeGitBranchSegment).join("-").slice(0, 60);
+    const { ok, error, branchName, files } = await deps.hostCaller.takeOutTaskFiles({
+      workspacePath: pipeline.workspaceRoot,
+      baseCommit,
+      roots: pathRootsOf(entry.tasks),
+      branchName: (runBranch ?? "graph-orchestrator/" + slugOf(pipeline.runId)) + "-open-" + ids,
+      runId: pipeline.runId,
+    }, { hostId: pipeline.hostId, timeoutMs: RESTORE_TIMEOUT_MS });
+    if (!ok || branchName === null) {
+      throw new Error("the files of " + entry.tasks.map((task) => task.nodeId).join(", ") +
+        " could not be taken out of the run's copy: " + (error ?? "unknown error"));
+    }
+    return { branchName, files };
+  }
+
   async function restoreReviewedFiles(pipeline: HandoffPipelineRecord, tree: string): Promise<RestoredFiles> {
     const restored = await compareWithReviewed(pipeline, tree, false);
     if (restored.files.length > 0) {
@@ -402,5 +426,5 @@ export function createRunWorkspaceService(deps: RunWorkspaceServiceDeps): RunWor
     return result;
   }
 
-  return { prepare, openStartingCode, writePlan, restoreReviewedFiles, findUncheckedFiles, release, releaseFinished };
+  return { prepare, openStartingCode, writePlan, takeOutTaskFiles, restoreReviewedFiles, findUncheckedFiles, release, releaseFinished };
 }
