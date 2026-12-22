@@ -17,6 +17,7 @@ export {
 } from "./services/dag-run-service";
 export {
   buildOrchestratorStatus,
+  PLUGIN_VERSION,
   type OrchestratorStatusDeps,
 } from "./services/orchestrator-status-service";
 export {

@@ -138,7 +138,7 @@ describe("v1.5.0 autonomy, trust, review filtering, transient retries, and Opus 
     expect(actions.some((a) => a.type === "spawn_threads" && a.stage === "fixer")).toBe(false);
   });
 
-  it("blocks green auto-advance when same-round review critics still report unresolved blockers", () => {
+  it("starts a closing round instead of green auto-advance when same-round review critics still report unresolved blockers", () => {
     const pipeline = makePipeline({ stage: "merge_judge", fixRound: 0, allowGreenAutoAdvance: true });
     const stageThreads = [
       makeStageThread({
@@ -175,7 +175,10 @@ describe("v1.5.0 autonomy, trust, review filtering, transient retries, and Opus 
     });
 
     expect(actions.some((a) => a.type === "mark_status" && a.status === "completed")).toBe(false);
-    expect(actions.some((a) => a.type === "mark_status" && a.status === "awaiting_human")).toBe(true);
+    expect(actions.some((a) => a.type === "mark_status" && a.status === "awaiting_human")).toBe(false);
+    expect(actions.some((a) => a.type === "mark_status" && a.stage === "fixer" && a.closingRound === 1)).toBe(true);
+    const spawn = actions.find((a) => a.type === "spawn_threads");
+    expect(spawn?.type === "spawn_threads" ? spawn.threads[0]?.stageKey : null).toBe("fixer:c1");
   });
 
   it("retries transient 429 failures on spec_architect and wave_exec instead of failing the whole pipeline", () => {

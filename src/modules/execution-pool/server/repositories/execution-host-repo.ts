@@ -1,5 +1,7 @@
-import { execFile } from "node:child_process";
-import { realpathSync, statSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { createReadStream, realpathSync, statSync } from "node:fs";
+import { lstat } from "node:fs/promises";
+import path from "node:path";
 import {
   probeWorkerProcessHostInputSchema,
   probeWorkerProcessHostOutputSchema,
@@ -9,27 +11,83 @@ import {
   type ProbeWorkerProcessHostOutput,
   type RunZeroLeakWorkerHostCallInput,
   type RunZeroLeakWorkerHostOutput,
+  type WorkerSecretScanResult,
 } from "@/src/contracts/execution-schemas";
-import { projectZeroLeakEnv } from "@/src/modules/execution-pool";
+import { diffCheckLocationLines, isGitDiffCheckArgv, matchSecretLeakRules } from "../../models/stage0-checks";
+import { projectZeroLeakEnv } from "../../models/watchdog-failover";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
 
-const OUTPUT_SNIPPET_LIMIT = 2000;
-const PROCESS_MAX_BUFFER_BYTES = 256 * 1024;
+const OUTPUT_HEAD_LIMIT = 512;
+const OUTPUT_TAIL_LIMIT = 4096;
+const OUTPUT_CAPTURE_LIMIT = OUTPUT_HEAD_LIMIT + OUTPUT_TAIL_LIMIT;
+const SECRET_FINDINGS_LIMIT = 200;
+const SECRET_SCAN_ERRORS_LIMIT = 20;
+const SECRET_FILE_NAME_LABEL = "(file name)";
+const SECRET_COMMIT_MESSAGE_LABEL = "(commit message)";
+const MAX_UNTRACKED_SECRET_SCAN_FILES = 100000;
 
 export interface ExecutionHostRepoOptions {
   logger?: StructuredLogger;
   signal?: AbortSignal;
 }
 
+type WorkerProcessError = Error & {
+  code?: string | number | null;
+  killed?: boolean;
+  signal?: NodeJS.Signals | null;
+};
+
 interface CapturedWorkerExecution {
-  error: (Error & {
-    code?: string | number | null;
-    killed?: boolean;
-    signal?: NodeJS.Signals | null;
-  }) | null;
+  error: WorkerProcessError | null;
   stdout: string;
   stderr: string;
+  stdoutTruncated: boolean;
+  stderrTruncated: boolean;
   synchronousFailure: boolean;
+}
+
+class BoundedOutputCapture {
+  private chunks: string[] = [];
+  private capturedChars = 0;
+  private totalChars = 0;
+  private head = "";
+  private tail = "";
+  private truncated = false;
+
+  append(text: string): void {
+    if (text.length === 0) {
+      return;
+    }
+    this.totalChars += text.length;
+    if (!this.truncated) {
+      this.chunks.push(text);
+      this.capturedChars += text.length;
+      if (this.capturedChars <= OUTPUT_CAPTURE_LIMIT) {
+        return;
+      }
+      const full = this.chunks.join("");
+      this.head = full.slice(0, OUTPUT_HEAD_LIMIT);
+      this.tail = full.slice(-OUTPUT_TAIL_LIMIT);
+      this.chunks = [];
+      this.truncated = true;
+      return;
+    }
+    this.tail = (this.tail + text).slice(-OUTPUT_TAIL_LIMIT);
+  }
+
+  finish(): { text: string; truncated: boolean } {
+    if (!this.truncated) {
+      return { text: this.chunks.join(""), truncated: false };
+    }
+    const omitted = Math.max(0, this.totalChars - this.head.length - this.tail.length);
+    return {
+      text:
+        this.head +
+        "\n[output truncated: " + String(omitted) + " characters omitted]\n" +
+        this.tail,
+      truncated: true,
+    };
+  }
 }
 
 function canonicalizeWorkspaceRoot(workspaceRoot: string): string | null {
@@ -57,6 +115,12 @@ function outputText(value: unknown): string {
   return String(value);
 }
 
+function processError(message: string, code: string | number): WorkerProcessError {
+  const error = new Error(message) as WorkerProcessError;
+  error.code = code;
+  return error;
+}
+
 function captureWorkerExecution(
   command: string,
   args: readonly string[],
@@ -64,52 +128,99 @@ function captureWorkerExecution(
   env: Record<string, string>,
   timeoutMs: number,
   signal?: AbortSignal,
+  stdoutConsumer?: (text: string) => void,
 ): Promise<CapturedWorkerExecution> {
   return new Promise((resolve) => {
+    let child: ReturnType<typeof spawn>;
     try {
-      execFile(
+      child = spawn(
         command,
         [...args],
         {
           cwd,
           env,
-          timeout: timeoutMs,
-          maxBuffer: PROCESS_MAX_BUFFER_BYTES,
           shell: false,
           windowsHide: true,
           signal,
         },
-        (error, stdout, stderr) => {
-          resolve({
-            error,
-            stdout: outputText(stdout),
-            stderr: outputText(stderr),
-            synchronousFailure: false,
-          });
-        },
       );
     } catch (error) {
       resolve({
-        error: error instanceof Error ? error : new Error(String(error)),
+        error: error instanceof Error ? error as WorkerProcessError : processError(String(error), "SPAWN_ERROR"),
         stdout: "",
         stderr: "",
+        stdoutTruncated: false,
+        stderrTruncated: false,
         synchronousFailure: true,
       });
+      return;
     }
+
+    const stdoutCapture = new BoundedOutputCapture();
+    const stderrCapture = new BoundedOutputCapture();
+    let timedOut = false;
+    let finished = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, timeoutMs);
+
+    const finish = (
+      error: WorkerProcessError | null,
+      exitCode: number | null,
+      processSignal: NodeJS.Signals | null,
+      synchronousFailure: boolean,
+    ): void => {
+      if (finished) {
+        return;
+      }
+      finished = true;
+      clearTimeout(timeout);
+      let finalError = error;
+      if (finalError === null && timedOut) {
+        finalError = processError("Command timed out after " + String(timeoutMs) + "ms", "ETIMEDOUT");
+        finalError.killed = true;
+        finalError.signal = processSignal;
+      } else if (finalError === null && exitCode === null) {
+        finalError = processError("Command terminated by " + (processSignal ?? "unknown signal"), "ESIGNAL");
+        finalError.signal = processSignal;
+      } else if (finalError === null && exitCode !== null && exitCode !== 0) {
+        finalError = processError("Command failed with exit code " + String(exitCode), exitCode);
+        finalError.signal = processSignal;
+      }
+      const stdout = stdoutCapture.finish();
+      const stderr = stderrCapture.finish();
+      resolve({
+        error: finalError,
+        stdout: stdout.text,
+        stderr: stderr.text,
+        stdoutTruncated: stdout.truncated,
+        stderrTruncated: stderr.truncated,
+        synchronousFailure,
+      });
+    };
+
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string | Buffer) => {
+      const text = outputText(chunk);
+      stdoutCapture.append(text);
+      stdoutConsumer?.(text);
+    });
+    child.stderr?.on("data", (chunk: string | Buffer) => {
+      stderrCapture.append(outputText(chunk));
+    });
+    child.on("error", (error) => {
+      finish(error as WorkerProcessError, null, null, false);
+    });
+    child.on("close", (exitCode, processSignal) => {
+      finish(null, exitCode, processSignal as NodeJS.Signals | null, false);
+    });
   });
 }
 
-function snipOutput(output: string): string {
-  return output.slice(0, OUTPUT_SNIPPET_LIMIT);
-}
-
 function errorIsTimeout(error: NonNullable<CapturedWorkerExecution["error"]>): boolean {
-  return (
-    error.killed === true ||
-    error.code === "ETIMEDOUT" ||
-    error.code === "ABORT_ERR" ||
-    error.name === "AbortError"
-  );
+  return error.killed === true || error.code === "ETIMEDOUT";
 }
 
 function errorIsSpawnFailure(
@@ -137,6 +248,375 @@ function spawnFailureStderr(
   return capture.stderr + "\n" + error.message;
 }
 
+interface SecretScanCollector {
+  findings: NonNullable<WorkerSecretScanResult["findings"]>[number][];
+  findingCount: number;
+  findingsTruncated: boolean;
+  scanErrors: string[];
+  scanErrorCount: number;
+  scanErrorsTruncated: boolean;
+  scannedUntrackedFiles: number;
+  seenFindings: Set<string>;
+}
+
+function createSecretScanCollector(): SecretScanCollector {
+  return {
+    findings: [],
+    findingCount: 0,
+    findingsTruncated: false,
+    scanErrors: [],
+    scanErrorCount: 0,
+    scanErrorsTruncated: false,
+    scannedUntrackedFiles: 0,
+    seenFindings: new Set<string>(),
+  };
+}
+
+function addSecretFinding(
+  collector: SecretScanCollector,
+  file: string,
+  line: number,
+  rule: string,
+  commit: string | null = null,
+): void {
+  // A name that holds the key itself must not travel into receipts and chats.
+  const normalizedFile = matchSecretLeakRules(file).length > 0 ? SECRET_FILE_NAME_LABEL : file.slice(0, 1000);
+  const key = normalizedFile + ":" + String(line) + ":" + rule + ":" + (commit ?? "");
+  if (collector.seenFindings.has(key)) {
+    return;
+  }
+  collector.seenFindings.add(key);
+  collector.findingCount += 1;
+  if (collector.findings.length < SECRET_FINDINGS_LIMIT) {
+    collector.findings.push({ file: normalizedFile, line, rule, ...(commit === null ? {} : { commit }) });
+  } else {
+    collector.findingsTruncated = true;
+  }
+}
+
+function cleanScanError(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 500);
+}
+
+function addScanError(collector: SecretScanCollector, message: string): void {
+  collector.scanErrorCount += 1;
+  if (collector.scanErrors.length < SECRET_SCAN_ERRORS_LIMIT) {
+    collector.scanErrors.push(cleanScanError(message));
+  } else {
+    collector.scanErrorsTruncated = true;
+  }
+}
+
+function finishSecretScan(collector: SecretScanCollector): WorkerSecretScanResult {
+  return {
+    findings: collector.findings,
+    findingCount: collector.findingCount,
+    findingsTruncated: collector.findingsTruncated,
+    scanErrors: collector.scanErrors,
+    scanErrorCount: collector.scanErrorCount,
+    scanErrorsTruncated: collector.scanErrorsTruncated,
+    scannedUntrackedFiles: collector.scannedUntrackedFiles,
+  };
+}
+
+function parseDiffNewPath(line: string): string | null {
+  // Git ends a name that contains whitespace with a tab. The name itself may be only spaces.
+  const raw = line.slice(4).replace(/\t$/, "");
+  if (raw === "" || raw === "/dev/null") {
+    return null;
+  }
+  let value = raw;
+  if (value.startsWith("\"")) {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (typeof parsed === "string") {
+        value = parsed;
+      }
+    } catch {
+      value = raw.slice(1).replace(/"$/, "");
+    }
+  }
+  if (value.startsWith("b/")) {
+    value = value.slice(2);
+  }
+  return value === "" ? null : value;
+}
+
+class DiffSecretScanner {
+  private pending = "";
+  private currentFile: string | null = null;
+  private newLine = 0;
+  /** Number of +/-/space columns in front of the content: 1, or one per parent in a merge diff. */
+  private columns = 1;
+  private commit: string | null = null;
+  private inMessage = false;
+  private messageLine = 0;
+  private combined = false;
+  /** Header with the old and new file name, held back until the next line rules out a deletion. */
+  private pendingHeader: string | null = null;
+
+  constructor(private readonly collector: SecretScanCollector) {}
+
+  write(text: string): void {
+    this.pending += text;
+    for (;;) {
+      const newlineIndex = this.pending.indexOf("\n");
+      if (newlineIndex < 0) {
+        return;
+      }
+      const line = this.pending.slice(0, newlineIndex);
+      this.pending = this.pending.slice(newlineIndex + 1);
+      this.handleLine(line.endsWith("\r") ? line.slice(0, -1) : line);
+    }
+  }
+
+  end(): void {
+    if (this.pending !== "") {
+      const line = this.pending.endsWith("\r") ? this.pending.slice(0, -1) : this.pending;
+      this.handleLine(line);
+      this.pending = "";
+    }
+    this.scanPendingHeader();
+  }
+
+  private scanPendingHeader(): void {
+    if (this.pendingHeader === null) return;
+    for (const rule of matchSecretLeakRules(this.pendingHeader)) {
+      addSecretFinding(this.collector, SECRET_FILE_NAME_LABEL, 1, rule, this.commit);
+    }
+    this.pendingHeader = null;
+  }
+
+  private handleLine(line: string): void {
+    // Content lines always start with a diff column, so these headers cannot be content.
+    const commitHeader = /^commit ([0-9a-f]{40,64})$/.exec(line);
+    if (commitHeader !== null) {
+      this.scanPendingHeader();
+      this.commit = (commitHeader[1] ?? "").slice(0, 12);
+      this.currentFile = null;
+      this.newLine = 0;
+      this.inMessage = true;
+      this.messageLine = 0;
+      return;
+    }
+    const diffHeader = /^diff --(git|cc|combined) /.exec(line);
+    if (diffHeader !== null) {
+      this.scanPendingHeader();
+      this.pendingHeader = line;
+      this.combined = diffHeader[1] !== "git";
+      this.currentFile = null;
+      this.newLine = 0;
+      this.inMessage = false;
+      return;
+    }
+    if (this.inMessage) {
+      this.messageLine += 1;
+      for (const rule of matchSecretLeakRules(line)) {
+        addSecretFinding(this.collector, SECRET_COMMIT_MESSAGE_LABEL, this.messageLine, rule, this.commit);
+      }
+      return;
+    }
+    if (this.pendingHeader !== null) {
+      // Deleting a file with such a name is the clean-up, not the leak.
+      if (line.startsWith("deleted file mode ")) this.pendingHeader = null;
+      else this.scanPendingHeader();
+    }
+    if (this.combined && this.newLine === 0 && line === "Binary files differ") {
+      addScanError(
+        this.collector,
+        "merge commit " + (this.commit ?? "(unknown)") +
+          " changes a binary file that this git version cannot show; git 2.35 or newer can check it",
+      );
+      return;
+    }
+    if (this.newLine === 0 && line.startsWith("+++ ")) {
+      this.currentFile = parseDiffNewPath(line);
+      return;
+    }
+    const hunk = /^(@@+) (?:-\d+(?:,\d+)? )+\+(\d+)(?:,\d+)? @@+/.exec(line);
+    if (hunk !== null) {
+      this.columns = Math.max(1, (hunk[1] ?? "@@").length - 1);
+      this.newLine = Number.parseInt(hunk[2] ?? "0", 10);
+      return;
+    }
+    if (this.currentFile === null || this.newLine <= 0) {
+      return;
+    }
+    const columns = line.slice(0, this.columns);
+    // In a merge diff a line is new only when no parent has it; other lines are scanned in the
+    // commit that introduced them.
+    if (columns === "+".repeat(this.columns)) {
+      for (const rule of matchSecretLeakRules(line.slice(this.columns))) {
+        addSecretFinding(this.collector, this.currentFile, this.newLine, rule, this.commit);
+      }
+      this.newLine += 1;
+      return;
+    }
+    if (/^[+ ]+$/.test(columns)) {
+      this.newLine += 1;
+    }
+  }
+}
+
+function scanCommandName(argv: readonly string[]): string {
+  return "git " + argv.join(" ");
+}
+
+function addCaptureScanError(
+  collector: SecretScanCollector,
+  capture: CapturedWorkerExecution,
+  argv: readonly string[],
+  timeoutMs: number,
+): void {
+  const command = scanCommandName(argv);
+  if (capture.error === null) {
+    return;
+  }
+  if (errorIsTimeout(capture.error)) {
+    addScanError(collector, command + " timed out after " + String(timeoutMs) + "ms; the secret scan is incomplete");
+    return;
+  }
+  if (errorIsSpawnFailure(capture, capture.error)) {
+    addScanError(collector, command + " could not start; the secret scan is incomplete");
+    return;
+  }
+  if (typeof capture.error.code === "number") {
+    addScanError(
+      collector,
+      command + " exited " + String(capture.error.code) + "; the secret scan is incomplete",
+    );
+    return;
+  }
+  addScanError(collector, command + " did not complete; the secret scan is incomplete");
+}
+
+function resolveInsideWorkspace(workspaceRoot: string, relativePath: string): string | null {
+  if (relativePath.trim() === "" || path.isAbsolute(relativePath)) {
+    return null;
+  }
+  const resolved = path.resolve(workspaceRoot, relativePath);
+  const rootWithSeparator = workspaceRoot.endsWith(path.sep) ? workspaceRoot : workspaceRoot + path.sep;
+  if (resolved !== workspaceRoot && !resolved.startsWith(rootWithSeparator)) {
+    return null;
+  }
+  return resolved;
+}
+
+async function scanUntrackedTextFile(
+  workspaceRoot: string,
+  relativePath: string,
+  collector: SecretScanCollector,
+  remainingMs: number,
+): Promise<void> {
+  const absolutePath = resolveInsideWorkspace(workspaceRoot, relativePath);
+  if (absolutePath === null) {
+    addScanError(collector, "untracked file " + relativePath + " resolves outside the workspace and was not scanned");
+    return;
+  }
+  let stats;
+  try {
+    stats = await lstat(absolutePath);
+  } catch (error) {
+    addScanError(
+      collector,
+      "untracked file " + relativePath + " could not be stat'ed: " +
+        (error instanceof Error ? error.message : String(error)),
+    );
+    return;
+  }
+  if (!stats.isFile()) {
+    return;
+  }
+
+  await new Promise<void>((resolve) => {
+    const stream = createReadStream(absolutePath, { encoding: "utf8" });
+    let pending = "";
+    let lineNumber = 0;
+    let settled = false;
+    const timer = setTimeout(() => {
+      stream.destroy(new Error("secret scan file timeout"));
+    }, Math.max(1, remainingMs));
+
+    const finish = (error: Error | null): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      if (error !== null) {
+        addScanError(collector, "untracked file " + relativePath + " could not be fully scanned: " + error.message);
+      } else {
+        collector.scannedUntrackedFiles += 1;
+      }
+      resolve();
+    };
+    const scanLine = (line: string): void => {
+      lineNumber += 1;
+      for (const rule of matchSecretLeakRules(line)) {
+        addSecretFinding(collector, relativePath, lineNumber, rule);
+      }
+    };
+    stream.on("data", (chunk: string | Buffer) => {
+      pending += outputText(chunk);
+      for (;;) {
+        const newlineIndex = pending.indexOf("\n");
+        if (newlineIndex < 0) {
+          break;
+        }
+        const line = pending.slice(0, newlineIndex);
+        pending = pending.slice(newlineIndex + 1);
+        scanLine(line.endsWith("\r") ? line.slice(0, -1) : line);
+      }
+    });
+    stream.on("end", () => {
+      if (pending !== "") {
+        scanLine(pending.endsWith("\r") ? pending.slice(0, -1) : pending);
+      }
+      finish(null);
+    });
+    stream.on("error", (error) => {
+      finish(error);
+    });
+  });
+}
+
+async function scanUntrackedFiles(
+  workspaceRoot: string,
+  rawList: string,
+  capture: CapturedWorkerExecution,
+  argv: readonly string[],
+  timeoutMs: number,
+  elapsedMs: number,
+  collector: SecretScanCollector,
+): Promise<void> {
+  addCaptureScanError(collector, capture, argv, timeoutMs);
+  if (capture.error !== null) {
+    return;
+  }
+  const files = rawList.split("\0").filter((item) => item !== "");
+  if (files.length > MAX_UNTRACKED_SECRET_SCAN_FILES) {
+    addScanError(
+      collector,
+      "untracked file list exceeded " + String(MAX_UNTRACKED_SECRET_SCAN_FILES) +
+        " entries; only the first entries were scanned",
+    );
+  }
+  const scanDeadline = Date.now() + Math.max(0, timeoutMs - elapsedMs);
+  const filesToScan = files.slice(0, MAX_UNTRACKED_SECRET_SCAN_FILES);
+  for (let index = 0; index < filesToScan.length; index += 1) {
+    const remaining = scanDeadline - Date.now();
+    if (remaining <= 0) {
+      addScanError(collector, "secret scan timed out while scanning untracked files; the scan is incomplete");
+      return;
+    }
+    await scanUntrackedTextFile(workspaceRoot, filesToScan[index]!, collector, Math.max(1, remaining));
+    if (scanDeadline - Date.now() <= 0 && index < filesToScan.length - 1) {
+      addScanError(collector, "secret scan timed out while scanning untracked files; the scan is incomplete");
+      return;
+    }
+  }
+}
+
 export async function runZeroLeakWorkerOnHost(
   input: RunZeroLeakWorkerHostCallInput,
   options?: ExecutionHostRepoOptions,
@@ -153,6 +633,19 @@ export async function runZeroLeakWorkerOnHost(
 
   const projected = projectZeroLeakEnv(process.env, parsed.extraSafeEnv);
   const startedAt = Date.now();
+  const secretCollector = parsed.secretScanMode === undefined ? null : createSecretScanCollector();
+  const diffScanner = parsed.secretScanMode === "added-diff-lines" && secretCollector !== null
+    ? new DiffSecretScanner(secretCollector)
+    : null;
+  const untrackedOutputChunks: string[] = [];
+  const stdoutConsumer = parsed.secretScanMode === undefined
+    ? undefined
+    : (text: string): void => {
+        diffScanner?.write(text);
+        if (parsed.secretScanMode === "untracked-files") {
+          untrackedOutputChunks.push(text);
+        }
+      };
   const capture = await captureWorkerExecution(
     parsed.argv[0] as string,
     parsed.argv.slice(1),
@@ -160,9 +653,27 @@ export async function runZeroLeakWorkerOnHost(
     projected.env,
     parsed.timeoutMs,
     options?.signal,
+    stdoutConsumer,
   );
   const durationMs = Math.max(0, Date.now() - startedAt);
-  const stdoutSnippet = snipOutput(capture.stdout);
+  let secretScan: WorkerSecretScanResult | undefined;
+
+  if (secretCollector !== null && parsed.secretScanMode === "added-diff-lines") {
+    diffScanner?.end();
+    addCaptureScanError(secretCollector, capture, parsed.argv.slice(1), parsed.timeoutMs);
+    secretScan = finishSecretScan(secretCollector);
+  } else if (secretCollector !== null && parsed.secretScanMode === "untracked-files") {
+    await scanUntrackedFiles(
+      canonicalRoot,
+      untrackedOutputChunks.join(""),
+      capture,
+      parsed.argv.slice(1),
+      parsed.timeoutMs,
+      durationMs,
+      secretCollector,
+    );
+    secretScan = finishSecretScan(secretCollector);
+  }
 
   let launched: boolean;
   let exitCode: number | null;
@@ -173,30 +684,33 @@ export async function runZeroLeakWorkerOnHost(
     launched = true;
     exitCode = 0;
     timedOut = false;
-    stderrSnippet = snipOutput(capture.stderr);
+    stderrSnippet = capture.stderr;
   } else if (errorIsTimeout(capture.error)) {
     launched = true;
     exitCode = null;
     timedOut = true;
-    stderrSnippet = snipOutput(capture.stderr);
+    stderrSnippet = capture.stderr;
   } else if (errorIsSpawnFailure(capture, capture.error)) {
     launched = false;
     exitCode = null;
     timedOut = false;
-    stderrSnippet = snipOutput(spawnFailureStderr(capture, capture.error));
+    stderrSnippet = spawnFailureStderr(capture, capture.error);
   } else if (typeof capture.error.code === "number") {
     launched = true;
     exitCode = capture.error.code;
     timedOut = false;
-    stderrSnippet = snipOutput(capture.stderr);
+    stderrSnippet = capture.stderr;
   } else {
     launched = true;
     exitCode = null;
     timedOut = false;
-    stderrSnippet = snipOutput(capture.stderr);
+    stderrSnippet = capture.stderr;
   }
 
-  logger.debug("runZeroLeakWorker", "Zero-Leak worker execution finished", {
+  logger.debug("runZeroLeakWorker", "[FIX:B6] Zero-Leak worker execution finished", {
+    signal: capture.error?.signal ?? null,
+    scanMode: parsed.secretScanMode,
+    scanErrorCount: secretScan?.scanErrorCount,
     launched,
     exitCode,
     timedOut,
@@ -210,8 +724,17 @@ export async function runZeroLeakWorkerOnHost(
     timedOut,
     durationMs,
     exposedEnvKeys: projected.exposedKeys,
-    stdoutSnippet,
-    stderrSnippet,
+    // Keep raw patch text and command diagnostics on the scanning host.
+    // git diff --check echoes each offending added line; only its locations leave the host.
+    stdoutSnippet: secretCollector !== null
+      ? ""
+      : isGitDiffCheckArgv(parsed.argv) ? diffCheckLocationLines(capture.stdout) : capture.stdout,
+    stderrSnippet: secretCollector !== null
+      ? ""
+      : isGitDiffCheckArgv(parsed.argv) ? diffCheckLocationLines(stderrSnippet) : stderrSnippet,
+    stdoutTruncated: capture.stdoutTruncated,
+    stderrTruncated: capture.stderrTruncated,
+    ...(secretScan === undefined ? {} : { secretScan }),
   });
 }
 

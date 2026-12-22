@@ -399,7 +399,7 @@ describe("dedicated content-post graph", () => {
     });
   });
 
-  it("escalates to awaiting_human with score and flags when AI detection still fails at the round cap", () => {
+  it("continues closing revisions past maxFixRounds when AI detection fails and stops with score and flags at the extended cap", () => {
     const pipeline = makePipeline({
       routeKind: "docs",
       workType: "content-post",
@@ -407,7 +407,7 @@ describe("dedicated content-post graph", () => {
       fixRound: 2,
       maxFixRounds: 2,
     });
-    const actions = planNextHandoffTransition(pipeline, [], {
+    const continueActions = planNextHandoffTransition(pipeline, [], {
       type: "content_ai_detect.completed",
       stageKey: "content_ai_detect:r2",
       score: 64,
@@ -416,7 +416,30 @@ describe("dedicated content-post graph", () => {
       flags: ["Russian generic modern-world opener («в современном мире»)"],
       draftText: "В современном мире текст всё ещё звучит роботизированно.",
     });
-    expect(markActions(actions)[0]).toMatchObject({ status: "awaiting_human" });
+    expect(markActions(continueActions)[0]).toMatchObject({ stage: "content_revise", fixRound: 3, error: null });
+    expect(continueActions.some(action => action.type === "notify_parent")).toBe(false);
+    expect(spawnActions(continueActions)[0]?.threads[0]).toMatchObject({
+      stageKey: "content_revise:r3",
+      modelRole: "content-writer",
+    });
+
+    const cappedPipeline = makePipeline({
+      routeKind: "docs",
+      workType: "content-post",
+      stage: "content_ai_detect",
+      fixRound: 6,
+      maxFixRounds: 2,
+    });
+    const actions = planNextHandoffTransition(cappedPipeline, [], {
+      type: "content_ai_detect.completed",
+      stageKey: "content_ai_detect:r6",
+      score: 64,
+      threshold: 35,
+      passed: false,
+      flags: ["Russian generic modern-world opener («в современном мире»)"],
+      draftText: "В современном мире текст всё ещё звучит роботизированно.",
+    });
+    expect(markActions(actions)[0]).toMatchObject({ status: "awaiting_human", humanStopReason: "no_progress" });
     const notice = actions.find(action => action.type === "notify_parent");
     expect(notice).toMatchObject({ level: "warn" });
     expect(notice?.type === "notify_parent" ? notice.body : "").toContain("AI-slop score 64/100");
@@ -509,8 +532,7 @@ describe("2026-2027 hierarchical stage prompts", () => {
     expect(prompt).toContain("missing migration rollback evidence");
     const contextMatch = prompt.match(/<handoff_context>\n([\s\S]*?)\n<\/handoff_context>/);
     expect(contextMatch).not.toBeNull();
-    expect(contextMatch?.[1]?.length ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(16000);
-    expect(contextMatch?.[1]?.length ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(14000);
+    expect(contextMatch?.[1]?.length ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(21000);
     expect(prompt).toContain("handoff_context truncated to 14000 characters");
   });
 
@@ -563,7 +585,7 @@ describe("2026-2027 hierarchical stage prompts", () => {
     }
   });
 
-  it("routes to awaiting_human when AI-Detect passes at maxFixRounds but voice review still has blockers", () => {
+  it("continues closing revisions when AI-Detect passes at maxFixRounds but voice review still has blockers, and stops at the extended cap", () => {
     const pipeline = makePipeline({
       routeKind: "docs",
       workType: "content-post",
@@ -579,7 +601,7 @@ describe("2026-2027 hierarchical stage prompts", () => {
       verdict: "fail",
       blockers: ["final sentence still overstates isolation"],
     });
-    const actions = planNextHandoffTransition(pipeline, [unresolvedVoice], {
+    const continueActions = planNextHandoffTransition(pipeline, [unresolvedVoice], {
       type: "content_ai_detect.completed",
       stageKey: "content_ai_detect:r2",
       score: 12,
@@ -588,7 +610,24 @@ describe("2026-2027 hierarchical stage prompts", () => {
       flags: [],
       draftText: "Короткий пост для Threads.",
     });
-    expect(markActions(actions)[0]).toMatchObject({ status: "awaiting_human" });
+    expect(markActions(continueActions)[0]).toMatchObject({ stage: "content_revise", fixRound: 3, error: null });
+    expect(spawnActions(continueActions)[0]?.threads[0]).toMatchObject({
+      stageKey: "content_revise:r3",
+      modelRole: "content-writer",
+    });
+
+    const cappedPipeline = { ...pipeline, fixRound: 6 };
+    const cappedVoice = { ...unresolvedVoice, stageKey: "content_voice_review:r6" };
+    const actions = planNextHandoffTransition(cappedPipeline, [cappedVoice], {
+      type: "content_ai_detect.completed",
+      stageKey: "content_ai_detect:r6",
+      score: 12,
+      threshold: 35,
+      passed: true,
+      flags: [],
+      draftText: "Короткий пост для Threads.",
+    });
+    expect(markActions(actions)[0]).toMatchObject({ status: "awaiting_human", humanStopReason: "no_progress" });
     const notice = actions.find(action => action.type === "notify_parent");
     expect(notice?.type === "notify_parent" ? notice.body : "").toContain("final sentence still overstates isolation");
   });

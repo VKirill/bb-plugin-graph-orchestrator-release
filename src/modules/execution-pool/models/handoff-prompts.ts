@@ -62,6 +62,7 @@ export interface Stage0ChangeManifestInput {
   commitRange?: string | null;
   numstatStdout?: string;
   untrackedStdout?: string;
+  incomplete?: boolean;
   maxListedFiles?: number;
 }
 
@@ -163,7 +164,9 @@ export function formatStage0ChangeManifest(input: Stage0ChangeManifestInput): st
 
   if (allEntries.length === 0) {
     return truncateText(
-      header + "\nChanged files manifest: 0 modified or untracked files.",
+      header + (input.incomplete
+        ? "\nChanged files manifest: incomplete, file count unknown."
+        : "\nChanged files manifest: 0 modified or untracked files."),
       STAGE0_MANIFEST_MAX_CHARS,
     );
   }
@@ -183,7 +186,7 @@ export function formatStage0ChangeManifest(input: Stage0ChangeManifestInput): st
     : "git diff -- <path>";
   const lines = [
     header,
-    "Changed files manifest: " +
+    (input.incomplete ? "Changed files manifest: partial, at least " : "Changed files manifest: ") +
       String(allEntries.length) +
       " files (+" +
       String(totalAdded) +
@@ -209,10 +212,27 @@ export interface HierarchicalHandoffPromptContext {
   stage0Summary?: string;
   upstreamStageThreads?: readonly HandoffStageThreadRecord[];
   projectContextSummary?: string;
+  infrastructureRetry?: {
+    predecessorThreadId: string;
+    predecessorStageKey: string;
+    kind: string;
+    error: string | null;
+    partialEditsInTree: true;
+  };
 }
 
 export const HANDOFF_CONTEXT_CHAR_BUDGET = 14000;
 export const PLANNING_HANDOFF_CONTEXT_CHAR_BUDGET = 24000;
+export const MERGE_JUDGE_EVIDENCE_CHAR_BUDGET = 6000;
+/** Hard ceiling for the whole merge-judge evidence block, required entries included. */
+export const MERGE_JUDGE_EVIDENCE_HARD_CAP = 12000;
+const EVIDENCE_LINE_MAX_CHARS = 600;
+const EVIDENCE_BLOCKER_MAX_CHARS = 300;
+const EVIDENCE_BLOCKERS_PER_RECORD = 8;
+const EVIDENCE_OMISSION_RESERVE_CHARS = 420;
+/** The omission line may grow to this size so that many cut reports can all be named. */
+const EVIDENCE_OMISSION_LINE_MAX_CHARS = 4000;
+const EVIDENCE_OMISSION_REASONS_MAX_CHARS = 160;
 
 const DEFAULT_AI_SLOP_THRESHOLD = 35;
 
@@ -383,6 +403,29 @@ function truncateText(value: string, maxChars: number): string {
   return value.slice(0, Math.max(0, maxChars - suffix.length)) + suffix;
 }
 
+function shortenEvidenceTextToBudget(value: string, maxChars: number): { text: string; omittedChars: number } {
+  if (value.length <= maxChars) {
+    return { text: value, omittedChars: 0 };
+  }
+  let omittedChars = value.length - maxChars;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const marker = " [shortened by " + String(omittedChars) + " chars for the evidence budget]";
+    const contentCap = maxChars - marker.length;
+    if (contentCap <= 0) {
+      return { text: truncateText(value, maxChars), omittedChars };
+    }
+    const nextOmittedChars = value.length - contentCap;
+    if (nextOmittedChars === omittedChars) {
+      return {
+        text: truncateText(value, contentCap) + marker,
+        omittedChars,
+      };
+    }
+    omittedChars = nextOmittedChars;
+  }
+  return { text: truncateText(value, maxChars), omittedChars };
+}
+
 function truncateHandoffContext(value: string, budget = HANDOFF_CONTEXT_CHAR_BUDGET): string {
   if (value.length <= budget) {
     return value;
@@ -406,6 +449,760 @@ function compactOwnedPathsForSibling(paths: readonly string[]): string {
   }
   const head = paths.slice(0, 2).join(", ");
   return head + ", +" + String(paths.length - 2) + " more";
+}
+
+type EvidenceRoundPrefix = "r" | "c" | "legacy";
+
+interface EvidenceRoundIdentity {
+  token: string;
+  prefix: EvidenceRoundPrefix;
+  round: number | null;
+}
+
+interface EvidenceBlockEntry {
+  text: string;
+  required: boolean;
+  omissionLabel: string;
+  /** Short structural lines (headings, verdict lines, Stage-0 lines) that are placed before any other entry. */
+  core?: boolean;
+  compressible?: boolean;
+  /** Stage key of the report this entry belongs to; cuts are named by it. */
+  reportKey?: string;
+}
+
+interface EvidenceOmission {
+  text: string;
+  reportKey?: string;
+}
+
+interface ReviewRoundSelection {
+  identity: EvidenceRoundIdentity | null;
+  records: HandoffStageThreadRecord[];
+}
+
+function stripStageRetrySuffix(stageKey: string): string {
+  return stageKey.replace(/:retry\d+$/, "");
+}
+
+function legacyRoundIdentity(): EvidenceRoundIdentity {
+  return { token: "legacy", prefix: "legacy", round: null };
+}
+
+function parseRoundIdentity(match: RegExpMatchArray | null): EvidenceRoundIdentity | null {
+  const prefix = match?.[1];
+  const roundRaw = match?.[2];
+  if ((prefix !== "r" && prefix !== "c") || roundRaw === undefined) {
+    return null;
+  }
+  const round = Number.parseInt(roundRaw, 10);
+  if (!Number.isFinite(round)) {
+    return null;
+  }
+  return { token: prefix + String(round), prefix, round };
+}
+
+function reviewRoundIdentity(stageKey: string): EvidenceRoundIdentity {
+  const baseKey = stripStageRetrySuffix(stageKey);
+  const parsed =
+    parseRoundIdentity(baseKey.match(/^review_fanout:([rc])(\d+):.+$/)) ??
+    parseRoundIdentity(baseKey.match(/^review_fanout:.+:([rc])(\d+)$/));
+  return parsed ?? legacyRoundIdentity();
+}
+
+function singletonRoundIdentity(stageKey: string, stage: HandoffStage): EvidenceRoundIdentity {
+  const parsed = parseRoundIdentity(
+    stripStageRetrySuffix(stageKey).match(new RegExp("^" + stage + ":([rc])(\\d+)$")),
+  );
+  return parsed ?? legacyRoundIdentity();
+}
+
+function compareRecordRecency(a: HandoffStageThreadRecord, b: HandoffStageThreadRecord): number {
+  if (a.createdAt !== b.createdAt) {
+    return a.createdAt - b.createdAt;
+  }
+  if (a.updatedAt !== b.updatedAt) {
+    return a.updatedAt - b.updatedAt;
+  }
+  const aCompleted = a.completedAt ?? 0;
+  const bCompleted = b.completedAt ?? 0;
+  if (aCompleted !== bCompleted) {
+    return aCompleted - bCompleted;
+  }
+  return a.stageKey.localeCompare(b.stageKey);
+}
+
+function latestRecordByCreatedAt(
+  records: readonly HandoffStageThreadRecord[],
+): HandoffStageThreadRecord | undefined {
+  let latest: HandoffStageThreadRecord | undefined;
+  for (const record of records) {
+    if (latest === undefined || compareRecordRecency(record, latest) >= 0) {
+      latest = record;
+    }
+  }
+  return latest;
+}
+
+function newestUniqueStageAttempts(
+  records: readonly HandoffStageThreadRecord[],
+): HandoffStageThreadRecord[] {
+  const byBaseKey = new Map<string, HandoffStageThreadRecord>();
+  for (const record of records) {
+    const baseKey = stripStageRetrySuffix(record.stageKey);
+    const existing = byBaseKey.get(baseKey);
+    if (existing === undefined || compareRecordRecency(record, existing) >= 0) {
+      byBaseKey.set(baseKey, record);
+    }
+  }
+  return [...byBaseKey.values()].sort(compareRecordRecency);
+}
+
+function roundIdentityPriority(identity: EvidenceRoundIdentity): number {
+  const round = identity.round ?? -1;
+  if (identity.prefix === "c") {
+    return 2_000_000 + round;
+  }
+  if (identity.prefix === "r") {
+    return 1_000_000 + round;
+  }
+  return 0;
+}
+
+function selectLatestReviewRoundRecords(
+  stageThreads: readonly HandoffStageThreadRecord[],
+): ReviewRoundSelection {
+  const reviews = stageThreads.filter((record) => record.stage === "review_fanout");
+  if (reviews.length === 0) {
+    return { identity: null, records: [] };
+  }
+  interface RoundGroup {
+    identity: EvidenceRoundIdentity;
+    records: HandoffStageThreadRecord[];
+    latestCreatedAt: number;
+  }
+  const groups = new Map<string, RoundGroup>();
+  for (const record of reviews) {
+    const identity = reviewRoundIdentity(record.stageKey);
+    const existing = groups.get(identity.token);
+    if (existing === undefined) {
+      groups.set(identity.token, {
+        identity,
+        records: [record],
+        latestCreatedAt: record.createdAt,
+      });
+    } else {
+      existing.records.push(record);
+      existing.latestCreatedAt = Math.max(existing.latestCreatedAt, record.createdAt);
+    }
+  }
+  const selected = [...groups.values()].sort((a, b) => {
+    if (a.latestCreatedAt !== b.latestCreatedAt) {
+      return b.latestCreatedAt - a.latestCreatedAt;
+    }
+    const priorityDelta = roundIdentityPriority(b.identity) - roundIdentityPriority(a.identity);
+    if (priorityDelta !== 0) {
+      return priorityDelta;
+    }
+    return a.identity.token.localeCompare(b.identity.token);
+  })[0];
+  if (selected === undefined) {
+    return { identity: null, records: [] };
+  }
+  return {
+    identity: selected.identity,
+    records: newestUniqueStageAttempts(selected.records),
+  };
+}
+
+function selectLatestStage0(
+  stageThreads: readonly HandoffStageThreadRecord[],
+): HandoffStageThreadRecord | undefined {
+  const stage0Records = stageThreads.filter((record) => record.stage === "stage0_verify");
+  if (stage0Records.length === 0) {
+    return undefined;
+  }
+  return latestRecordByCreatedAt(stage0Records);
+}
+
+function selectRepairRecordsForRound(
+  stageThreads: readonly HandoffStageThreadRecord[],
+  roundToken: string | null,
+): HandoffStageThreadRecord[] {
+  const repairs = newestUniqueStageAttempts(stageThreads.filter(
+    (record) => record.stage === "fixer" || record.stage === "recovery_architect",
+  ));
+  if (repairs.length === 0) {
+    return [];
+  }
+  const matchingRound = roundToken === null
+    ? []
+    : repairs.filter((record) => singletonRoundIdentity(record.stageKey, record.stage).token === roundToken);
+  const selected = new Map<string, HandoffStageThreadRecord>();
+  for (const record of [...matchingRound, ...repairs.slice(-2)]) {
+    selected.set(record.stageThreadId, record);
+  }
+  return [...selected.values()].sort(compareRecordRecency);
+}
+
+function selectLatestWorkerRecords(
+  stageThreads: readonly HandoffStageThreadRecord[],
+  limit?: number,
+): { records: HandoffStageThreadRecord[]; omittedCount: number } {
+  const workers = newestUniqueStageAttempts(stageThreads.filter((record) => record.stage === "wave_exec"));
+  const records = limit === undefined ? workers : workers.slice(-limit);
+  return { records, omittedCount: Math.max(0, workers.length - records.length) };
+}
+
+function extractStage0EvidenceLines(
+  recordSummary: string | null | undefined,
+  contextSummary: string | undefined,
+): string[] {
+  const sources: string[] = [];
+  if (recordSummary !== undefined && recordSummary !== null && recordSummary.trim() !== "") {
+    sources.push(recordSummary);
+  }
+  if (
+    contextSummary !== undefined &&
+    contextSummary.trim() !== "" &&
+    contextSummary !== recordSummary
+  ) {
+    sources.push(contextSummary);
+  }
+  const lines: string[] = [];
+  for (const summary of sources) {
+    for (const line of summary.split(/\r?\n/)) {
+      if (line.startsWith("STAGE0 ")) {
+        lines.push(line);
+      }
+    }
+  }
+  return lines;
+}
+
+function compactEvidenceText(value: string, maxChars?: number): string {
+  const compact = neutralizeHandoffContextBoundary(value.trim()).replace(/\s*\r?\n\s*/g, " / ");
+  return maxChars === undefined ? compact : truncateText(compact, maxChars);
+}
+
+function evidenceRecordHeader(record: HandoffStageThreadRecord): string {
+  return "- stageKey=" + neutralizeHandoffContextBoundary(record.stageKey) +
+    " stage=" + record.stage +
+    " createdAt=" + String(record.createdAt) +
+    " status=" + record.status +
+    " verdict=" + (record.verdict ?? "none") +
+    " modelRole=" + record.modelRole;
+}
+
+function evidenceBlockerLines(blockers: readonly string[]): { text: string; omitted: number } {
+  if (blockers.length === 0) {
+    return { text: "  blockers: none", omitted: 0 };
+  }
+  const shown = blockers.slice(0, EVIDENCE_BLOCKERS_PER_RECORD);
+  const omitted = blockers.length - shown.length;
+  const lines = shown.map((blocker) =>
+    "  - " + truncateText(
+      neutralizeHandoffContextBoundary(blocker).replace(/\s*\r?\n\s*/g, " / "),
+      EVIDENCE_BLOCKER_MAX_CHARS,
+    ),
+  );
+  if (omitted > 0) {
+    lines.push("  - (+" + String(omitted) + " more blockers omitted from this evidence block)");
+  }
+  return { text: "  blockers (" + String(blockers.length) + "):\n" + lines.join("\n"), omitted };
+}
+
+function extractCheckEvidence(summary: string): string[] {
+  const matches: string[] = [];
+  const seen = new Set<string>();
+  for (const rawLine of summary.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line === "") {
+      continue;
+    }
+    const looksLikeCheck =
+      /\bnpm\s+(?:run\s+)?(?:typecheck|lint|test|build)\b/i.test(line) ||
+      /\bnpx\s+\S+/i.test(line) ||
+      /\bvitest\b/i.test(line) ||
+      /\btsc\b/i.test(line) ||
+      /\beslint\b/i.test(line) ||
+      /\btypecheck\b/i.test(line) ||
+      /\bchecks?\s*[:=]/i.test(line) ||
+      /\bverification\s*[:=]/i.test(line) ||
+      /\bexit(?:\s+code)?\s*(?::|=|\d)/i.test(line);
+    if (!looksLikeCheck) {
+      continue;
+    }
+    const normalized = truncateText(neutralizeHandoffContextBoundary(line), 260);
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      matches.push(normalized);
+    }
+    if (matches.length >= 3) {
+      break;
+    }
+  }
+  return matches;
+}
+
+function escapeReportName(value: string): string {
+  // Escape backslashes alongside control whitespace so a literal `\u0009` cannot collide with a tab.
+  return neutralizeHandoffContextBoundary(value).replace(
+    /[\\\t\n\v\f\r\u2028\u2029]/g,
+    (char) => char === "\\" ? "\\\\" : "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"),
+  );
+}
+
+function shortReportName(stageKey: string): string {
+  return escapeReportName(stageKey.replace(/^(?:wave_exec|review_fanout):/, ""));
+}
+
+function commonPrefixLength(a: string, b: string): number {
+  let length = 0;
+  while (length < a.length && a[length] === b[length]) {
+    length += 1;
+  }
+  return length;
+}
+
+function commonSuffixLength(names: readonly string[]): number {
+  const reversed = names.map((name) => [...name].reverse().join(""));
+  return Math.min(...reversed.map((name) => commonPrefixLength(name, reversed[0]!)));
+}
+
+/** Indexes of the labels that occur more than once, grouped by label. */
+function collidingLabels(labels: readonly string[]): number[][] {
+  const byLabel = new Map<string, number[]>();
+  labels.forEach((label, index) => byLabel.set(label, [...(byLabel.get(label) ?? []), index]));
+  return [...byLabel.values()].filter((indexes) => indexes.length > 1);
+}
+
+/** Shortens distinct names to about maxChars each without giving two of them the same label. */
+function abbreviateReportNames(names: readonly string[], maxChars: number): string[] {
+  const labels = abbreviateByNeighbor(names, maxChars);
+  // One window cannot show two places that differ. Elide what a colliding group shares at both
+  // ends, label what differs, and keep a short ending to tell the groups apart.
+  const tailChars = Math.floor(maxChars / 3);
+  for (const indexes of collidingLabels(labels)) {
+    const group = indexes.map((index) => names[index]!);
+    const shared = Math.min(...group.map((name) => commonPrefixLength(name, group[0]!)));
+    // Cut at a separator where there is one, so the differing word stays whole.
+    const wordStart = group[0]!.slice(0, shared).search(/[^-_:./]*$/);
+    const prefix = wordStart > 0 ? wordStart : shared;
+    const suffix = Math.min(commonSuffixLength(group), Math.min(...group.map((name) => name.length)) - prefix);
+    if (prefix + suffix === 0 || maxChars - tailChars - 2 < 4) {
+      continue;
+    }
+    const cores = abbreviateReportNames(
+      group.map((name) => name.slice(prefix, name.length - suffix)),
+      maxChars - tailChars - 2,
+    );
+    indexes.forEach((index, position) => {
+      labels[index] = "~" + cores[position]! + "~" + names[index]!.slice(-tailChars);
+    });
+  }
+  // Last resort when the budget is too small to show the difference: number the report uniquely.
+  const used = new Set(labels);
+  for (const indexes of collidingLabels(labels)) {
+    for (const index of indexes) {
+      let n = index + 1;
+      let candidate = "";
+      do {
+        const ordinal = "#" + String(n);
+        candidate = labels[index]!.slice(0, Math.max(0, maxChars - ordinal.length)) + ordinal;
+        n += 1;
+      } while (used.has(candidate));
+      labels[index] = candidate;
+      used.add(candidate);
+    }
+  }
+  return labels;
+}
+
+/** Keeps the characters where a name differs from its closest neighbor. */
+function abbreviateByNeighbor(names: readonly string[], maxChars: number): string[] {
+  const sorted = [...names].sort();
+  const distinctEnds = new Map(sorted.map((name, index) => [name, 1 + Math.max(
+    commonPrefixLength(name, sorted[index - 1] ?? ""),
+    commonPrefixLength(name, sorted[index + 1] ?? ""),
+  )]));
+  const headChars = Math.floor(maxChars / 3);
+  const windowChars = maxChars - headChars - 1;
+  return names.map((name) => {
+    if (name.length <= maxChars) {
+      return name;
+    }
+    const end = Math.min(name.length, distinctEnds.get(name)!);
+    // Extend the window to the end of the name when it reaches that far: suffixes are often the readable part.
+    const windowEnd = name.length - end < windowChars ? name.length : end;
+    return windowEnd <= maxChars
+      ? name.slice(0, maxChars)
+      : name.slice(0, headChars) + "~" + name.slice(windowEnd - windowChars, windowEnd);
+  });
+}
+
+/** Ensures distinct raw report keys keep distinct display labels before rendering or abbreviation. */
+function distinctReportNames(reportKeys: readonly string[]): string[] {
+  const names = reportKeys.map(shortReportName);
+  // If stripping the stage prefix caused a collision (e.g. wave_exec:x vs review_fanout:x), keep the full key.
+  for (const indexes of collidingLabels(names)) {
+    for (const index of indexes) {
+      names[index] = escapeReportName(reportKeys[index]!);
+    }
+  }
+  // If two distinct keys still collide (e.g. via boundary tag redaction), number them uniquely.
+  const used = new Set(names);
+  for (const indexes of collidingLabels(names)) {
+    for (const index of indexes) {
+      let n = index + 1;
+      let candidate = "";
+      do {
+        candidate = names[index]! + "#" + String(n);
+        n += 1;
+      } while (used.has(candidate));
+      names[index] = candidate;
+      used.add(candidate);
+    }
+  }
+  return names;
+}
+
+/** Used when all reasons do not fit: every affected report is still named; reasons are cut to an excerpt. */
+function compactOmissionLine(omissions: readonly EvidenceOmission[], maxChars: number): string {
+  // Deduplicate by raw reportKey first so formatting can never merge two distinct reports.
+  const reportKeys = [...new Set(omissions.flatMap((item) => item.reportKey === undefined ? [] : [item.reportKey]))];
+  const names = distinctReportNames(reportKeys);
+  // Omissions that belong to no report go first: the list of names does not cover them.
+  const reasons = [...new Set([
+    ...omissions.filter((item) => item.reportKey === undefined),
+    ...omissions,
+  ].map((item) => item.text))];
+  let head = "Evidence omissions: " + String(reasons.length) + " items cut or missing (" +
+    truncateText(reasons.join("; "), EVIDENCE_OMISSION_REASONS_MAX_CHARS) + ")";
+  if (names.length === 0) {
+    return head;
+  }
+  head += "; reports cut or dropped: ";
+  const full = head + names.join(", ");
+  if (full.length <= maxChars) {
+    return full;
+  }
+  const perName = Math.max(8, Math.floor((maxChars - head.length + 2) / names.length) - 2);
+  return head + abbreviateReportNames(names, perName).join(", ");
+}
+
+function renderEvidenceBlock(
+  entries: readonly EvidenceBlockEntry[],
+  structuralOmissions: readonly EvidenceOmission[],
+): string {
+  const softCap = MERGE_JUDGE_EVIDENCE_CHAR_BUDGET;
+  const hardCap = MERGE_JUDGE_EVIDENCE_HARD_CAP;
+  // Reserve room up front for naming every report, in case all of them have to be cut.
+  const reportNameChars = [...new Set(entries.flatMap((entry) => entry.reportKey === undefined ? [] : [entry.reportKey]))]
+    .reduce((sum, key) => sum + shortReportName(key).length + 2, 0);
+  const omissionReserve = Math.min(
+    EVIDENCE_OMISSION_LINE_MAX_CHARS,
+    Math.max(EVIDENCE_OMISSION_RESERVE_CHARS, reportNameChars + EVIDENCE_OMISSION_REASONS_MAX_CHARS + 100),
+  );
+  const omissions: EvidenceOmission[] = [...structuralOmissions];
+  const omit = (entry: EvidenceBlockEntry, text: string): void => {
+    omissions.push({ text, reportKey: entry.reportKey });
+  };
+  const bounded = entries.map((entry) => ({
+    ...entry,
+    text: entry.required && entry.text.length > EVIDENCE_LINE_MAX_CHARS && entry.core === true
+      ? truncateText(entry.text, EVIDENCE_LINE_MAX_CHARS)
+      : entry.text,
+  }));
+  const included = new Array<boolean>(bounded.length).fill(false);
+  let usedChars = 0;
+  const tryInclude = (index: number, limit: number): boolean => {
+    const addition = 1 + bounded[index]!.text.length;
+    if (usedChars + addition > limit) {
+      return false;
+    }
+    included[index] = true;
+    usedChars += addition;
+    return true;
+  };
+  const hardLimit = hardCap - omissionReserve;
+  // Pass 1: structural core lines; pass 2: other required evidence; pass 3: optional report bodies.
+  bounded.forEach((entry, index) => {
+    if (entry.required && entry.core === true && !tryInclude(index, hardLimit)) {
+      omit(entry, "required " + entry.omissionLabel + " (evidence block hard cap)");
+    }
+  });
+  bounded.forEach((entry, index) => {
+    if (entry.required && entry.core !== true && !tryInclude(index, hardLimit)) {
+      omit(entry, "required " + entry.omissionLabel + " (evidence block hard cap)");
+    }
+  });
+  const optionalLimit = Math.min(softCap, hardCap) - omissionReserve;
+  const optionalIndexes = bounded
+    .map((entry, index) => ({ entry, index }))
+    .filter(({ entry }) => !entry.required)
+    .map(({ index }) => index);
+  const optionalAdditionAtCap = (cap: number): number => optionalIndexes.reduce((sum, index) => {
+    const entry = bounded[index]!;
+    const textLength = entry.compressible === true ? Math.min(entry.text.length, cap) : entry.text.length;
+    return sum + 1 + textLength;
+  }, 0);
+  const remainingForOptional = optionalLimit - usedChars;
+  if (optionalAdditionAtCap(Number.POSITIVE_INFINITY) > remainingForOptional) {
+    const compressibleLengths = optionalIndexes
+      .map((index) => bounded[index]!)
+      .filter((entry) => entry.compressible === true)
+      .map((entry) => entry.text.length);
+    if (compressibleLengths.length > 0 && remainingForOptional > 0) {
+      let low = 0;
+      let high = Math.max(...compressibleLengths);
+      let bestCap = 0;
+      while (low <= high) {
+        const middle = Math.floor((low + high) / 2);
+        if (optionalAdditionAtCap(middle) <= remainingForOptional) {
+          bestCap = middle;
+          low = middle + 1;
+        } else {
+          high = middle - 1;
+        }
+      }
+      if (bestCap >= 40) {
+        for (const index of optionalIndexes) {
+          const entry = bounded[index]!;
+          if (entry.compressible !== true || entry.text.length <= bestCap) {
+            continue;
+          }
+          const originalLength = entry.text.length;
+          const shortened = shortenEvidenceTextToBudget(entry.text, bestCap);
+          entry.text = shortened.text;
+          omit(
+            entry,
+            entry.omissionLabel + " shortened from " + String(originalLength) + " to " + String(entry.text.length) +
+              " chars so every report can share the evidence budget",
+          );
+        }
+      }
+    }
+  }
+  bounded.forEach((entry, index) => {
+    if (!entry.required && !tryInclude(index, optionalLimit)) {
+      omit(entry, entry.omissionLabel);
+    }
+  });
+  const uniqueOmissions = [...new Set(omissions.map((item) => item.text))];
+  let omissionLine = uniqueOmissions.length === 0
+    ? "Evidence omissions: none"
+    : "Evidence omissions: " + uniqueOmissions.join("; ");
+  if (omissionLine.length > omissionReserve) {
+    omissionLine = compactOmissionLine(omissions, omissionReserve);
+  }
+  const lines = bounded.filter((_, index) => included[index]).map((entry) => entry.text);
+  lines.push(truncateText(omissionLine, omissionReserve));
+  return lines.join("\n");
+}
+
+function buildMergeJudgeEvidenceBlock(
+  stageThreads: readonly HandoffStageThreadRecord[] | undefined,
+  stage0Summary?: string,
+): string {
+  const records = stageThreads ?? [];
+  const reviewSelection = selectLatestReviewRoundRecords(records);
+  const roundToken = reviewSelection.identity?.token ?? null;
+  const latestStage0 = selectLatestStage0(records);
+  const stage0Lines = extractStage0EvidenceLines(latestStage0?.summary, stage0Summary);
+  const repairRecords = selectRepairRecordsForRound(records, roundToken);
+  const workerSelection = selectLatestWorkerRecords(records);
+  const reportRecords = [...workerSelection.records, ...repairRecords].sort((a, b) => compareRecordRecency(b, a));
+  const structuralOmissions: EvidenceOmission[] = [];
+  const entries: EvidenceBlockEntry[] = [
+    {
+      text: "Latest-round evidence (required; outside the " + String(HANDOFF_CONTEXT_CHAR_BUDGET) +
+        "-char context budget; cap " + String(MERGE_JUDGE_EVIDENCE_CHAR_BUDGET) + " chars for report bodies, hard cap " +
+        String(MERGE_JUDGE_EVIDENCE_HARD_CAP) + " chars; anything cut is named under Evidence omissions):",
+      required: true, core: true,
+      omissionLabel: "evidence block heading",
+    },
+    {
+      text: "Selected latest review round: " + (reviewSelection.identity?.token ?? "none recorded") +
+        " (chosen by newest review_fanout createdAt)",
+      required: true, core: true,
+      omissionLabel: "selected round line",
+    },
+    {
+      text: "Stage-0 evidence (verbatim STAGE0 lines):",
+      required: true, core: true,
+      omissionLabel: "Stage-0 evidence heading",
+    },
+  ];
+
+  if (latestStage0 !== undefined) {
+    entries.push({
+      text: "Stage-0 source: stageKey=" + latestStage0.stageKey +
+        " createdAt=" + String(latestStage0.createdAt) +
+        " status=" + latestStage0.status +
+        " verdict=" + (latestStage0.verdict ?? "none"),
+      required: true, core: true,
+      omissionLabel: "Stage-0 source line",
+    });
+    const stage0RoundToken = singletonRoundIdentity(latestStage0.stageKey, "stage0_verify").token;
+    if (roundToken !== null && stage0RoundToken !== roundToken) {
+      entries.push({
+        text: "STAGE0_ROUND_MISMATCH: newest Stage-0 record is outside selected review round " + roundToken +
+          "; using it because it is the latest verification evidence.",
+        required: true, core: true,
+        omissionLabel: "Stage-0 round mismatch notice",
+      });
+      structuralOmissions.push({ text: "newest stage0_verify record is outside selected review round " + roundToken });
+    }
+  } else {
+    entries.push({
+      text: "STAGE0_SOURCE_MISSING: no stage0_verify record is available.",
+      required: true, core: true,
+      omissionLabel: "missing Stage-0 source notice",
+    });
+    structuralOmissions.push({ text: "no stage0_verify record" });
+  }
+  if (stage0Lines.length > 0) {
+    for (const line of stage0Lines) {
+      entries.push({ text: line, required: true, core: true, omissionLabel: "verbatim Stage-0 evidence line" });
+    }
+    if (!stage0Lines.some((line) => line.startsWith("STAGE0 cwd="))) {
+      entries.push({
+        text: "STAGE0_CWD_COMMIT_MISSING: no verbatim STAGE0 cwd/commit line is available.",
+        required: true, core: true,
+        omissionLabel: "missing Stage-0 cwd/commit notice",
+      });
+      structuralOmissions.push({ text: "latest Stage-0 evidence has no STAGE0 cwd/commit line" });
+    }
+    if (!stage0Lines.some((line) => line.startsWith("STAGE0 check="))) {
+      entries.push({
+        text: "STAGE0_CHECK_EVIDENCE_MISSING: no per-check exit/timeout lines are available.",
+        required: true, core: true,
+        omissionLabel: "missing Stage-0 per-check evidence notice",
+      });
+      structuralOmissions.push({ text: "latest Stage-0 evidence has no per-check exit/timeout lines" });
+    }
+  } else {
+    entries.push({
+      text: "STAGE0_EVIDENCE_MISSING: latest Stage-0 summary has no lines starting with \"STAGE0 \".",
+      required: true, core: true,
+      omissionLabel: "missing STAGE0-prefixed evidence notice",
+    });
+    structuralOmissions.push({ text: "latest Stage-0 summary has no STAGE0-prefixed evidence lines" });
+  }
+
+  entries.push({
+    text: "Critic verdicts and blockers (latest round):",
+    required: true, core: true,
+    omissionLabel: "critic evidence heading",
+  });
+  if (reviewSelection.records.length === 0) {
+    entries.push({
+      text: "CRITIC_EVIDENCE_MISSING: no review_fanout record is available for the latest round.",
+      required: true, core: true,
+      omissionLabel: "missing critic evidence notice",
+    });
+    structuralOmissions.push({ text: "no review_fanout critic record for the latest round" });
+  }
+  for (const critic of reviewSelection.records) {
+    entries.push({
+      text: evidenceRecordHeader(critic),
+      required: true, core: true,
+      omissionLabel: "critic verdict line for " + critic.stageKey,
+      reportKey: critic.stageKey,
+    });
+    const criticBlockers = evidenceBlockerLines(critic.blockers);
+    entries.push({
+      text: criticBlockers.text,
+      required: true,
+      omissionLabel: "critic blockers for " + critic.stageKey,
+      reportKey: critic.stageKey,
+    });
+    if (criticBlockers.omitted > 0) {
+      structuralOmissions.push({
+        text: String(criticBlockers.omitted) + " blocker(s) beyond the first " + String(EVIDENCE_BLOCKERS_PER_RECORD) +
+          " for " + critic.stageKey,
+        reportKey: critic.stageKey,
+      });
+    }
+    if (critic.summary !== null && critic.summary.trim() !== "") {
+      entries.push({
+        text: "  report: " + compactEvidenceText(critic.summary, 700),
+        required: false,
+        omissionLabel: "critic report body for " + critic.stageKey,
+        reportKey: critic.stageKey,
+        compressible: true,
+      });
+    } else {
+      entries.push({
+        text: "  report: MISSING - no critic summary recorded.",
+        required: true, core: true,
+        omissionLabel: "missing critic report notice for " + critic.stageKey,
+        reportKey: critic.stageKey,
+      });
+      structuralOmissions.push({ text: "critic summary missing for " + critic.stageKey, reportKey: critic.stageKey });
+    }
+  }
+
+  entries.push({
+    text: "Worker/fixer reports (latest workers plus latest repair round):",
+    required: true, core: true,
+    omissionLabel: "worker/fixer evidence heading",
+  });
+  if (reportRecords.length === 0) {
+    entries.push({
+      text: "WORKER_FIXER_EVIDENCE_MISSING: no wave_exec, fixer, or recovery_architect report is available.",
+      required: true, core: true,
+      omissionLabel: "missing worker/fixer evidence notice",
+    });
+    structuralOmissions.push({ text: "no wave_exec, fixer, or recovery_architect report" });
+  }
+  for (const report of reportRecords) {
+    entries.push({
+      text: evidenceRecordHeader(report),
+      required: true, core: true,
+      omissionLabel: "worker/fixer verdict line for " + report.stageKey,
+      reportKey: report.stageKey,
+    });
+    if (report.summary !== null && report.summary.trim() !== "") {
+      const checkEvidence = extractCheckEvidence(report.summary);
+      entries.push({
+        text: "  checks: " + (checkEvidence.length > 0 ? checkEvidence.join(" | ") : "no explicit check lines found in recorded report"),
+        required: true,
+        omissionLabel: "worker/fixer check evidence for " + report.stageKey,
+        reportKey: report.stageKey,
+      });
+      entries.push({
+        text: "  report: " + compactEvidenceText(report.summary),
+        required: false,
+        omissionLabel: "worker/fixer report body for " + report.stageKey,
+        reportKey: report.stageKey,
+        compressible: true,
+      });
+    } else {
+      entries.push({
+        text: "  report: MISSING - no worker/fixer summary recorded.",
+        required: true, core: true,
+        omissionLabel: "missing worker/fixer report notice for " + report.stageKey,
+        reportKey: report.stageKey,
+      });
+      structuralOmissions.push({ text: "worker/fixer summary missing for " + report.stageKey, reportKey: report.stageKey });
+    }
+    if (report.error !== null && report.error.trim() !== "") {
+      entries.push({
+        text: "  error: " + compactEvidenceText(report.error, 500),
+        required: false,
+        omissionLabel: "worker/fixer error detail for " + report.stageKey,
+        reportKey: report.stageKey,
+      });
+    }
+  }
+  if (workerSelection.omittedCount > 0) {
+    structuralOmissions.push({
+      text: "omitted " + String(workerSelection.omittedCount) + " older wave_exec report(s); kept latest " + String(workerSelection.records.length),
+    });
+  }
+
+  return renderEvidenceBlock(entries, structuralOmissions);
 }
 
 function selectUpstreamStageThreads(
@@ -510,23 +1307,14 @@ function selectUpstreamStageThreads(
     // Prioritize newest verification, latest review round, and latest repair attempts first
     // while keeping earlier records after them so 14,000-char truncation drops oldest noise first
     // and never drops the latest critics on multi-round runs.
-    const latestRoundSuffix = ":r" + String(pipeline.fixRound);
-    const latestStage0 = [...stageThreads].reverse().find((record) => record.stage === "stage0_verify");
-    const latestRoundReviews = stageThreads.filter(
-      (record) => record.stage === "review_fanout" && record.stageKey.endsWith(latestRoundSuffix),
-    );
-    const fallbackLatestReviews = latestRoundReviews.length > 0
-      ? latestRoundReviews
-      : stageThreads.filter((record) => record.stage === "review_fanout").slice(-4);
-    const latestFixers = stageThreads
-      .filter((record) => record.stage === "fixer" || record.stage === "recovery_architect")
-      .slice(-2);
-    const waveSummaries = stageThreads
-      .filter((record) => record.stage === "wave_exec")
-      .slice(-4);
+    const reviewSelection = selectLatestReviewRoundRecords(stageThreads);
+    const roundToken = reviewSelection.identity?.token ?? null;
+    const latestStage0 = selectLatestStage0(stageThreads);
+    const latestFixers = selectRepairRecordsForRound(stageThreads, roundToken);
+    const waveSummaries = selectLatestWorkerRecords(stageThreads, 4).records;
     const prioritized = [
       ...(latestStage0 !== undefined ? [latestStage0] : []),
-      ...fallbackLatestReviews,
+      ...reviewSelection.records,
       ...latestFixers,
       ...waveSummaries,
     ];
@@ -654,16 +1442,26 @@ function buildHandoffContext(
     ...(stage === "wave_exec"
       ? []
       : ["Quality loop: " + pipeline.qualityLoopMode + "; fix round cap: " + String(pipeline.maxFixRounds) + "."]),
-    "Goal:",
-    pipeline.goal,
+    ...((pipeline.closingRound ?? 0) > 0
+      ? ["Closing round: c" + String(pipeline.closingRound) + "/4; closing rounds do not consume maxFixRounds."]
+      : []),
   ];
+  lines.push(...blockerLines(context.blockers));
+  if (context.error !== undefined && context.error !== "") {
+    lines.push("Previous failure: " + context.error);
+  }
+  if (context.infrastructureRetry !== undefined) {
+    lines.push(
+      "Infrastructure retry: predecessor thread " + context.infrastructureRetry.predecessorThreadId +
+        " for stage key " + context.infrastructureRetry.predecessorStageKey +
+        " was cut off by infrastructure (" + context.infrastructureRetry.kind + "), not by a defect in its work.",
+      "The predecessor's partial edits are already in the tree; inspect and continue them instead of restarting or reverting them.",
+    );
+  }
+  lines.push("Goal:", pipeline.goal);
   if (stage === "wave_exec") {
     lines.push(...taskContextLines(context.task));
     lines.push(...compactWaveGraphLines(stage, pipeline.waveTasks, context.task?.nodeId));
-    lines.push(...blockerLines(context.blockers));
-    if (context.error !== undefined && context.error !== "") {
-      lines.push("Previous failure: " + context.error);
-    }
     if (context.projectContextSummary !== undefined && context.projectContextSummary.trim() !== "") {
       lines.push("Project passport summary:", context.projectContextSummary.trim());
     }
@@ -673,17 +1471,17 @@ function buildHandoffContext(
   if (context.projectContextSummary !== undefined && context.projectContextSummary.trim() !== "") {
     lines.push("Project passport summary:", context.projectContextSummary.trim());
   }
-  lines.push(...blockerLines(context.blockers));
-  if (context.error !== undefined && context.error !== "") {
-    lines.push("Previous failure: " + context.error);
-  }
   lines.push(...taskContextLines(context.task));
   lines.push(...compactWaveGraphLines(stage, pipeline.waveTasks, context.task?.nodeId));
   if (context.stage0Summary !== undefined && context.stage0Summary.trim() !== "") {
     lines.push("Stage-0 summary:", context.stage0Summary.trim());
   }
   lines.push(...upstreamThreadLines(stage, pipeline, context.upstreamStageThreads, context.task));
-  return truncateHandoffContext(neutralizeHandoffContextBoundary(lines.join("\n")), budget);
+  const boundedContext = truncateHandoffContext(neutralizeHandoffContextBoundary(lines.join("\n")), budget);
+  if (stage === "merge_judge") {
+    return boundedContext + "\n\n" + buildMergeJudgeEvidenceBlock(context.upstreamStageThreads, context.stage0Summary);
+  }
+  return boundedContext;
 }
 
 function structuredOutputLines(stage: HandoffStage): string[] {
@@ -696,10 +1494,15 @@ function structuredOutputLines(stage: HandoffStage): string[] {
   ];
   if (stage === "merge_judge") {
     lines.splice(1, 0, "HANDOFF_LANE: green|yellow|red");
+    lines.push(
+      "HANDOFF_STOP_REASON: none|no_progress|owner_input|no_go",
+      "HANDOFF_OWNER_NEED: <one sentence naming exactly what the owner must supply, or none>",
+    );
   }
   if (stage === "spec_architect") {
     lines.push(
       "After the required lines, emit HANDOFF_WAVE_TASKS: followed by a valid JSON array. Every item must include nodeId, title, prompt, waveIndex, ownsPaths, dependsOn, workType, and optionally isPilot.",
+      "Use HANDOFF_STATUS: blocked with HANDOFF_STOP_REASON: owner_input|no_go and HANDOFF_OWNER_NEED: <one sentence> only when the owner alone can supply something (login, CAPTCHA, access, paid spend, a product decision the goal leaves open) or a No-Go would be broken; other blocked items get another autonomous revision round.",
     );
   }
   if (
@@ -848,7 +1651,7 @@ function stageMission(
     const revRound = context.planRevisionRound ?? 0;
     return [
       revRound > 0
-        ? "Stage: plan critic (re-verification round " + String(revRound) + "/2)."
+        ? "Stage: plan critic (re-verification round " + String(revRound) + " of up to 6; rounds continue only while open items shrink or change)."
         : "Stage: plan critic.",
       "Audit the wave plan using the EXACT SAME Shared Plan Contract Ruler as spec_architect — you have no separate secret wishlist.",
       "Strict Blocker Bar: return HANDOFF_STATUS: fail ONLY for genuine structural blockers that would prevent achieving the goal: (1) missing required goal behavior or contradicted owner decision, (2) broken dependency order, cycle, or parallel ownsPaths collision, (3) violation of explicit No-Gos or ARCHITECTURE.md boundary, (4) missing runnable verification command or broken external access/contract.",
@@ -900,9 +1703,27 @@ function stageMission(
     ];
   }
   if (stage === "review_fanout") {
-    return criticMission(context.criticKind ?? "unknown", pipeline.routeKind);
+    const baseMission = criticMission(context.criticKind ?? "unknown", pipeline.routeKind);
+    if ((pipeline.closingRound ?? 0) > 0) {
+      return [
+        "Closing-round critic c" + String(pipeline.closingRound) + "/4.",
+        "Judge only whether each listed merge-judge open item is verifiably closed and whether the closing fix introduced a regression.",
+        "Do not put unrelated pre-existing or newly noticed findings into HANDOFF_BLOCKERS; mention them as report notes unless they lose data, leak secrets, or break the approved goal.",
+        ...baseMission,
+      ];
+    }
+    return baseMission;
   }
   if (stage === "fixer") {
+    if ((pipeline.closingRound ?? 0) > 0) {
+      return [
+        "Stage: closing-round fixer c" + String(pipeline.closingRound) + "/4 (escalation model).",
+        "You receive only the merge judge's open items in <handoff_context>. Close exactly those items — for example rerun the named check, commit already-validated fixes when the item asks for that, or record the missing evidence — and nothing else.",
+        "Do not reopen the approved scope, fix unrelated findings, rewrite unaffected slices, or perform a broad refactor.",
+        "Run ONE narrow meaningful verification command covering the closing item and report command plus exit-code evidence. Do NOT run git push, open pull requests, or switch branches.",
+        "If an item is impossible because it genuinely requires owner-only input, say exactly what is needed in one sentence instead of guessing or bypassing it.",
+      ];
+    }
     const hasTwoTier =
       pipeline.coderFixAttempts !== undefined || pipeline.fixerEscalationAttempts !== undefined;
     const coderAttempts = Math.max(0, pipeline.coderFixAttempts ?? 0);
@@ -942,12 +1763,23 @@ function stageMission(
     ];
   }
   if (stage === "merge_judge") {
+    const closingRound = pipeline.closingRound ?? 0;
     return [
-      "Stage: merge judge.",
+      closingRound > 0 ? "Stage: merge judge (closing round c" + String(closingRound) + "/4)." : "Stage: merge judge.",
       "Synthesize the full upstream evidence ledger; do not trust summaries that lack verification evidence.",
+      "Treat the required Latest-round evidence block as the authoritative minimum evidence set: it survives context truncation and contains verbatim STAGE0 lines plus latest critic verdicts, blockers, and worker/fixer check evidence.",
+      "Do not claim Stage-0 output, critic verdicts, or worker checks are missing when they appear in that block; if the Evidence omissions line reports a gap, cite that gap exactly instead of inferring success or failure.",
       "Score Qodo's three orthogonal risk axes explicitly: Potential Damage, Blast Radius, and Behavioral Complexity.",
       "Treat unknown or missing evidence as red risk, never as neutral.",
       "Green Bar (CRITICAL): when Stage-0 passed (typecheck, lint, test, build, secret scan) AND all review critics returned pass with zero unresolved actionable blockers, choose HANDOFF_LANE: green for low/medium-risk work so autonomous delivery completes cleanly. Non-blocking [advisory] prose notes do NOT disqualify green. Reserve yellow for unresolved actionable blockers, high-risk zones (payments/auth/migrations/prod deploy), or genuinely missing verification of changed behavior; choose red for unsafe or unknown risk.",
+      ...(closingRound > 0
+        ? [
+            "Closing-round scope: judge only the open items assigned to this closing round and regressions caused by the closing fix. Treat unrelated findings as report notes unless they lose data, leak secrets, or break the approved goal.",
+            "Every remaining actionable open item must be a concise HANDOFF_BLOCKERS entry; do not hide a yellow/red reason only in prose.",
+          ]
+        : []),
+      "Structured stop contract: use HANDOFF_STOP_REASON: none for normal autonomous continuation or completion, owner_input only when the owner must supply login, CAPTCHA, access, paid spend, or a product decision left open by the goal, no_go when continuing would break a No-Go, and no_progress only when verified progress has really stopped.",
+      "When HANDOFF_STOP_REASON is owner_input or no_go, HANDOFF_OWNER_NEED must be one plain sentence naming exactly what is needed; otherwise write HANDOFF_OWNER_NEED: none.",
     ];
   }
   if (stage === "content_draft") {

@@ -93,6 +93,32 @@ describe("core-bridge stock-bb-0.52 runtime", () => {
     }
   });
 
+  it("recovers a lost stock spawn response and never duplicates a key on a read outage", async () => {
+    const { dataDir, host, spawned } = makeStockHost();
+    try {
+      exposeSdkThreads(host, {
+        spawn: async (args: Record<string, unknown>) => {
+          spawned.push(args);
+          throw new Error("lost response");
+        },
+        list: async () => [{ id: "thr_lost" }],
+        experimental_listPluginMetadata: async () => ({
+          threads: [{ threadId: "thr_lost", metadata: spawned[0]?.pluginMetadata }],
+        }),
+        get: async () => { throw new Error("read outage"); },
+      });
+      const spawn = () => createCoreBridgeService(host.bb).spawnRoleThread({
+        threadKey: "worker-lost", role: "code-worker", projectId: "proj_stock", title: "Worker", prompt: "Fix.",
+      });
+      await expect(spawn()).rejects.toThrow("lost response");
+      await expect(spawn()).resolves.toMatchObject({ threadId: "thr_lost", reused: true });
+      await expect(spawn()).rejects.toThrow("read outage");
+      expect(spawned).toHaveLength(1);
+    } finally {
+      await disposeHost(dataDir, host);
+    }
+  });
+
   it("registers stock advisory policies and reuses keyed threads from SQLite", async () => {
     const { logger, lines } = captureServiceLogs();
     const { dataDir, host, spawned } = makeStockHost();

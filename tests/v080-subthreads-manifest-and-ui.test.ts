@@ -119,11 +119,29 @@ describe("v0.8.0 subthread nesting, shared environment inheritance, Stage-0 mani
         experimental_client: () => ({
           call: async (method: string, input: unknown) => {
             if (method === "runZeroLeakWorker") {
-              const argv = (input as { argv: string[] }).argv;
+              const workerInput = input as { argv: string[]; secretScanMode?: string };
+              const argv = workerInput.argv;
               hostWorkerArgvs.push(argv);
               const cmd = argv.join(" ");
-              if (cmd === "git rev-parse --short HEAD") {
-                return { exitCode: 0, timedOut: false, stdoutSnippet: "a1b2c3d\n", stderrSnippet: "" };
+              if (workerInput.secretScanMode !== undefined) {
+                return {
+                  exitCode: 0,
+                  timedOut: false,
+                  stdoutSnippet: "",
+                  stderrSnippet: "",
+                  secretScan: {
+                    findings: [],
+                    findingCount: 0,
+                    findingsTruncated: false,
+                    scanErrors: [],
+                    scanErrorCount: 0,
+                    scanErrorsTruncated: false,
+                    scannedUntrackedFiles: 0,
+                  },
+                };
+              }
+              if (cmd === "git rev-parse --short HEAD" || cmd === "git merge-base HEAD main") {
+                return { exitCode: 0, timedOut: false, stdoutSnippet: cmd.includes("merge-base") ? "d4e5f67\n" : "a1b2c3d\n", stderrSnippet: "" };
               }
               if (cmd === "git diff --numstat HEAD") {
                 return { exitCode: 0, timedOut: false, stdoutSnippet: "12\t2\tsrc/pricing.ts\n", stderrSnippet: "" };
@@ -132,6 +150,24 @@ describe("v0.8.0 subthread nesting, shared environment inheritance, Stage-0 mani
                 return { exitCode: 0, timedOut: false, stdoutSnippet: "", stderrSnippet: "" };
               }
               return { exitCode: 0, timedOut: false, stdoutSnippet: "", stderrSnippet: "" };
+            }
+            if (method === "inspectRepoGrounding") {
+              // Stage-0 check discovery reads package.json through host grounding; a failed read is a blocker.
+              return {
+                canonicalWorkspaceRoot: "/workspace/demo-app",
+                hasSourceFiles: true,
+                hasPackageOrBuildManifest: false,
+                detectedStacks: [],
+                entryPoints: [],
+                symbols: [],
+                astGrepAvailable: false,
+                inspectedFileCount: 0,
+                productMapMarkdown: null,
+                architectureMarkdown: null,
+                inFlightMarkdown: null,
+                adrFiles: [],
+                packageJsonRaw: null,
+              };
             }
             throw new Error("Unexpected host method: " + method);
           },

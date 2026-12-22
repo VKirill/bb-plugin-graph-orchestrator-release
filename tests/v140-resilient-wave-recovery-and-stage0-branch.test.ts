@@ -91,7 +91,7 @@ function makeStageThread(overrides: Partial<HandoffStageThreadRecord>): HandoffS
 }
 
 describe("v1.4.0 resilient wave recovery, partial critic fault-tolerance, and Stage-0 branch manifest", () => {
-  it("transitions wave_exec blocked -> awaiting_human (NOT failed) and manual.advance proceeds to stage0_verify", () => {
+  it("transitions wave_exec blocked -> closing round (NOT failed, NOT immediate awaiting_human) and manual.advance proceeds to stage0_verify", () => {
     const pipeline = makePipeline();
     const threads: HandoffStageThreadRecord[] = [
       makeStageThread({ threadId: "thr_core", nodeId: "core-guard", waveIndex: 0, verdict: "pass" }),
@@ -115,8 +115,11 @@ describe("v1.4.0 resilient wave recovery, partial critic fault-tolerance, and St
         'HANDOFF_BLOCKERS: ["gitleaks found 12 pre-existing hits outside ownsPaths"]',
       ].join("\n"),
     });
-    expect(blockedActions.some((a) => a.type === "mark_status" && a.status === "awaiting_human")).toBe(true);
+    expect(blockedActions.some((a) => a.type === "mark_status" && a.status === "awaiting_human")).toBe(false);
     expect(blockedActions.some((a) => a.type === "mark_status" && a.status === "failed")).toBe(false);
+    expect(blockedActions.some((a) => a.type === "mark_status" && a.stage === "fixer" && a.closingRound === 1)).toBe(true);
+    const closingSpawn = blockedActions.find((a) => a.type === "spawn_threads");
+    expect(closingSpawn?.type === "spawn_threads" ? closingSpawn.threads[0]?.stageKey : null).toBe("fixer:c1");
 
     // Operator clicks "Продолжить к проверке" -> manual.advance enters stage0_verify!
     const awaitingPipeline = makePipeline({ status: "awaiting_human", stage: "wave_exec" });

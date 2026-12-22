@@ -180,13 +180,20 @@ export interface ResolvedThreadWorkspace {
 export interface InspectThreadCompletionParams {
   threadId: string;
   signal?: AbortSignal;
+  stopIfActive?: boolean;
+  stopIfLastActivityAtOrBeforeMs?: number;
 }
 
 export interface ThreadCompletionSnapshot {
   threadId: string;
-  state: "running" | "idle" | "failed" | "archived" | "unknown";
+  state: "running" | "stopping" | "idle" | "failed" | "archived" | "unknown";
   output: string | null;
   error: string | null;
+  lastActivityAt?: number | null;
+  activitySignal?: "thread-events" | "unavailable" | "error";
+  stopAttempted?: boolean;
+  stopConfirmed?: boolean;
+  stopError?: string | null;
 }
 
 export interface ResolveThreadWorkspaceParams {
@@ -847,6 +854,51 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
   };
 }
 
+  // Stock spawn is not atomic with the local key registry. Only an unresolved
+  // request needs this lookup, which must distinguish an empty list from an outage.
+  async function recoverStockThread(
+    threads: Record<string, unknown>, projectId: string, threadKey: string,
+  ): Promise<string | null> {
+    const list = asFn(threads["list"]);
+    const metadataList = asFn(threads["experimental_listPluginMetadata"]);
+    const getMetadata = asFn(threads["getPluginMetadata"]);
+    if (!list) throw new Error("Cannot verify the outcome of the pending stock spawn");
+    const limit = 100;
+    const seen = new Set<string>();
+    for (let offset = 0; ; offset += limit) {
+      const page = await list({ projectId, archived: false, includeHidden: true, limit, offset });
+      if (!Array.isArray(page)) throw new Error("Stock thread listing unavailable during spawn recovery");
+      const threadIds: string[] = [];
+      for (const row of page) {
+        const id = extractThreadId(row)?.threadId;
+        if (!id || seen.has(id)) throw new Error("Incomplete stock thread listing during spawn recovery");
+        seen.add(id);
+        if (!isLiveThread(row)) continue;
+        const inline = asRecord(asRecord(row)?.["pluginMetadata"]);
+        if (inline?.["threadKey"] === threadKey) return id;
+        threadIds.push(id);
+      }
+      if (threadIds.length > 0 && metadataList) {
+        const result = asRecord(await metadataList({ threadIds }));
+        const rows = result?.["threads"];
+        if (!Array.isArray(rows)) throw new Error("Stock thread metadata unavailable during spawn recovery");
+        for (const item of rows) {
+          const row = asRecord(item);
+          const id = row?.["threadId"];
+          if (typeof id === "string" && threadIds.includes(id) &&
+              asRecord(row?.["metadata"])?.["threadKey"] === threadKey) return id;
+        }
+      } else {
+        for (const threadId of threadIds) {
+          if (!getMetadata) throw new Error("Cannot confirm absence of a pending stock thread");
+          const metadata = asRecord(await getMetadata({ threadId }));
+          if (metadata?.["threadKey"] === threadKey) return threadId;
+        }
+      }
+      if (page.length < limit) return null;
+    }
+  }
+
   async function spawnKeyedThread(params: SpawnKeyedThreadParams): Promise<SpawnKeyedThreadResult> {
     const threads = readThreadsArea(bb);
     if (threads === undefined) {
@@ -971,18 +1023,16 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
           via: "stock-sqlite-key",
         };
       }
-      try {
-        const current = await getThread({ threadId: existingRecord.threadId });
-        if (isLiveThread(current)) {
-          return {
-            threadId: existingRecord.threadId,
-            reused: true,
-            policyEnforcement: existingRecord.policyEnforcement,
-            via: "stock-sqlite-key",
-          };
-        }
-      } catch {
-        // Unknown or unreadable thread: fall through and spawn a replacement.
+      // An unreadable thread is not evidence that the first worker disappeared.
+      const current = await getThread({ threadId: existingRecord.threadId });
+      if (current === undefined) throw new Error("Stock thread lookup returned no result");
+      if (isLiveThread(asRecord(current)?.["thread"] ?? current)) {
+        return {
+          threadId: existingRecord.threadId,
+          reused: true,
+          policyEnforcement: existingRecord.policyEnforcement,
+          via: "stock-sqlite-key",
+        };
       }
     }
 
@@ -1028,6 +1078,28 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
         policyEnforcement: params.spawnResult.policyEnforcement,
       },
     };
+    const pendingKey = "stock-spawn:" + params.threadKey;
+    const recordStockThread = async (threadId: string): Promise<void> => {
+      saveThreadKey({
+        threadKey: params.threadKey, threadId, role: params.role,
+        policyEnforcement: params.spawnResult.policyEnforcement, createdAt: Date.now(),
+      });
+      if (lookupThreadKey(params.threadKey)?.threadId !== threadId) {
+        throw new Error("Stock thread key could not be persisted");
+      }
+      await kvDelete(pendingKey);
+    };
+    if (await kvGet<boolean>(pendingKey)) {
+      const threadId = await recoverStockThread(threads, projectId, params.threadKey);
+      if (threadId !== null) {
+        await recordStockThread(threadId);
+        logger.info("spawnKeyedThread", "[FIX:C7] Recovered stock spawn from plugin metadata", {
+          threadKey: params.threadKey, threadId,
+        });
+        return { threadId, reused: true, policyEnforcement: params.spawnResult.policyEnforcement, via: "stock-sqlite-key" };
+      }
+    }
+    await kvSet(pendingKey, true);
     const inflightQueue = pendingSpawnRolesByProject.get(projectId) ?? [];
     inflightQueue.push(params.role);
     pendingSpawnRolesByProject.set(projectId, inflightQueue);
@@ -1053,13 +1125,7 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     if (extracted === null) {
       throw new Error("threads.spawn returned no thread id");
     }
-    saveThreadKey({
-      threadKey: params.threadKey,
-      threadId: extracted.threadId,
-      role: params.role,
-      policyEnforcement: params.spawnResult.policyEnforcement,
-      createdAt: Date.now(),
-    });
+    await recordStockThread(extracted.threadId);
     return {
       threadId: extracted.threadId,
       reused: false,
@@ -1438,35 +1504,90 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     return resolved;
   }
 
-  async function inspectThreadCompletion(
-    params: InspectThreadCompletionParams,
+  function timestampOrNull(value: unknown): number | null {
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return value;
+    }
+    if (typeof value === "string" && value.trim() !== "") {
+      const parsed = Number(value);
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+    return null;
+  }
+
+  async function readLatestThreadActivity(
+    threads: Record<string, unknown>,
+    threadId: string,
+    signal: AbortSignal | undefined,
+    fallbackCreatedAt: unknown,
+  ): Promise<{
+    signalKind: "thread-events" | "unavailable" | "error";
+    lastActivityAt: number | null;
+  }> {
+    const events = asRecord(threads["events"]);
+    const listEvents = asFn(events?.["list"]);
+    if (listEvents === undefined) {
+      return { signalKind: "unavailable", lastActivityAt: null };
+    }
+    try {
+      const rawEvents = await listEvents({
+        threadId,
+        order: "desc",
+        limit: 1,
+        ...(signal === undefined ? {} : { signal }),
+      });
+      const latest = asRecord(normalizeToArray(rawEvents)[0]);
+      return {
+        signalKind: "thread-events",
+        lastActivityAt: timestampOrNull(latest?.["createdAt"]) ?? timestampOrNull(fallbackCreatedAt),
+      };
+    } catch {
+      return { signalKind: "error", lastActivityAt: null };
+    }
+  }
+
+  async function readThreadCompletionSnapshot(
+    threadId: string,
+    signal: AbortSignal | undefined,
   ): Promise<ThreadCompletionSnapshot> {
     const unknown: ThreadCompletionSnapshot = {
-      threadId: params.threadId,
+      threadId,
       state: "unknown",
       output: null,
       error: null,
+      lastActivityAt: null,
+      activitySignal: "unavailable",
     };
-    const sdk = safeRead(() => bb.sdk);
-    const threads = sdk?.threads;
-    if (threads === undefined || typeof threads.get !== "function") {
+    const threads = readThreadsArea(bb);
+    const getThread = asFn(threads?.["get"]);
+    if (threads === undefined || getThread === undefined) {
       return unknown;
     }
     try {
-      const rawThread = await threads.get({
-        threadId: params.threadId,
-        ...(params.signal === undefined ? {} : { signal: params.signal }),
+      const rawThread = await getThread({
+        threadId,
+        ...(signal === undefined ? {} : { signal }),
       });
       const rec = asRecord(rawThread);
       const threadObj = asRecord(rec?.["thread"]) ?? rec;
       if (threadObj === undefined) {
         return unknown;
       }
+      const activity = await readLatestThreadActivity(
+        threads,
+        threadId,
+        signal,
+        threadObj["createdAt"],
+      );
+      const activityFields = {
+        lastActivityAt: activity.lastActivityAt,
+        activitySignal: activity.signalKind,
+      } as const;
       if (
         (threadObj["archivedAt"] !== null && threadObj["archivedAt"] !== undefined) ||
         (threadObj["deletedAt"] !== null && threadObj["deletedAt"] !== undefined)
       ) {
-        return { threadId: params.threadId, state: "archived", output: null, error: null };
+        return { threadId, state: "archived", output: null, error: null, ...activityFields };
       }
       const status = typeof threadObj["status"] === "string" ? threadObj["status"].toLowerCase() : "";
       const runtime = asRecord(threadObj["runtime"]);
@@ -1481,15 +1602,16 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
             : typeof failure?.["error"] === "string"
               ? failure["error"]
               : "thread failed";
-        return { threadId: params.threadId, state: "failed", output: null, error: errMsg };
+        return { threadId, state: "failed", output: null, error: errMsg, ...activityFields };
       }
       if (status === "idle" || displayStatus === "idle") {
         let output: string | null = null;
-        if (typeof threads.output === "function") {
+        const outputFn = asFn(threads["output"]);
+        if (outputFn !== undefined) {
           try {
-            const outRes = await threads.output({
-              threadId: params.threadId,
-              ...(params.signal === undefined ? {} : { signal: params.signal }),
+            const outRes = await outputFn({
+              threadId,
+              ...(signal === undefined ? {} : { signal }),
             });
             const outRec = asRecord(outRes);
             output = typeof outRec?.["output"] === "string" ? outRec["output"] : null;
@@ -1497,19 +1619,106 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
             output = null;
           }
         }
-        return { threadId: params.threadId, state: "idle", output, error: null };
+        return { threadId, state: "idle", output, error: null, ...activityFields };
       }
-      if (status === "active" || status === "running" || status === "pending") {
-        return { threadId: params.threadId, state: "running", output: null, error: null };
+      if (
+        status === "active" ||
+        status === "running" ||
+        status === "pending" ||
+        status === "starting" ||
+        displayStatus === "active" ||
+        displayStatus === "running" ||
+        displayStatus === "pending" ||
+        displayStatus === "starting"
+      ) {
+        return { threadId, state: "running", output: null, error: null, ...activityFields };
       }
-      return unknown;
+      if (status === "stopping" || displayStatus === "stopping") {
+        return { threadId, state: "stopping", output: null, error: null, ...activityFields };
+      }
+      return { ...unknown, ...activityFields };
     } catch (error) {
       logger.debug("inspectThreadCompletion", "Thread completion probe failed", {
-        threadId: params.threadId,
+        threadId,
         error: error instanceof Error ? error.message : String(error),
       });
       return unknown;
     }
+  }
+
+  async function stopActiveThreadAndInspect(
+    threadId: string,
+    signal: AbortSignal | undefined,
+    stopIfLastActivityAtOrBeforeMs: number | undefined,
+  ): Promise<ThreadCompletionSnapshot> {
+    const beforeStop = await readThreadCompletionSnapshot(threadId, signal);
+    if (
+      beforeStop.state !== "running" &&
+      beforeStop.state !== "stopping" &&
+      beforeStop.state !== "unknown"
+    ) {
+      return beforeStop;
+    }
+    if (
+      stopIfLastActivityAtOrBeforeMs !== undefined &&
+      beforeStop.activitySignal === "thread-events" &&
+      typeof beforeStop.lastActivityAt === "number" &&
+      beforeStop.lastActivityAt > stopIfLastActivityAtOrBeforeMs
+    ) {
+      return {
+        ...beforeStop,
+        stopAttempted: false,
+        stopConfirmed: false,
+        stopError: null,
+      };
+    }
+    const threads = readThreadsArea(bb);
+    const stopThread = asFn(threads?.["stop"]);
+    if (stopThread === undefined) {
+      return {
+        ...beforeStop,
+        stopAttempted: false,
+        stopConfirmed: false,
+        stopError: "threads.stop unavailable",
+      };
+    }
+    try {
+      await stopThread({
+        threadId,
+        ...(signal === undefined ? {} : { signal }),
+      });
+    } catch (error) {
+      return {
+        ...beforeStop,
+        stopAttempted: true,
+        stopConfirmed: false,
+        stopError: error instanceof Error ? error.message : String(error),
+      };
+    }
+    const afterStop = await readThreadCompletionSnapshot(threadId, signal);
+    const confirmed =
+      afterStop.state === "idle" ||
+      afterStop.state === "failed" ||
+      afterStop.state === "archived";
+    return {
+      ...afterStop,
+      stopAttempted: true,
+      stopConfirmed: confirmed,
+      stopError: confirmed ? null : "thread remains active after stop",
+    };
+  }
+
+  async function inspectThreadCompletion(
+    params: InspectThreadCompletionParams,
+  ): Promise<ThreadCompletionSnapshot> {
+    if (params.stopIfActive === true) {
+      return stopActiveThreadAndInspect(
+        params.threadId,
+        params.signal,
+        params.stopIfLastActivityAtOrBeforeMs,
+      );
+    }
+    return readThreadCompletionSnapshot(params.threadId, params.signal);
   }
 
   async function resolveEnvironmentWorkspace(

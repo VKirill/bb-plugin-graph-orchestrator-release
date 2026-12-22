@@ -137,11 +137,35 @@ export const airlockContainmentResultSchema = z.strictObject({
 export type AirlockContainmentResult = z.infer<typeof airlockContainmentResultSchema>;
 export type AirlockContainmentResultInput = z.input<typeof airlockContainmentResultSchema>;
 
+export const workerSecretScanModeSchema = z.enum(["added-diff-lines", "untracked-files"]);
+export type WorkerSecretScanMode = z.infer<typeof workerSecretScanModeSchema>;
+
+export const secretLeakFindingSchema = z.strictObject({
+  file: z.string().min(1).max(1000),
+  line: z.number().int().positive(),
+  rule: z.string().min(1).max(160),
+  /** Short commit id when the finding comes from a scan of unpushed commits. */
+  commit: z.string().regex(/^[0-9a-f]{7,64}$/).optional(),
+});
+export type SecretLeakFinding = z.infer<typeof secretLeakFindingSchema>;
+
+export const workerSecretScanResultSchema = z.strictObject({
+  findings: z.array(secretLeakFindingSchema).max(200),
+  findingCount: z.number().int().nonnegative(),
+  findingsTruncated: z.boolean(),
+  scanErrors: z.array(z.string().min(1).max(500)).max(20),
+  scanErrorCount: z.number().int().nonnegative(),
+  scanErrorsTruncated: z.boolean(),
+  scannedUntrackedFiles: z.number().int().nonnegative(),
+});
+export type WorkerSecretScanResult = z.infer<typeof workerSecretScanResultSchema>;
+
 export const runZeroLeakWorkerHostInputSchema = z.strictObject({
   workspaceRoot: z.string().min(1),
   argv: z.array(z.string().min(1)).min(1),
-  timeoutMs: z.number().int().min(100).max(120000).default(30000),
+  timeoutMs: z.number().int().min(100).max(180000).default(30000),
   extraSafeEnv: z.record(z.string(), z.string()).optional(),
+  secretScanMode: workerSecretScanModeSchema.optional(),
 });
 export type RunZeroLeakWorkerHostInput = z.infer<typeof runZeroLeakWorkerHostInputSchema>;
 export type RunZeroLeakWorkerHostCallInput = z.input<typeof runZeroLeakWorkerHostInputSchema>;
@@ -154,9 +178,33 @@ export const runZeroLeakWorkerHostOutputSchema = z.strictObject({
   exposedEnvKeys: z.array(z.string()),
   stdoutSnippet: z.string(),
   stderrSnippet: z.string(),
+  stdoutTruncated: z.boolean().optional(),
+  stderrTruncated: z.boolean().optional(),
+  secretScan: workerSecretScanResultSchema.optional(),
 });
 export type RunZeroLeakWorkerHostOutput = z.infer<typeof runZeroLeakWorkerHostOutputSchema>;
 export type RunZeroLeakWorkerHostOutputInput = z.input<typeof runZeroLeakWorkerHostOutputSchema>;
+
+export const scanAddedSecretsInputSchema = z.strictObject({
+  workspaceRoot: z.string().min(1),
+  target: z.enum(["worktree", "commit-range", "unpushed-commits"]).default("worktree"),
+  hasHead: z.boolean().default(true),
+  /** Whether target "worktree" also reads staged content that is no longer in the files. */
+  includeIndex: z.boolean().default(true),
+  /** Full commit id whose history is scanned by target "unpushed-commits". */
+  commit: z.string().regex(/^[0-9a-f]{40,64}$/i).optional(),
+  /** Commits the push destination already has; their history is not scanned again. */
+  excludeCommits: z.array(z.string().regex(/^[0-9a-f]{40,64}$/i)).max(8).default([]),
+  commitRange: z.string().regex(/^[0-9a-fA-F]{4,64}\.\.[0-9a-fA-F]{4,64}$/).optional(),
+  timeoutMs: z.number().int().min(100).max(180000).default(60000),
+});
+export type ScanAddedSecretsInput = z.infer<typeof scanAddedSecretsInputSchema>;
+export type ScanAddedSecretsCallInput = z.input<typeof scanAddedSecretsInputSchema>;
+
+export const scanAddedSecretsResultSchema = workerSecretScanResultSchema.extend({
+  durationMs: z.number().int().nonnegative(),
+});
+export type ScanAddedSecretsResult = z.infer<typeof scanAddedSecretsResultSchema>;
 
 export const probeWorkerProcessHostInputSchema = z.strictObject({
   pid: z.number().int().positive(),

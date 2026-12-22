@@ -284,9 +284,12 @@ describe("v1.6.0 Phases 1-3: Finding Ledger, Quick-Loop, CI Classifier, Watchdog
         publishRealtime: vi.fn(),
         inspectThreadCompletion: vi.fn(async (params) => ({
           threadId: params.threadId,
-          state: "running" as const,
+          state: params.stopIfActive === true ? ("idle" as const) : ("running" as const),
           output: null,
           error: null,
+          lastActivityAt: 1_700_000_000_000,
+          activitySignal: "thread-events" as const,
+          ...(params.stopIfActive === true ? { stopAttempted: true, stopConfirmed: true } : {}),
         })),
       },
       runStage0Check: async () => ({ ok: true, summary: "Stage-0 green" }),
@@ -335,14 +338,18 @@ describe("v1.6.0 Phases 1-3: Finding Ledger, Quick-Loop, CI Classifier, Watchdog
       });
       expect(spawnCount).toBe(4);
 
-      // Merge judge returns green -> verifyPostDelivery returns ok:false -> downgrades to awaiting_human!
+      // Merge judge returns green -> transient verifyPostDelivery failure retries once, then starts a closing round.
       await driver.handleThreadIdle({
         threadId: "thr_s_4",
         lastAssistantText: "HANDOFF_LANE: green\nHANDOFF_STATUS: pass\nHANDOFF_SUMMARY: Ready\nHANDOFF_BLOCKERS: []",
       });
-      expect(verifyPostDelivery).toHaveBeenCalledTimes(1);
-      expect(handoffRepo.getPipelineByRunId("run_v160_e2e")?.status).toBe("awaiting_human");
-      expect(handoffRepo.getPipelineByRunId("run_v160_e2e")?.error).toContain("HTTP 503 on /health");
+      expect(verifyPostDelivery).toHaveBeenCalledTimes(2);
+      const recovered = handoffRepo.getPipelineByRunId("run_v160_e2e");
+      expect(recovered?.status).toBe("running");
+      expect(recovered?.stage).toBe("fixer");
+      expect(recovered?.closingRound).toBe(1);
+      expect(recovered?.closingHistory?.[0]?.openItems[0]).toContain("HTTP 503 on /health");
+      expect(spawnCount).toBe(5);
     } finally {
       db.close();
     }

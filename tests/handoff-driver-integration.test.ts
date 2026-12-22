@@ -328,7 +328,7 @@ describe("handoff driver SQLite, RPC, and tool integration", () => {
       const rows = database
         .prepare("SELECT id FROM _bb_migrations ORDER BY id ASC")
         .all() as Array<{ id: number }>;
-      expect(rows.map(row => row.id)).toEqual(Array.from({ length: 79 }, (_unused, index) => index));
+      expect(rows.map(row => row.id)).toEqual(Array.from({ length: 81 }, (_unused, index) => index));
 
       const started = await env.host.harness.behavior.callRpc("handoffStartPipeline", {
         runId: "run-handoff-rpc",
@@ -526,7 +526,7 @@ describe("handoff driver SQLite, RPC, and tool integration", () => {
     }
   });
 
-  it("pauses without advancing, resumes deterministically, escalates a failed fixer once, and hard-caps the loop", async () => {
+  it("pauses without advancing, resumes deterministically, escalates a failed fixer once, and sends the spent budget to merge judgment", async () => {
     const env = createHandoffIntegrationEnv();
     try {
       const started = await env.handoffDriverService.startPipeline({
@@ -592,16 +592,17 @@ describe("handoff driver SQLite, RPC, and tool integration", () => {
 
       await emitFailed(env, fixerRoundTwo.threadId, "provider crashed at the hard round cap");
       state = statusFor(env, "run-handoff-pause-failure");
-      expect(state.pipeline).toMatchObject({ stage: "failed", status: "failed", fixRound: 2 });
-      expect(state.pipeline.error).toContain("provider crashed at the hard round cap");
+      expect(state.pipeline).toMatchObject({ stage: "merge_judge", status: "running", fixRound: 2 });
+      expect(state.pipeline.error).toBeNull();
       expect(state.stageThreads.filter(record => record.stageKey === "fixer:r3")).toHaveLength(0);
+      expect(threadByStageKey(state.stageThreads, "merge_judge:r2").status).toBe("running");
       expect(env.sentNotices.length).toBeGreaterThan(0);
     } finally {
       await disposeHandoffIntegrationEnv(env);
     }
   });
 
-  it("fails closed when a running non-fixer stage thread is archived", async () => {
+  it("recovers a running non-fixer stage thread that is archived instead of abandoning the run", async () => {
     const env = createHandoffIntegrationEnv();
     try {
       const started = await env.handoffDriverService.startPipeline({
@@ -621,8 +622,10 @@ describe("handoff driver SQLite, RPC, and tool integration", () => {
       await emitArchived(env, worker.threadId);
       const stateAfter = statusFor(env, "run-handoff-archived");
       expect(threadByStageKey(stateAfter.stageThreads, "wave_exec:w0:main").status).toBe("archived");
-      expect(stateAfter.pipeline).toMatchObject({ stage: "failed", status: "failed" });
-      expect(stateAfter.pipeline.error).toContain("archived");
+      expect(stateAfter.pipeline).toMatchObject({ stage: "fixer", status: "running" });
+      expect(stateAfter.pipeline.error).toBeNull();
+      expect(stateAfter.pipeline.closingRound ?? 0).toBe(1);
+      expect(threadByStageKey(stateAfter.stageThreads, "fixer:c1").status).toBe("running");
     } finally {
       await disposeHandoffIntegrationEnv(env);
     }

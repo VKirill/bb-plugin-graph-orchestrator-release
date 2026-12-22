@@ -27,6 +27,93 @@ describe("v0.7.2 full seam integration (Stage-0, cold-start AI-PM prompt, taste/
           configureCallback = fn;
         },
       },
+      hosts: {
+        ...host.bb.hosts,
+        experimental_client: () => ({
+          call: async (method: string, input: unknown) => {
+            if (method === "runZeroLeakWorker") {
+              const workerInput = input as { argv: string[]; secretScanMode?: string };
+              const cmd = workerInput.argv.join(" ");
+              if (workerInput.secretScanMode !== undefined) {
+                return {
+                  launched: true,
+                  exitCode: 0,
+                  timedOut: false,
+                  durationMs: 1,
+                  exposedEnvKeys: [],
+                  stdoutSnippet: "",
+                  stderrSnippet: "",
+                  secretScan: {
+                    findings: [],
+                    findingCount: 0,
+                    findingsTruncated: false,
+                    scanErrors: [],
+                    scanErrorCount: 0,
+                    scanErrorsTruncated: false,
+                    scannedUntrackedFiles: 0,
+                  },
+                };
+              }
+              if (cmd === "git rev-parse --short HEAD" || cmd === "git merge-base HEAD main") {
+                return {
+                  launched: true,
+                  exitCode: 0,
+                  timedOut: false,
+                  durationMs: 1,
+                  exposedEnvKeys: [],
+                  stdoutSnippet: cmd.includes("merge-base") ? "d4e5f67\n" : "a1b2c3d\n",
+                  stderrSnippet: "",
+                };
+              }
+              if (cmd === "git diff --numstat HEAD") {
+                return {
+                  launched: true,
+                  exitCode: 0,
+                  timedOut: false,
+                  durationMs: 1,
+                  exposedEnvKeys: [],
+                  stdoutSnippet: "4\t1\tsrc/api.ts\n",
+                  stderrSnippet: "",
+                };
+              }
+              return {
+                launched: true,
+                exitCode: 0,
+                timedOut: false,
+                durationMs: 1,
+                exposedEnvKeys: [],
+                stdoutSnippet: "",
+                stderrSnippet: "",
+              };
+            }
+            if (method === "inspectRepoGrounding") {
+              return {
+                canonicalWorkspaceRoot: "/tmp/seam-repo",
+                hasSourceFiles: true,
+                hasPackageOrBuildManifest: false,
+                detectedStacks: ["typescript"],
+                entryPoints: [],
+                symbols: [],
+                astGrepAvailable: false,
+                inspectedFileCount: 1,
+                productMapMarkdown: null,
+                architectureMarkdown: null,
+                inFlightMarkdown: null,
+                adrFiles: [],
+                roadmapMarkdown: null,
+                ideasMarkdown: null,
+                rulesMarkdown: null,
+                projectLocalSkills: [],
+                packageJsonRaw: null,
+                aiFactoryDescriptionMarkdown: null,
+                aiFactoryArchitectureMarkdown: null,
+                aiFactoryRoadmapMarkdown: null,
+              };
+            }
+            throw new Error("Unexpected host method: " + method);
+          },
+        }),
+      },
       sdk: {
         ...host.bb.sdk,
         threads: {
@@ -170,12 +257,14 @@ describe("v0.7.2 full seam integration (Stage-0, cold-start AI-PM prompt, taste/
         ],
       });
 
-      // 4. Start a real "fix" autonomous handoff pipeline (without workspace -> Stage-0 skips cleanly instead of stage0_unavailable!)
+      // 4. Start a real "fix" autonomous handoff pipeline bound to a workspace/host so wired Stage-0 runs and passes
       const started = await callRpc<{ ok: boolean; pipeline: { stage: string; status: string } }>(
         "handoffStartPipeline",
         {
           runId: "run_v072_fix_seam",
           projectId: "proj_seam",
+          workspaceRoot: "/tmp/seam-repo",
+          hostId: "host_seam",
           routeKind: "fix",
           workType: "backend",
           title: "Fix API null guard",

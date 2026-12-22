@@ -1,11 +1,16 @@
 import type { BbPluginApi, ExperimentalHostClient } from "@get-bb/plugin-sdk";
 import { m5HostContract } from "@/src/contracts/host";
-import type {
-  ProbeWorkerProcessHostCallInput,
-  ProbeWorkerProcessHostOutput,
-  RunZeroLeakWorkerHostCallInput,
-  RunZeroLeakWorkerHostOutput,
+import {
+  scanAddedSecretsInputSchema,
+  type ProbeWorkerProcessHostCallInput,
+  type ProbeWorkerProcessHostOutput,
+  type RunZeroLeakWorkerHostCallInput,
+  type RunZeroLeakWorkerHostOutput,
+  type ScanAddedSecretsCallInput,
+  type ScanAddedSecretsResult,
+  type SecretLeakFinding,
 } from "@/src/contracts/execution-schemas";
+import { SECRET_SCAN_DIFF_ARGS, unpushedSecretScanArgs } from "../../models/stage0-checks";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
 import {
   probeWorkerProcessOnHost,
@@ -23,6 +28,10 @@ export interface ExecutionHostCaller {
     input: RunZeroLeakWorkerHostCallInput,
     options: ExecutionHostCallOptions,
   ): Promise<RunZeroLeakWorkerHostOutput>;
+  scanAddedSecrets(
+    input: ScanAddedSecretsCallInput,
+    options: ExecutionHostCallOptions,
+  ): Promise<ScanAddedSecretsResult>;
   probeWorkerProcess(
     input: ProbeWorkerProcessHostCallInput,
     options: ExecutionHostCallOptions,
@@ -62,6 +71,18 @@ function resolveAllowLocalHostFallback(explicit?: boolean): boolean {
     return false;
   }
   return process.env["NODE_ENV"] === "test" || Boolean(process.env["VITEST"]);
+}
+
+function appendCapped<T>(target: T[], values: readonly T[], limit: number): boolean {
+  let truncated = false;
+  for (const value of values) {
+    if (target.length < limit) {
+      target.push(value);
+    } else {
+      truncated = true;
+    }
+  }
+  return truncated;
 }
 
 export function createExecutionHostClientRepo(
@@ -113,29 +134,203 @@ export function createExecutionHostClientRepo(
     }
   }
 
-  return {
-    runZeroLeakWorker(
-      input: RunZeroLeakWorkerHostCallInput,
-      callOptions: ExecutionHostCallOptions,
-    ): Promise<RunZeroLeakWorkerHostOutput> {
-      if (callOptions.hostId === "local") {
-        const denied = ensureLocalHostAllowed("runZeroLeakWorker");
-        if (denied !== null) {
-          return Promise.reject(denied);
-        }
-        callOptions.signal?.throwIfAborted();
-        return runZeroLeakWorkerOnHost(input, { logger, signal: callOptions.signal });
+  async function invokeRunZeroLeakWorker(
+    input: RunZeroLeakWorkerHostCallInput,
+    callOptions: ExecutionHostCallOptions,
+  ): Promise<RunZeroLeakWorkerHostOutput> {
+    if (callOptions.hostId === "local") {
+      const denied = ensureLocalHostAllowed("runZeroLeakWorker");
+      if (denied !== null) {
+        return Promise.reject(denied);
       }
-      const timeoutMs = resolveTimeoutMs(callOptions);
-      return withCallLogging("runZeroLeakWorker", callOptions.hostId, () =>
-        client.call("runZeroLeakWorker", input, {
-          hostId: callOptions.hostId,
-          signal: callOptions.signal,
-          timeoutMs,
-        }),
-      );
-    },
+      callOptions.signal?.throwIfAborted();
+      return runZeroLeakWorkerOnHost(input, { logger, signal: callOptions.signal });
+    }
+    const timeoutMs = resolveTimeoutMs(callOptions);
+    return withCallLogging("runZeroLeakWorker", callOptions.hostId, () =>
+      client.call("runZeroLeakWorker", input, {
+        hostId: callOptions.hostId,
+        signal: callOptions.signal,
+        timeoutMs,
+      }),
+    );
+  }
 
+  async function scanAddedSecrets(
+    rawInput: ScanAddedSecretsCallInput,
+    callOptions: ExecutionHostCallOptions,
+  ): Promise<ScanAddedSecretsResult> {
+    const input = scanAddedSecretsInputSchema.parse(rawInput);
+    if (input.target === "commit-range" && input.commitRange === undefined) {
+      throw new Error("scanAddedSecrets commit-range target requires commitRange");
+    }
+    if (input.target === "unpushed-commits" && input.commit === undefined) {
+      throw new Error("scanAddedSecrets unpushed-commits target requires commit");
+    }
+    const startedAt = Date.now();
+    const deadline = startedAt + input.timeoutMs;
+    const diffCommands: { argv: string[]; fallback?: string[] }[] = [];
+    if (input.target === "commit-range") {
+      diffCommands.push({ argv: [...SECRET_SCAN_DIFF_ARGS, input.commitRange!] });
+    } else if (input.target === "unpushed-commits") {
+      diffCommands.push({
+        argv: unpushedSecretScanArgs(input.commit!, input.excludeCommits),
+        fallback: unpushedSecretScanArgs(input.commit!, input.excludeCommits, "combined"),
+      });
+    } else {
+      // --cached also covers content that is staged but no longer in the working copy.
+      diffCommands.push({ argv: [...SECRET_SCAN_DIFF_ARGS, ...(input.hasHead ? ["HEAD"] : [])] });
+      if (input.includeIndex) {
+        diffCommands.push({ argv: [...SECRET_SCAN_DIFF_ARGS, "--cached"] });
+      }
+    }
+
+    const findings: SecretLeakFinding[] = [];
+    const seenFindings = new Set<string>();
+    const scanErrors: string[] = [];
+    let findingCount = 0;
+    let findingsTruncated = false;
+    let scanErrorCount = 0;
+    let scanErrorsTruncated = false;
+    let scannedUntrackedFiles = 0;
+
+    const absorb = (scan: RunZeroLeakWorkerHostOutput["secretScan"]): void => {
+      if (scan === undefined) {
+        scanErrorCount += 1;
+        scanErrorsTruncated = appendCapped(
+          scanErrors,
+          ["host did not return secret scan evidence"],
+          20,
+        ) || scanErrorsTruncated;
+        return;
+      }
+      scannedUntrackedFiles += scan.scannedUntrackedFiles;
+      for (const finding of scan.findings) {
+        const key = finding.file + ":" + String(finding.line) + ":" + finding.rule + ":" + (finding.commit ?? "");
+        if (seenFindings.has(key)) {
+          continue;
+        }
+        seenFindings.add(key);
+        findingCount += 1;
+        if (findings.length < 200) {
+          findings.push(finding);
+        } else {
+          findingsTruncated = true;
+        }
+      }
+      findingCount += Math.max(0, scan.findingCount - scan.findings.length);
+      findingsTruncated = findingsTruncated || scan.findingsTruncated;
+      scanErrorCount += scan.scanErrorCount;
+      scanErrorsTruncated = appendCapped(scanErrors, scan.scanErrors, 20) || scanErrorsTruncated;
+      scanErrorsTruncated = scanErrorsTruncated || scan.scanErrorsTruncated;
+    };
+
+    // `git add -A` stages the whole repository, while `git ls-files --others` (and `git diff`
+    // under diff.relative) only cover the current folder. Every scan command starts at the top.
+    let scanRoot = input.workspaceRoot;
+    const topLevel = await invokeRunZeroLeakWorker(
+      {
+        workspaceRoot: input.workspaceRoot,
+        argv: ["git", "rev-parse", "--show-toplevel"],
+        timeoutMs: Math.min(input.timeoutMs, 10000),
+      },
+      {
+        hostId: callOptions.hostId,
+        ...(callOptions.signal === undefined ? {} : { signal: callOptions.signal }),
+        timeoutMs: Math.min(input.timeoutMs, 10000) + 5000,
+      },
+    );
+    const topLevelPath = topLevel.stdoutSnippet.replace(/[\r\n]+$/, "");
+    if (topLevel.exitCode === 0 && topLevel.stdoutTruncated !== true) {
+      scanRoot = topLevelPath || input.workspaceRoot;
+    } else {
+      scanErrorCount += 1;
+      scanErrorsTruncated = appendCapped(
+        scanErrors,
+        ["git rev-parse --show-toplevel failed; the secret scan is incomplete"],
+        20,
+      ) || scanErrorsTruncated;
+    }
+
+    for (const command of diffCommands) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        scanErrorCount += 1;
+        scanErrorsTruncated = appendCapped(
+          scanErrors,
+          ["secret scan timed out before all diff commands could run"],
+          20,
+        ) || scanErrorsTruncated;
+        break;
+      }
+      const scanDiff = (diffArgv: string[], budgetMs: number): Promise<RunZeroLeakWorkerHostOutput> =>
+        invokeRunZeroLeakWorker(
+          {
+            workspaceRoot: scanRoot,
+            argv: ["git", ...diffArgv],
+            timeoutMs: Math.max(100, Math.min(input.timeoutMs, budgetMs)),
+            secretScanMode: "added-diff-lines",
+          },
+          {
+            hostId: callOptions.hostId,
+            ...(callOptions.signal === undefined ? {} : { signal: callOptions.signal }),
+            timeoutMs: Math.max(1000, budgetMs + 5000),
+          },
+        );
+      let result = await scanDiff(command.argv, remainingMs);
+      const retryMs = deadline - Date.now();
+      if (
+        command.fallback !== undefined && result.launched && !result.timedOut && result.exitCode !== 0 &&
+        (result.secretScan?.findingCount ?? 0) === 0 && retryMs > 0
+      ) {
+        // An older git stops at an option it does not know, before it prints any commit.
+        result = await scanDiff(command.fallback, retryMs);
+      }
+      absorb(result.secretScan);
+    }
+
+    if (input.target === "worktree") {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        scanErrorCount += 1;
+        scanErrorsTruncated = appendCapped(
+          scanErrors,
+          ["secret scan timed out before untracked files could be scanned"],
+          20,
+        ) || scanErrorsTruncated;
+      } else {
+        const result = await invokeRunZeroLeakWorker(
+          {
+            workspaceRoot: scanRoot,
+            argv: ["git", "ls-files", "--others", "--exclude-standard", "-z"],
+            timeoutMs: Math.max(100, Math.min(input.timeoutMs, remainingMs)),
+            secretScanMode: "untracked-files",
+          },
+          {
+            hostId: callOptions.hostId,
+            ...(callOptions.signal === undefined ? {} : { signal: callOptions.signal }),
+            timeoutMs: Math.max(1000, remainingMs + 5000),
+          },
+        );
+        absorb(result.secretScan);
+      }
+    }
+
+    return {
+      findings,
+      findingCount,
+      findingsTruncated,
+      scanErrors,
+      scanErrorCount,
+      scanErrorsTruncated,
+      scannedUntrackedFiles,
+      durationMs: Math.max(0, Date.now() - startedAt),
+    };
+  }
+
+  return {
+    runZeroLeakWorker: invokeRunZeroLeakWorker,
+    scanAddedSecrets,
     probeWorkerProcess(
       input: ProbeWorkerProcessHostCallInput,
       callOptions: ExecutionHostCallOptions,

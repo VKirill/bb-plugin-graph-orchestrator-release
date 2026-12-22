@@ -61,16 +61,23 @@ export {
 } from "./handlers/execution-tools";
 export {
   HANDOFF_MIGRATION_STATEMENTS,
+  HANDOFF_NOTICE_OUTBOX_MIGRATION_STATEMENTS,
+  HANDOFF_PENDING_SPAWN_MIGRATION_STATEMENTS,
   HANDOFF_RESEARCH_FANOUT_MIGRATION_STATEMENTS,
   HANDOFF_TWO_TIER_MIGRATION_STATEMENTS,
   createHandoffSqliteRepo,
   type CompleteHandoffStageThreadInput,
   type CreateHandoffPipelineInput,
+  type HandoffNoticeOutboxRecord,
+  type HandoffSpawnRecoveryState,
   type HandoffSqliteRepo,
   type HandoffSqliteRepoOptions,
   type InsertHandoffStageThreadInput,
   type ListHandoffPipelinesInput,
+  type RecordHandoffNoticeOutboxAttemptInput,
+  type RecordHandoffSpawnRecoveryFailureInput,
   type UpdateHandoffPipelineStateInput,
+  type UpsertHandoffNoticeOutboxInput,
 } from "./repositories/handoff-sqlite-repo";
 export {
   HANDOFF_V160_MIGRATION_STATEMENTS,
@@ -81,6 +88,7 @@ export {
   type FrictionLogRecord,
 } from "./repositories/autonomy-ledger-sqlite-repo";
 export {
+  boundedPrompt,
   createHandoffDriverService,
   type HandoffDriverService,
   type HandoffDriverServiceDeps,

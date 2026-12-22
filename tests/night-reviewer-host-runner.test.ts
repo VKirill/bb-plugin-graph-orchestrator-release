@@ -64,7 +64,7 @@ function terminateHeartbeatProcess(heartbeatPath: string): void {
   }
 }
 
-function createHarness(entries: unknown[]): NightReviewerHarness {
+function createHarness(entries: unknown[], nodeArgs: string[] = []): NightReviewerHarness {
   const root = mkdtempSync(join(tmpdir(), "night-reviewer-host-test-"));
   const home = join(root, "home");
   const userProfile = join(root, "user-profile");
@@ -75,7 +75,7 @@ function createHarness(entries: unknown[]): NightReviewerHarness {
   const handlers = createNightReviewerHostHandlers({
     executable: {
       command: process.execPath,
-      argsPrefix: [fakeClaudePath],
+      argsPrefix: [...nodeArgs, fakeClaudePath],
     },
     env: {
       ...process.env,
@@ -170,8 +170,33 @@ async function settleWithin<T>(promise: Promise<T>, timeoutMs: number): Promise<
   }
 }
 
-async function waitForHeartbeat(heartbeatPath: string): Promise<void> {
-  const deadline = Date.now() + 1000;
+// Holds back the runner's deadline timer until the child is ready, so a loaded machine
+// cannot reach the deadline before the child has installed its SIGTERM handler.
+function holdDeadlineUntil(deadlineMs: number, isReady: () => boolean): () => void {
+  const realSetTimeout = globalThis.setTimeout;
+  const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+    callback: () => void,
+    delayMs?: number,
+  ) => {
+    if (delayMs !== deadlineMs) {
+      return realSetTimeout(callback, delayMs);
+    }
+    const fireWhenReady = (): void => {
+      if (isReady()) {
+        callback();
+      } else {
+        realSetTimeout(fireWhenReady, 10);
+      }
+    };
+    return realSetTimeout(fireWhenReady, delayMs);
+  }) as typeof setTimeout);
+  return () => {
+    spy.mockRestore();
+  };
+}
+
+async function waitForHeartbeat(heartbeatPath: string, waitMs = 1000): Promise<void> {
+  const deadline = Date.now() + waitMs;
   while (Date.now() < deadline) {
     if (existsSync(heartbeatPath) && readFileSync(heartbeatPath, "utf8").trim().length > 0) {
       return;
@@ -341,15 +366,26 @@ describe("night reviewer host runner", () => {
   });
 
   it("settles a timeout even when the child ignores SIGTERM", async () => {
-    const harness = createHarness([{ mode: "term-resistant" }]);
+    // The slow start stands in for a loaded machine: it is longer than the deadline.
+    const harness = createHarness(
+      [{ mode: "term-resistant" }],
+      ["--import", "data:text/javascript,await new Promise((r) => setTimeout(r, 300));"],
+    );
+    const restoreTimer = holdDeadlineUntil(100, () => existsSync(harness.heartbeatPath));
 
-    const result = await settleWithin(harness.handlers.runNightReviewModel(baseInput(100)), 2000);
+    try {
+      const pending = harness.handlers.runNightReviewModel(baseInput(100));
+      await waitForHeartbeat(harness.heartbeatPath, 10000);
+      const result = await settleWithin(pending, 2000);
 
-    if (result === null) {
-      throw new Error("timeout call did not settle within the bounded kill window");
+      if (result === null) {
+        throw new Error("timeout call did not settle within the bounded kill window");
+      }
+      expect(result).toMatchObject({ ok: false, code: "timeout" });
+      await expectHeartbeatStopped(harness.heartbeatPath);
+    } finally {
+      restoreTimer();
     }
-    expect(result).toMatchObject({ ok: false, code: "timeout" });
-    await expectHeartbeatStopped(harness.heartbeatPath);
   });
 
   it("settles an abort even when the child ignores SIGTERM", async () => {

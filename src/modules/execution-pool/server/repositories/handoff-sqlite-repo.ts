@@ -4,7 +4,10 @@ import { randomUUID } from "node:crypto";
 import {
   handoffPipelineRecordSchema,
   handoffSidebarThreadBadgeSchema,
+  handoffStageSchema,
   handoffStageThreadRecordSchema,
+  type HandoffClosingHistoryEntry,
+  type HandoffHumanStopReason,
   type HandoffMergeLane,
   type HandoffPipelineRecord,
   type HandoffPipelineStatus,
@@ -50,6 +53,27 @@ export const HANDOFF_RESEARCH_FANOUT_MIGRATION_STATEMENTS: readonly string[] = [
   "ALTER TABLE handoff_pipelines ADD COLUMN parallel_research_enabled INTEGER",
 ];
 
+export const HANDOFF_NOTICE_OUTBOX_MIGRATION_STATEMENTS: readonly string[] = [
+  "CREATE TABLE IF NOT EXISTS handoff_notice_outbox (outbox_id TEXT PRIMARY KEY, pipeline_id TEXT NOT NULL REFERENCES handoff_pipelines(pipeline_id) ON DELETE CASCADE, event_key TEXT NOT NULL, parent_thread_id TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, level TEXT NOT NULL, attempts INTEGER NOT NULL, first_attempt_at INTEGER NOT NULL, last_attempt_at INTEGER, delivered_at INTEGER, delivery_error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE(pipeline_id, event_key))",
+];
+
+export const HANDOFF_NOTICE_OUTBOX_STOPPED_PREFIX = "notice_outbox_retry_stopped:";
+
+// v1.9.0: a spawn intent is journaled before spawnRoleThread runs and removed once its stage
+// record exists. If the spawn throws (or the process dies) in between, reconcile replays the
+// exact intent with the same threadKey instead of re-deriving it from older stage records.
+export const HANDOFF_PENDING_SPAWN_MIGRATION_STATEMENTS: readonly string[] = [
+  "CREATE TABLE IF NOT EXISTS handoff_pending_spawns (pipeline_id TEXT NOT NULL REFERENCES handoff_pipelines(pipeline_id) ON DELETE CASCADE, stage_key TEXT NOT NULL, stage TEXT NOT NULL, spec_json TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (pipeline_id, stage_key))",
+];
+
+export interface HandoffPendingSpawnRecord {
+  pipelineId: string;
+  stage: HandoffStage;
+  stageKey: string;
+  spec: unknown;
+  createdAt: number;
+}
+
 export interface HandoffSqliteRepoOptions {
   db?: Database.Database;
   nowFn?: () => number;
@@ -88,6 +112,12 @@ export interface UpdateHandoffPipelineStateInput {
   status?: HandoffPipelineStatus;
   fixRound?: number;
   currentWaveIndex?: number;
+  closingRound?: number;
+  closingHistory?: HandoffClosingHistoryEntry[];
+  infrastructureWaits?: HandoffPipelineRecord["infrastructureWaits"];
+  infrastructureInterruptionCounts?: HandoffPipelineRecord["infrastructureInterruptionCounts"];
+  humanStopReason?: HandoffHumanStopReason | null;
+  ownerNeed?: string | null;
   waveTasks?: HandoffWaveTask[];
   error?: string | null;
   completedAt?: number | null;
@@ -131,6 +161,56 @@ export interface UpdateHandoffPipelineEnvironmentInput {
   hostId?: string | null;
 }
 
+export type HandoffNoticeLevel = "info" | "warn" | "error";
+
+export interface HandoffNoticeOutboxRecord {
+  outboxId: string;
+  pipelineId: string;
+  eventKey: string;
+  parentThreadId: string;
+  title: string;
+  body: string;
+  level: HandoffNoticeLevel;
+  attempts: number;
+  firstAttemptAt: number;
+  lastAttemptAt: number | null;
+  deliveredAt: number | null;
+  deliveryError: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface UpsertHandoffNoticeOutboxInput {
+  pipelineId: string;
+  eventKey: string;
+  parentThreadId: string;
+  title: string;
+  body: string;
+  level: HandoffNoticeLevel;
+  attempts?: number;
+  deliveryError?: string | null;
+}
+
+export interface RecordHandoffNoticeOutboxAttemptInput {
+  outboxId: string;
+  delivered: boolean;
+  error?: string | null;
+}
+
+export interface HandoffSpawnRecoveryState {
+  stage: HandoffStage;
+  attempts: number;
+  firstAttemptAt: number;
+  lastAttemptAt: number | null;
+  lastError: string | null;
+}
+
+export interface RecordHandoffSpawnRecoveryFailureInput {
+  pipelineId: string;
+  stage: HandoffStage;
+  error: string;
+}
+
 export interface HandoffSqliteRepo {
   migrate(): void;
   createPipeline(input: CreateHandoffPipelineInput): HandoffPipelineRecord;
@@ -140,10 +220,22 @@ export interface HandoffSqliteRepo {
   updatePipelineState(input: UpdateHandoffPipelineStateInput): HandoffPipelineRecord | null;
   updatePipelineEnvironment(input: UpdateHandoffPipelineEnvironmentInput): HandoffPipelineRecord | null;
   insertStageThreadSync(input: InsertHandoffStageThreadInput): HandoffStageThreadRecord;
+  restartStageThreadAttempt(input: InsertHandoffStageThreadInput): HandoffStageThreadRecord;
   findStageThreadByThreadId(threadId: string): HandoffStageThreadRecord | null;
   listStageThreads(pipelineId: string): HandoffStageThreadRecord[];
   completeStageThread(input: CompleteHandoffStageThreadInput): HandoffStageThreadRecord | null;
   getSidebarBadgesByThreadIds(threadIds: readonly string[]): Record<string, HandoffSidebarThreadBadge | null>;
+  getSpawnRecoveryState(pipelineId: string, stage: HandoffStage): HandoffSpawnRecoveryState | null;
+  recordSpawnRecoveryFailure(input: RecordHandoffSpawnRecoveryFailureInput): HandoffSpawnRecoveryState;
+  clearSpawnRecoveryState(pipelineId: string, stage?: HandoffStage): void;
+  recordPendingSpawn(input: { pipelineId: string; stage: HandoffStage; stageKey: string; spec: unknown }): void;
+  clearPendingSpawn(pipelineId: string, stageKey?: string): void;
+  listPendingSpawns(pipelineId: string): HandoffPendingSpawnRecord[];
+  upsertNoticeOutbox(input: UpsertHandoffNoticeOutboxInput): HandoffNoticeOutboxRecord;
+  listUndeliveredNoticeOutbox(input?: { limit?: number; offset?: number }): HandoffNoticeOutboxRecord[];
+  recordNoticeOutboxAttempt(input: RecordHandoffNoticeOutboxAttemptInput): HandoffNoticeOutboxRecord | null;
+  markNoticeOutboxDelivered(input: { pipelineId: string; eventKey: string; body?: string }): void;
+  markNoticeOutboxStopped(input: { outboxId: string; error: string }): void;
 }
 
 interface HandoffPipelineRow {
@@ -173,6 +265,18 @@ interface HandoffPipelineRow {
   status: string;
   fix_round: number;
   current_wave_index: number;
+  closing_round: number | null;
+  closing_history_json: string | null;
+  infrastructure_waits_json: string | null;
+  infrastructure_interruption_counts_json: string | null;
+  spawn_recovery_stage: string | null;
+  failed_stage: string | null;
+  spawn_recovery_attempts: number | null;
+  spawn_recovery_first_attempt_at: number | null;
+  spawn_recovery_last_attempt_at: number | null;
+  spawn_recovery_last_error: string | null;
+  human_stop_reason: string | null;
+  owner_need: string | null;
   wave_tasks_json: string;
   error: string | null;
   created_at: number;
@@ -204,6 +308,23 @@ interface HandoffStageThreadRow {
   completed_at: number | null;
 }
 
+interface HandoffNoticeOutboxRow {
+  outbox_id: string;
+  pipeline_id: string;
+  event_key: string;
+  parent_thread_id: string;
+  title: string;
+  body: string;
+  level: string;
+  attempts: number;
+  first_attempt_at: number;
+  last_attempt_at: number | null;
+  delivered_at: number | null;
+  delivery_error: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
 function parseJsonArray(value: string): unknown[] {
   try {
     const parsed = JSON.parse(value) as unknown;
@@ -213,8 +334,83 @@ function parseJsonArray(value: string): unknown[] {
   }
 }
 
+function parseJsonObject(value: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    return {};
+  }
+  return {};
+}
+
 function stringifyJsonArray(value: readonly unknown[]): string {
   return JSON.stringify(value);
+}
+
+function boundedSchemaText(value: string, maxChars: number): string {
+  return value.length <= maxChars ? value : value.slice(0, maxChars - 1).trimEnd() + "…";
+}
+
+function sanitizeOwnerNeedForStorage(value: string | null): string | null {
+  if (value === null) {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed === "" ? null : boundedSchemaText(trimmed, 1000);
+}
+
+function sanitizeClosingHistoryForStorage(
+  entries: readonly HandoffClosingHistoryEntry[],
+): HandoffClosingHistoryEntry[] {
+  return entries.slice(-40).map((entry) => ({
+    round: entry.round,
+    openItems: entry.openItems
+      .map((item) => item.trim())
+      .filter((item) => item !== "")
+      .slice(0, 80)
+      .map((item) => boundedSchemaText(item, 2000)),
+    ...(entry.originStage === undefined ? {} : { originStage: entry.originStage }),
+    ...(entry.originNodeId === undefined
+      ? {}
+      : { originNodeId: boundedSchemaText(entry.originNodeId, 160) }),
+  }));
+}
+
+function baseStageKeyOf(stageKey: string): string {
+  return stageKey.replace(/:retry\d+$/, "");
+}
+
+function retrySequenceForStageKey(stageKey: string, baseStageKey: string): number | null {
+  if (stageKey === baseStageKey) {
+    return 0;
+  }
+  const prefix = baseStageKey + ":retry";
+  if (!stageKey.startsWith(prefix)) {
+    return null;
+  }
+  const suffix = stageKey.slice(prefix.length);
+  return /^\d+$/.test(suffix) ? Number(suffix) : null;
+}
+
+function hasLaterRetryStageThread(
+  database: Database.Database,
+  existing: HandoffStageThreadRow,
+): boolean {
+  const baseStageKey = baseStageKeyOf(existing.stage_key);
+  const currentSequence = retrySequenceForStageKey(existing.stage_key, baseStageKey) ?? 0;
+  const rows = database
+    .prepare("SELECT stage_key FROM handoff_stage_threads WHERE pipeline_id = ?")
+    .all(existing.pipeline_id) as Array<{ stage_key: string }>;
+  return rows.some((row) => {
+    if (row.stage_key === existing.stage_key) {
+      return false;
+    }
+    const sequence = retrySequenceForStageKey(row.stage_key, baseStageKey);
+    return sequence !== null && sequence > currentSequence;
+  });
 }
 
 function toPipelineRecord(row: HandoffPipelineRow): HandoffPipelineRecord {
@@ -250,9 +446,16 @@ function toPipelineRecord(row: HandoffPipelineRow): HandoffPipelineRecord {
       : {}),
     allowGreenAutoAdvance: row.allow_green_auto_advance !== 0,
     stage: row.stage,
+    failedStage: row.failed_stage ?? null,
     status: row.status,
     fixRound: row.fix_round,
     currentWaveIndex: row.current_wave_index,
+    closingRound: row.closing_round ?? 0,
+    closingHistory: parseJsonArray(row.closing_history_json ?? "[]"),
+    infrastructureWaits: parseJsonObject(row.infrastructure_waits_json ?? "{}"),
+    infrastructureInterruptionCounts: parseJsonObject(row.infrastructure_interruption_counts_json ?? "{}"),
+    humanStopReason: row.human_stop_reason,
+    ownerNeed: row.owner_need,
     waveTasks: parseJsonArray(row.wave_tasks_json),
     error: row.error,
     createdAt: row.created_at,
@@ -287,12 +490,33 @@ function toStageThreadRecord(row: HandoffStageThreadRow): HandoffStageThreadReco
   });
 }
 
+function toNoticeOutboxRecord(row: HandoffNoticeOutboxRow): HandoffNoticeOutboxRecord {
+  return {
+    outboxId: row.outbox_id,
+    pipelineId: row.pipeline_id,
+    eventKey: row.event_key,
+    parentThreadId: row.parent_thread_id,
+    title: row.title,
+    body: row.body,
+    level: row.level === "error" || row.level === "warn" ? row.level : "info",
+    attempts: row.attempts,
+    firstAttemptAt: row.first_attempt_at,
+    lastAttemptAt: row.last_attempt_at,
+    deliveredAt: row.delivered_at,
+    deliveryError: row.delivery_error,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
 function pipelineSelectColumns(): string {
   return "pipeline_id, run_id, project_id, environment_id, workspace_root, host_id, parent_thread_id, " +
     "route_kind, work_type, title, goal, quality_loop_mode, max_fix_rounds, coder_fix_attempts, " +
     "fixer_escalation_attempts, auto_escalate_failures, " +
     "max_parallel_workers, pilot_first_required, parallel_research_enabled, risk_tier, quick_loop_eligible, allow_green_auto_advance, stage, status, fix_round, " +
-    "current_wave_index, wave_tasks_json, error, created_at, updated_at, completed_at";
+    "current_wave_index, failed_stage, closing_round, closing_history_json, infrastructure_waits_json, infrastructure_interruption_counts_json, " +
+    "spawn_recovery_stage, spawn_recovery_attempts, spawn_recovery_first_attempt_at, spawn_recovery_last_attempt_at, spawn_recovery_last_error, " +
+    "human_stop_reason, owner_need, wave_tasks_json, error, created_at, updated_at, completed_at";
 }
 
 function stageThreadSelectColumns(): string {
@@ -322,6 +546,27 @@ function readStageThreadRow(
   return row === undefined ? null : row;
 }
 
+function readNoticeOutboxRow(
+  database: Database.Database,
+  outboxId: string,
+): HandoffNoticeOutboxRow | null {
+  const row = database
+    .prepare("SELECT * FROM handoff_notice_outbox WHERE outbox_id = ?")
+    .get(outboxId) as HandoffNoticeOutboxRow | undefined;
+  return row === undefined ? null : row;
+}
+
+function readNoticeOutboxRowByKey(
+  database: Database.Database,
+  pipelineId: string,
+  eventKey: string,
+): HandoffNoticeOutboxRow | null {
+  const row = database
+    .prepare("SELECT * FROM handoff_notice_outbox WHERE pipeline_id = ? AND event_key = ?")
+    .get(pipelineId, eventKey) as HandoffNoticeOutboxRow | undefined;
+  return row === undefined ? null : row;
+}
+
 export function createHandoffSqliteRepo(
   bb: BbPluginApi,
   options?: HandoffSqliteRepoOptions,
@@ -330,14 +575,24 @@ export function createHandoffSqliteRepo(
   const nowFn = options?.nowFn ?? (() => Date.now());
   let db: Database.Database | null = options?.db ?? null;
 
-  let v160ColumnsEnsured = false;
+  let pipelineColumnsEnsured = false;
+  let noticeOutboxSchemaEnsured = false;
 
   function ensureDb(): Database.Database {
     if (db === null) {
       db = bb.storage.database();
     }
     db.pragma("foreign_keys = ON");
-    if (!v160ColumnsEnsured) {
+    if (!noticeOutboxSchemaEnsured) {
+      db.exec(HANDOFF_NOTICE_OUTBOX_MIGRATION_STATEMENTS[0]!);
+      try {
+        db.exec(HANDOFF_PENDING_SPAWN_MIGRATION_STATEMENTS[0]!);
+      } catch {
+        // handoff_pipelines may not exist before migrate(); migrate() creates the table then.
+      }
+      noticeOutboxSchemaEnsured = true;
+    }
+    if (!pipelineColumnsEnsured) {
       try {
         const cols = db.prepare("PRAGMA table_info(handoff_pipelines)").all() as Array<{ name: string }>;
         if (cols.length > 0) {
@@ -348,7 +603,45 @@ export function createHandoffSqliteRepo(
           if (!names.has("quick_loop_eligible")) {
             db.exec("ALTER TABLE handoff_pipelines ADD COLUMN quick_loop_eligible INTEGER");
           }
-          v160ColumnsEnsured = true;
+          // v1.9.0 closing-round state is conditional because SQLite has no ADD COLUMN IF NOT EXISTS.
+          // These ALTERs are additive only; shipped migration statements remain unchanged.
+          if (!names.has("closing_round")) {
+            db.exec("ALTER TABLE handoff_pipelines ADD COLUMN closing_round INTEGER NOT NULL DEFAULT 0");
+          }
+          if (!names.has("closing_history_json")) {
+            db.exec("ALTER TABLE handoff_pipelines ADD COLUMN closing_history_json TEXT NOT NULL DEFAULT '[]'");
+          }
+          if (!names.has("human_stop_reason")) {
+            db.exec("ALTER TABLE handoff_pipelines ADD COLUMN human_stop_reason TEXT");
+          }
+          if (!names.has("owner_need")) {
+            db.exec("ALTER TABLE handoff_pipelines ADD COLUMN owner_need TEXT");
+          }
+          if (!names.has("infrastructure_waits_json")) {
+            db.exec("ALTER TABLE handoff_pipelines ADD COLUMN infrastructure_waits_json TEXT NOT NULL DEFAULT '{}'");
+          }
+          if (!names.has("infrastructure_interruption_counts_json")) {
+            db.exec("ALTER TABLE handoff_pipelines ADD COLUMN infrastructure_interruption_counts_json TEXT NOT NULL DEFAULT '{}'");
+          }
+          if (!names.has("failed_stage")) {
+            db.exec("ALTER TABLE handoff_pipelines ADD COLUMN failed_stage TEXT");
+          }
+          if (!names.has("spawn_recovery_stage")) {
+            db.exec("ALTER TABLE handoff_pipelines ADD COLUMN spawn_recovery_stage TEXT");
+          }
+          if (!names.has("spawn_recovery_attempts")) {
+            db.exec("ALTER TABLE handoff_pipelines ADD COLUMN spawn_recovery_attempts INTEGER NOT NULL DEFAULT 0");
+          }
+          if (!names.has("spawn_recovery_first_attempt_at")) {
+            db.exec("ALTER TABLE handoff_pipelines ADD COLUMN spawn_recovery_first_attempt_at INTEGER");
+          }
+          if (!names.has("spawn_recovery_last_attempt_at")) {
+            db.exec("ALTER TABLE handoff_pipelines ADD COLUMN spawn_recovery_last_attempt_at INTEGER");
+          }
+          if (!names.has("spawn_recovery_last_error")) {
+            db.exec("ALTER TABLE handoff_pipelines ADD COLUMN spawn_recovery_last_error TEXT");
+          }
+          pipelineColumnsEnsured = true;
         }
       } catch {
         // Table may not exist yet before migrate() runs.
@@ -374,6 +667,8 @@ export function createHandoffSqliteRepo(
       ...HANDOFF_TWO_TIER_MIGRATION_STATEMENTS,
       ...HANDOFF_RESEARCH_FANOUT_MIGRATION_STATEMENTS,
       ...HANDOFF_V160_MIGRATION_STATEMENTS,
+      ...HANDOFF_NOTICE_OUTBOX_MIGRATION_STATEMENTS,
+      ...HANDOFF_PENDING_SPAWN_MIGRATION_STATEMENTS,
     ];
     bb.storage.migrate(target, statements);
     logger.info("migrate", "Handoff SQLite migrations applied", {
@@ -473,6 +768,10 @@ export function createHandoffSqliteRepo(
       assignments.push("stage = ?");
       values.push(input.stage);
     }
+    if (input.stage === "failed") {
+      // SQLite evaluates every SET expression against the old row, so this keeps the stage left behind.
+      assignments.push("failed_stage = CASE WHEN stage = 'failed' THEN failed_stage ELSE stage END");
+    }
     if (input.status !== undefined) {
       assignments.push("status = ?");
       values.push(input.status);
@@ -484,6 +783,30 @@ export function createHandoffSqliteRepo(
     if (input.currentWaveIndex !== undefined) {
       assignments.push("current_wave_index = ?");
       values.push(input.currentWaveIndex);
+    }
+    if (input.closingRound !== undefined) {
+      assignments.push("closing_round = ?");
+      values.push(input.closingRound);
+    }
+    if (input.closingHistory !== undefined) {
+      assignments.push("closing_history_json = ?");
+      values.push(stringifyJsonArray(sanitizeClosingHistoryForStorage(input.closingHistory)));
+    }
+    if (input.infrastructureWaits !== undefined) {
+      assignments.push("infrastructure_waits_json = ?");
+      values.push(JSON.stringify(input.infrastructureWaits));
+    }
+    if (input.infrastructureInterruptionCounts !== undefined) {
+      assignments.push("infrastructure_interruption_counts_json = ?");
+      values.push(JSON.stringify(input.infrastructureInterruptionCounts));
+    }
+    if (input.humanStopReason !== undefined) {
+      assignments.push("human_stop_reason = ?");
+      values.push(input.humanStopReason);
+    }
+    if (input.ownerNeed !== undefined) {
+      assignments.push("owner_need = ?");
+      values.push(sanitizeOwnerNeedForStorage(input.ownerNeed));
     }
     if (input.waveTasks !== undefined) {
       assignments.push("wave_tasks_json = ?");
@@ -543,6 +866,47 @@ export function createHandoffSqliteRepo(
     return toStageThreadRecord(row);
   }
 
+  function restartStageThreadAttempt(input: InsertHandoffStageThreadInput): HandoffStageThreadRecord {
+    const database = ensureDb();
+    const existing = database
+      .prepare(
+        "SELECT " + stageThreadSelectColumns() + " FROM handoff_stage_threads WHERE pipeline_id = ? AND stage_key = ?",
+      )
+      .get(input.pipelineId, input.stageKey) as HandoffStageThreadRow | undefined;
+    if (existing === undefined) {
+      return insertStageThreadSync(input);
+    }
+    if (existing.status === "running") {
+      if (existing.thread_id === input.threadId) {
+        return toStageThreadRecord(existing);
+      }
+      throw new Error("handoff_stage_thread_restart_while_running");
+    }
+    const now = nowFn();
+    database.prepare(
+      "UPDATE handoff_stage_threads SET thread_id = ?, role = ?, model_role = ?, provider_id = ?, model = ?, " +
+        "wave_index = ?, node_id = ?, status = 'running', verdict = NULL, merge_lane = NULL, summary = NULL, " +
+        "blockers_json = '[]', wave_tasks_json = '[]', error = NULL, created_at = ?, updated_at = ?, completed_at = NULL " +
+        "WHERE stage_thread_id = ?",
+    ).run(
+      input.threadId,
+      input.role,
+      input.modelRole,
+      input.providerId ?? null,
+      input.model ?? null,
+      input.waveIndex ?? null,
+      input.nodeId ?? null,
+      now,
+      now,
+      existing.stage_thread_id,
+    );
+    const row = readStageThreadRow(database, input.threadId);
+    if (row === null) {
+      throw new Error("handoff_stage_thread_restart_missing");
+    }
+    return toStageThreadRecord(row);
+  }
+
   function findStageThreadByThreadId(threadId: string): HandoffStageThreadRecord | null {
     const row = readStageThreadRow(ensureDb(), threadId);
     return row === null ? null : toStageThreadRecord(row);
@@ -563,12 +927,20 @@ export function createHandoffSqliteRepo(
     const now = nowFn();
     const complete = database.transaction(() => {
       const existing = readStageThreadRow(database, input.threadId);
-      if (existing === null || existing.status !== "running") {
+      if (existing === null) {
+        return;
+      }
+      const acceptsLateResult =
+        existing.status === "failed" &&
+        input.status === "completed" &&
+        !hasLaterRetryStageThread(database, existing);
+      if (existing.status !== "running" && !acceptsLateResult) {
         return;
       }
       database.prepare(
         "UPDATE handoff_stage_threads SET status = ?, verdict = ?, merge_lane = ?, summary = ?, blockers_json = ?, " +
-          "wave_tasks_json = ?, error = ?, updated_at = ?, completed_at = ? WHERE thread_id = ? AND status = 'running'",
+          "wave_tasks_json = ?, error = ?, updated_at = ?, completed_at = ? WHERE thread_id = ? " +
+          "AND (status = 'running' OR (status = 'failed' AND ? = 1))",
       ).run(
         input.status,
         input.verdict ?? null,
@@ -580,6 +952,7 @@ export function createHandoffSqliteRepo(
         now,
         now,
         input.threadId,
+        acceptsLateResult ? 1 : 0,
       );
     });
     complete();
@@ -697,6 +1070,244 @@ export function createHandoffSqliteRepo(
     return updated === null ? null : toPipelineRecord(updated);
   }
 
+  function spawnRecoveryStateFromRow(
+    row: HandoffPipelineRow | null,
+    stage: HandoffStage,
+  ): HandoffSpawnRecoveryState | null {
+    if (
+      row === null ||
+      row.spawn_recovery_stage !== stage ||
+      row.spawn_recovery_first_attempt_at === null ||
+      (row.spawn_recovery_attempts ?? 0) <= 0
+    ) {
+      return null;
+    }
+    return {
+      stage,
+      attempts: row.spawn_recovery_attempts ?? 0,
+      firstAttemptAt: row.spawn_recovery_first_attempt_at,
+      lastAttemptAt: row.spawn_recovery_last_attempt_at,
+      lastError: row.spawn_recovery_last_error,
+    };
+  }
+
+  function getSpawnRecoveryState(pipelineId: string, stage: HandoffStage): HandoffSpawnRecoveryState | null {
+    return spawnRecoveryStateFromRow(readPipelineRow(ensureDb(), "pipeline_id", pipelineId), stage);
+  }
+
+  function recordSpawnRecoveryFailure(
+    input: RecordHandoffSpawnRecoveryFailureInput,
+  ): HandoffSpawnRecoveryState {
+    const database = ensureDb();
+    const existing = readPipelineRow(database, "pipeline_id", input.pipelineId);
+    if (existing === null) {
+      throw new Error("handoff_pipeline_missing");
+    }
+    const prior = spawnRecoveryStateFromRow(existing, input.stage);
+    const now = nowFn();
+    const attempts = (prior?.attempts ?? 0) + 1;
+    const firstAttemptAt = prior?.firstAttemptAt ?? now;
+    database.prepare(
+      "UPDATE handoff_pipelines SET spawn_recovery_stage = ?, spawn_recovery_attempts = ?, " +
+        "spawn_recovery_first_attempt_at = ?, spawn_recovery_last_attempt_at = ?, spawn_recovery_last_error = ?, updated_at = ? " +
+        "WHERE pipeline_id = ?",
+    ).run(input.stage, attempts, firstAttemptAt, now, input.error, now, input.pipelineId);
+    return {
+      stage: input.stage,
+      attempts,
+      firstAttemptAt,
+      lastAttemptAt: now,
+      lastError: input.error,
+    };
+  }
+
+  function clearSpawnRecoveryState(pipelineId: string, stage?: HandoffStage): void {
+    const database = ensureDb();
+    if (stage === undefined) {
+      database.prepare(
+        "UPDATE handoff_pipelines SET spawn_recovery_stage = NULL, spawn_recovery_attempts = 0, " +
+          "spawn_recovery_first_attempt_at = NULL, spawn_recovery_last_attempt_at = NULL, spawn_recovery_last_error = NULL " +
+          "WHERE pipeline_id = ?",
+      ).run(pipelineId);
+      return;
+    }
+    database.prepare(
+      "UPDATE handoff_pipelines SET spawn_recovery_stage = NULL, spawn_recovery_attempts = 0, " +
+        "spawn_recovery_first_attempt_at = NULL, spawn_recovery_last_attempt_at = NULL, spawn_recovery_last_error = NULL " +
+        "WHERE pipeline_id = ? AND spawn_recovery_stage = ?",
+    ).run(pipelineId, stage);
+  }
+
+  function recordPendingSpawn(input: { pipelineId: string; stage: HandoffStage; stageKey: string; spec: unknown }): void {
+    ensureDb().prepare(
+      "INSERT INTO handoff_pending_spawns (pipeline_id, stage_key, stage, spec_json, created_at) VALUES (?, ?, ?, ?, ?) " +
+        "ON CONFLICT(pipeline_id, stage_key) DO UPDATE SET stage = excluded.stage, spec_json = excluded.spec_json, created_at = excluded.created_at",
+    ).run(input.pipelineId, input.stageKey, input.stage, JSON.stringify(input.spec ?? null), nowFn());
+  }
+
+  function clearPendingSpawn(pipelineId: string, stageKey?: string): void {
+    const database = ensureDb();
+    if (stageKey === undefined) {
+      database.prepare("DELETE FROM handoff_pending_spawns WHERE pipeline_id = ?").run(pipelineId);
+      return;
+    }
+    database.prepare("DELETE FROM handoff_pending_spawns WHERE pipeline_id = ? AND stage_key = ?").run(pipelineId, stageKey);
+  }
+
+  function listPendingSpawns(pipelineId: string): HandoffPendingSpawnRecord[] {
+    const rows = ensureDb()
+      .prepare(
+        "SELECT pipeline_id, stage_key, stage, spec_json, created_at FROM handoff_pending_spawns " +
+          "WHERE pipeline_id = ? ORDER BY created_at ASC, rowid ASC",
+      )
+      .all(pipelineId) as Array<{
+        pipeline_id: string;
+        stage_key: string;
+        stage: string;
+        spec_json: string;
+        created_at: number;
+      }>;
+    const records: HandoffPendingSpawnRecord[] = [];
+    for (const row of rows) {
+      const stage = handoffStageSchema.safeParse(row.stage);
+      if (!stage.success) {
+        continue;
+      }
+      let spec: unknown = null;
+      try {
+        spec = JSON.parse(row.spec_json) as unknown;
+      } catch {
+        spec = null;
+      }
+      records.push({
+        pipelineId: row.pipeline_id,
+        stage: stage.data,
+        stageKey: row.stage_key,
+        spec,
+        createdAt: row.created_at,
+      });
+    }
+    return records;
+  }
+
+  function upsertNoticeOutbox(input: UpsertHandoffNoticeOutboxInput): HandoffNoticeOutboxRecord {
+    const database = ensureDb();
+    const now = nowFn();
+    const attempts = Math.max(0, input.attempts ?? 0);
+    const write = database.transaction(() => {
+      const familyRows = (database
+        .prepare("SELECT * FROM handoff_notice_outbox WHERE pipeline_id = ?")
+        .all(input.pipelineId) as HandoffNoticeOutboxRow[])
+        .filter((row) =>
+          row.event_key === input.eventKey ||
+          row.event_key.startsWith(input.eventKey + ":occurrence-"));
+      const baseRow = familyRows.find((row) => row.event_key === input.eventKey);
+      let eventKey = input.eventKey;
+      if (baseRow !== undefined && baseRow.delivered_at === null) {
+        let occurrence = 2;
+        while (familyRows.some((row) => row.event_key === input.eventKey + ":occurrence-" + String(occurrence))) {
+          occurrence += 1;
+        }
+        eventKey = input.eventKey + ":occurrence-" + String(occurrence);
+      }
+      database.prepare(
+        "INSERT INTO handoff_notice_outbox (outbox_id, pipeline_id, event_key, parent_thread_id, title, body, level, " +
+          "attempts, first_attempt_at, last_attempt_at, delivered_at, delivery_error, created_at, updated_at) VALUES " +
+          "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?) " +
+          "ON CONFLICT(pipeline_id, event_key) DO UPDATE SET " +
+          "parent_thread_id = excluded.parent_thread_id, title = excluded.title, body = excluded.body, level = excluded.level, " +
+          "attempts = CASE WHEN handoff_notice_outbox.delivered_at IS NULL " +
+          "THEN handoff_notice_outbox.attempts + excluded.attempts ELSE excluded.attempts END, " +
+          "first_attempt_at = CASE WHEN handoff_notice_outbox.delivered_at IS NULL " +
+          "THEN handoff_notice_outbox.first_attempt_at ELSE excluded.first_attempt_at END, " +
+          "last_attempt_at = excluded.last_attempt_at, delivered_at = NULL, " +
+          "delivery_error = excluded.delivery_error, updated_at = excluded.updated_at",
+      ).run(
+        "hno_" + randomUUID(),
+        input.pipelineId,
+        eventKey,
+        input.parentThreadId,
+        input.title,
+        input.body,
+        input.level,
+        attempts,
+        now,
+        attempts > 0 ? now : null,
+        input.deliveryError ?? null,
+        now,
+        now,
+      );
+      return eventKey;
+    });
+    const eventKey = write();
+    const row = readNoticeOutboxRowByKey(database, input.pipelineId, eventKey);
+    if (row === null) {
+      throw new Error("handoff_notice_outbox_insert_missing");
+    }
+    return toNoticeOutboxRecord(row);
+  }
+
+  function listUndeliveredNoticeOutbox(input?: { limit?: number; offset?: number }): HandoffNoticeOutboxRecord[] {
+    const rows = ensureDb()
+      .prepare(
+        "SELECT * FROM handoff_notice_outbox WHERE delivered_at IS NULL " +
+          "AND (delivery_error IS NULL OR substr(delivery_error, 1, ?) != ?) " +
+          "ORDER BY created_at ASC, rowid ASC LIMIT ? OFFSET ?",
+      )
+      .all(
+        HANDOFF_NOTICE_OUTBOX_STOPPED_PREFIX.length,
+        HANDOFF_NOTICE_OUTBOX_STOPPED_PREFIX,
+        input?.limit ?? 100,
+        Math.max(0, input?.offset ?? 0),
+      ) as HandoffNoticeOutboxRow[];
+    return rows.map(toNoticeOutboxRecord);
+  }
+
+  function recordNoticeOutboxAttempt(
+    input: RecordHandoffNoticeOutboxAttemptInput,
+  ): HandoffNoticeOutboxRecord | null {
+    const database = ensureDb();
+    const now = nowFn();
+    const existing = readNoticeOutboxRow(database, input.outboxId);
+    if (existing === null) {
+      return null;
+    }
+    if (existing.delivered_at !== null) {
+      return toNoticeOutboxRecord(existing);
+    }
+    database.prepare(
+      "UPDATE handoff_notice_outbox SET attempts = attempts + 1, last_attempt_at = ?, delivered_at = ?, " +
+        "delivery_error = ?, updated_at = ? WHERE outbox_id = ?",
+    ).run(
+      now,
+      input.delivered ? now : null,
+      input.delivered ? null : input.error ?? null,
+      now,
+      input.outboxId,
+    );
+    const row = readNoticeOutboxRow(database, input.outboxId);
+    return row === null ? null : toNoticeOutboxRecord(row);
+  }
+
+  function markNoticeOutboxDelivered(input: { pipelineId: string; eventKey: string; body?: string }): void {
+    const database = ensureDb();
+    const now = nowFn();
+    const body = input.body ?? null;
+    database.prepare(
+      "UPDATE handoff_notice_outbox SET attempts = attempts + 1, last_attempt_at = ?, delivered_at = ?, " +
+        "delivery_error = NULL, updated_at = ? WHERE pipeline_id = ? AND event_key = ? AND delivered_at IS NULL " +
+        "AND (? IS NULL OR body = ?)",
+    ).run(now, now, now, input.pipelineId, input.eventKey, body, body);
+  }
+
+  function markNoticeOutboxStopped(input: { outboxId: string; error: string }): void {
+    const database = ensureDb();
+    const now = nowFn();
+    database.prepare(
+      "UPDATE handoff_notice_outbox SET delivery_error = ?, updated_at = ? WHERE outbox_id = ? AND delivered_at IS NULL",
+    ).run(input.error, now, input.outboxId);
+  }
+
   return {
     migrate,
     createPipeline,
@@ -706,9 +1317,21 @@ export function createHandoffSqliteRepo(
     updatePipelineState,
     updatePipelineEnvironment,
     insertStageThreadSync,
+    restartStageThreadAttempt,
     findStageThreadByThreadId,
     listStageThreads,
     completeStageThread,
     getSidebarBadgesByThreadIds,
+    getSpawnRecoveryState,
+    recordSpawnRecoveryFailure,
+    clearSpawnRecoveryState,
+    recordPendingSpawn,
+    clearPendingSpawn,
+    listPendingSpawns,
+    upsertNoticeOutbox,
+    listUndeliveredNoticeOutbox,
+    recordNoticeOutboxAttempt,
+    markNoticeOutboxDelivered,
+    markNoticeOutboxStopped,
   };
 }

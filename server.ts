@@ -28,11 +28,9 @@ import {
   registerDagTools,
 } from "@/src/modules/dag-engine/server";
 import {
-  detectStage0ProjectChecks,
-  formatStage0ChangeManifest,
-  formatStage0ChecksReceipt,
-  scanAddedLinesForSecretLeaks,
-  type Stage0CheckExecutionSummary,
+  resolveStage0EnvironmentWorkspace,
+  runStage0DeterministicChecks,
+  type Stage0WorkspaceSource,
 } from "@/src/modules/execution-pool";
 import {
   EXECUTION_POOL_MIGRATION_STATEMENTS,
@@ -107,6 +105,73 @@ import { createLogger } from "@/src/shared/logger";
 
 type BbPluginApi = Parameters<typeof createCoreBridgeService>[0];
 
+interface BbHostStatusProbeArea {
+  get?: (args: { hostId: string; includeRemoved?: boolean; signal?: AbortSignal }) => Promise<{ status?: unknown }>;
+  list?: (args?: { includeCreating?: boolean; signal?: AbortSignal }) => Promise<Array<{ id?: unknown; status?: unknown }>>;
+}
+
+function featureDetectedHostsArea(bb: BbPluginApi): BbHostStatusProbeArea | null {
+  try {
+    const hosts = (bb.sdk as unknown as { hosts?: unknown }).hosts;
+    if (typeof hosts !== "object" || hosts === null) {
+      return null;
+    }
+    const candidate = hosts as {
+      get?: unknown;
+      list?: unknown;
+    };
+    if (typeof candidate.get !== "function" && typeof candidate.list !== "function") {
+      return null;
+    }
+    return candidate as BbHostStatusProbeArea;
+  } catch {
+    return null;
+  }
+}
+
+export async function probeBbHostConnected(
+  bb: BbPluginApi,
+  input: { hostId: string | null; signal?: AbortSignal },
+): Promise<boolean | null> {
+  const hosts = featureDetectedHostsArea(bb);
+  if (hosts === null) {
+    return null;
+  }
+  if (input.hostId === null) {
+    // Without the run's own host id, another connected host proves nothing about the host the
+    // interrupted agent ran on. The driver resolves the host from the environment first.
+    return null;
+  }
+  if (hosts.get !== undefined) {
+    try {
+      const host = await hosts.get({
+        hostId: input.hostId,
+        includeRemoved: true,
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
+      });
+      return host.status === "connected";
+    } catch (error) {
+      logger.debug("host-status", "bb.sdk.hosts.get probe failed; trying hosts.list fallback", {
+        hostId: input.hostId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  if (hosts.list === undefined) {
+    return null;
+  }
+  try {
+    const listed = await hosts.list({
+      includeCreating: true,
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+    });
+    const host = listed.find((candidate) => candidate.id === input.hostId);
+    return host === undefined ? false : host.status === "connected";
+  } catch {
+    return null;
+  }
+}
+
 export const ALL_PLUGIN_TOOL_NAMES = [
   ...DAG_TOOL_NAMES,
   ...MEMORY_TOOL_NAMES,
@@ -142,6 +207,20 @@ export const ALL_MIGRATION_STATEMENTS = [
 ] as const;
 const logger = createLogger("GraphOrchestratorServer");
 let activeLifecycleHandler: LifecycleHandler | null = null;
+
+function stage0InfrastructureWaitResult(detail: string): {
+  ok: false;
+  error: string;
+  summary: string;
+} {
+  return {
+    ok: false,
+    error: "stage0_infrastructure_wait: " + detail,
+    summary:
+      "STAGE0 cwd=unknown commit=unknown source=infrastructure-wait\n" +
+      "Stage-0 infrastructure wait: " + detail,
+  };
+}
 
 async function drainActiveLifecycle(opts?: LifecycleDrainOptions): Promise<{ drained: boolean; remaining: number; timedOut: boolean }> {
   if (activeLifecycleHandler === null) {
@@ -405,6 +484,10 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     handoffRepo: handoffSqliteRepo,
     executionPoolService,
     coreBridgeService,
+    isHostConnected: (input) => probeBbHostConnected(bb, input),
+    probeHost: async (hostId, signal) => {
+      await executionHostClientRepo.probeWorkerProcess({ pid: 1 }, { hostId, signal, timeoutMs: 5000 });
+    },
     getSettings: async () => {
       const settings = await settingsService.getSettings();
       return {
@@ -421,245 +504,102 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
       };
     },
     runStage0Check: async ({ pipeline }) => {
-      let workspaceRoot = pipeline.workspaceRoot;
+      let workspaceRoot: string | null = null;
       let hostId = pipeline.hostId;
-      if (workspaceRoot === null || hostId === null) {
-        try {
-          const passport = await pmRoomService.getProjectPassport({
-            projectId: pipeline.projectId,
-            ...(pipeline.parentThreadId !== null ? { threadId: pipeline.parentThreadId } : {}),
-            ...(workspaceRoot !== null ? { workspaceRoot } : {}),
-            ...(hostId !== null ? { hostId } : {}),
-          });
-          workspaceRoot = workspaceRoot ?? passport.workspaceRoot;
-          hostId = hostId ?? passport.hostId;
-        } catch {
-          // Fall through to workspace check below.
+      let workspaceSource: Stage0WorkspaceSource = "pipeline-workspace-fallback";
+      let environmentWorkspaceUnresolved = false;
+      if (pipeline.environmentId !== null) {
+        const environmentWorkspace = await coreBridgeService.resolveEnvironmentWorkspace({
+          environmentId: pipeline.environmentId,
+        }).catch(() => null);
+        const decision = resolveStage0EnvironmentWorkspace(pipeline, environmentWorkspace);
+        if (decision === null) {
+          environmentWorkspaceUnresolved = true;
+        } else {
+          hostId = decision.hostId;
+          workspaceRoot = decision.workspaceRoot;
+          workspaceSource = "environment-worktree";
         }
       }
-      if (workspaceRoot === null || hostId === null) {
-        return {
-          ok: true,
-          summary: "Stage-0 deterministic check skipped: no bound repository workspace/host on pipeline.",
-        };
+      if (pipeline.environmentId === null && workspaceRoot === null) {
+        workspaceRoot = pipeline.workspaceRoot;
       }
-      try {
-        const diffCheck = await executionHostClientRepo.runZeroLeakWorker(
-          {
-            workspaceRoot,
-            argv: ["git", "diff", "--check"],
-            timeoutMs: 30000,
-          },
-          { hostId, timeoutMs: 35000 },
+      if (environmentWorkspaceUnresolved) {
+        return stage0InfrastructureWaitResult(
+          "workspace for environment " + pipeline.environmentId +
+            " could not be resolved; Stage-0 will retry the infrastructure lookup instead of using the shared checkout",
         );
-        if (diffCheck.timedOut) {
-          return {
-            ok: false,
-            blockers: ["Stage-0 git diff --check timed out on host " + hostId],
-            summary: "Stage-0 host check timed out.",
-          };
+      }
+      if (pipeline.environmentId === null && workspaceRoot !== null && hostId === null) {
+        const passport = await pmRoomService.getProjectPassport({
+          projectId: pipeline.projectId,
+          ...(pipeline.parentThreadId !== null ? { threadId: pipeline.parentThreadId } : {}),
+          workspaceRoot,
+        }).catch(() => null);
+        if (passport !== null) {
+          hostId = passport.hostId;
         }
-        if (diffCheck.exitCode === 0) {
-          // 1. Scan added diff lines internally for accidental secret leaks (never dumped into prompts).
-          try {
-            const addedDiff = await executionHostClientRepo.runZeroLeakWorker(
-              { workspaceRoot, argv: ["git", "diff", "--unified=0", "--no-color", "HEAD"], timeoutMs: 15000 },
-              { hostId, timeoutMs: 20000 },
-            );
-            const secretLeaks = scanAddedLinesForSecretLeaks(addedDiff.stdoutSnippet);
-            if (secretLeaks.length > 0) {
-              return {
-                ok: false,
-                blockers: secretLeaks,
-                summary: "Stage-0 blocked: potential secret detected in added diff lines.",
-              };
-            }
-          } catch {
-            // Secret scan is best-effort on unborn repos.
-          }
+      }
 
-          // 2. Run real detected project checks (typecheck, lint, test) before spending tokens on review critics.
-          const checkSummaries: Stage0CheckExecutionSummary[] = [];
-          const checkBlockers: string[] = [];
-          try {
-            const grounding = await pmHostClientRepo.inspectRepoGrounding(
-              { workspaceRoot, maxFiles: 60, astGrepCandidates: [], disableAstGrep: true },
-              { hostId, timeoutMs: 12000 },
-            );
-            const checks = detectStage0ProjectChecks(grounding.packageJsonRaw);
-            for (const check of checks) {
-              const res = await executionHostClientRepo.runZeroLeakWorker(
-                { workspaceRoot, argv: check.argv, timeoutMs: check.timeoutMs },
-                { hostId, timeoutMs: check.timeoutMs + 5000 },
-              );
-              const passed = !res.timedOut && res.exitCode === 0;
-              const tail = (res.stderrSnippet + "\n" + res.stdoutSnippet).trim().slice(-420);
-              checkSummaries.push({
-                id: check.id,
-                label: check.label,
-                passed,
-                exitCode: res.exitCode,
-                timedOut: res.timedOut,
-                ...(passed ? {} : { errorSnippet: tail }),
-              });
-              if (!passed) {
-                checkBlockers.push(
-                  `Stage-0 ${check.label} failed (${res.timedOut ? "timed out" : "exit " + String(res.exitCode)}): ${tail || "non-zero exit"}`,
-                );
-              }
-            }
-          } catch {
-            // Best-effort check discovery when host grounding is mocked or unavailable.
-          }
-          if (checkBlockers.length > 0) {
-            return {
-              ok: false,
-              blockers: checkBlockers,
-              summary: "Stage-0 deterministic project checks failed. " + formatStage0ChecksReceipt(checkSummaries),
-            };
-          }
-
-          // 3. Emit bounded changed-files manifest pointer (zero raw diff lines).
-          // When wave workers committed cleanly to a feature branch, automatically fall back to merge-base..HEAD!
-          let headSha: string | null = null;
-          let branchName: string | null = null;
-          let commitRange: string | null = null;
-          let numstatStdout = "";
-          let untrackedStdout = "";
-          try {
-            const [headRes, branchRes, numstatHeadRes, untrackedRes] = await Promise.all([
-              executionHostClientRepo.runZeroLeakWorker(
-                { workspaceRoot, argv: ["git", "rev-parse", "--short", "HEAD"], timeoutMs: 10000 },
-                { hostId, timeoutMs: 15000 },
-              ),
-              executionHostClientRepo.runZeroLeakWorker(
-                { workspaceRoot, argv: ["git", "rev-parse", "--abbrev-ref", "HEAD"], timeoutMs: 10000 },
-                { hostId, timeoutMs: 15000 },
-              ),
-              executionHostClientRepo.runZeroLeakWorker(
-                { workspaceRoot, argv: ["git", "diff", "--numstat", "HEAD"], timeoutMs: 15000 },
-                { hostId, timeoutMs: 20000 },
-              ),
-              executionHostClientRepo.runZeroLeakWorker(
-                { workspaceRoot, argv: ["git", "ls-files", "--others", "--exclude-standard"], timeoutMs: 10000 },
-                { hostId, timeoutMs: 15000 },
-              ),
-            ]);
-            if (headRes.exitCode === 0) {
-              headSha = headRes.stdoutSnippet.trim();
-            }
-            if (branchRes.exitCode === 0) {
-              const b = branchRes.stdoutSnippet.trim();
-              if (b !== "" && b !== "HEAD") {
-                branchName = b;
-              }
-            }
-            if (numstatHeadRes.exitCode === 0) {
-              numstatStdout = numstatHeadRes.stdoutSnippet;
-            } else {
-              const fallbackNumstat = await executionHostClientRepo.runZeroLeakWorker(
-                { workspaceRoot, argv: ["git", "diff", "--numstat"], timeoutMs: 15000 },
-                { hostId, timeoutMs: 20000 },
-              );
-              if (fallbackNumstat.exitCode === 0) {
-                numstatStdout = fallbackNumstat.stdoutSnippet;
-              }
-            }
-            if (untrackedRes.exitCode === 0) {
-              untrackedStdout = untrackedRes.stdoutSnippet;
-            }
-            if (numstatStdout.trim() === "" && untrackedStdout.trim() === "" && headSha !== null) {
-              // Working tree is clean — inspect committed changes on the feature branch vs main/master/HEAD~1.
-              let baseShort: string | null = null;
-              for (const baseRef of ["main", "master", "origin/main", "origin/master"]) {
-                if (branchName === baseRef) {
-                  continue;
-                }
-                const mb = await executionHostClientRepo.runZeroLeakWorker(
-                  { workspaceRoot, argv: ["git", "merge-base", "HEAD", baseRef], timeoutMs: 10000 },
-                  { hostId, timeoutMs: 15000 },
-                );
-                if (mb.exitCode === 0) {
-                  const sha = mb.stdoutSnippet.trim().slice(0, 12);
-                  if (sha !== "" && !sha.startsWith(headSha) && !headSha.startsWith(sha)) {
-                    baseShort = sha;
-                    break;
-                  }
-                }
-              }
-              if (baseShort === null) {
-                const parentRes = await executionHostClientRepo.runZeroLeakWorker(
-                  { workspaceRoot, argv: ["git", "rev-parse", "--short", "HEAD~1"], timeoutMs: 10000 },
-                  { hostId, timeoutMs: 15000 },
-                );
-                if (parentRes.exitCode === 0) {
-                  const pSha = parentRes.stdoutSnippet.trim();
-                  if (pSha !== "" && pSha !== headSha) {
-                    baseShort = pSha;
-                  }
-                }
-              }
-              if (baseShort !== null) {
-                const range = baseShort + ".." + headSha;
-                const [branchNumstat, branchAddedDiff] = await Promise.all([
-                  executionHostClientRepo.runZeroLeakWorker(
-                    { workspaceRoot, argv: ["git", "diff", "--numstat", range], timeoutMs: 15000 },
-                    { hostId, timeoutMs: 20000 },
-                  ),
-                  executionHostClientRepo.runZeroLeakWorker(
-                    { workspaceRoot, argv: ["git", "diff", "--unified=0", "--no-color", range], timeoutMs: 15000 },
-                    { hostId, timeoutMs: 20000 },
-                  ),
-                ]);
-                if (branchNumstat.exitCode === 0 && branchNumstat.stdoutSnippet.trim() !== "") {
-                  numstatStdout = branchNumstat.stdoutSnippet;
-                  commitRange = range;
-                }
-                if (branchAddedDiff.exitCode === 0 && branchAddedDiff.stdoutSnippet.trim() !== "") {
-                  const branchLeaks = scanAddedLinesForSecretLeaks(branchAddedDiff.stdoutSnippet);
-                  if (branchLeaks.length > 0) {
-                    return {
-                      ok: false,
-                      blockers: branchLeaks,
-                      summary: "Stage-0 blocked: potential secret detected in committed branch diff (" + range + ").",
-                    };
-                  }
-                }
-              }
-            }
-          } catch {
-            // Manifest stats are best-effort; Stage-0 passes even if git metadata lookup fails.
-          }
-          const manifest = formatStage0ChangeManifest({
-            hostId,
-            workspaceRoot,
-            headSha,
-            branchName,
-            commitRange,
-            numstatStdout,
-            untrackedStdout,
-          });
-          const checksLine = checkSummaries.length > 0 ? "\n" + formatStage0ChecksReceipt(checkSummaries) : "";
+      const resolvedWorkspaceRoot = workspaceRoot;
+      const resolvedHostId = hostId;
+      const resolvedWorkspaceSource = workspaceSource;
+      if (resolvedWorkspaceRoot === null || resolvedHostId === null) {
+        if (pipeline.routeKind === "research") {
           return {
             ok: true,
-            summary: manifest + checksLine,
+            summary:
+              "STAGE0 cwd=unknown commit=unknown source=no-bound-workspace\n" +
+              "Stage-0 deterministic check skipped: repository-free research route has no bound workspace/host.",
           };
         }
-        const combined = (diffCheck.stdoutSnippet + "\n" + diffCheck.stderrSnippet).trim();
-        if (/not a git repository/i.test(combined)) {
-          return {
-            ok: true,
-            summary: "Stage-0 passed: bound workspace is not a git repository.",
-          };
+        if (pipeline.environmentId !== null) {
+          return stage0InfrastructureWaitResult(
+            (resolvedWorkspaceRoot === null ? "workspace" : "execution host") +
+              " for environment " + pipeline.environmentId + " is unavailable",
+          );
         }
         return {
           ok: false,
-          blockers: [
-            "Stage-0 git diff --check failed (exit " + String(diffCheck.exitCode) + "): " +
-              (combined.slice(0, 600) || "conflict markers or whitespace error detected"),
-          ],
-          summary: "Stage-0 detected repository diff or conflict-marker defects.",
+          error: "stage0_workspace_unavailable: repository-changing route has no bound workspace/host",
+          summary:
+            "STAGE0 cwd=unknown commit=unknown source=no-bound-workspace\n" +
+            "Stage-0 cannot pass: repository-changing route has no bound workspace/host.",
         };
+      }
+
+      try {
+        return await runStage0DeterministicChecks({
+          routeKind: pipeline.routeKind,
+          workspaceRoot: resolvedWorkspaceRoot,
+          hostId: resolvedHostId,
+          workspaceSource: resolvedWorkspaceSource,
+          runCommand: async (command) => executionHostClientRepo.runZeroLeakWorker(
+            {
+              workspaceRoot: resolvedWorkspaceRoot,
+              argv: [...command.argv],
+              timeoutMs: command.timeoutMs,
+            },
+            { hostId: resolvedHostId, timeoutMs: command.timeoutMs + 5000 },
+          ),
+          scanSecrets: async (scanInput) => executionHostClientRepo.scanAddedSecrets(
+            {
+              workspaceRoot: resolvedWorkspaceRoot,
+              target: scanInput.target,
+              hasHead: scanInput.hasHead,
+              ...(scanInput.commitRange === undefined ? {} : { commitRange: scanInput.commitRange }),
+              timeoutMs: 60000,
+            },
+            { hostId: resolvedHostId, timeoutMs: 65000 },
+          ),
+          readPackageJsonRaw: async () => {
+            const grounding = await pmHostClientRepo.inspectRepoGrounding(
+              { workspaceRoot: resolvedWorkspaceRoot, maxFiles: 60, astGrepCandidates: [], disableAstGrep: true },
+              { hostId: resolvedHostId, timeoutMs: 12000 },
+            );
+            return grounding.packageJsonRaw;
+          },
+        });
       } catch (error) {
         return {
           ok: false,

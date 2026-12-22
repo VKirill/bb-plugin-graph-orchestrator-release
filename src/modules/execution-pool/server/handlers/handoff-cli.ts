@@ -243,6 +243,26 @@ export function registerHandoffCli(bb: BbPluginApi, deps: HandoffCliDeps): void 
           },
         }),
 
+        continue: cliCommand({
+          summary: "Continue an awaiting-human handoff pipeline with one autonomous closing round",
+          positionals: [{ name: "runId", description: "Handoff run ID", required: true }] as const,
+          async run({ positionals }) {
+            const endOp = deps.coreBridgeService.beginOperation("cli.graph-orchestrator.continue");
+            try {
+              const runId = positionals.runId;
+              const result = await deps.handoffDriverService.continuePipeline({ runId });
+              if (!result.ok) {
+                throw new PluginCliError("Could not continue pipeline: " + result.reasonCode, {
+                  code: result.reasonCode,
+                });
+              }
+              return { exitCode: 0, stdout: "Continued " + runId + " with a closing round (" + result.reasonCode + ")\n" };
+            } finally {
+              endOp();
+            }
+          },
+        }),
+
         playbooks: cliCommand({
           summary: "List active workflow playbooks",
           options: {

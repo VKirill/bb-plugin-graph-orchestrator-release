@@ -58,6 +58,42 @@ export const handoffMergeLaneSchema = z.enum(["green", "yellow", "red"]);
 export type HandoffMergeLane = z.infer<typeof handoffMergeLaneSchema>;
 export type HandoffMergeLaneInput = z.input<typeof handoffMergeLaneSchema>;
 
+export const handoffHumanStopReasonSchema = z.enum([
+  "none",
+  "no_progress",
+  "owner_input",
+  "no_go",
+  "infrastructure_offline",
+]);
+export type HandoffHumanStopReason = z.infer<typeof handoffHumanStopReasonSchema>;
+export type HandoffHumanStopReasonInput = z.input<typeof handoffHumanStopReasonSchema>;
+
+export const handoffInfrastructureInterruptionKindSchema = z.enum([
+  "host_daemon_disconnected",
+  "host_offline",
+  "bb_server_restart",
+]);
+export type HandoffInfrastructureInterruptionKind = z.infer<typeof handoffInfrastructureInterruptionKindSchema>;
+export type HandoffInfrastructureInterruptionKindInput = z.input<typeof handoffInfrastructureInterruptionKindSchema>;
+
+export const handoffInfrastructureWaitSchema = z.strictObject({
+  stageKey: z.string().min(1).max(240),
+  stage: handoffStageSchema,
+  kind: handoffInfrastructureInterruptionKindSchema,
+  startedAt: z.number().int().nonnegative(),
+});
+export type HandoffInfrastructureWait = z.infer<typeof handoffInfrastructureWaitSchema>;
+export type HandoffInfrastructureWaitInput = z.input<typeof handoffInfrastructureWaitSchema>;
+
+export const handoffClosingHistoryEntrySchema = z.strictObject({
+  round: z.number().int().positive(),
+  openItems: z.array(z.string().min(1).max(2000)).max(80),
+  originStage: handoffStageSchema.optional(),
+  originNodeId: z.string().min(1).max(160).optional(),
+});
+export type HandoffClosingHistoryEntry = z.infer<typeof handoffClosingHistoryEntrySchema>;
+export type HandoffClosingHistoryEntryInput = z.input<typeof handoffClosingHistoryEntrySchema>;
+
 export const handoffRouteKindSchema = z.enum(["feature", "fix", "docs", "research"]);
 export type HandoffRouteKind = z.infer<typeof handoffRouteKindSchema>;
 export type HandoffRouteKindInput = z.input<typeof handoffRouteKindSchema>;
@@ -127,9 +163,17 @@ export const handoffPipelineRecordSchema = z.strictObject({
   quickLoopEligible: z.boolean().optional(),
   allowGreenAutoAdvance: z.boolean(),
   stage: handoffStageSchema,
+  /** Stage a failed run stopped at; null for runs stored before it was recorded. */
+  failedStage: handoffStageSchema.nullable().default(null),
   status: handoffPipelineStatusSchema,
   fixRound: z.number().int().nonnegative(),
   currentWaveIndex: z.number().int().nonnegative(),
+  closingRound: z.number().int().nonnegative().default(0),
+  closingHistory: z.array(handoffClosingHistoryEntrySchema).max(40).default([]),
+  infrastructureWaits: z.record(z.string().min(1), handoffInfrastructureWaitSchema).default({}),
+  infrastructureInterruptionCounts: z.record(z.string().min(1), z.number().int().nonnegative()).default({}),
+  humanStopReason: handoffHumanStopReasonSchema.nullable().default(null),
+  ownerNeed: z.string().min(1).max(1000).nullable().default(null),
   waveTasks: z.array(handoffWaveTaskSchema),
   error: z.string().min(1).nullable(),
   createdAt: z.number().int().nonnegative(),

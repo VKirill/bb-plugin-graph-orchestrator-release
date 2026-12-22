@@ -168,7 +168,7 @@ describe("v1.2.2 Plan Diet, Anti-Truncation Context & Check-Revise-Escalate Loop
     expect(critic1Spawn?.type).toBe("spawn_threads");
     if (critic1Spawn?.type === "spawn_threads") {
       expect(critic1Spawn.threads[0]?.stageKey).toBe("plan_critic:r1");
-      expect(critic1Spawn.threads[0]?.prompt).toContain("re-verification round 1/2");
+      expect(critic1Spawn.threads[0]?.prompt).toContain("re-verification round 1 of up to 6");
       expect(critic1Spawn.threads[0]?.prompt).toContain("Do NOT invent a new list of unrelated micro-nits");
     }
 
@@ -193,14 +193,15 @@ describe("v1.2.2 Plan Diet, Anti-Truncation Context & Check-Revise-Escalate Loop
     expect(afterCritic1.find((a) => a.type === "mark_status")).toMatchObject({ stage: "wave_exec" });
   });
 
-  it("triggers SMA Stall Guard -> awaiting_human (NOT failed) when blocker count stops decreasing, and manual.advance starts wave_exec", () => {
+  it("continues revision while items change and stops with no_progress after two identical critic rounds; manual.advance starts wave_exec", () => {
     expect(MAX_PLAN_REVISION_ROUNDS).toBe(2);
     const pipeline = makePipeline();
+    const sameBlockers = ["Blocker A still open in src/a.ts", "Blocker B still open in src/b.ts"];
     const critic0Done = makeStageThread({
       stage: "plan_critic",
       stageKey: "plan_critic",
       verdict: "fail",
-      blockers: ["Blocker A", "Blocker B"],
+      blockers: sameBlockers,
     });
     const arch1Done = makeStageThread({
       stage: "spec_architect",
@@ -218,8 +219,8 @@ describe("v1.2.2 Plan Diet, Anti-Truncation Context & Check-Revise-Escalate Loop
       verdict: null,
     });
 
-    // Round 1 still returns 2 blockers (not decreasing from 2!) -> stalls to awaiting_human
-    const stalledActions = planNextHandoffTransition(
+    // Round 1 repeats the exact same items -> first no-progress round -> revision CONTINUES (no human stop yet).
+    const round1Actions = planNextHandoffTransition(
       pipeline,
       [critic0Done, arch1Done, critic1Running],
       {
@@ -227,26 +228,64 @@ describe("v1.2.2 Plan Diet, Anti-Truncation Context & Check-Revise-Escalate Loop
         threadId: "thr_critic_r1",
         lastAssistantText: [
           "HANDOFF_STATUS: fail",
-          "HANDOFF_SUMMARY: Still 2 blockers.",
-          'HANDOFF_BLOCKERS: ["Blocker A still open", "New Blocker C"]',
+          "HANDOFF_SUMMARY: Same two blockers.",
+          "HANDOFF_BLOCKERS: " + JSON.stringify(sameBlockers),
+        ].join("\n"),
+      },
+    );
+    expect(round1Actions.find((a) => a.type === "mark_status")).toMatchObject({
+      stage: "spec_architect",
+      error: null,
+    });
+    expect(round1Actions.some((a) => a.type === "mark_status" && a.status === "awaiting_human")).toBe(false);
+    const arch2Spawn = round1Actions.find((a) => a.type === "spawn_threads");
+    expect(arch2Spawn?.type === "spawn_threads" ? arch2Spawn.threads[0]?.stageKey : null).toBe("spec_architect:r2");
+
+    // Round 2 repeats the exact same items again -> second consecutive no-progress round -> classified human stop.
+    const critic1Done = { ...critic1Running, status: "completed" as const, verdict: "fail" as const, blockers: sameBlockers };
+    const arch2Done = makeStageThread({
+      stage: "spec_architect",
+      stageKey: "spec_architect:r2",
+      role: "pm-readonly",
+      modelRole: "spec-architect",
+      verdict: "pass",
+      waveTasks: pipeline.waveTasks,
+    });
+    const critic2Running = makeStageThread({
+      stage: "plan_critic",
+      stageKey: "plan_critic:r2",
+      threadId: "thr_critic_r2",
+      status: "running",
+      verdict: null,
+    });
+    const stalledActions = planNextHandoffTransition(
+      { ...pipeline, stage: "plan_critic" },
+      [critic0Done, arch1Done, critic1Done, arch2Done, critic2Running],
+      {
+        type: "thread.idle",
+        threadId: "thr_critic_r2",
+        lastAssistantText: [
+          "HANDOFF_STATUS: fail",
+          "HANDOFF_SUMMARY: Same two blockers again.",
+          "HANDOFF_BLOCKERS: " + JSON.stringify(sameBlockers),
         ].join("\n"),
       },
     );
     expect(stalledActions.find((a) => a.type === "mark_status")).toMatchObject({
-      stage: "plan_critic",
       status: "awaiting_human",
+      humanStopReason: "no_progress",
       error: null,
     });
     const notice = stalledActions.find((a) => a.type === "notify_parent");
     expect(notice?.type).toBe("notify_parent");
     if (notice?.type === "notify_parent") {
-      expect(notice.body).toContain("stalled");
+      expect(notice.body).toContain("did not shrink or change");
     }
 
     // Operator clicks Advance -> pipeline moves to running + wave_exec!
     const advancedActions = planNextHandoffTransition(
       { ...pipeline, stage: "plan_critic", status: "awaiting_human" },
-      [critic0Done, arch1Done, { ...critic1Running, status: "completed", verdict: "fail" }],
+      [critic0Done, arch1Done, critic1Done, arch2Done, { ...critic2Running, status: "completed", verdict: "fail" }],
       { type: "manual.advance" },
     );
     expect(advancedActions.some((a) => a.type === "mark_status" && a.stage === "wave_exec")).toBe(true);

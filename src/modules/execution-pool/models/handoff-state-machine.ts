@@ -1,5 +1,9 @@
 import {
   handoffWaveTaskSchema,
+  type HandoffClosingHistoryEntry,
+  type HandoffHumanStopReason,
+  type HandoffInfrastructureInterruptionKind,
+  type HandoffInfrastructureWait,
   type HandoffMergeLane,
   type HandoffPipelineRecord,
   type HandoffPipelineStatus,
@@ -27,6 +31,8 @@ export interface StructuredHandoffVerdict {
   summary: string | null;
   waveTasks: HandoffWaveTask[];
   mergeLane: HandoffMergeLane | null;
+  stopReason: HandoffHumanStopReason | null;
+  ownerNeed: string | null;
 }
 
 export interface SelectNextWaveTasksToDispatchParams {
@@ -43,6 +49,19 @@ export type HandoffPlannerEvent =
   | { type: "thread.idle"; threadId: string; lastAssistantText: string | null }
   | { type: "thread.failed"; threadId: string; error: string | null }
   | { type: "thread.archived"; threadId: string }
+  | {
+      type: "thread.infrastructure_interrupted";
+      threadId: string;
+      error: string | null;
+      kind: HandoffInfrastructureInterruptionKind;
+      hostConnected: boolean;
+      now: number;
+    }
+  | {
+      type: "infrastructure.wait_check";
+      hostConnected: boolean;
+      now: number;
+    }
   | {
       type: "stage0.completed";
       ok: boolean;
@@ -105,9 +124,23 @@ export type HandoffPlannerAction =
       status?: HandoffPipelineStatus;
       fixRound?: number;
       currentWaveIndex?: number;
+      closingRound?: number;
+      closingHistory?: HandoffClosingHistoryEntry[];
+      infrastructureWaits?: Record<string, HandoffInfrastructureWait>;
+      infrastructureInterruptionCounts?: Record<string, number>;
+      humanStopReason?: HandoffHumanStopReason | null;
+      ownerNeed?: string | null;
       waveTasks?: HandoffWaveTask[];
       error?: string | null;
     };
+
+export interface HandoffInfrastructureRetryContext {
+  predecessorThreadId: string;
+  predecessorStageKey: string;
+  kind: HandoffInfrastructureInterruptionKind;
+  error: string | null;
+  partialEditsInTree: true;
+}
 
 export interface HandoffPromptContext {
   task?: HandoffWaveTask;
@@ -119,11 +152,45 @@ export interface HandoffPromptContext {
   stage0Summary?: string;
   upstreamStageThreads?: readonly HandoffStageThreadRecord[];
   projectContextSummary?: string;
+  infrastructureRetry?: HandoffInfrastructureRetryContext;
 }
 
 export const MAX_PLAN_REVISION_ROUNDS = 2;
+export const MAX_CLOSING_ROUNDS = 4;
+const MAX_TRANSIENT_RETRIES_PER_STAGE = 2;
+const MAX_TOTAL_STAGE_SPAWNS = 48;
 
 const MISSING_STATUS_BLOCKER = "missing_structured_handoff_status";
+
+function maxHistoricalClosingRound(pipeline: HandoffPipelineRecord): number {
+  return (pipeline.closingHistory ?? []).reduce(
+    (max, entry) => Math.max(max, entry.round),
+    0,
+  );
+}
+
+export function startClosingRound(
+  pipeline: HandoffPipelineRecord,
+  openItems: readonly string[],
+  origin?: { stage: HandoffStage; nodeId?: string | null },
+): HandoffPipelineRecord {
+  const nextRound = Math.max(pipeline.closingRound ?? 0, maxHistoricalClosingRound(pipeline)) + 1;
+  const normalizedItems = uniqueStrings(openItems);
+  const priorHistory = (pipeline.closingHistory ?? []).filter((entry) => entry.round !== nextRound);
+  const historyEntry: HandoffClosingHistoryEntry = {
+    round: nextRound,
+    openItems: normalizedItems,
+    ...(origin === undefined ? {} : { originStage: origin.stage }),
+    ...(origin?.nodeId !== undefined && origin.nodeId !== null ? { originNodeId: origin.nodeId } : {}),
+  };
+  return {
+    ...pipeline,
+    closingRound: nextRound,
+    closingHistory: [...priorHistory, historyEntry],
+    humanStopReason: null,
+    ownerNeed: null,
+  };
+}
 
 function uniqueStrings(values: readonly string[]): string[] {
   return [...new Set(values.map(value => value.trim()).filter(value => value !== ""))];
@@ -241,6 +308,15 @@ function parseWaveTasks(text: string): HandoffWaveTask[] {
   return tasks;
 }
 
+function parseOwnerNeed(text: string): string | null {
+  const match = text.match(/^HANDOFF_OWNER_NEED:\s*(.+?)\s*$/im);
+  const value = match?.[1]?.trim() ?? "";
+  if (value === "" || /^none\.?$/i.test(value)) {
+    return null;
+  }
+  return value;
+}
+
 export function extractStructuredHandoffVerdict(assistantText: string | null): StructuredHandoffVerdict {
   if (assistantText === null || assistantText.trim() === "") {
     return {
@@ -249,20 +325,27 @@ export function extractStructuredHandoffVerdict(assistantText: string | null): S
       summary: null,
       waveTasks: [],
       mergeLane: null,
+      stopReason: null,
+      ownerNeed: null,
     };
   }
   const statusMatch = assistantText.match(/^HANDOFF_STATUS:\s*(pass|fail|blocked)\s*$/im);
   const summaryMatch = assistantText.match(/^HANDOFF_SUMMARY:\s*(.+?)\s*$/im);
   const laneMatch = assistantText.match(/^HANDOFF_LANE:\s*(green|yellow|red)\s*$/im);
+  const stopReasonMatch = assistantText.match(/^HANDOFF_STOP_REASON:\s*(none|no_progress|owner_input|no_go)\s*$/im);
   const explicitStatus = statusMatch?.[1]?.toLowerCase() as HandoffVerdictStatus | undefined;
   const blockers = parseBlockers(assistantText);
   const missingStatus = explicitStatus === undefined;
+  const parsedStopReason = stopReasonMatch?.[1]?.toLowerCase() as HandoffHumanStopReason | undefined;
+  const ownerNeed = parseOwnerNeed(assistantText);
   return {
     status: explicitStatus ?? "blocked",
     blockers: missingStatus ? uniqueStrings([...blockers, MISSING_STATUS_BLOCKER]) : blockers,
     summary: summaryMatch?.[1]?.trim() ?? null,
     waveTasks: parseWaveTasks(assistantText),
     mergeLane: (laneMatch?.[1]?.toLowerCase() as HandoffMergeLane | undefined) ?? null,
+    stopReason: parsedStopReason ?? null,
+    ownerNeed,
   };
 }
 
@@ -344,6 +427,18 @@ export function selectNextWaveTasksToDispatch(
 
 function effectivePipelineWorkType(pipeline: HandoffPipelineRecord): HandoffWorkType {
   return pipeline.workType ?? "backend";
+}
+
+function activeClosingRound(pipeline: HandoffPipelineRecord): number {
+  return Math.max(0, pipeline.closingRound ?? 0);
+}
+
+/**
+ * Closing rounds already spent by this pipeline. `closingRound` returns to 0 after a repaired wave node,
+ * but the ledger keeps every round, so the four-round cap must be measured against the ledger as well.
+ */
+export function closingRoundsUsed(pipeline: HandoffPipelineRecord): number {
+  return Math.max(activeClosingRound(pipeline), maxHistoricalClosingRound(pipeline));
 }
 
 export const RESEARCH_FANOUT_RAYS = [
@@ -451,7 +546,7 @@ export function validateHandoffWaveTaskGraph(tasks: readonly HandoffWaveTask[]):
   return uniqueStrings(errors);
 }
 
-function singletonStageKey(stage: HandoffStage, round = 0): string {
+function singletonStageKey(stage: HandoffStage, round = 0, closingRound = 0): string {
   if (
     stage === "stage0_verify" ||
     stage === "review_fanout" ||
@@ -459,7 +554,7 @@ function singletonStageKey(stage: HandoffStage, round = 0): string {
     stage === "recovery_architect" ||
     stage === "merge_judge"
   ) {
-    return stage + ":r" + String(round);
+    return stage + ":" + (closingRound > 0 ? "c" + String(closingRound) : "r" + String(round));
   }
   if ((stage === "spec_architect" || stage === "plan_critic") && round > 0) {
     return stage + ":r" + String(round);
@@ -496,8 +591,8 @@ function waveStageKey(task: HandoffWaveTask): string {
   return "wave_exec:w" + String(task.waveIndex) + ":" + task.nodeId;
 }
 
-function reviewStageKey(criticKind: string, round: number): string {
-  return "review_fanout:r" + String(round) + ":" + criticKind;
+function reviewStageKey(criticKind: string, round: number, closingRound = 0): string {
+  return "review_fanout:" + (closingRound > 0 ? "c" + String(closingRound) : "r" + String(round)) + ":" + criticKind;
 }
 
 function researchStageKey(ray: string): string {
@@ -561,7 +656,377 @@ export function isTransientExecutionError(error: string | null | undefined): boo
   return TRANSIENT_EXECUTION_ERROR_RE.test(error);
 }
 
-const MAX_TRANSIENT_RETRIES_PER_STAGE = 2;
+export const INFRASTRUCTURE_WAIT_TIMEOUT_MS = 24 * 60 * 60 * 1000;
+export const MAX_INFRASTRUCTURE_INTERRUPTIONS_PER_STAGE_KEY = 3;
+
+/**
+ * Classifies thread failures that say nothing about the quality of the work itself.
+ * The driver supplies host connectivity and time separately; this pure classifier only
+ * recognizes the infrastructure wording so stock-BB fallback behavior stays deterministic.
+ */
+export function classifyInfrastructureInterruption(
+  error: string | null | undefined,
+): HandoffInfrastructureInterruptionKind | null {
+  if (error === null || error === undefined || error.trim() === "") {
+    return null;
+  }
+  if (/\b(?:host\s+)?daemon\s+disconnected\b|\bhost\s+(?:daemon\s+)?(?:disconnected|disconnects?)\b/i.test(error)) {
+    return "host_daemon_disconnected";
+  }
+  if (/\b(?:execution\s+)?host\s+(?:is\s+|became\s+|went\s+)?offline\b|\bhost\s+(?:unreachable|unavailable)\b/i.test(error)) {
+    return "host_offline";
+  }
+  if (/\bbb\s+server\s+(?:was\s+|has\s+)?(?:restart|restarted|rebooted|reboot)\b|\bserver\s+restart(?:ed)?\s+(?:interrupted|during|while)\b/i.test(error)) {
+    return "bb_server_restart";
+  }
+  return null;
+}
+
+function infrastructureWaitsByKey(
+  pipeline: HandoffPipelineRecord,
+): Record<string, HandoffInfrastructureWait> {
+  return { ...(pipeline.infrastructureWaits ?? {}) };
+}
+
+function infrastructureCountsByKey(
+  pipeline: HandoffPipelineRecord,
+): Record<string, number> {
+  return { ...(pipeline.infrastructureInterruptionCounts ?? {}) };
+}
+
+function retrySequenceForStageKey(stageKey: string, baseStageKey: string): number | null {
+  if (stageKey === baseStageKey) {
+    return 0;
+  }
+  const prefix = baseStageKey + ":retry";
+  if (!stageKey.startsWith(prefix)) {
+    return null;
+  }
+  const suffix = stageKey.slice(prefix.length);
+  return /^\d+$/.test(suffix) ? Number.parseInt(suffix, 10) : null;
+}
+
+function nextRetryStageKey(
+  stageThreads: readonly HandoffStageThreadRecord[],
+  logicalStageKey: string,
+): { stageKey: string; retryNumber: number } {
+  let maxRetry = 0;
+  for (const record of stageThreads) {
+    const sequence = retrySequenceForStageKey(record.stageKey, logicalStageKey);
+    if (sequence !== null && sequence > maxRetry) {
+      maxRetry = sequence;
+    }
+  }
+  const retryNumber = maxRetry + 1;
+  return {
+    stageKey: logicalStageKey + ":retry" + String(retryNumber),
+    retryNumber,
+  };
+}
+
+function spawnRoleForExistingRecord(record: HandoffStageThreadRecord): HandoffSpawnThreadPlan["role"] {
+  return record.role === "pm-readonly" ||
+    record.role === "research-readonly" ||
+    record.role === "docs-writer" ||
+    record.role === "code-worker" ||
+    record.role === "critic"
+    ? record.role
+    : "code-worker";
+}
+
+function spawnBoundedStageRetryActions(
+  pipeline: HandoffPipelineRecord,
+  overlaidThreads: readonly HandoffStageThreadRecord[],
+  record: HandoffStageThreadRecord,
+  error: string,
+  blockers: readonly string[] = [],
+): HandoffPlannerAction[] | null {
+  if (countLlmStageSpawns(overlaidThreads) >= MAX_TOTAL_STAGE_SPAWNS) {
+    return null;
+  }
+  const baseKey = baseStageKeyOf(record.stageKey);
+  const retryCount = overlaidThreads.filter((candidate) =>
+    candidate.stageKey.startsWith(baseKey + ":retry")
+  ).length;
+  if (retryCount >= MAX_TRANSIENT_RETRIES_PER_STAGE) {
+    return null;
+  }
+  const retryNumber = retryCount + 1;
+  const task = record.nodeId !== null
+    ? effectiveWaveTasks(pipeline).find((candidate) => candidate.nodeId === record.nodeId)
+    : undefined;
+  const planRound = record.stage === "spec_architect" || record.stage === "plan_critic"
+    ? parsePlanStageRound(baseKey, record.stage)
+    : null;
+  return [
+    makeSpawnAction(record.stage, pipeline, [{
+      stageKey: baseKey + ":retry" + String(retryNumber),
+      role: spawnRoleForExistingRecord(record),
+      modelRole: record.modelRole,
+      title: pipeline.title + " — " + (record.nodeId ?? record.modelRole) + " (retry " + String(retryNumber) + ")",
+      waveIndex: record.waveIndex,
+      nodeId: record.nodeId,
+      promptContext: {
+        ...(task !== undefined ? { task } : {}),
+        ...(record.stage === "review_fanout" ? { criticKind: record.modelRole } : {}),
+        ...(record.stage === "research_fanout" ? { researchRay: record.modelRole } : {}),
+        ...(planRound !== null ? { planRevisionRound: planRound } : {}),
+        ...(blockers.length > 0 ? { blockers } : {}),
+        error,
+      },
+    }]),
+  ];
+}
+
+function infrastructureRetryErrorMessage(
+  kind: HandoffInfrastructureInterruptionKind,
+  error: string | null,
+): string {
+  const detail = error !== null && error.trim() !== "" ? error.trim() : kind.replaceAll("_", " ");
+  return "Infrastructure interruption on the predecessor attempt (" + detail + "). " +
+    "The predecessor was cut off rather than judged; its partial edits are in the workspace tree. " +
+    "Inspect the current tree and continue from it instead of starting over.";
+}
+
+/**
+ * The items an interrupted repair agent was asked to close. A replacement must receive the
+ * same items: the fixer's upstream evidence omits merge_judge and the original wave worker,
+ * so without this a replacement closing fixer would be told to close items it never sees.
+ */
+function infrastructureReplacementBlockers(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  record: HandoffStageThreadRecord,
+): string[] {
+  if (record.stage !== "fixer" && record.stage !== "recovery_architect") {
+    return [];
+  }
+  if (activeClosingRound(pipeline) > 0) {
+    const closingItems = closingRoundOpenItems(pipeline);
+    if (closingItems.length > 0) {
+      return closingItems;
+    }
+  }
+  if (record.nodeId !== null) {
+    const worker = latestWaveRecordsByNode(stageThreads).find((candidate) => candidate.nodeId === record.nodeId);
+    if (worker !== undefined) {
+      return uniqueStrings(worker.blockers.length > 0 ? worker.blockers : [recordFailureReason(worker)]);
+    }
+  }
+  return [];
+}
+
+function spawnInfrastructureReplacementActions(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  record: HandoffStageThreadRecord,
+  kind: HandoffInfrastructureInterruptionKind,
+  error: string | null,
+): HandoffPlannerAction[] {
+  const logicalStageKey = baseStageKeyOf(record.stageKey);
+  const retry = nextRetryStageKey(stageThreads, logicalStageKey);
+  if (record.role === "host" && record.stage === "stage0_verify") {
+    return [{
+      type: "run_host_stage0",
+      stageKey: logicalStageKey,
+      waveIndex: pipeline.currentWaveIndex,
+      round: pipeline.fixRound,
+    }];
+  }
+  if (record.role === "host" && record.stage === "content_ai_detect") {
+    return [{
+      type: "run_content_ai_detect",
+      stageKey: logicalStageKey,
+      draftText: latestContentDraftText(stageThreads),
+    }];
+  }
+  if (record.role === "host") {
+    return [];
+  }
+  const task = record.nodeId !== null
+    ? effectiveWaveTasks(pipeline).find((candidate) => candidate.nodeId === record.nodeId)
+    : undefined;
+  const planRound = record.stage === "spec_architect" || record.stage === "plan_critic"
+    ? parsePlanStageRound(logicalStageKey, record.stage)
+    : null;
+  const replacementBlockers = infrastructureReplacementBlockers(pipeline, stageThreads, record);
+  const promptContext: HandoffPromptContext = {
+    ...(task !== undefined ? { task } : {}),
+    ...(record.stage === "review_fanout" ? { criticKind: record.modelRole } : {}),
+    ...(record.stage === "research_fanout" ? { researchRay: record.modelRole } : {}),
+    ...(planRound !== null ? { planRevisionRound: planRound } : {}),
+    ...(replacementBlockers.length > 0 ? { blockers: replacementBlockers } : {}),
+    error: infrastructureRetryErrorMessage(kind, error),
+    infrastructureRetry: {
+      predecessorThreadId: record.threadId,
+      predecessorStageKey: record.stageKey,
+      kind,
+      error,
+      partialEditsInTree: true,
+    },
+  };
+  return [
+    makeSpawnAction(record.stage, pipeline, [{
+      stageKey: logicalStageKey,
+      threadKey: stableHandoffThreadKey(
+        pipeline.pipelineId,
+        logicalStageKey + ":infrastructure-retry:" + record.threadId,
+      ),
+      role: spawnRoleForExistingRecord(record),
+      modelRole: record.modelRole,
+      title: pipeline.title + " — " + (record.nodeId ?? record.modelRole) +
+        " (infrastructure retry " + String(retry.retryNumber) + ")",
+      waveIndex: record.waveIndex,
+      nodeId: record.nodeId,
+      promptContext,
+    }]),
+  ];
+}
+
+function infrastructureTimeoutActions(
+  pipeline: HandoffPipelineRecord,
+  wait: HandoffInfrastructureWait,
+): HandoffPlannerAction[] {
+  const ownerNeed = "Restore the disconnected execution host or reassign the run to a connected host; " +
+    "the infrastructure wait for " + wait.stageKey + " exceeded 24 hours without starting another agent.";
+  return humanStopActions(
+    pipeline,
+    "infrastructure_offline",
+    ownerNeed,
+    "Execution host stayed offline for 24 hours",
+    ownerNeed,
+    "error",
+  );
+}
+
+function progressInfrastructureWaitCheck(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  event: Extract<HandoffPlannerEvent, { type: "infrastructure.wait_check" }>,
+): HandoffPlannerAction[] {
+  const waits = infrastructureWaitsByKey(pipeline);
+  const entries = Object.entries(waits).sort((left, right) =>
+    left[1].startedAt - right[1].startedAt || left[0].localeCompare(right[0])
+  );
+  if (entries.length === 0) {
+    return [];
+  }
+  const expired = entries.find(([, wait]) =>
+    event.now >= wait.startedAt + INFRASTRUCTURE_WAIT_TIMEOUT_MS
+  );
+  if (expired !== undefined) {
+    return infrastructureTimeoutActions(pipeline, expired[1]);
+  }
+  if (!event.hostConnected) {
+    return [];
+  }
+
+  const remainingWaits = { ...waits };
+  const restartActions: HandoffPlannerAction[] = [];
+  for (const [logicalStageKey, wait] of entries) {
+    const record = findStageThread(stageThreads, logicalStageKey);
+    if (record === null || record.stage !== wait.stage || record.status === "running") {
+      continue;
+    }
+    const replacement = spawnInfrastructureReplacementActions(
+      pipeline,
+      stageThreads,
+      record,
+      wait.kind,
+      record.error,
+    );
+    if (replacement.length === 0) {
+      continue;
+    }
+    delete remainingWaits[logicalStageKey];
+    restartActions.push(...replacement);
+  }
+  if (restartActions.length === 0) {
+    return [];
+  }
+  return [
+    {
+      type: "mark_status",
+      infrastructureWaits: remainingWaits,
+      error: null,
+    },
+    ...restartActions,
+  ];
+}
+
+function infrastructureInterruptionActions(
+  pipeline: HandoffPipelineRecord,
+  overlaidThreads: readonly HandoffStageThreadRecord[],
+  event: Extract<HandoffPlannerEvent, { type: "thread.infrastructure_interrupted" }>,
+  runtimeContext: HandoffTransitionRuntimeContext,
+): HandoffPlannerAction[] {
+  const record = overlaidThreads.find(candidate =>
+    candidate.pipelineId === pipeline.pipelineId && candidate.threadId === event.threadId
+  ) ?? null;
+  if (record === null || record.stage !== pipeline.stage) {
+    return [];
+  }
+  const logicalStageKey = baseStageKeyOf(record.stageKey);
+  const waits = infrastructureWaitsByKey(pipeline);
+  if (!event.hostConnected) {
+    const existing = waits[logicalStageKey];
+    return [{
+      type: "mark_status",
+      infrastructureWaits: {
+        ...waits,
+        [logicalStageKey]: existing ?? {
+          stageKey: logicalStageKey,
+          stage: record.stage,
+          kind: event.kind,
+          startedAt: event.now,
+        },
+      },
+      error: null,
+    }];
+  }
+
+  const counts = infrastructureCountsByKey(pipeline);
+  const nextCount = (counts[logicalStageKey] ?? 0) + 1;
+  counts[logicalStageKey] = nextCount;
+  delete waits[logicalStageKey];
+  const replacement = nextCount <= MAX_INFRASTRUCTURE_INTERRUPTIONS_PER_STAGE_KEY
+    ? spawnInfrastructureReplacementActions(pipeline, overlaidThreads, record, event.kind, event.error)
+    : [];
+  if (replacement.length > 0) {
+    return [
+      {
+        type: "mark_status",
+        infrastructureWaits: waits,
+        infrastructureInterruptionCounts: counts,
+        error: null,
+      },
+      ...replacement,
+    ];
+  }
+
+  // Another agent of this stage still waits for the host, so the group is not finished.
+  if (Object.values(waits).some(wait => wait.stage === pipeline.stage)) {
+    return [{ type: "mark_status", infrastructureWaits: waits, infrastructureInterruptionCounts: counts }];
+  }
+
+  const ordinary = actionsForOrdinaryThreadEnd(
+    { ...pipeline, infrastructureInterruptionCounts: counts, infrastructureWaits: waits },
+    overlaidThreads,
+    { type: "thread.failed", threadId: event.threadId, error: event.error },
+    runtimeContext,
+  );
+  if (ordinary.length === 0) {
+    return [];
+  }
+  return [
+    {
+      type: "mark_status",
+      infrastructureWaits: waits,
+      infrastructureInterruptionCounts: counts,
+    },
+    ...ordinary,
+  ];
+}
 
 export function countLlmStageSpawns(
   stageThreads: readonly HandoffStageThreadRecord[],
@@ -575,6 +1040,19 @@ export function countLlmStageSpawns(
   return count;
 }
 
+function evidencePreservingReportSummary(reportText: string, verdictSummary: string | null): string | null {
+  const evidence = reportText.trim();
+  if (evidence === "") {
+    return verdictSummary;
+  }
+  if (verdictSummary === null || verdictSummary.trim() === "") {
+    return evidence;
+  }
+  return evidence.includes(verdictSummary)
+    ? evidence
+    : evidence + "\nStructured summary: " + verdictSummary;
+}
+
 function overlayEventOutcome(
   stageThreads: readonly HandoffStageThreadRecord[],
   event: HandoffPlannerEvent,
@@ -582,7 +1060,8 @@ function overlayEventOutcome(
   if (
     event.type !== "thread.idle" &&
     event.type !== "thread.failed" &&
-    event.type !== "thread.archived"
+    event.type !== "thread.archived" &&
+    event.type !== "thread.infrastructure_interrupted"
   ) {
     return [...stageThreads];
   }
@@ -598,12 +1077,18 @@ function overlayEventOutcome(
         record.stage === "research_fanout"
           ? contentDraftTextBeforeStatus(event.lastAssistantText)
           : null;
+      const preservesReportEvidence =
+        record.stage === "wave_exec" ||
+        record.stage === "fixer" ||
+        record.stage === "recovery_architect";
       const boundedSummary =
         draftText !== null && draftText !== ""
           ? record.stage === "research_fanout"
             ? draftText.slice(0, 2800)
             : draftText
-          : verdict.summary;
+          : preservesReportEvidence
+            ? evidencePreservingReportSummary(event.lastAssistantText ?? "", verdict.summary)
+            : verdict.summary;
       return {
         ...record,
         status: "completed" as const,
@@ -617,8 +1102,12 @@ function overlayEventOutcome(
     }
     return {
       ...record,
-      status: event.type === "thread.failed" ? "failed" as const : "archived" as const,
-      error: event.type === "thread.failed" ? event.error : "thread archived while running",
+      status: event.type === "thread.archived" ? "archived" as const : "failed" as const,
+      error: event.type === "thread.failed"
+        ? event.error
+        : event.type === "thread.archived"
+          ? "thread archived while running"
+          : event.error ?? "infrastructure interruption: " + event.kind,
     };
   });
 }
@@ -626,14 +1115,17 @@ function overlayEventOutcome(
 function makeSpawnAction(
   stage: HandoffStage,
   pipeline: HandoffPipelineRecord,
-  plans: Array<Omit<HandoffSpawnThreadPlan, "threadKey" | "prompt"> & { promptContext?: HandoffPromptContext }>,
+  plans: Array<Omit<HandoffSpawnThreadPlan, "threadKey" | "prompt"> & {
+    promptContext?: HandoffPromptContext;
+    threadKey?: string;
+  }>,
 ): HandoffPlannerAction {
   return {
     type: "spawn_threads",
     stage,
     threads: plans.map(plan => ({
       ...plan,
-      threadKey: stableHandoffThreadKey(pipeline.pipelineId, plan.stageKey),
+      threadKey: plan.threadKey ?? stableHandoffThreadKey(pipeline.pipelineId, plan.stageKey),
       prompt: buildStagePrompt(stage, pipeline, plan.promptContext ?? {}),
       promptPipeline: pipeline,
     })),
@@ -757,6 +1249,27 @@ function completePipelineActions(
   ];
 }
 
+function humanStopActions(
+  pipeline: HandoffPipelineRecord,
+  reason: Exclude<HandoffHumanStopReason, "none">,
+  ownerNeed: string | null,
+  title: string,
+  body: string,
+  level: "warn" | "error" = "warn",
+): HandoffPlannerAction[] {
+  return [
+    {
+      type: "mark_status",
+      status: "awaiting_human",
+      humanStopReason: reason,
+      infrastructureWaits: {},
+      ownerNeed,
+      error: null,
+    },
+    notifyAction(pipeline, level, title, body),
+  ];
+}
+
 function recordFailureReason(record: HandoffStageThreadRecord): string {
   return record.error ?? record.summary ?? "stage thread ended without a passing handoff verdict";
 }
@@ -801,7 +1314,7 @@ function spawnReviewFanoutActions(
   return [
     { type: "mark_status", stage: "review_fanout" },
     makeSpawnAction("review_fanout", pipeline, criticKinds.map(criticKind => ({
-      stageKey: reviewStageKey(criticKind, pipeline.fixRound),
+      stageKey: reviewStageKey(criticKind, pipeline.fixRound, activeClosingRound(pipeline)),
       role: "critic" as const,
       modelRole: criticKind,
       title: pipeline.title + " — " + criticKind,
@@ -873,6 +1386,8 @@ function spawnFixerActions(
   blockers: readonly string[],
   error?: string,
   forceStrong = false,
+  origin?: { nodeId?: string | null; waveIndex?: number | null },
+  closingRound = 0,
 ): HandoffPlannerAction[] {
   return [
     {
@@ -881,24 +1396,97 @@ function spawnFixerActions(
       fixRound: round,
       error: null,
     },
-    makeSpawnAction("fixer", { ...pipeline, fixRound: round }, [{
-      stageKey: singletonStageKey("fixer", round),
+    makeSpawnAction("fixer", { ...pipeline, fixRound: round, closingRound }, [{
+      stageKey: singletonStageKey("fixer", round, closingRound),
       role: "code-worker",
       modelRole: forceStrong ? "fixer-strong" : fixerModelRole(pipeline, round),
-      title: fixerStageTitle(pipeline, round, forceStrong),
-      waveIndex: null,
-      nodeId: null,
+      title: closingRound > 0
+        ? pipeline.title + " — closing round c" + String(closingRound) + "/" + String(MAX_CLOSING_ROUNDS)
+        : fixerStageTitle(pipeline, round, forceStrong),
+      waveIndex: origin?.waveIndex ?? null,
+      nodeId: origin?.nodeId ?? null,
       promptContext: { blockers, ...(error === undefined ? {} : { error }) },
     }]),
   ];
+}
+
+function spawnClosingFixerActions(
+  pipeline: HandoffPipelineRecord,
+  openItems: readonly string[],
+  error?: string,
+  origin?: { stage: HandoffStage; nodeId?: string | null },
+): HandoffPlannerAction[] {
+  const closingPipeline = startClosingRound(pipeline, openItems, origin);
+  const round = activeClosingRound(closingPipeline);
+  const items = closingRoundOpenItems(closingPipeline, round);
+  return [
+    {
+      type: "mark_status",
+      stage: "fixer",
+      closingRound: round,
+      closingHistory: closingPipeline.closingHistory ?? [],
+      humanStopReason: null,
+      ownerNeed: null,
+      error: null,
+    },
+    makeSpawnAction("fixer", closingPipeline, [{
+      stageKey: singletonStageKey("fixer", closingPipeline.fixRound, round),
+      role: "code-worker",
+      modelRole: "fixer-strong",
+      title: pipeline.title + " — closing round c" + String(round) + "/" + String(MAX_CLOSING_ROUNDS),
+      waveIndex: null,
+      nodeId: null,
+      promptContext: { blockers: items, ...(error === undefined ? {} : { error }) },
+    }]),
+  ];
+}
+
+function waveClosingRecoveryActions(
+  pipeline: HandoffPipelineRecord,
+  blockers: readonly string[],
+  error: string,
+  originNodeId: string | null,
+): HandoffPlannerAction[] {
+  const round = activeClosingRound(pipeline);
+  const stopReason = closingRoundsUsed(pipeline) >= MAX_CLOSING_ROUNDS
+    ? "cap_reached" as const
+    : round > 0 && closingNoProgressStreak(pipeline, blockers) >= 2
+      ? "no_progress" as const
+      : null;
+  if (stopReason !== null) {
+    const reasonText = stopReason === "cap_reached"
+      ? "Wave recovery stopped because the four-round closing cap was reached with open items remaining: " +
+        blockers.slice(0, 4).join("; ")
+      : "Wave recovery stopped because the same open items did not shrink or change for two consecutive closing rounds: " +
+        blockers.slice(0, 4).join("; ");
+    // Remaining human stop: measured wave-recovery progress really stopped after autonomous closing rounds.
+    return humanStopActions(
+      pipeline,
+      "no_progress",
+      null,
+      "Autonomous closing rounds stopped without progress",
+      reasonText,
+      "error",
+    ).map((action) =>
+      action.type === "mark_status" ? { ...action, stage: "wave_exec" as const } : action
+    );
+  }
+  return spawnClosingFixerActions(
+    pipeline,
+    blockers,
+    error,
+    { stage: "wave_exec", nodeId: originNodeId },
+  );
 }
 
 function spawnRecoveryArchitectActions(
   pipeline: HandoffPipelineRecord,
   blockers: readonly string[],
   error?: string,
+  origin?: { nodeId?: string | null; waveIndex?: number | null },
 ): HandoffPlannerAction[] {
-  const recoveryRound = pipeline.fixRound + 1;
+  // A missing stage row means the transition already reserved the recovery round.
+  const recoveryRound = pipeline.stage === "recovery_architect" ? pipeline.fixRound : pipeline.fixRound + 1;
   return [
     {
       type: "mark_status",
@@ -911,8 +1499,8 @@ function spawnRecoveryArchitectActions(
       role: "code-worker",
       modelRole: "spec-architect",
       title: pipeline.title + " — recovery architect",
-      waveIndex: null,
-      nodeId: null,
+      waveIndex: origin?.waveIndex ?? null,
+      nodeId: origin?.nodeId ?? null,
       promptContext: { blockers, ...(error === undefined ? {} : { error }) },
     }]),
     notifyAction(
@@ -950,7 +1538,7 @@ function extractBlockerFileRefs(text: string): Set<string> {
 function blockersMatchSemantically(a: string, b: string): boolean {
   const fpA = normalizeBlockerFingerprint(a);
   const fpB = normalizeBlockerFingerprint(b);
-  if (fpA.length >= 8 && fpA === fpB) {
+  if (fpA !== "" && fpA === fpB) {
     return true;
   }
   const tokensA = blockerContentTokens(a);
@@ -978,6 +1566,146 @@ function blockersMatchSemantically(a: string, b: string): boolean {
     }
   }
   return false;
+}
+
+function closingItemsProgress(
+  previousItems: readonly string[],
+  currentItems: readonly string[],
+): boolean {
+  if (currentItems.length === 0) {
+    return true;
+  }
+  if (previousItems.length === 0) {
+    return false;
+  }
+  if (currentItems.length < previousItems.length) {
+    return true;
+  }
+  return currentItems.some((item) =>
+    !previousItems.some((previous) => blockersMatchSemantically(item, previous))
+  );
+}
+
+function closingRoundOpenItems(
+  pipeline: HandoffPipelineRecord,
+  round = activeClosingRound(pipeline),
+): string[] {
+  return (pipeline.closingHistory ?? []).find((entry) => entry.round === round)?.openItems ?? [];
+}
+
+function closingNoProgressStreak(
+  pipeline: HandoffPipelineRecord,
+  currentItems: readonly string[],
+): number {
+  const round = activeClosingRound(pipeline);
+  if (round <= 0) {
+    return 0;
+  }
+  const history = pipeline.closingHistory ?? [];
+  const entryFor = (r: number): HandoffClosingHistoryEntry | undefined =>
+    history.find((entry) => entry.round === r);
+  const currentEntry = entryFor(round);
+  let streak = closingItemsProgress(currentEntry?.openItems ?? [], currentItems) ? 0 : 1;
+  if (streak === 0) {
+    return 0;
+  }
+  for (let index = round; index > 1; index -= 1) {
+    const entry = entryFor(index);
+    const previousEntry = entryFor(index - 1);
+    if (
+      entry === undefined ||
+      previousEntry === undefined ||
+      entry.openItems.length === 0 ||
+      previousEntry.openItems.length === 0 ||
+      entry.originStage !== previousEntry.originStage ||
+      entry.originNodeId !== previousEntry.originNodeId
+    ) {
+      break;
+    }
+    if (closingItemsProgress(previousEntry.openItems, entry.openItems)) {
+      break;
+    }
+    streak += 1;
+  }
+  return streak;
+}
+
+function planRevisionNoProgressStreak(
+  stageThreads: readonly HandoffStageThreadRecord[],
+  currentItems: readonly string[],
+  round: number,
+  stage: "plan_critic" | "spec_architect" = "plan_critic",
+): number {
+  const blockedItems = (index: number): string[] => {
+    const record = findStageThread(stageThreads, singletonStageKey(stage, index));
+    if (record === null || (stage === "spec_architect" && record.verdict !== "blocked")) {
+      return [];
+    }
+    return record.blockers;
+  };
+  let streak = 0;
+  for (let index = round; index > 0; index -= 1) {
+    const current = index === round ? currentItems : blockedItems(index);
+    const previous = blockedItems(index - 1);
+    if (current.length === 0 || previous.length === 0 || closingItemsProgress(previous, current)) {
+      break;
+    }
+    streak += 1;
+  }
+  return streak;
+}
+
+const OWNER_INPUT_BLOCKER_RE =
+  /\b(?:captcha|login\s+(?:required|needed|wall|credentials?)|(?:requires?|needs?|needed|missing|without|supply|provide|enter)\s+(?:a\s+|an\s+|the\s+|valid\s+|live\s+|real\s+)*(?:login|log\s*in|sign\s*in|credentials?|password|secret|api\s+key|access\s+(?:token|key|permission)|oauth|2fa|otp)|permission\s+denied|paid\s+spend|spend\s+(?:cap|approval)|owner\s+(?:must|needs?\s+to|approval|decision|input)|human\s+(?:decision|input|approval)|product\s+decision|explicit\s+owner\s+approval)\b/i;
+
+const NO_GO_BLOCKER_RE =
+  /\b(?:no[- ]?go|data\s+loss|secret\s+(?:leak|exposure)|leak(?:s|ed)?\s+secrets?|breaks?\s+the\s+approved\s+goal)\b/i;
+
+function inferStopReasonFromItems(items: readonly string[]): HandoffHumanStopReason | null {
+  if (items.some((item) => NO_GO_BLOCKER_RE.test(item))) {
+    return "no_go";
+  }
+  if (items.some((item) => OWNER_INPUT_BLOCKER_RE.test(item))) {
+    return "owner_input";
+  }
+  return null;
+}
+
+/**
+ * Returns the immediate human stop for owner-only input or a No-Go item, or null when agents can continue.
+ * Checked before any retry or fixer so a CAPTCHA/login/No-Go item never burns an agent round.
+ */
+function ownerOnlyStopActions(
+  pipeline: HandoffPipelineRecord,
+  items: readonly string[],
+  stage: HandoffStage,
+  subject: string,
+  explicitReason: HandoffHumanStopReason | null = null,
+  explicitOwnerNeed: string | null = null,
+): HandoffPlannerAction[] | null {
+  const reason = explicitReason === "owner_input" || explicitReason === "no_go"
+    ? explicitReason
+    : inferStopReasonFromItems(items);
+  if (reason !== "owner_input" && reason !== "no_go") {
+    return null;
+  }
+  const ownerNeed = explicitOwnerNeed ?? firstOwnerNeed(items, null) ?? items.slice(0, 3).join("; ");
+  return humanStopActions(
+    pipeline,
+    reason,
+    ownerNeed,
+    reason === "no_go" ? subject + " crosses a No-Go boundary" : subject + " needs owner input",
+    ownerNeed,
+    reason === "no_go" ? "error" : "warn",
+  ).map((action) => action.type === "mark_status" ? { ...action, stage } : action);
+}
+
+function firstOwnerNeed(items: readonly string[], fallback: string | null): string | null {
+  const explicit = items.find((item) => OWNER_INPUT_BLOCKER_RE.test(item) || NO_GO_BLOCKER_RE.test(item));
+  if (explicit !== undefined) {
+    return explicit.replace(/\s+/g, " ").trim();
+  }
+  return fallback;
 }
 
 export function detectRepeatedBlockerLoop(
@@ -1017,8 +1745,6 @@ export function detectRepeatedBlockerLoop(
   return false;
 }
 
-const MAX_TOTAL_STAGE_SPAWNS = 48;
-
 function canSpawnRecoveryArchitect(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
@@ -1045,7 +1771,7 @@ function spawnMergeJudgeActions(
   return [
     { type: "mark_status", stage: "merge_judge" },
     makeSpawnAction("merge_judge", pipeline, [{
-      stageKey: singletonStageKey("merge_judge", pipeline.fixRound),
+      stageKey: singletonStageKey("merge_judge", pipeline.fixRound, activeClosingRound(pipeline)),
       role: "critic",
       modelRole: "merge-judge",
       title: pipeline.title + " — merge judge",
@@ -1061,7 +1787,7 @@ function runStage0Actions(pipeline: HandoffPipelineRecord): HandoffPlannerAction
     { type: "mark_status", stage: "stage0_verify" },
     {
       type: "run_host_stage0",
-      stageKey: singletonStageKey("stage0_verify", pipeline.fixRound),
+      stageKey: singletonStageKey("stage0_verify", pipeline.fixRound, activeClosingRound(pipeline)),
       waveIndex: pipeline.currentWaveIndex,
       round: pipeline.fixRound,
     },
@@ -1132,12 +1858,21 @@ function progressResearchFanout(
   const missingRays = RESEARCH_FANOUT_RAYS.filter(
     (ray) => findStageThread(stageThreads, researchStageKey(ray)) === null,
   );
-  if (missingRays.length > 0) {
-    return spawnResearchFanoutActions(pipeline, missingRays);
-  }
   const records = RESEARCH_FANOUT_RAYS
     .map((ray) => findStageThread(stageThreads, researchStageKey(ray)))
     .filter((record): record is HandoffStageThreadRecord => record !== null);
+  const researchOwnerStop = ownerOnlyStopActions(
+    pipeline,
+    records.flatMap((record) => record.blockers),
+    "research_fanout",
+    "Research",
+  );
+  if (researchOwnerStop !== null) {
+    return researchOwnerStop;
+  }
+  if (missingRays.length > 0) {
+    return spawnResearchFanoutActions(pipeline, missingRays);
+  }
   if (records.some((record) => record.status === "running")) {
     return [];
   }
@@ -1174,6 +1909,7 @@ function progressResearchFanout(
 function progressSpecArchitect(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
+  event: HandoffPlannerEvent = { type: "manual.resume" },
 ): HandoffPlannerAction[] {
   const round = latestPlanRevisionRound(stageThreads);
   const record = findStageThread(stageThreads, singletonStageKey("spec_architect", round));
@@ -1196,22 +1932,79 @@ function progressSpecArchitect(
   if (record.status === "running") {
     return [];
   }
-  if (record.status === "completed" && record.verdict === "blocked") {
+  if (record.status === "completed" && record.verdict !== "pass") {
     const blockers = record.blockers.length > 0 ? record.blockers : [recordFailureReason(record)];
-    return [
-      {
-        type: "mark_status",
-        stage: "spec_architect",
-        status: "awaiting_human",
-        error: null,
-      },
-      notifyAction(
+    const onlyMissingStatus = blockers.length === 1 && blockers[0] === MISSING_STATUS_BLOCKER;
+    const hardRevisionCap = MAX_PLAN_REVISION_ROUNDS + MAX_CLOSING_ROUNDS;
+    if (onlyMissingStatus && round < hardRevisionCap && countLlmStageSpawns(stageThreads) < MAX_TOTAL_STAGE_SPAWNS) {
+      const nextRound = round + 1;
+      return spawnSingletonActions(
         pipeline,
-        "warn",
-        "Spec architect needs a human decision",
-        "Spec architect paused with blockers: " + blockers.slice(0, 4).join("; ") + ". Reply or click Retry/Advance.",
-      ),
-    ];
+        "spec_architect",
+        "pm-readonly",
+        "spec-architect",
+        nextRound,
+        {
+          planRevisionRound: nextRound,
+          blockers,
+          error: "Previous spec architect response omitted the required structured HANDOFF_STATUS footer; regenerate the plan with the exact footer.",
+        },
+      );
+    }
+    const eventVerdict =
+      event.type === "thread.idle" && event.threadId === record.threadId
+        ? extractStructuredHandoffVerdict(event.lastAssistantText)
+        : null;
+    const specOwnerStop = ownerOnlyStopActions(
+      pipeline,
+      blockers,
+      "spec_architect",
+      "Spec",
+      eventVerdict?.stopReason ?? null,
+      eventVerdict?.ownerNeed ?? null,
+    );
+    if (specOwnerStop !== null) {
+      // Remaining human stop: the architect reported input only the owner can supply, or a No-Go boundary.
+      return specOwnerStop;
+    }
+    // Agent-fixable planning items (for example an invalid dependency graph) get another architect
+    // revision under the same progress rule as plan critic revisions.
+    const noProgressStreak = planRevisionNoProgressStreak(stageThreads, blockers, round, "spec_architect");
+    if (
+      round < hardRevisionCap &&
+      noProgressStreak < 2 &&
+      countLlmStageSpawns(stageThreads) < MAX_TOTAL_STAGE_SPAWNS
+    ) {
+      const nextRound = round + 1;
+      return spawnSingletonActions(
+        pipeline,
+        "spec_architect",
+        "pm-readonly",
+        "spec-architect",
+        nextRound,
+        {
+          planRevisionRound: nextRound,
+          blockers,
+          error: "Previous spec architect round ended blocked on items agents can resolve; resolve them and emit a valid plan. " +
+            "Use HANDOFF_STOP_REASON: owner_input only for input that only the owner can supply.",
+        },
+      );
+    }
+    const specReasonText = noProgressStreak >= 2
+      ? "Spec revision stopped because the architect's open items did not shrink or change for two consecutive rounds: " +
+        blockers.slice(0, 4).join("; ")
+      : "Spec revision stopped after the extended revision budget; open items remain: " + blockers.slice(0, 4).join("; ");
+    // Remaining human stop: measured spec progress really stopped after the extended revision budget.
+    return humanStopActions(
+      pipeline,
+      "no_progress",
+      null,
+      "Spec revision stopped without progress",
+      specReasonText,
+      "warn",
+    ).map((action) =>
+      action.type === "mark_status" ? { ...action, stage: "spec_architect" as const } : action
+    );
   }
   if (record.status !== "completed" || record.verdict !== "pass") {
     return failPipelineActions(pipeline, "spec architect did not pass: " + recordFailureReason(record));
@@ -1277,14 +2070,22 @@ function progressPlanCritic(
   }
   const currentBlockers =
     record.blockers.length > 0 ? record.blockers : [recordFailureReason(record)];
-  const prevCritic = round > 0
-    ? findStageThread(stageThreads, singletonStageKey("plan_critic", round - 1))
-    : null;
-  const prevCount = prevCritic !== null
-    ? Math.max(1, prevCritic.blockers.length)
-    : Number.POSITIVE_INFINITY;
-  const stalled = round > 0 && currentBlockers.length >= prevCount;
-  if (round < MAX_PLAN_REVISION_ROUNDS && !stalled) {
+  const ownerStopReason = inferStopReasonFromItems(currentBlockers);
+  if (ownerStopReason === "owner_input" || ownerStopReason === "no_go") {
+    const ownerNeed = firstOwnerNeed(currentBlockers, null) ?? currentBlockers[0]!;
+    // Remaining human stop: planning requires owner-only input or crosses a No-Go boundary.
+    return humanStopActions(
+      pipeline,
+      ownerStopReason,
+      ownerNeed,
+      ownerStopReason === "no_go" ? "Plan crosses a No-Go boundary" : "Plan needs owner input",
+      ownerNeed,
+      ownerStopReason === "no_go" ? "error" : "warn",
+    );
+  }
+  const noProgressStreak = planRevisionNoProgressStreak(stageThreads, currentBlockers, round);
+  const hardRevisionCap = MAX_PLAN_REVISION_ROUNDS + MAX_CLOSING_ROUNDS;
+  if (round < hardRevisionCap && noProgressStreak < 2) {
     const nextRound = round + 1;
     return [
       {
@@ -1305,39 +2106,81 @@ function progressPlanCritic(
       ),
     ];
   }
-  const stallNote = stalled
-    ? "Plan revision loop stalled (blocker count did not decrease: " +
-      String(prevCount) + " -> " + String(currentBlockers.length) + "). "
-    : "Plan revision cap (" + String(MAX_PLAN_REVISION_ROUNDS) + ") reached. ";
-  return [
-    {
-      type: "mark_status",
-      stage: "plan_critic",
-      status: "awaiting_human",
-      error: null,
-    },
-    notifyAction(
-      pipeline,
-      "warn",
-      "Plan needs a quick human decision (proceed or adjust)",
-      stallNote +
-        "Remaining plan critic notes: " +
-        currentBlockers.slice(0, 4).join("; ") +
-        ". Click Advance / Продолжить to execute the current plan as-is, or adjust the scope.",
-    ),
-  ];
+  const reasonText = noProgressStreak >= 2
+    ? "Plan revision stopped because the critic's open items did not shrink or change for two consecutive rounds."
+    : "Plan revision stopped after four closing revision rounds beyond the normal cap; open items remain: " +
+      currentBlockers.slice(0, 4).join("; ");
+  // Remaining human stop: measured planning progress really stopped after the extended revision budget.
+  return humanStopActions(
+    pipeline,
+    "no_progress",
+    null,
+    "Plan revision stopped without progress",
+    reasonText,
+    "warn",
+  );
+}
+
+function latestWaveRecordsByNode(
+  stageThreads: readonly HandoffStageThreadRecord[],
+): HandoffStageThreadRecord[] {
+  const latestWaveRecordByNode = new Map<string, HandoffStageThreadRecord>();
+  for (const record of stageThreads) {
+    if (record.stage !== "wave_exec") {
+      continue;
+    }
+    latestWaveRecordByNode.set(record.nodeId ?? baseStageKeyOf(record.stageKey), record);
+  }
+  return [...latestWaveRecordByNode.values()];
+}
+
+function repairedWaveNodeIds(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+): string[] {
+  const fixed: string[] = [];
+  for (const entry of pipeline.closingHistory ?? []) {
+    if (entry.originStage !== "wave_exec" || entry.originNodeId === undefined) {
+      continue;
+    }
+    const fixer = findStageThread(stageThreads, singletonStageKey("fixer", 0, entry.round));
+    if (
+      fixer !== null &&
+      fixer.status === "completed" &&
+      fixer.verdict === "pass" &&
+      fixer.blockers.length === 0
+    ) {
+      fixed.push(entry.originNodeId);
+    }
+  }
+  for (const record of stageThreads) {
+    if (
+      (record.stage === "fixer" || record.stage === "recovery_architect") &&
+      record.status === "completed" &&
+      record.verdict === "pass" &&
+      record.blockers.length === 0 &&
+      record.nodeId !== null
+    ) {
+      fixed.push(record.nodeId);
+    }
+  }
+  return uniqueStrings(fixed);
 }
 
 function completedPassNodeIds(
   stageThreads: readonly HandoffStageThreadRecord[],
+  additionalCompletedNodeIds: readonly string[] = [],
 ): string[] {
-  return stageThreads
-    .filter(record =>
-      record.stage === "wave_exec" &&
-      record.status === "completed" &&
-      record.verdict === "pass" &&
-      record.nodeId !== null)
-    .map(record => record.nodeId as string);
+  return uniqueStrings([
+    ...stageThreads
+      .filter(record =>
+        record.stage === "wave_exec" &&
+        record.status === "completed" &&
+        record.verdict === "pass" &&
+        record.nodeId !== null)
+      .map(record => record.nodeId as string),
+    ...additionalCompletedNodeIds,
+  ]);
 }
 
 function runningWaveNodeIds(
@@ -1384,24 +2227,23 @@ function progressWaveExecution(
   const currentWaveIndex = waveIndexes.includes(pipeline.currentWaveIndex)
     ? pipeline.currentWaveIndex
     : waveIndexes[0]!;
-  const waveRecords = stageThreads.filter(record => record.stage === "wave_exec");
   // Keep only the latest attempt per nodeId so transient retries supersede earlier failed runs.
-  const latestWaveRecordByNode = new Map<string, HandoffStageThreadRecord>();
-  for (const record of waveRecords) {
-    const key = record.nodeId ?? baseStageKeyOf(record.stageKey);
-    latestWaveRecordByNode.set(key, record);
-  }
-  const latestWaveRecords = [...latestWaveRecordByNode.values()];
+  const latestWaveRecords = latestWaveRecordsByNode(stageThreads);
+  const closingFixed = new Set(repairedWaveNodeIds(pipeline, stageThreads));
+  const wasClosingFixed = (record: HandoffStageThreadRecord): boolean =>
+    record.nodeId !== null && closingFixed.has(record.nodeId);
   const runningNodeIds = runningWaveNodeIds(stageThreads, currentWaveIndex);
-  const archivedRecord = latestWaveRecords.find(record => record.status === "archived");
-  if (archivedRecord !== undefined) {
-    return failPipelineActions(
-      pipeline,
-      "wave worker " + (archivedRecord.nodeId ?? archivedRecord.stageKey) + " did not pass: " + recordFailureReason(archivedRecord),
-    );
-  }
+  const ownerStop = ownerOnlyStopActions(
+    pipeline,
+    latestWaveRecords.filter(record =>
+      !wasClosingFixed(record) && record.status !== "running" && record.verdict !== "pass"
+    ).flatMap(record => record.blockers),
+    "wave_exec",
+    "Wave work",
+  );
+  if (ownerStop !== null) return ownerStop;
   const blockedRecord = latestWaveRecords.find(record =>
-    record.status === "completed" && record.verdict === "blocked");
+    record.status === "completed" && record.verdict === "blocked" && !wasClosingFixed(record));
   if (blockedRecord !== undefined) {
     if (runningNodeIds.length > 0) {
       return [];
@@ -1424,28 +2266,22 @@ function progressWaveExecution(
         pipeline.fixRound + 1,
         ["Worker " + (blockedRecord.nodeId ?? blockedRecord.stageKey) + " completed without emitting the required HANDOFF_STATUS footer; verify its workspace diff and report structured verification evidence."],
         MISSING_STATUS_BLOCKER,
+        false,
+        { nodeId: blockedRecord.nodeId, waveIndex: blockedRecord.waveIndex },
       );
     }
-    return [
-      {
-        type: "mark_status",
-        stage: "wave_exec",
-        status: "awaiting_human",
-        error: null,
-      },
-      notifyAction(
-        pipeline,
-        "warn",
-        "Wave task needs a human decision before continuing",
-        "Wave worker " + (blockedRecord.nodeId ?? blockedRecord.stageKey) +
-          " reported blocked: " + blockers.slice(0, 3).join("; ") +
-          ". Click Advance / Продолжить к проверке to send the work to Stage-0 & cold review.",
-      ),
-    ];
+    return waveClosingRecoveryActions(
+      pipeline,
+      blockers,
+      "Wave worker " + (blockedRecord.nodeId ?? blockedRecord.stageKey) + " reported blocked",
+      blockedRecord.nodeId,
+    );
   }
   const failedWaveRecord = latestWaveRecords.find(record =>
-    record.status === "failed" ||
-    (record.status === "completed" && record.verdict === "fail"));
+    !wasClosingFixed(record) &&
+    (record.status === "failed" ||
+      record.status === "archived" ||
+      (record.status === "completed" && record.verdict === "fail")));
   if (failedWaveRecord !== undefined) {
     if (runningNodeIds.length > 0) {
       return [];
@@ -1456,21 +2292,35 @@ function progressWaveExecution(
         ? ["wave worker " + (failedWaveRecord.nodeId ?? failedWaveRecord.stageKey) + " failed: " + recordFailureReason(failedWaveRecord)]
         : []),
     ]);
+    const failedOwnerStop = ownerOnlyStopActions(pipeline, blockers, "wave_exec", "Wave work");
+    if (failedOwnerStop !== null) {
+      // Remaining human stop: the failed wave needs owner-only input or hit a No-Go boundary.
+      return failedOwnerStop;
+    }
     const fixBudget = resolveFixTierBudget(pipeline).totalBudget;
     if (
       failedWaveRecord.status === "completed" &&
       pipeline.fixRound < fixBudget &&
       countLlmStageSpawns(stageThreads) < MAX_TOTAL_STAGE_SPAWNS
     ) {
-      return spawnFixerActions(pipeline, pipeline.fixRound + 1, blockers, recordFailureReason(failedWaveRecord));
+      return spawnFixerActions(
+        pipeline,
+        pipeline.fixRound + 1,
+        blockers,
+        recordFailureReason(failedWaveRecord),
+        false,
+        { nodeId: failedWaveRecord.nodeId, waveIndex: failedWaveRecord.waveIndex },
+      );
     }
-    return failPipelineActions(
+    return waveClosingRecoveryActions(
       pipeline,
+      blockers,
       "wave worker " + (failedWaveRecord.nodeId ?? failedWaveRecord.stageKey) + " did not pass: " + recordFailureReason(failedWaveRecord),
+      failedWaveRecord.nodeId,
     );
   }
 
-  const completedNodeIds = completedPassNodeIds(stageThreads);
+  const completedNodeIds = completedPassNodeIds(stageThreads, [...closingFixed]);
   const currentWaveTasks = tasks.filter(task => task.waveIndex === currentWaveIndex);
   const currentWaveComplete = currentWaveTasks.every(task => completedNodeIds.includes(task.nodeId));
   if (currentWaveComplete) {
@@ -1529,7 +2379,7 @@ function collectReviewEvidence(
 ): { records: HandoffStageThreadRecord[]; blockers: string[]; advisories: string[]; suppressed: string[]; clean: boolean } {
   const criticKinds = effectiveReviewCriticKinds(pipeline);
   const records = criticKinds
-    .map(criticKind => findStageThread(stageThreads, reviewStageKey(criticKind, pipeline.fixRound)))
+    .map(criticKind => findStageThread(stageThreads, reviewStageKey(criticKind, pipeline.fixRound, activeClosingRound(pipeline))))
     .filter((record): record is HandoffStageThreadRecord => record !== null);
   const blockers: string[] = [];
   const advisories: string[] = [];
@@ -1577,11 +2427,16 @@ function progressReviewFanout(
   if (criticKinds.length === 0) {
     return completePipelineActions(pipeline, "route completed without a review fanout");
   }
+  const { records, blockers, clean } = collectReviewEvidence(stageThreads, pipeline, acceptedFindingIds);
+  const reviewOwnerStop = ownerOnlyStopActions(pipeline, blockers, "review_fanout", "Review");
+  if (reviewOwnerStop !== null) {
+    return reviewOwnerStop;
+  }
   const missingKinds = criticKinds.filter(criticKind =>
-    findStageThread(stageThreads, reviewStageKey(criticKind, pipeline.fixRound)) === null);
+    findStageThread(stageThreads, reviewStageKey(criticKind, pipeline.fixRound, activeClosingRound(pipeline))) === null);
   if (missingKinds.length > 0) {
     return [makeSpawnAction("review_fanout", pipeline, missingKinds.map(criticKind => ({
-      stageKey: reviewStageKey(criticKind, pipeline.fixRound),
+      stageKey: reviewStageKey(criticKind, pipeline.fixRound, activeClosingRound(pipeline)),
       role: "critic" as const,
       modelRole: criticKind,
       title: pipeline.title + " — " + criticKind,
@@ -1590,7 +2445,6 @@ function progressReviewFanout(
       promptContext: { criticKind },
     })))];
   }
-  const { records, blockers, clean } = collectReviewEvidence(stageThreads, pipeline, acceptedFindingIds);
   if (records.some(record => record.status === "running")) {
     return [];
   }
@@ -1605,6 +2459,12 @@ function progressReviewFanout(
       ...failedRecords.map(r => r.modelRole + " review unavailable: " + recordFailureReason(r)),
     ]);
     return spawnMergeJudgeActions(pipeline, degradedBlockers);
+  }
+  if (activeClosingRound(pipeline) > 0) {
+    return spawnMergeJudgeActions(
+      pipeline,
+      uniqueStrings([...closingRoundOpenItems(pipeline), ...blockers]),
+    );
   }
   if (pipeline.routeKind === "docs") {
     return spawnMergeJudgeActions(pipeline, blockers);
@@ -1628,7 +2488,7 @@ function progressStage0Verify(
   event: HandoffPlannerEvent,
   directQuickLoopDelivery = false,
 ): HandoffPlannerAction[] {
-  const stageKey = singletonStageKey("stage0_verify", pipeline.fixRound);
+  const stageKey = singletonStageKey("stage0_verify", pipeline.fixRound, activeClosingRound(pipeline));
   const record = findStageThread(stageThreads, stageKey);
   if (record === null && event.type !== "stage0.completed") {
     return [{
@@ -1652,6 +2512,7 @@ function progressStage0Verify(
   }
   if (ok) {
     if (
+      activeClosingRound(pipeline) === 0 &&
       directQuickLoopDelivery &&
       pipeline.quickLoopEligible === true &&
       pipeline.routeKind === "fix" &&
@@ -1662,7 +2523,10 @@ function progressStage0Verify(
         "Earned two-way-door quick-loop passed Stage-0 cleanly; delivered without redundant review ceremony.",
       );
     }
-    return spawnReviewFanoutActions(pipeline);
+    return spawnReviewFanoutActions(
+      pipeline,
+      activeClosingRound(pipeline) > 0 ? closingRoundOpenItems(pipeline) : [],
+    );
   }
   const effectiveBlockers = uniqueStrings([
     ...blockers,
@@ -1681,6 +2545,12 @@ function progressStage0Verify(
       round: pipeline.fixRound,
     }];
   }
+  if (activeClosingRound(pipeline) > 0) {
+    return spawnReviewFanoutActions(
+      pipeline,
+      uniqueStrings([...closingRoundOpenItems(pipeline), ...effectiveBlockers]),
+    );
+  }
   if (canSpawnRecoveryArchitect(pipeline, stageThreads, effectiveBlockers, pipeline.fixRound)) {
     return spawnRecoveryArchitectActions(pipeline, effectiveBlockers, error);
   }
@@ -1691,37 +2561,286 @@ function progressStage0Verify(
   return spawnMergeJudgeActions(pipeline, effectiveBlockers);
 }
 
+function closingFixerOpenItems(record: HandoffStageThreadRecord): string[] {
+  return uniqueStrings([
+    ...record.blockers,
+    ...(record.status === "failed" || record.status === "archived"
+      ? ["closing fixer ended abnormally: " + recordFailureReason(record)]
+      : record.blockers.length === 0
+        ? [recordFailureReason(record)]
+        : []),
+  ]);
+}
+
+function pendingWaveRepair(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+): HandoffStageThreadRecord | undefined {
+  const repaired = new Set(repairedWaveNodeIds(pipeline, stageThreads));
+  const pending = (record: HandoffStageThreadRecord): boolean =>
+    record.nodeId !== null && !repaired.has(record.nodeId) &&
+    record.status !== "running" && record.verdict !== "pass";
+  const previous = findStageThread(stageThreads, singletonStageKey("fixer", pipeline.fixRound - 1));
+  if (previous !== null && pending(previous)) {
+    return previous;
+  }
+  const workers = latestWaveRecordsByNode(stageThreads).filter(pending);
+  return workers.find(worker => worker.verdict === "blocked") ?? workers[0];
+}
+
 function progressFixer(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
 ): HandoffPlannerAction[] {
-  const stageKey = singletonStageKey("fixer", pipeline.fixRound);
+  const stageKey = singletonStageKey("fixer", pipeline.fixRound, activeClosingRound(pipeline));
   const record = findStageThread(stageThreads, stageKey);
   if (record === null) {
-    return spawnFixerActions(pipeline, pipeline.fixRound, []);
+    if (activeClosingRound(pipeline) > 0) {
+      return spawnFixerActions(
+        pipeline,
+        pipeline.fixRound,
+        closingRoundOpenItems(pipeline),
+        undefined,
+        true,
+        undefined,
+        activeClosingRound(pipeline),
+      );
+    }
+    const origin = pendingWaveRepair(pipeline, stageThreads);
+    return spawnFixerActions(
+      pipeline, pipeline.fixRound, origin?.blockers ?? [],
+      origin && recordFailureReason(origin),
+      origin?.stage === "fixer" && (origin.status === "failed" || origin.status === "archived"),
+      origin,
+    );
   }
   if (record.status === "running") {
     return [];
   }
+  if (activeClosingRound(pipeline) > 0) {
+    const closingEntry = (pipeline.closingHistory ?? []).find((entry) => entry.round === activeClosingRound(pipeline));
+    const closingPassed =
+      record.status === "completed" &&
+      record.verdict === "pass" &&
+      record.blockers.length === 0;
+    if (closingEntry?.originStage === "wave_exec") {
+      if (closingPassed) {
+        const resumedPipeline: HandoffPipelineRecord = { ...pipeline, stage: "wave_exec", closingRound: 0 };
+        return [
+          { type: "mark_status", stage: "wave_exec", closingRound: 0 },
+          ...progressWaveExecution(resumedPipeline, stageThreads),
+        ];
+      }
+      // The closing fixer's own report is the newest evidence for this node: its new items or owner-only
+      // needs must drive the next step instead of the original worker's stale blockers.
+      const fixerItems = closingFixerOpenItems(record);
+      const waveOwnerStop = ownerOnlyStopActions(pipeline, fixerItems, "wave_exec", "Wave work");
+      if (waveOwnerStop !== null) {
+        // Remaining human stop: the wave closing fixer needs owner-only input or hit a No-Go boundary.
+        return waveOwnerStop;
+      }
+      return waveClosingRecoveryActions(
+        pipeline,
+        fixerItems,
+        "Closing fixer for wave node " + (closingEntry.originNodeId ?? "unknown") + " did not pass: " +
+          recordFailureReason(record),
+        closingEntry.originNodeId ?? null,
+      );
+    }
+    if (closingEntry?.originStage === "spec_architect" || closingEntry?.originStage === "plan_critic") {
+      if (closingPassed) {
+        const nextPlanRound = latestPlanRevisionRound(stageThreads) + 1;
+        const resumedPipeline: HandoffPipelineRecord = {
+          ...pipeline,
+          stage: "spec_architect",
+          closingRound: 0,
+        };
+        return [
+          {
+            type: "mark_status",
+            stage: "spec_architect",
+            closingRound: 0,
+            error: null,
+          },
+          ...spawnSingletonActions(
+            resumedPipeline,
+            "spec_architect",
+            "pm-readonly",
+            "spec-architect",
+            nextPlanRound,
+            {
+              planRevisionRound: nextPlanRound,
+              ...(closingEntry.openItems.length > 0 ? { blockers: closingEntry.openItems } : {}),
+            },
+          ),
+        ];
+      }
+      const blockers = closingFixerOpenItems(record);
+      const ownerStopReason = inferStopReasonFromItems(blockers);
+      if (ownerStopReason === "owner_input" || ownerStopReason === "no_go") {
+        const ownerNeed = firstOwnerNeed(blockers, null) ?? blockers.slice(0, 3).join("; ");
+        return humanStopActions(
+          pipeline,
+          ownerStopReason,
+          ownerNeed,
+          ownerStopReason === "no_go" ? "Plan crosses a No-Go boundary" : "Plan needs owner input",
+          ownerNeed,
+          ownerStopReason === "no_go" ? "error" : "warn",
+        ).map((action) =>
+          action.type === "mark_status" ? { ...action, stage: closingEntry.originStage! } : action
+        );
+      }
+      const stopReason = closingRoundsUsed(pipeline) >= MAX_CLOSING_ROUNDS
+        ? "cap_reached" as const
+        : closingNoProgressStreak(pipeline, blockers) >= 2
+          ? "no_progress" as const
+          : null;
+      if (stopReason !== null) {
+        const reasonText = stopReason === "cap_reached"
+          ? "Plan closing recovery stopped because the four-round closing cap was reached with open items remaining: " +
+            blockers.slice(0, 4).join("; ")
+          : "Plan closing recovery stopped because the same open items did not shrink or change for two consecutive closing rounds: " +
+            blockers.slice(0, 4).join("; ");
+        return humanStopActions(
+          pipeline,
+          "no_progress",
+          null,
+          "Plan revision stopped without progress",
+          reasonText,
+          "warn",
+        ).map((action) =>
+          action.type === "mark_status" ? { ...action, stage: closingEntry.originStage! } : action
+        );
+      }
+      return spawnClosingFixerActions(
+        pipeline,
+        blockers,
+        recordFailureReason(record),
+        { stage: closingEntry.originStage },
+      );
+    }
+    if (record.status === "failed" || record.status === "archived") {
+      return spawnMergeJudgeActions(
+        pipeline,
+        uniqueStrings([
+          ...closingRoundOpenItems(pipeline),
+          ...record.blockers,
+          "closing fixer ended abnormally: " + recordFailureReason(record),
+        ]),
+      );
+    }
+    if (record.status === "completed" && !closingPassed) {
+      const blockers = closingFixerOpenItems(record);
+      const ownerStop = ownerOnlyStopActions(pipeline, blockers, "merge_judge", "Closing work");
+      if (ownerStop !== null) {
+        return ownerStop;
+      }
+      const stopReason = closingRoundsUsed(pipeline) >= MAX_CLOSING_ROUNDS
+        ? "cap_reached" as const
+        : closingNoProgressStreak(pipeline, blockers) >= 2
+          ? "no_progress" as const
+          : null;
+      if (stopReason !== null) {
+        const reasonText = stopReason === "cap_reached"
+          ? "Closing recovery stopped because the four-round closing cap was reached with open items remaining: " +
+            blockers.slice(0, 4).join("; ")
+          : "Closing recovery stopped because the same open items did not shrink or change for two consecutive closing rounds: " +
+            blockers.slice(0, 4).join("; ");
+        return humanStopActions(
+          pipeline,
+          "no_progress",
+          null,
+          "Autonomous closing rounds stopped without progress",
+          reasonText,
+          "error",
+        ).map((action) =>
+          action.type === "mark_status" ? { ...action, stage: "merge_judge" as const } : action
+        );
+      }
+      return spawnClosingFixerActions(
+        pipeline,
+        blockers,
+        recordFailureReason(record),
+      );
+    }
+    return runStage0Actions(pipeline);
+  }
   const fixBudget = resolveFixTierBudget(pipeline).totalBudget;
+  const waveOrigin = record.nodeId === null ? undefined : { nodeId: record.nodeId, waveIndex: record.waveIndex };
   if (record.status === "failed" || record.status === "archived") {
     if (pipeline.fixRound < fixBudget) {
-      return spawnFixerActions(pipeline, pipeline.fixRound + 1, record.blockers, recordFailureReason(record), true);
+      return spawnFixerActions(
+        pipeline,
+        pipeline.fixRound + 1,
+        record.blockers,
+        recordFailureReason(record),
+        true,
+        { nodeId: record.nodeId, waveIndex: record.waveIndex },
+      );
     }
-    return failPipelineActions(pipeline, "fixer thread failed at the hard round cap: " + recordFailureReason(record));
+    if (record.nodeId !== null) {
+      // Wave work agents can continue: hand the node to a closing round instead of failing the run.
+      return waveClosingRecoveryActions(
+        pipeline,
+        uniqueStrings([...record.blockers, "fixer for wave node " + record.nodeId + " ended abnormally: " + recordFailureReason(record)]),
+        "fixer thread failed at the hard round cap: " + recordFailureReason(record),
+        record.nodeId,
+      );
+    }
+    return spawnMergeJudgeActions(
+      pipeline,
+      uniqueStrings([
+        ...record.blockers,
+        "fixer thread ended abnormally at the hard round cap: " + recordFailureReason(record),
+      ]),
+    );
   }
   if (record.verdict === "pass" && record.blockers.length === 0) {
+    if (record.nodeId !== null) {
+      const resumedPipeline: HandoffPipelineRecord = { ...pipeline, stage: "wave_exec" };
+      return [
+        { type: "mark_status", stage: "wave_exec" },
+        ...progressWaveExecution(resumedPipeline, stageThreads),
+      ];
+    }
     return runStage0Actions(pipeline);
   }
   const blockers = uniqueStrings([
     ...record.blockers,
     ...(record.verdict === "pass" ? [] : ["fixer did not return a passing verdict"]),
   ]);
+  const fixerOwnerStop = ownerOnlyStopActions(
+    pipeline,
+    blockers,
+    record.nodeId === null ? "fixer" : "wave_exec",
+    record.nodeId === null ? "Fix" : "Wave work",
+  );
+  if (fixerOwnerStop !== null) {
+    // Remaining human stop: the fixer reported owner-only input or a No-Go boundary.
+    return fixerOwnerStop;
+  }
   if (canSpawnRecoveryArchitect(pipeline, stageThreads, blockers, pipeline.fixRound)) {
-    return spawnRecoveryArchitectActions(pipeline, blockers, recordFailureReason(record));
+    return spawnRecoveryArchitectActions(pipeline, blockers, recordFailureReason(record), waveOrigin);
   }
   if (pipeline.fixRound < fixBudget && countLlmStageSpawns(stageThreads) < MAX_TOTAL_STAGE_SPAWNS) {
-    return spawnFixerActions(pipeline, pipeline.fixRound + 1, blockers, recordFailureReason(record));
+    return spawnFixerActions(
+      pipeline,
+      pipeline.fixRound + 1,
+      blockers,
+      recordFailureReason(record),
+      false,
+      { nodeId: record.nodeId, waveIndex: record.waveIndex },
+    );
+  }
+  if (record.nodeId !== null) {
+    // The regular fixer budget is spent but the node is still wave work: keep its origin in a closing round
+    // so the repaired node returns to wave execution and dependent tasks still run.
+    return waveClosingRecoveryActions(
+      pipeline,
+      blockers,
+      "fixer budget for wave node " + record.nodeId + " exhausted: " + recordFailureReason(record),
+      record.nodeId,
+    );
   }
   return spawnMergeJudgeActions(pipeline, blockers);
 }
@@ -1730,21 +2849,48 @@ function progressRecoveryArchitect(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
 ): HandoffPlannerAction[] {
-  const stageKey = singletonStageKey("recovery_architect", pipeline.fixRound);
+  const stageKey = singletonStageKey("recovery_architect", pipeline.fixRound, activeClosingRound(pipeline));
   const record = findStageThread(stageThreads, stageKey);
   if (record === null) {
-    return spawnRecoveryArchitectActions(pipeline, []);
+    const origin = pendingWaveRepair(pipeline, stageThreads);
+    return spawnRecoveryArchitectActions(pipeline, origin?.blockers ?? [], origin && recordFailureReason(origin), origin);
   }
   if (record.status === "running") {
     return [];
   }
   if (record.status === "completed" && record.verdict === "pass" && record.blockers.length === 0) {
+    if (record.nodeId !== null) {
+      // Wave-origin recovery repaired its node; resume unfinished waves before Stage-0.
+      const resumedPipeline: HandoffPipelineRecord = { ...pipeline, stage: "wave_exec" };
+      return [
+        { type: "mark_status", stage: "wave_exec" },
+        ...progressWaveExecution(resumedPipeline, stageThreads),
+      ];
+    }
     return runStage0Actions(pipeline);
   }
   const blockers = uniqueStrings([
     ...record.blockers,
     ...(record.verdict === "pass" ? [] : ["recovery architect could not resolve automatically: " + recordFailureReason(record)]),
   ]);
+  const recoveryOwnerStop = ownerOnlyStopActions(
+    pipeline,
+    blockers,
+    record.nodeId === null ? "recovery_architect" : "wave_exec",
+    record.nodeId === null ? "Recovery" : "Wave work",
+  );
+  if (recoveryOwnerStop !== null) {
+    // Remaining human stop: recovery needs owner-only input or hit a No-Go boundary.
+    return recoveryOwnerStop;
+  }
+  if (record.nodeId !== null) {
+    return waveClosingRecoveryActions(
+      pipeline,
+      blockers,
+      "recovery architect for wave node " + record.nodeId + " did not pass: " + recordFailureReason(record),
+      record.nodeId,
+    );
+  }
   return spawnMergeJudgeActions(pipeline, blockers);
 }
 
@@ -1761,12 +2907,19 @@ function derivedMergeLane(record: HandoffStageThreadRecord): HandoffMergeLane {
   return "red";
 }
 
+function requiresStage0Verification(pipeline: HandoffPipelineRecord): boolean {
+  return pipeline.routeKind !== "research" &&
+    pipeline.routeKind !== "docs" &&
+    WORK_TYPE_PROFILES[effectivePipelineWorkType(pipeline)].requiresStage0Build;
+}
+
 function progressMergeJudge(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
+  event: HandoffPlannerEvent,
   acceptedFindingIds?: ReadonlySet<string>,
 ): HandoffPlannerAction[] {
-  const stageKey = singletonStageKey("merge_judge", pipeline.fixRound);
+  const stageKey = singletonStageKey("merge_judge", pipeline.fixRound, activeClosingRound(pipeline));
   const record = findStageThread(stageThreads, stageKey);
   if (record === null) {
     return spawnMergeJudgeActions(pipeline);
@@ -1775,38 +2928,115 @@ function progressMergeJudge(
     return [];
   }
   if (record.status !== "completed") {
+    if (event.type === "manual.resume") {
+      // The retry may have failed to spawn before its row was inserted.
+      const retry = spawnBoundedStageRetryActions(pipeline, stageThreads, record, recordFailureReason(record));
+      if (retry !== null) return retry;
+    }
     return failPipelineActions(pipeline, "merge judge ended abnormally: " + recordFailureReason(record));
   }
   const lane = derivedMergeLane(record);
   const currentRoundReview = collectReviewEvidence(stageThreads, pipeline, acceptedFindingIds);
   const hasUnresolvedCriticBlockers =
     currentRoundReview.records.length > 0 && !currentRoundReview.clean;
+  const laneSummary = hasUnresolvedCriticBlockers && lane === "green"
+    ? "judge returned green, but same-round review critics still have unresolved blockers: " +
+      currentRoundReview.blockers.slice(0, 3).join("; ")
+    : (record.summary ?? "merge verdict is not green");
+  const stage0Required = requiresStage0Verification(pipeline);
+  const currentRoundStage0 = stage0Required
+    ? findStageThread(stageThreads, singletonStageKey("stage0_verify", pipeline.fixRound, activeClosingRound(pipeline)))
+    : null;
+  const stage0VerificationPassed = !stage0Required ||
+    (currentRoundStage0 !== null &&
+      currentRoundStage0.status === "completed" &&
+      currentRoundStage0.verdict === "pass" &&
+      currentRoundStage0.blockers.length === 0 &&
+      currentRoundStage0.error === null);
+  const stage0OpenItems = stage0VerificationPassed
+    ? []
+    : ["Current-round Stage-0 verification has not passed; rerun it in the pipeline workspace and record its exit-code evidence before acceptance."];
+  const openItemsFromEvidence = uniqueStrings([
+    ...stage0OpenItems,
+    ...record.blockers,
+    ...(hasUnresolvedCriticBlockers ? currentRoundReview.blockers : []),
+  ]);
+  const openItems = openItemsFromEvidence.length > 0
+    ? openItemsFromEvidence
+    : [
+        "Resolve " + lane + " merge verdict: " +
+          (record.summary !== null && record.summary.trim() !== ""
+            ? record.summary.replace(/\s+/g, " ").trim()
+            : "rerun the missing verification checks and record their evidence"),
+      ];
+  const eventVerdict =
+    event.type === "thread.idle" && event.threadId === record.threadId
+      ? extractStructuredHandoffVerdict(event.lastAssistantText)
+      : null;
+  const stopReason = eventVerdict?.stopReason ?? pipeline.humanStopReason ?? inferStopReasonFromItems(openItems);
+  const ownerNeed = eventVerdict?.ownerNeed ?? pipeline.ownerNeed ?? firstOwnerNeed(openItems, null) ?? laneSummary;
+
+  if (stopReason === "owner_input" || stopReason === "no_go") {
+    // Remaining human stop: the judge identified owner-only input or a No-Go boundary.
+    return humanStopActions(
+      pipeline,
+      stopReason,
+      ownerNeed,
+      stopReason === "no_go" ? "No-Go boundary needs the owner" : "Owner input is needed to continue",
+      ownerNeed,
+      stopReason === "no_go" || lane === "red" ? "error" : "warn",
+    );
+  }
+
   if (
     lane === "green" &&
     record.verdict === "pass" &&
     record.blockers.length === 0 &&
     !hasUnresolvedCriticBlockers &&
+    stage0VerificationPassed &&
     pipeline.allowGreenAutoAdvance
   ) {
     return completePipelineActions(pipeline, record.summary ?? "green merge verdict auto-advanced safely");
   }
-  const laneSummary = hasUnresolvedCriticBlockers && lane === "green"
-    ? "judge returned green, but same-round review critics still have unresolved blockers: " +
-      currentRoundReview.blockers.slice(0, 3).join("; ")
-    : (record.summary ?? "merge judge requires a human decision");
-  return [
-    {
-      type: "mark_status",
-      status: "awaiting_human",
-    },
-    notifyAction(
+  if (
+    lane === "green" &&
+    record.verdict === "pass" &&
+    record.blockers.length === 0 &&
+    !hasUnresolvedCriticBlockers &&
+    stage0VerificationPassed
+  ) {
+    const approvalNeed = "Owner approval is required because green auto-advance is disabled for this installation.";
+    // Remaining human stop: explicit owner configuration disables autonomous green advancement.
+    return humanStopActions(
       pipeline,
-      lane === "red" || hasUnresolvedCriticBlockers ? "error" : "warn",
-      "Autonomous handoff needs a human decision",
-      (hasUnresolvedCriticBlockers && lane === "green" ? "yellow (safety override)" : lane) +
-        " merge verdict: " + laneSummary,
-    ),
-  ];
+      "owner_input",
+      approvalNeed,
+      "Owner approval is required before delivery",
+      approvalNeed,
+      "warn",
+    );
+  }
+
+  const closingRound = activeClosingRound(pipeline);
+  const usedClosingRounds = closingRoundsUsed(pipeline);
+  const noProgressStreak = closingRound > 0 ? closingNoProgressStreak(pipeline, openItems) : 0;
+  const capReached = usedClosingRounds >= MAX_CLOSING_ROUNDS;
+  if (capReached || noProgressStreak >= 2) {
+    const reasonText = capReached
+      ? "Closing rounds stopped after round c" + String(usedClosingRounds) + " because the four-round cap was reached with open items remaining."
+      : "Closing rounds stopped because the judge's open items did not shrink or change for two consecutive rounds.";
+    // Remaining human stop: measured progress really stopped after autonomous closing rounds.
+    return humanStopActions(
+      pipeline,
+      "no_progress",
+      null,
+      "Autonomous closing rounds stopped without progress",
+      reasonText,
+      "error",
+    );
+  }
+
+  return spawnClosingFixerActions(pipeline, openItems);
 }
 
 function contentVoiceReviewStageKey(round: number): string {
@@ -1935,10 +3165,33 @@ function progressContentDraft(
   if (record.status === "running") {
     return [];
   }
-  if (record.status !== "completed" || record.verdict !== "pass") {
-    return failPipelineActions(pipeline, "content draft did not pass: " + recordFailureReason(record));
+  const draftPassed =
+    record.status === "completed" &&
+    record.verdict === "pass" &&
+    record.blockers.length === 0;
+  if (draftPassed) {
+    return spawnContentVoiceReviewActions(pipeline);
   }
-  return spawnContentVoiceReviewActions(pipeline);
+  const items = record.blockers.length > 0 ? record.blockers : [recordFailureReason(record)];
+  const draftOwnerStop = ownerOnlyStopActions(pipeline, items, "content_draft", "Content draft");
+  if (draftOwnerStop !== null) {
+    return draftOwnerStop;
+  }
+  const retry = spawnBoundedStageRetryActions(
+    pipeline,
+    stageThreads,
+    record,
+    "Previous content draft did not produce a passing publishable draft; write a corrected draft without expanding scope.",
+    items,
+  );
+  if (retry !== null) {
+    return retry;
+  }
+  return contentHumanStopActions(
+    pipeline,
+    items,
+    "Content draft could not produce a passing publishable draft after bounded retries: " + items.slice(0, 3).join("; "),
+  );
 }
 
 function contentVoiceBlockers(record: HandoffStageThreadRecord): string[] {
@@ -1966,8 +3219,15 @@ function progressContentVoiceReview(
     return failPipelineActions(pipeline, "content voice review ended abnormally: " + recordFailureReason(record));
   }
   const blockers = contentVoiceBlockers(record);
-  if (blockers.length > 0 && pipeline.fixRound < pipeline.maxFixRounds) {
-    return spawnContentReviseActions(pipeline, pipeline.fixRound + 1, blockers);
+  if (blockers.length > 0) {
+    const voiceOwnerStop = ownerOnlyStopActions(pipeline, blockers, "content_voice_review", "Content review");
+    if (voiceOwnerStop !== null) {
+      return voiceOwnerStop;
+    }
+    if (canContinueContentRevision(pipeline, stageThreads, blockers)) {
+      return spawnContentReviseActions(pipeline, pipeline.fixRound + 1, blockers);
+    }
+    return contentHumanStopActions(pipeline, blockers, "Remaining editorial items: " + blockers.slice(0, 3).join("; "));
   }
   return runContentAiDetectActions(pipeline, stageThreads);
 }
@@ -1987,6 +3247,74 @@ function latestContentFeedbackBlockers(
   return [];
 }
 
+function contentRoundFeedbackItems(
+  stageThreads: readonly HandoffStageThreadRecord[],
+  round: number,
+): string[] {
+  const detect = findStageThread(stageThreads, contentAiDetectStageKey(round));
+  if (detect !== null && detect.blockers.length > 0) {
+    return detect.blockers;
+  }
+  const voice = findStageThread(stageThreads, contentVoiceReviewStageKey(round));
+  return voice?.blockers ?? [];
+}
+
+function contentRevisionNoProgressStreak(
+  stageThreads: readonly HandoffStageThreadRecord[],
+  currentItems: readonly string[],
+  round: number,
+): number {
+  let streak = 0;
+  for (let index = round; index > 0; index -= 1) {
+    const current = index === round ? currentItems : contentRoundFeedbackItems(stageThreads, index);
+    const previous = contentRoundFeedbackItems(stageThreads, index - 1);
+    if (current.length === 0 || previous.length === 0 || closingItemsProgress(previous, current)) {
+      break;
+    }
+    streak += 1;
+  }
+  return streak;
+}
+
+function canContinueContentRevision(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  currentItems: readonly string[],
+): boolean {
+  const hardRevisionCap = pipeline.maxFixRounds + MAX_CLOSING_ROUNDS;
+  return pipeline.fixRound < hardRevisionCap &&
+    contentRevisionNoProgressStreak(stageThreads, currentItems, pipeline.fixRound) < 2;
+}
+
+function contentHumanStopActions(
+  pipeline: HandoffPipelineRecord,
+  items: readonly string[],
+  fallback: string,
+): HandoffPlannerAction[] {
+  const ownerStopReason = inferStopReasonFromItems(items);
+  if (ownerStopReason === "owner_input" || ownerStopReason === "no_go") {
+    const ownerNeed = firstOwnerNeed(items, null) ?? fallback;
+    // Remaining human stop: content work needs owner-only input or hit a No-Go boundary.
+    return humanStopActions(
+      pipeline,
+      ownerStopReason,
+      ownerNeed,
+      ownerStopReason === "no_go" ? "Content work crosses a No-Go boundary" : "Content work needs owner input",
+      ownerNeed,
+      ownerStopReason === "no_go" ? "error" : "warn",
+    );
+  }
+  // Remaining human stop: measured content revision progress really stopped after extended closing rounds.
+  return humanStopActions(
+    pipeline,
+    "no_progress",
+    null,
+    "Content revision stopped without progress",
+    "Content revision stopped because the editorial or AI-detection open items did not shrink or change for two consecutive rounds, or the extended four-round closing budget was exhausted. " + fallback,
+    "warn",
+  );
+}
+
 function progressContentRevise(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
@@ -2002,10 +3330,26 @@ function progressContentRevise(
   if (record.status === "running") {
     return [];
   }
-  if (record.status !== "completed") {
-    return failPipelineActions(pipeline, "content revise ended abnormally: " + recordFailureReason(record));
+  const revisePassed =
+    record.status === "completed" &&
+    record.verdict === "pass" &&
+    record.blockers.length === 0;
+  if (revisePassed) {
+    return spawnContentVoiceReviewActions(pipeline);
   }
-  return spawnContentVoiceReviewActions(pipeline);
+  const items = record.blockers.length > 0 ? record.blockers : [recordFailureReason(record)];
+  const reviseOwnerStop = ownerOnlyStopActions(pipeline, items, "content_revise", "Content revision");
+  if (reviseOwnerStop !== null) {
+    return reviseOwnerStop;
+  }
+  if (canContinueContentRevision(pipeline, stageThreads, items)) {
+    return spawnContentReviseActions(pipeline, pipeline.fixRound + 1, items);
+  }
+  return contentHumanStopActions(
+    pipeline,
+    items,
+    "Content revision did not produce a passing draft: " + items.slice(0, 3).join("; "),
+  );
 }
 
 interface ContentAiDetectOutcome {
@@ -2081,18 +3425,14 @@ function progressContentAiDetect(
     const voiceRecord = findStageThread(stageThreads, contentVoiceReviewStageKey(pipeline.fixRound));
     const unresolvedVoiceBlockers = voiceRecord === null ? [] : contentVoiceBlockers(voiceRecord);
     if (unresolvedVoiceBlockers.length > 0) {
-      return [
-        {
-          type: "mark_status",
-          status: "awaiting_human",
-        },
-        notifyAction(
-          pipeline,
-          "warn",
-          "Content post passed AI-Detect, but editorial review still has unresolved notes",
-          scoreText + "; remaining voice-review blockers after max revision rounds: " + unresolvedVoiceBlockers.join("; "),
-        ),
-      ];
+      if (canContinueContentRevision(pipeline, stageThreads, unresolvedVoiceBlockers)) {
+        return spawnContentReviseActions(pipeline, pipeline.fixRound + 1, unresolvedVoiceBlockers);
+      }
+      return contentHumanStopActions(
+        pipeline,
+        unresolvedVoiceBlockers,
+        scoreText + "; remaining voice-review items: " + unresolvedVoiceBlockers.join("; "),
+      );
     }
     const draftPreview = singleLinePreview(outcome.draftText, 500);
     return completePipelineActions(
@@ -2101,22 +3441,18 @@ function progressContentAiDetect(
         (draftPreview === "" ? "" : ". Ready draft: " + draftPreview),
     );
   }
-  if (pipeline.fixRound < pipeline.maxFixRounds) {
-    return spawnContentReviseActions(pipeline, pipeline.fixRound + 1, outcome.flags);
+  const revisionItems = outcome.flags.length > 0
+    ? outcome.flags
+    : ["reduce the AI-slop risk score below the configured threshold"];
+  if (canContinueContentRevision(pipeline, stageThreads, revisionItems)) {
+    return spawnContentReviseActions(pipeline, pipeline.fixRound + 1, revisionItems);
   }
   const flagText = outcome.flags.length > 0 ? outcome.flags.join("; ") : "risk score exceeded the configured threshold";
-  return [
-    {
-      type: "mark_status",
-      status: "awaiting_human",
-    },
-    notifyAction(
-      pipeline,
-      "warn",
-      "Content post needs a human editorial decision",
-      scoreText + "; AI-detection flags: " + flagText,
-    ),
-  ];
+  return contentHumanStopActions(
+    pipeline,
+    revisionItems,
+    scoreText + "; AI-detection flags: " + flagText,
+  );
 }
 
 function progressPipeline(
@@ -2130,7 +3466,7 @@ function progressPipeline(
     case "research_fanout":
       return progressResearchFanout(pipeline, stageThreads);
     case "spec_architect":
-      return progressSpecArchitect(pipeline, stageThreads);
+      return progressSpecArchitect(pipeline, stageThreads, event);
     case "plan_critic":
       return progressPlanCritic(pipeline, stageThreads);
     case "wave_exec":
@@ -2144,7 +3480,7 @@ function progressPipeline(
     case "recovery_architect":
       return progressRecoveryArchitect(pipeline, stageThreads);
     case "merge_judge":
-      return progressMergeJudge(pipeline, stageThreads, acceptedFindingIds);
+      return progressMergeJudge(pipeline, stageThreads, event, acceptedFindingIds);
     case "content_draft":
       return progressContentDraft(pipeline, stageThreads);
     case "content_voice_review":
@@ -2159,6 +3495,91 @@ function progressPipeline(
     case "failed":
       return [];
   }
+}
+
+function actionsForOrdinaryThreadEnd(
+  pipeline: HandoffPipelineRecord,
+  overlaidThreads: readonly HandoffStageThreadRecord[],
+  event: Extract<HandoffPlannerEvent, { type: "thread.failed" | "thread.archived" }>,
+  runtimeContext: HandoffTransitionRuntimeContext,
+): HandoffPlannerAction[] {
+  const record = overlaidThreads.find(candidate =>
+    candidate.pipelineId === pipeline.pipelineId && candidate.threadId === event.threadId) ?? null;
+  if (record === null || record.stage !== pipeline.stage) {
+    return [];
+  }
+  if (
+    record.stage === "spec_architect" ||
+    record.stage === "plan_critic" ||
+    record.stage === "merge_judge" ||
+    record.stage === "content_draft" ||
+    record.stage === "content_voice_review" ||
+    record.stage === "content_revise"
+  ) {
+    const retry = spawnBoundedStageRetryActions(
+      pipeline,
+      overlaidThreads,
+      record,
+      (event.type === "thread.failed"
+        ? event.error ?? "stage thread failed before producing a verdict"
+        : "stage thread archived before producing a verdict") +
+        "; retrying cleanly because no structured verdict was produced.",
+    );
+    if (retry !== null) {
+      return retry;
+    }
+  }
+  if (
+    record.stage === "research_fanout" ||
+    record.stage === "review_fanout"
+  ) {
+    return progressPipeline({ ...pipeline, status: "running" }, overlaidThreads, event, runtimeContext);
+  }
+  if (
+    event.type === "thread.failed" &&
+    isTransientExecutionError(event.error) &&
+    countLlmStageSpawns(overlaidThreads) < MAX_TOTAL_STAGE_SPAWNS &&
+    (
+      record.stage === "spec_architect" ||
+      record.stage === "plan_critic" ||
+      record.stage === "wave_exec" ||
+      record.stage === "merge_judge"
+    )
+  ) {
+    const baseKey = baseStageKeyOf(record.stageKey);
+    const retryCount = overlaidThreads.filter((r) => r.stageKey.startsWith(baseKey + ":retry")).length;
+    if (retryCount < MAX_TRANSIENT_RETRIES_PER_STAGE) {
+      const nextStageKey = baseKey + ":retry" + String(retryCount + 1);
+      const task = record.nodeId !== null
+        ? effectiveWaveTasks(pipeline).find((t) => t.nodeId === record.nodeId)
+        : undefined;
+      const promptContext: HandoffPromptContext = {
+        ...(task !== undefined ? { task } : {}),
+        error: "Transient failure on previous attempt (" + (event.error ?? "rate limit/timeout") + "); retrying cleanly.",
+      };
+      return [
+        makeSpawnAction(record.stage, pipeline, [{
+          stageKey: nextStageKey,
+          role: spawnRoleForExistingRecord(record),
+          modelRole: record.modelRole,
+          title: pipeline.title + " — " + (record.nodeId ?? record.modelRole) + " (retry " + String(retryCount + 1) + ")",
+          waveIndex: record.waveIndex,
+          nodeId: record.nodeId,
+          promptContext,
+        }]),
+      ];
+    }
+  }
+  if (record.stage === "wave_exec") {
+    return progressPipeline({ ...pipeline, status: "running" }, overlaidThreads, event, runtimeContext);
+  }
+  if (record.stage === "fixer" || record.stage === "recovery_architect") {
+    return progressPipeline({ ...pipeline, status: "running" }, overlaidThreads, event, runtimeContext);
+  }
+  const error = event.type === "thread.failed"
+    ? event.error ?? "stage thread failed"
+    : "stage thread archived while running";
+  return failPipelineActions(pipeline, error);
 }
 
 export function planNextHandoffTransition(
@@ -2180,9 +3601,18 @@ export function planNextHandoffTransition(
     const resumed: HandoffPipelineRecord = { ...pipeline, status: "running", error: null };
     const lastThread = stageThreads.length > 0 ? stageThreads[stageThreads.length - 1]! : null;
     if (lastThread === null) {
+      // No agent ever started: restart the stage the run stopped at. Rows stored before
+      // failedStage existed can only have stopped on the route's first stage.
+      const stage = pipeline.stage !== "failed"
+        ? pipeline.stage
+        : pipeline.failedStage ?? initialHandoffStageForRoute(
+          pipeline.routeKind,
+          effectivePipelineWorkType(pipeline),
+          pipeline.parallelResearchEnabled === true,
+        );
       return finish([
-        { type: "mark_status", status: "running", error: null },
-        ...progressPipeline(resumed, stageThreads, { type: "pipeline.started" }),
+        { type: "mark_status", stage, status: "running", error: null },
+        ...progressPipeline({ ...resumed, stage }, stageThreads, { type: "pipeline.started" }),
       ]);
     }
     if (lastThread.stage === "wave_exec") {
@@ -2220,7 +3650,14 @@ export function planNextHandoffTransition(
       const blockers = lastThread.blockers.length > 0 ? lastThread.blockers : [recordFailureReason(lastThread)];
       return finish([
         { type: "mark_status", status: "running", error: null },
-        ...spawnFixerActions(resumed, nextFixRound, blockers, recordFailureReason(lastThread)),
+        ...spawnFixerActions(
+          resumed,
+          nextFixRound,
+          blockers,
+          recordFailureReason(lastThread),
+          false,
+          { nodeId: lastThread.nodeId, waveIndex: lastThread.waveIndex },
+        ),
       ]);
     }
     if (lastThread.stage === "spec_architect" || lastThread.stage === "plan_critic") {
@@ -2243,11 +3680,18 @@ export function planNextHandoffTransition(
     const blockers = lastThread.blockers.length > 0 ? lastThread.blockers : [recordFailureReason(lastThread)];
     return finish([
       { type: "mark_status", status: "running", error: null },
-      ...spawnFixerActions(resumed, nextFixRound, blockers, recordFailureReason(lastThread)),
+      ...spawnFixerActions(
+        resumed,
+        nextFixRound,
+        blockers,
+        recordFailureReason(lastThread),
+        false,
+        { nodeId: lastThread.nodeId, waveIndex: lastThread.waveIndex },
+      ),
     ]);
   }
   if (event.type === "manual.advance") {
-    if (pipeline.status !== "awaiting_human") {
+    if (pipeline.status !== "awaiting_human" || pipeline.humanStopReason === "infrastructure_offline") {
       return [];
     }
     if (pipeline.stage === "plan_critic" && effectiveWaveTasks(pipeline).length > 0) {
@@ -2300,78 +3744,36 @@ export function planNextHandoffTransition(
     return finish(completePipelineActions(pipeline, "human operator advanced the merge decision"));
   }
   if (pipeline.status === "awaiting_human" || pipeline.status === "paused") {
+    if (pipeline.status === "paused" && event.type === "thread.infrastructure_interrupted") {
+      return finish(infrastructureInterruptionActions(
+        pipeline, overlayEventOutcome(stageThreads, event), { ...event, hostConnected: false }, runtimeContext,
+      ));
+    }
     if (event.type !== "manual.resume" || pipeline.status !== "paused") {
       return [];
     }
   }
 
   const overlaidThreads = overlayEventOutcome(stageThreads, event);
-  if (event.type === "thread.failed" || event.type === "thread.archived") {
-    const record = overlaidThreads.find(candidate =>
-      candidate.pipelineId === pipeline.pipelineId && candidate.threadId === event.threadId) ?? null;
-    if (record === null || record.stage !== pipeline.stage) {
-      return [];
-    }
-    if (
-      record.stage === "research_fanout" ||
-      (record.stage === "review_fanout" && event.type === "thread.failed")
-    ) {
-      return finish(progressPipeline({ ...pipeline, status: "running" }, overlaidThreads, event, runtimeContext));
-    }
-    if (
-      event.type === "thread.failed" &&
-      isTransientExecutionError(event.error) &&
-      countLlmStageSpawns(overlaidThreads) < MAX_TOTAL_STAGE_SPAWNS &&
-      (
-        record.stage === "spec_architect" ||
-        record.stage === "plan_critic" ||
-        record.stage === "wave_exec" ||
-        record.stage === "merge_judge"
-      )
-    ) {
-      const baseKey = baseStageKeyOf(record.stageKey);
-      const retryCount = overlaidThreads.filter((r) => r.stageKey.startsWith(baseKey + ":retry")).length;
-      if (retryCount < MAX_TRANSIENT_RETRIES_PER_STAGE) {
-        const nextStageKey = baseKey + ":retry" + String(retryCount + 1);
-        const task = record.nodeId !== null
-          ? effectiveWaveTasks(pipeline).find((t) => t.nodeId === record.nodeId)
-          : undefined;
-        const promptContext: HandoffPromptContext = {
-          ...(task !== undefined ? { task } : {}),
-          error: "Transient failure on previous attempt (" + (event.error ?? "rate limit/timeout") + "); retrying cleanly.",
-        };
-        const retryRole: HandoffSpawnThreadPlan["role"] =
-          record.role === "pm-readonly" ||
-          record.role === "research-readonly" ||
-          record.role === "docs-writer" ||
-          record.role === "code-worker" ||
-          record.role === "critic"
-            ? record.role
-            : "code-worker";
-        return finish([
-          makeSpawnAction(record.stage, pipeline, [{
-            stageKey: nextStageKey,
-            role: retryRole,
-            modelRole: record.modelRole,
-            title: pipeline.title + " — " + (record.nodeId ?? record.modelRole) + " (retry " + String(retryCount + 1) + ")",
-            waveIndex: record.waveIndex,
-            nodeId: record.nodeId,
-            promptContext,
-          }]),
-        ]);
+  if (event.type === "thread.infrastructure_interrupted") {
+    return finish(infrastructureInterruptionActions(pipeline, overlaidThreads, event, runtimeContext));
+  }
+  if (event.type === "infrastructure.wait_check") {
+    return finish(progressInfrastructureWaitCheck(pipeline, overlaidThreads, event));
+  }
+  // A failed row with a pending host wait is not a verdict. A sibling may still
+  // report an owner boundary, but must not advance the wave or fanout.
+  if (Object.keys(pipeline.infrastructureWaits ?? {}).length > 0) {
+    if (event.type === "thread.idle") {
+      const peer = overlaidThreads.find(record => record.threadId === event.threadId && record.stage === pipeline.stage);
+      if (peer !== undefined && peer.verdict !== "pass") {
+        return ownerOnlyStopActions(pipeline, peer.blockers, pipeline.stage, "Parallel work") ?? [];
       }
     }
-    const fixBudget = resolveFixTierBudget(pipeline).totalBudget;
-    if (record.stage === "fixer" && pipeline.fixRound < fixBudget) {
-      const error = event.type === "thread.failed"
-        ? event.error ?? "fixer thread failed"
-        : "fixer thread archived while running";
-      return finish(spawnFixerActions(pipeline, pipeline.fixRound + 1, record.blockers, error, true));
-    }
-    const error = event.type === "thread.failed"
-      ? event.error ?? "stage thread failed"
-      : "stage thread archived while running";
-    return finish(failPipelineActions(pipeline, error));
+    return [];
+  }
+  if (event.type === "thread.failed" || event.type === "thread.archived") {
+    return finish(actionsForOrdinaryThreadEnd(pipeline, overlaidThreads, event, runtimeContext));
   }
 
   return finish(progressPipeline({ ...pipeline, status: "running" }, overlaidThreads, event, runtimeContext));

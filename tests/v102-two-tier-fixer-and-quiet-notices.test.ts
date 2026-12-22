@@ -249,7 +249,7 @@ describe("v1.0.2 two-tier N-coder -> M-fixer escalation, quiet notices, Node ski
     }
   });
 
-  it("suppresses info completion notices in errors-and-human mode while keeping error/warn alerts", async () => {
+  it("sends mandatory completion notices in errors-and-human mode while keeping error/warn alerts", async () => {
     const db = new Database(":memory:");
     const bb = createInMemoryBbMock(db);
     const repo = createHandoffSqliteRepo(bb);
@@ -281,7 +281,7 @@ describe("v1.0.2 two-tier N-coder -> M-fixer escalation, quiet notices, Node ski
       }),
     });
 
-    // 1. Clean research pipeline finishes with info notice -> MUST NOT spam parent chat!
+    // 1. Clean research pipeline finishes with a mandatory completion notice even in errors-and-human mode.
     const started = await driver.startPipeline({
       runId: "run_quiet_info_complete",
       projectId: "proj_quiet",
@@ -301,9 +301,32 @@ describe("v1.0.2 two-tier N-coder -> M-fixer escalation, quiet notices, Node ski
       lastAssistantText: "HANDOFF_STATUS: pass\nHANDOFF_SUMMARY: Research complete.\nHANDOFF_BLOCKERS: []",
     });
     expect(driver.getStatus({ runId: "run_quiet_info_complete" }).pipeline?.status).toBe("completed");
-    expect(notifyThread).not.toHaveBeenCalled();
+    expect(notifyThread).toHaveBeenCalledTimes(1);
+    expect(notifyThread.mock.calls[0]?.[0]).toMatchObject({
+      threadId: "thr_parent_quiet",
+      title: "Autonomous handoff completed",
+      level: "info",
+    });
 
-    // 2. Failed pipeline emits error notice -> MUST still notify parent chat!
+    // 2. A worker crash now starts an autonomous closing round instead of an instant failure notice.
+    await driver.startPipeline({
+      runId: "run_crash_closing_recovery",
+      projectId: "proj_quiet",
+      parentThreadId: "thr_parent_quiet",
+      routeKind: "research",
+      title: "Crash recovery check",
+      goal: "Verify crash recovery stays autonomous and quiet",
+      pilotFirstRequired: false,
+    });
+    await driver.handleThreadFailed({
+      threadId: "thr_stage_2",
+      error: "simulated crash",
+    });
+    expect(driver.getStatus({ runId: "run_crash_closing_recovery" }).pipeline?.status).toBe("running");
+    expect(driver.getStatus({ runId: "run_crash_closing_recovery" }).pipeline?.closingRound).toBe(1);
+    expect(notifyThread).toHaveBeenCalledTimes(1);
+
+    // 3. A No-Go stop still emits an error notice -> MUST still notify parent chat!
     await driver.startPipeline({
       runId: "run_loud_error_alert",
       projectId: "proj_quiet",
@@ -313,12 +336,16 @@ describe("v1.0.2 two-tier N-coder -> M-fixer escalation, quiet notices, Node ski
       goal: "Verify failure alerts still reach parent chat",
       pilotFirstRequired: false,
     });
-    await driver.handleThreadFailed({
-      threadId: "thr_stage_2",
-      error: "simulated crash",
+    await driver.handleThreadIdle({
+      threadId: "thr_stage_4",
+      lastAssistantText: [
+        "HANDOFF_STATUS: blocked",
+        "HANDOFF_SUMMARY: Cannot continue safely.",
+        'HANDOFF_BLOCKERS: ["Continuing would cause data loss in the production database"]',
+      ].join("\n"),
     });
-    expect(notifyThread).toHaveBeenCalledTimes(1);
-    expect(notifyThread.mock.calls[0]?.[0]).toMatchObject({
+    expect(notifyThread).toHaveBeenCalledTimes(2);
+    expect(notifyThread.mock.calls.at(-1)?.[0]).toMatchObject({
       threadId: "thr_parent_quiet",
       level: "error",
     });
