@@ -4,6 +4,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { HandoffPipelineRecord, HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
 import {
   buildHierarchicalStagePrompt,
+  detectStage0ProjectChecks,
   evaluateAutonomyTrackRecord,
   evaluateHandoffAutoTriage,
 } from "@/src/modules/execution-pool";
@@ -160,6 +161,37 @@ describe("v1.7.0 three-tier routing, coder diet, code-intelligence prompts, and 
       task: { ...pipeline.waveTasks[0]!, workType: "frontend-design" },
     });
     expect(smallUiFixPrompt).not.toContain("Recommended skills for this workType: modern-web-guidance");
+    expect(smallUiFixPrompt).toContain("Do NOT launch ego-browser");
+
+    const uiFeature = makePipeline({ routeKind: "feature", workType: "frontend-design" });
+    const uiFeaturePrompt = buildHierarchicalStagePrompt("wave_exec", uiFeature, {
+      task: { ...pipeline.waveTasks[0]!, workType: "frontend-design" },
+    });
+    expect(uiFeaturePrompt).toContain("ONE batched ego-browser (ego-lite) verification pass");
+    expect(uiFeaturePrompt).toContain("HANDOFF_FRICTION:");
+    expect(uiFeaturePrompt).toContain("do NOT run git push");
+
+    expect(architectPrompt).toContain("1-5 focused executable wave tasks");
+
+    const fixVisualCritic = buildHierarchicalStagePrompt("review_fanout", smallUiFix, {
+      criticKind: "visual-critic",
+    });
+    expect(fixVisualCritic).toContain("do NOT block solely for missing browser screenshots");
+
+    const mergePrompt = buildHierarchicalStagePrompt("merge_judge", pipeline);
+    expect(mergePrompt).toContain("Non-blocking [advisory] prose notes do NOT disqualify green");
+
+    const stage0WithBuild = detectStage0ProjectChecks(
+      JSON.stringify({
+        scripts: {
+          typecheck: "tsc --noEmit",
+          lint: "eslint .",
+          test: "vitest run",
+          build: "bb plugin build .",
+        },
+      }),
+    );
+    expect(stage0WithBuild.map((c) => c.id)).toEqual(["typecheck", "lint", "test", "build"]);
 
     const criticPrompt = buildHierarchicalStagePrompt("review_fanout", pipeline, {
       criticKind: "code-critic",

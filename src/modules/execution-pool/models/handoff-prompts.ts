@@ -702,10 +702,21 @@ function structuredOutputLines(stage: HandoffStage): string[] {
       "After the required lines, emit HANDOFF_WAVE_TASKS: followed by a valid JSON array. Every item must include nodeId, title, prompt, waveIndex, ownsPaths, dependsOn, workType, and optionally isPilot.",
     );
   }
+  if (
+    stage === "wave_exec" ||
+    stage === "fixer" ||
+    stage === "recovery_architect" ||
+    stage === "review_fanout" ||
+    stage === "spec_architect"
+  ) {
+    lines.push(
+      "Optional: if you hit a repeated repo, tooling, or CI snag worth automating, append HANDOFF_FRICTION: [\"<concise snag>\"] after HANDOFF_BLOCKERS.",
+    );
+  }
   return lines;
 }
 
-function criticMission(criticKind: string): string[] {
+function criticMission(criticKind: string, routeKind: HandoffRouteKind = "feature"): string[] {
   const sharedWorkspaceRule =
     "Inspect only the relevant changed files listed in the Stage-0 manifest directly inside the shared workspace using your available read-only tools (targeted read_file, grep/glob, or read-only inspection; do not run shell commands if Bash is denied by role policy); do not expect raw multi-file diffs inline in <handoff_context>. Code Intelligence First: when gitnexus (detect_changes, impact, context) or repowise (get_change_risk, get_symbol) MCP tools are available, call them first to inspect blast radius in one shot instead of reading untouched files or running ad-hoc JS loops. Put only genuine actionable blockers in HANDOFF_BLOCKERS; keep non-blocking advisories or style notes in prose (or prefix them with [advisory]).";
   if (criticKind === "spec-critic") {
@@ -742,8 +753,14 @@ function criticMission(criticKind: string): string[] {
       "Cold review ray: visual-critic.",
       sharedWorkspaceRule,
       "Inspect layout overflow, overlap, clipping, responsive desktop and mobile viewports, visual hierarchy, focus states, empty/loading/error states, contrast, and accessibility-critical interactions.",
-      "Require viewport-specific evidence for material UI claims; do not rewrite copy or audit backend architecture.",
-      "Block only user-visible defects or missing responsive evidence, not subjective aesthetic preferences.",
+      ...(routeKind === "feature"
+        ? [
+            "Audit the upstream worker's ego-browser verification evidence alongside the changed CSS/TSX/HTML files; do not rewrite copy or audit backend architecture.",
+            "Block only concrete user-visible defects or unverified major screen/layout changes — never subjective aesthetic preferences.",
+          ]
+        : [
+            "For localized fix tasks, verify the changed CSS/TSX/HTML statically against the Stage-0 result; do NOT block solely for missing browser screenshots when the change is statically verifiable and Stage-0 passed.",
+          ]),
     ];
   }
   if (criticKind === "content-editor") {
@@ -764,7 +781,7 @@ function criticMission(criticKind: string): string[] {
 function researchRayMission(ray: string): string[] {
   const common = [
     "You are a read-only parallel research worker. Do NOT create, edit, delete, or commit any files.",
-    "Code Intelligence First: start with repowise (search_codebase, get_overview, get_context), gitnexus (query, context, impact), and ast-grep outline before falling back to raw rg/fd/sed scans.",
+    "Code Intelligence First: start with repowise (search_codebase, get_overview, get_context) and gitnexus (query, context, impact) MCP tools plus built-in read/grep/glob tools (do not attempt shell commands if Bash is denied by role policy).",
     "Write your concise structured findings (exact file:line map, key symbols/contracts, and open questions) BEFORE the HANDOFF_STATUS lines so downstream coders do not re-read files blindly.",
     "Never invent files, symbols, or facts; explicitly mark anything unverified.",
   ];
@@ -812,7 +829,7 @@ function stageMission(
         ? "Stage: spec architect (targeted revision round " + String(revRound) + "/2)."
         : "Stage: spec architect.",
       "First inspect the supplied project passport summary, wiki facts, architecture constraints, No-Gos, and any 3-ray parallel research reports (research-arch, research-patterns, research-deps) in <handoff_context>; do not plan in a vacuum.",
-      "Shared Plan Contract Ruler (same checklist used by plan_critic): decompose the goal into 2-5 focused executable wave tasks. Keep EACH task prompt lean (400-1800 characters; hard target <= 2400 characters) with strictly 4 fields: (1) Goal (observable outcome), (2) Files & Boundaries (ownsPaths + non-goals), (3) Key External/API Contracts & Invariants only, (4) Exact Verification Command.",
+      "Shared Plan Contract Ruler (same checklist used by plan_critic): decompose the goal into 1-5 focused executable wave tasks (use 1 single task when the feature is small or localized; split into parallel tasks only when files/modules are genuinely independent). Keep EACH task prompt lean (400-1800 characters; hard target <= 2400 characters) with strictly 4 fields: (1) Goal (observable outcome), (2) Files & Boundaries (ownsPaths + non-goals), (3) Key External/API Contracts & Invariants only, (4) Exact Verification Command.",
       "Plan Diet (CRITICAL): NEVER pre-write full implementation code, helper bodies, internal mocking mechanics, or verbose essays inside task prompts. Coders and code-critics own code-level details; plans own contracts, boundaries, wave order, and verification commands.",
       "No Redundant Verification Waves (CRITICAL): NEVER create a standalone final \"verify\", \"integration-verify\", \"smoke-test\", or \"run-tests-and-push\" wave node. Deterministic Stage-0 automatically runs typecheck, lint, tests, and diff checks right after the last implementation wave in seconds. Every wave node must own real source, config, doc, or test edits.",
       "Code Intelligence First: when 3-ray research findings are absent, use repowise (get_overview, search_codebase), gitnexus (context, impact), and ast-grep outline to confirm real file paths and exports before finalizing ownsPaths.",
@@ -852,6 +869,8 @@ function stageMission(
       effective === "content-post" ||
       effective === "marketing-ads" ||
       (effective === "frontend-design" && pipeline.routeKind === "feature");
+    const needsUiBrowserProof =
+      effective === "frontend-design" && pipeline.routeKind === "feature";
     return [
       "Stage: wave execution worker.",
       "Act as the " + profile.workerModelRole + " specialist for workType " + effective + ".",
@@ -859,8 +878,16 @@ function stageMission(
       ...(needsStyleSkills
         ? ["Use the recommended skills when available: " + profile.recommendedSkills.join(", ") + "."]
         : []),
-      "Coder Diet & Code Intelligence First (CRITICAL): reuse the file:line map from upstream research/dependencies instead of re-scanning the repo. Use ast-grep outline <file> before reading files over 150 lines, gitnexus (context/impact) before editing shared exports, and repowise (search_codebase) instead of blind directory scans or sequential sed/cat dumps. Do NOT browse unrelated skill folders or launch ego-browser unless the goal explicitly asks for live browser QA.",
-      "Single Narrow Verification: run ONE focused verification command covering your slice (targeted test file + typecheck) instead of repeating full-repo suites or multiple redundant scripts; Stage-0 runs the full gate automatically right after waves.",
+      "Coder Diet & Code Intelligence First (CRITICAL): reuse the file:line map from upstream research/dependencies instead of re-scanning the repo. Use ast-grep outline <file> before reading files over 150 lines, gitnexus (context/impact) before editing shared exports, and repowise (search_codebase) instead of blind directory scans or sequential sed/cat dumps. Never use ego-browser for exploratory code/DOM hunting before reading source, and do not browse unrelated skill folders.",
+      ...(needsUiBrowserProof
+        ? [
+            "UI Browser Verification: after editing user-facing UI, run ONE batched ego-browser (ego-lite) verification pass (desktop + mobile viewport check and zero console/runtime errors) so visual-critic has real rendered proof — never run repetitive exploratory browser loops.",
+          ]
+        : [
+            "Do NOT launch ego-browser on non-UI or trivial fix slices unless the goal explicitly asks for live browser QA.",
+          ]),
+      "Single Narrow Verification: run ONE focused verification command covering your slice (targeted test file + typecheck) instead of repeating full-repo suites or multiple redundant scripts; Stage-0 automatically runs the full typecheck, lint, test, and build gate right after waves.",
+      "Git Boundary: do NOT run git push, open pull requests, or switch branches — leave clean edits on the active workspace/worktree branch for Stage-0 and the orchestrator's delivery step.",
       "Verdict contract (CRITICAL): return HANDOFF_STATUS: pass when your assigned ownsPaths slice and its slice-scoped checks pass. Mention any pre-existing out-of-scope repo warnings (e.g. untouched folders) or future owner rollout/deploy prerequisites in HANDOFF_SUMMARY rather than HANDOFF_STATUS: blocked, so Stage-0, cold critics, and Merge Judge evaluate them cleanly. Use HANDOFF_STATUS: blocked ONLY when a missing secret, missing access, or contradictory requirement literally prevents completing or verifying your own assigned slice.",
       "Explicitly list anything unverified. Zero fabricated checks, zero invented output, zero claims without evidence.",
     ];
@@ -873,7 +900,7 @@ function stageMission(
     ];
   }
   if (stage === "review_fanout") {
-    return criticMission(context.criticKind ?? "unknown");
+    return criticMission(context.criticKind ?? "unknown", pipeline.routeKind);
   }
   if (stage === "fixer") {
     const hasTwoTier =
@@ -902,7 +929,7 @@ function stageMission(
       "Repair the smallest root cause of the verified blockers in <handoff_context>.",
       "Code Intelligence First: jump directly to the cited file:line (use ast-grep outline on large files and gitnexus impact before changing shared signatures) instead of dumping unrelated files.",
       "Do not weaken tests, hide failures, rewrite unaffected slices, expand scope, or use blanket refactors to make the gate pass.",
-      "Run ONE narrow meaningful verification command covering the fix and report command plus exit-code evidence.",
+      "Run ONE narrow meaningful verification command covering the fix and report command plus exit-code evidence. Do NOT run git push, open pull requests, or switch branches.",
     ];
   }
   if (stage === "recovery_architect") {
@@ -920,7 +947,7 @@ function stageMission(
       "Synthesize the full upstream evidence ledger; do not trust summaries that lack verification evidence.",
       "Score Qodo's three orthogonal risk axes explicitly: Potential Damage, Blast Radius, and Behavioral Complexity.",
       "Treat unknown or missing evidence as red risk, never as neutral.",
-      "Choose HANDOFF_LANE green only for clean low-risk evidence, yellow for usable evidence requiring human review, and red for unsafe or unknown risk.",
+      "Green Bar (CRITICAL): when Stage-0 passed (typecheck, lint, test, build, secret scan) AND all review critics returned pass with zero unresolved actionable blockers, choose HANDOFF_LANE: green for low/medium-risk work so autonomous delivery completes cleanly. Non-blocking [advisory] prose notes do NOT disqualify green. Reserve yellow for unresolved actionable blockers, high-risk zones (payments/auth/migrations/prod deploy), or genuinely missing verification of changed behavior; choose red for unsafe or unknown risk.",
     ];
   }
   if (stage === "content_draft") {

@@ -42,3 +42,12 @@ Even after `v1.5.0` and `v1.6.0` hardened review filtering and resilience, live 
 - Localized low-risk features drop 3 research threads immediately, earned low-risk fixes drop review + judge threads, and plans stop wasting 1–7 minutes on redundant verification waves.
 - Coders and critics start with RepoWise/GitNexus/`ast-grep` maps instead of blind `sed` loops.
 - Deleted parent threads no longer leak managed git worktrees, and users can preview changed files or jump to the pipeline sidebar in one click.
+
+## Amendment (`v1.7.1`, 2026-12-22)
+
+Full end-to-end prompt audit & Stage-0 completeness fixes:
+- Added automatic `npm run build` execution to deterministic Stage-0 (`stage0-checks.ts`) alongside `typecheck`, `lint`, and `test`.
+- Added optional `HANDOFF_FRICTION:` instruction to `structuredOutputLines()` so `friction_log` is actually populated by stage agents.
+- Split `ego-browser` (ego-lite) policy: forbids exploratory DOM hunting before reading code, requires one batched `ego-browser` verification pass on `feature` + `frontend-design` tasks, and aligns `visual-critic` on `fix` tasks so it does not falsely block for missing screenshots.
+- Clarified `merge_judge` Green Bar so passing Stage-0 + passing critics with only `[advisory]` prose advance cleanly to `green` instead of false `yellow` pauses.
+- Changed `spec_architect` task count floor from `2-5` to `1-5` so small features are not artificially split, added explicit `git push`/branch-switch guardrails in `wave_exec`/`fixer`, removed shell advice from Bash-disabled `research_fanout`, and synced parent PM `buildDialogModeInstructions` with 3-tier routing.

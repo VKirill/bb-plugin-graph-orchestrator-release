@@ -1,5 +1,5 @@
 export interface Stage0CheckSpec {
-  id: "typecheck" | "lint" | "test";
+  id: "typecheck" | "lint" | "test" | "build";
   label: string;
   argv: string[];
   timeoutMs: number;
@@ -74,6 +74,14 @@ export function detectStage0ProjectChecks(packageJsonRaw: string | null | undefi
       label: "npm test",
       argv: ["npm", "test"],
       timeoutMs: 60000,
+    });
+  }
+  if (isRunnableScript(record["build"])) {
+    checks.push({
+      id: "build",
+      label: "npm run build",
+      argv: ["npm", "run", "build"],
+      timeoutMs: 90000,
     });
   }
 

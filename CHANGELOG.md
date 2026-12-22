@@ -6,6 +6,26 @@ Format: `[version] — YYYY-MM-DD` · Every release MUST update this file and re
 
 ---
 
+## [1.7.1] — 2026-12-22
+
+### Why this release exists
+Owner requested a full end-to-end prompt audit after catching two verification gaps in `v1.7.0`. The audit uncovered six prompt contradictions/omissions plus missing `npm run build` in Stage-0. See [ADR-008](docs/adr/ADR-008-routing-coder-diet-code-intel-and-sdk.md).
+
+### Added
+- **Deterministic `npm run build` in Stage-0 (`stage0-checks.ts`):** Stage-0 now runs `npm run build` (90s timeout, skipping watch scripts) automatically after `typecheck`, `lint`, and `test` whenever `package.json` defines a runnable `build` script.
+- **`HANDOFF_FRICTION:` Output Contract (`handoff-prompts.ts`):** Added optional `HANDOFF_FRICTION: ["<concise snag>"]` line to `structuredOutputLines()` so workers/critics actually populate the `friction_log` table wired in `v1.6.0`/`v1.7.0`.
+
+### Changed
+- **Full Prompt Audit & Contradiction Fixes (`handoff-prompts.ts`, `onboarding.ts`):**
+  - Split `ego-browser` policy: forbids exploratory DOM hunting before reading code, while instructing `feature` + `frontend-design` workers to run ONE batched `ego-browser` (ego-lite) verification pass after edits so `visual-critic` has real rendered proof.
+  - Aligned `visual-critic` on `fix` routes so it verifies statically instead of blocking for missing browser screenshots when Stage-0 passed.
+  - Clarified `merge_judge` Green Bar: when Stage-0 passed and all critics returned `pass` with zero actionable blockers (non-blocking `[advisory]` notes do not disqualify green), choose `HANDOFF_LANE: green` so autonomous handoff completes instead of false-yellowing.
+  - Allowed `spec_architect` to emit `1-5` tasks (previously forced `2-5`), preventing artificial splits on small localized features.
+  - Added explicit `Git Boundary` in `wave_exec`/`fixer` forbidding premature `git push`, PR creation, or branch switching.
+  - Removed misleading shell-command advice (`rg`/`fd`/`sed`) from Bash-disabled `research_fanout` prompts and updated parent PM `buildDialogModeInstructions` to reflect `v1.7.0` 3-tier routing.
+
+---
+
 ## [1.7.0] — 2026-12-22
 
 ### Why this release exists
