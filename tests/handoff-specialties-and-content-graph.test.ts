@@ -533,7 +533,7 @@ describe("2026-2027 hierarchical stage prompts", () => {
     const contextMatch = prompt.match(/<handoff_context>\n([\s\S]*?)\n<\/handoff_context>/);
     expect(contextMatch).not.toBeNull();
     expect(contextMatch?.[1]?.length ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(21000);
-    expect(prompt).toContain("handoff_context truncated to 14000 characters");
+    expect(prompt).toMatch(/background shortened to \d+ characters/);
   });
 
   it("inherits pipeline workType when waveTasks omit workType on startPipeline", async () => {

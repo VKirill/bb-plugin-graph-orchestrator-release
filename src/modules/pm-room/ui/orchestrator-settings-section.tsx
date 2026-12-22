@@ -625,7 +625,7 @@ export function OrchestratorSettingsSection(): React.JSX.Element {
               type="number"
               min={0}
               max={10}
-              value={settings.coderFixAttempts ?? 2}
+              value={settings.coderFixAttempts ?? 1}
               disabled={disabled}
               onChange={(event) =>
                 patchSettings({
@@ -642,7 +642,7 @@ export function OrchestratorSettingsSection(): React.JSX.Element {
               type="number"
               min={0}
               max={10}
-              value={settings.fixerEscalationAttempts ?? 2}
+              value={settings.fixerEscalationAttempts ?? 1}
               disabled={disabled}
               onChange={(event) =>
                 patchSettings({

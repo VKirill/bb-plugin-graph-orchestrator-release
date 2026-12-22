@@ -1,6 +1,9 @@
+import { createHash } from "node:crypto";
+import { isRunWorkspacePath } from "@/src/contracts/run-workspace-schemas";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type Database from "better-sqlite3";
 import { z } from "zod";
+import { agentAccessPolicy, readingAgentSource, type AgentAccess, type AgentAccessPolicy } from "../../models/agent-access";
 import {
   detectVkCapabilities,
   resolveRuntimeMode,
@@ -95,6 +98,7 @@ export interface SpawnKeyedThreadParams {
   model?: string;
   reasoningLevel?: string;
   serviceTier?: string;
+  access?: AgentAccess;
 }
 
 export interface SpawnKeyedThreadResult {
@@ -243,50 +247,31 @@ export interface ProbeEnvCatalogKeysParams {
   signal?: AbortSignal;
 }
 
-export interface CreateManagedWorktreeParams {
+export interface ConnectWorkingCopyParams {
   projectId: string;
-  hostId?: string;
-  branchName: string;
+  hostId: string;
+  path: string;
   name: string;
   signal?: AbortSignal;
 }
 
-export interface CreateManagedWorktreeResult {
+export interface ConnectWorkingCopyResult {
   ok: boolean;
   environmentId: string | null;
-  workspacePath: string | null;
-  hostId: string | null;
-  branchName: string | null;
+  /** True when this BB cannot connect folders at all, so another attempt is useless. */
+  unsupported: boolean;
   error?: string;
 }
 
-export interface CleanupManagedWorktreeParams {
+export interface DisconnectWorkingCopyParams {
   environmentId: string;
   signal?: AbortSignal;
 }
 
-export interface CleanupManagedWorktreeResult {
+export interface DisconnectWorkingCopyResult {
   ok: boolean;
   archivedThreads: number;
-  deleted: boolean;
   error?: string;
-}
-
-export interface ManagedWorktreeSummary {
-  environmentId: string;
-  projectId: string | null;
-  hostId: string | null;
-  path: string | null;
-  branchName: string | null;
-  name: string | null;
-  status: string;
-}
-
-export interface ListManagedWorktreesParams {
-  projectId?: string;
-  hostId?: string;
-  limit?: number;
-  signal?: AbortSignal;
 }
 
 export interface BbRuntimeRepoOptions {
@@ -324,9 +309,8 @@ export interface BbRuntimeRepo {
   inspectThreadCompletion(params: InspectThreadCompletionParams): Promise<ThreadCompletionSnapshot>;
   resolveEnvironmentWorkspace(params: ResolveEnvironmentWorkspaceParams): Promise<ResolvedEnvironmentWorkspace>;
   resolveProjectWorkspace(params: ResolveProjectWorkspaceParams): Promise<ResolvedProjectWorkspace>;
-  createManagedWorktree(params: CreateManagedWorktreeParams): Promise<CreateManagedWorktreeResult>;
-  cleanupManagedWorktree(params: CleanupManagedWorktreeParams): Promise<CleanupManagedWorktreeResult>;
-  listManagedWorktrees(params?: ListManagedWorktreesParams): Promise<ManagedWorktreeSummary[]>;
+  connectWorkingCopy(params: ConnectWorkingCopyParams): Promise<ConnectWorkingCopyResult>;
+  disconnectWorkingCopy(params: DisconnectWorkingCopyParams): Promise<DisconnectWorkingCopyResult>;
   updateThreadPluginMetadata(params: UpdateThreadPluginMetadataParams): Promise<boolean>;
   probeEnvCatalogKeys(params: ProbeEnvCatalogKeysParams): Promise<Record<string, EnvCatalogKeyStatus>>;
   getEnvCatalogSecret(name: string, signal?: AbortSignal): Promise<string | null>;
@@ -799,17 +783,15 @@ const VK_WORKER_ALLOWED_PLUGINS = [
 
 interface VkWireRequiredSessionPolicy {
   version: 1;
-  policy: {
-    bbPlugins?: {
-      mode: "allow" | "deny";
-      names: string[];
-    };
-  };
+  policy: Partial<AgentAccessPolicy>;
 }
 
-function toVkWireRequiredSessionPolicy(raw: unknown): VkWireRequiredSessionPolicy | undefined {
+function toVkWireRequiredSessionPolicy(raw: unknown, access?: AgentAccess): VkWireRequiredSessionPolicy | undefined {
   if (raw === undefined || raw === null || typeof raw !== "object") {
     return undefined;
+  }
+  if (access !== undefined) {
+    return { version: 1, policy: agentAccessPolicy(access) };
   }
   const rec = raw as Record<string, unknown>;
   if (rec["version"] === 1 && typeof rec["policy"] === "object" && rec["policy"] !== null) {
@@ -828,15 +810,28 @@ function toVkWireRequiredSessionPolicy(raw: unknown): VkWireRequiredSessionPolic
   };
 }
 
-function isVkRequiredPolicyUnsupportedError(error: unknown): boolean {
+/** BB refuses the profile unless the hash matches: SHA-256 over the JSON with sorted keys. */
+function preparedReadingAgent(instructions: string): Record<string, unknown> {
+  const source = readingAgentSource(instructions);
+  return { ...source, sourceHash: createHash("sha256").update(JSON.stringify(source)).digest("hex") };
+}
+
+/** Providers whose threads BB can limit. For them a bare HTTP 500 is a real fault, not a refused limit. */
+const PROVIDERS_WITH_LIMITS: ReadonlySet<string> = new Set([
+  "claude-code", "codex", "acp-opencode", "acp-cursor", "devin", "zcode", "acp-antigravity", "opencode2",
+]);
+
+/** What a failed start says about the limits: `unclear` is worth asking once more with the same ones. */
+function readLimitError(error: unknown, providerId: string | undefined): "refused" | "unclear" | "other" {
   const message = error instanceof Error ? error.message : String(error);
-  return (
-    message.includes("vk_required_session_policy_unsupported_") ||
-    message.includes("vk_required_session_policy_unsupported") ||
-    // bb-app 0.52.0-vk throws raw Error("vk_required_session_policy_unsupported_provider")
-    // inside threads.create, which its HTTP layer surfaces as HTTP 500: Internal server error.
-    message.includes("HTTP 500: Internal server error")
-  );
+  if (message.includes("vk_required_session_policy_unsupported") || message.includes("vk_compiled_main_agent_")) {
+    return "refused";
+  }
+  // bb-app 0.52.0-vk hides "vk_required_session_policy_unsupported_provider" behind this text. Taking
+  // every 500 for it would start an agent without its limits after any short fault of BB.
+  if (!message.includes("HTTP 500: Internal server error")) return "other";
+  const provider = providerId?.trim() ?? "";
+  return provider === "" ? "unclear" : PROVIDERS_WITH_LIMITS.has(provider) ? "other" : "refused";
 }
 
 function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<string, unknown> {
@@ -920,7 +915,14 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
       const prompt = typeof spawnOptions["prompt"] === "string" ? spawnOptions["prompt"] : "";
       const vkWirePolicy = toVkWireRequiredSessionPolicy(
         spawnOptions["experimental_vkRequiredSessionPolicy"],
+        params.access,
       );
+      // Only Claude Code takes a prepared agent, and only there can a shell be withheld.
+      const readingAgent =
+        vkWirePolicy !== undefined && params.access === "review" && params.providerId?.trim() === "claude-code" &&
+          asFn(asRecord(safeRead(() => bb.agents))?.["experimental_vkCompiledMainAgent"]) !== undefined
+          ? preparedReadingAgent(ROLE_POLICY_PROFILES[params.role].instructions)
+          : undefined;
       const vkQuietChild = spawnOptions["experimental_vkQuietChild"];
       const parentThreadId =
         typeof params.parentThreadId === "string" && params.parentThreadId.trim() !== ""
@@ -928,7 +930,7 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
           : undefined;
       const parentNotifications =
         params.parentNotifications ?? (parentThreadId !== undefined ? "off" : undefined);
-      const buildVkPayload = (includePolicy: boolean): Record<string, unknown> => ({
+      const buildVkPayload = (includePolicy: boolean, includeAgent: boolean): Record<string, unknown> => ({
         key: params.threadKey,
         ...(projectId !== "" ? { projectId } : {}),
         ...(parentThreadId !== undefined ? { parentThreadId } : {}),
@@ -948,6 +950,7 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
         ...(includePolicy && vkWirePolicy !== undefined
           ? { experimental_vkRequiredSessionPolicy: vkWirePolicy }
           : {}),
+        ...(includeAgent ? { experimental_vkCompiledMainAgent: readingAgent } : {}),
       });
       const inflightQueue = projectId !== "" ? (pendingSpawnRolesByProject.get(projectId) ?? []) : null;
       if (inflightQueue !== null) {
@@ -958,24 +961,38 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
         vkWirePolicy !== undefined ? params.spawnResult.policyEnforcement : "stock-advisory";
       let raw: unknown;
       try {
-        try {
-          raw = await vkSpawnKeyed(buildVkPayload(vkWirePolicy !== undefined));
-        } catch (error) {
-          if (vkWirePolicy !== undefined && isVkRequiredPolicyUnsupportedError(error)) {
+        // Each step gives up one limit the target BB may not know; the last one always works.
+        const launches = [
+          ...(readingAgent !== undefined ? [{ policy: true, agent: true }] : []),
+          ...(vkWirePolicy !== undefined ? [{ policy: true, agent: false }] : []),
+          { policy: false, agent: false },
+        ];
+        let askedAgain = false;
+        for (let index = 0; ;) {
+          const launch = launches[index]!;
+          try {
+            raw = await vkSpawnKeyed(buildVkPayload(launch.policy, launch.agent));
+            if (!launch.policy) effectivePolicyEnforcement = "stock-advisory";
+            break;
+          } catch (error) {
+            const answer = readLimitError(error, params.providerId);
+            if (index === launches.length - 1 || answer === "other") throw error;
+            if (answer === "unclear" && !askedAgain) {
+              askedAgain = true;
+              continue;
+            }
+            index += 1;
             logger.warn(
               "spawnKeyedThread",
-              "Target provider does not support VK required session policy; retrying with stock-advisory role instructions",
+              "BB did not start the agent with these limits; retrying with fewer",
               {
                 threadKey: params.threadKey,
                 role: params.role,
                 projectId,
+                refusedPreparedAgent: launch.agent,
                 error: error instanceof Error ? error.message : String(error),
               },
             );
-            effectivePolicyEnforcement = "stock-advisory";
-            raw = await vkSpawnKeyed(buildVkPayload(false));
-          } else {
-            throw error;
           }
         }
       } finally {
@@ -1869,7 +1886,7 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
               }
               const pathVal = typeof rec["path"] === "string" ? rec["path"].trim() : "";
               const hostVal = typeof rec["hostId"] === "string" ? rec["hostId"].trim() : "";
-              return pathVal !== "" && hostVal !== "";
+              return pathVal !== "" && hostVal !== "" && !isRunWorkspacePath(pathVal);
             });
         }
       } catch (error) {
@@ -2044,190 +2061,89 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     }
   }
 
-  async function createManagedWorktree(
-    params: CreateManagedWorktreeParams,
-  ): Promise<CreateManagedWorktreeResult> {
-    const sdk = safeRead(() => bb.sdk);
-    const environments = sdk?.environments;
-    const createFn = asFn(asRecord(environments)?.["experimental_create"]);
+  /**
+   * Makes an existing folder available to BB threads. BB's own git-worktree provider refuses
+   * projects whose folder only contains the repository, so the orchestrator creates the working copy
+   * and BB connects it as a plain checkout. BB never deletes such a folder.
+   */
+  async function connectWorkingCopy(params: ConnectWorkingCopyParams): Promise<ConnectWorkingCopyResult> {
+    const environments = asRecord(safeRead(() => bb.sdk)?.environments);
+    const createFn = asFn(environments?.["experimental_create"]);
     if (createFn === undefined) {
       return {
-        ok: false,
-        environmentId: null,
-        workspacePath: null,
-        hostId: null,
-        branchName: null,
-        error: "BB SDK environments.experimental_create is unavailable",
+        ok: false, environmentId: null, unsupported: true,
+        error: "this BB version cannot connect a folder (environments.experimental_create is missing)",
       };
     }
+    const signal = params.signal === undefined ? {} : { signal: params.signal };
     try {
-      const created = await createFn({
+      const listFn = asFn(environments?.["list"]);
+      const known: unknown = await listFn?.({
+        projectId: params.projectId, hostId: params.hostId, limit: 200, ...signal,
+      });
+      // A start that was cut off after this call may have connected the folder already.
+      const existing = (Array.isArray(known) ? known : []).map((item) => asRecord(item)).find((rec) =>
+        rec?.["path"] === params.path && rec["hostId"] === params.hostId && rec["status"] === "ready");
+      const created = existing ?? asRecord(await createFn({
         projectId: params.projectId,
-        ...(params.hostId !== undefined && params.hostId.trim() !== "" ? { hostId: params.hostId.trim() } : {}),
-        provider: {
-          id: "git-worktree",
-          inputs: {
-            branch: { kind: "named", name: params.branchName },
-            folders: [],
-          },
-        },
+        hostId: params.hostId,
+        provider: { id: "project-checkout", inputs: { path: params.path } },
         name: params.name,
         hold: "user",
         wait: true,
-        ...(params.signal === undefined ? {} : { signal: params.signal }),
-      });
-      const rec = asRecord(created);
-      const envId = typeof rec?.["id"] === "string" && rec["id"].trim() !== "" ? rec["id"].trim() : null;
-      const envPath = typeof rec?.["path"] === "string" && rec["path"].trim() !== "" ? rec["path"].trim() : null;
-      const envHostId = typeof rec?.["hostId"] === "string" && rec["hostId"].trim() !== "" ? rec["hostId"].trim() : null;
-      const envBranch = typeof rec?.["branchName"] === "string" && rec["branchName"].trim() !== ""
-        ? rec["branchName"].trim()
-        : params.branchName;
-      if (envId === null || envPath === null) {
-        return {
-          ok: false,
-          environmentId: envId,
-          workspacePath: envPath,
-          hostId: envHostId,
-          branchName: envBranch,
-          error: "Managed worktree created without id or path",
-        };
+        ...signal,
+      }));
+      const environmentId = created?.["id"];
+      if (typeof environmentId !== "string" || environmentId.trim() === "") {
+        return { ok: false, environmentId: null, unsupported: false, error: "BB returned no environment id" };
       }
-      logger.info("createManagedWorktree", "Native BB git-worktree provisioned", {
-        projectId: params.projectId,
-        environmentId: envId,
-        branchName: envBranch,
-        hostId: envHostId,
+      logger.info("connectWorkingCopy", "Working copy connected to BB", {
+        projectId: params.projectId, environmentId, reused: existing !== undefined,
       });
-      return {
-        ok: true,
-        environmentId: envId,
-        workspacePath: envPath,
-        hostId: envHostId,
-        branchName: envBranch,
-      };
+      return { ok: true, environmentId, unsupported: false };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      logger.warn("createManagedWorktree", "Native BB git-worktree provisioning unavailable; using checkout fallback", {
-        projectId: params.projectId,
-        branchName: params.branchName,
-        error: message,
+      logger.warn("connectWorkingCopy", "BB did not connect the working copy", {
+        projectId: params.projectId, error: message,
       });
-      return {
-        ok: false,
-        environmentId: null,
-        workspacePath: null,
-        hostId: null,
-        branchName: null,
-        error: message,
-      };
+      return { ok: false, environmentId: null, unsupported: false, error: message };
     }
   }
 
-  async function cleanupManagedWorktree(
-    params: CleanupManagedWorktreeParams,
-  ): Promise<CleanupManagedWorktreeResult> {
-    const sdk = safeRead(() => bb.sdk);
-    const environments = sdk?.environments;
-    if (environments === undefined) {
-      return {
-        ok: false,
-        archivedThreads: 0,
-        deleted: false,
-        error: "BB SDK environments area is unavailable",
-      };
-    }
+  /** Archives the threads of a working copy and disconnects it from BB. The folder is not touched. */
+  async function disconnectWorkingCopy(
+    params: DisconnectWorkingCopyParams,
+  ): Promise<DisconnectWorkingCopyResult> {
+    const environments = asRecord(safeRead(() => bb.sdk)?.environments);
     let archivedThreads = 0;
-    const envRecord = asRecord(environments);
-    const archiveFn = asFn(envRecord?.["archiveThreads"]);
+    const archiveFn = asFn(environments?.["archiveThreads"]);
     if (archiveFn !== undefined) {
       try {
-        const res = await archiveFn({ environmentId: params.environmentId });
-        const rec = asRecord(res);
+        const rec = asRecord(await archiveFn({ environmentId: params.environmentId }));
         if (typeof rec?.["archivedCount"] === "number") {
           archivedThreads = rec["archivedCount"];
         } else if (Array.isArray(rec?.["archivedThreadIds"])) {
           archivedThreads = rec["archivedThreadIds"].length;
         }
       } catch (error) {
-        logger.debug("cleanupManagedWorktree", "Archive threads before worktree delete skipped", {
+        logger.debug("disconnectWorkingCopy", "Threads were not archived", {
           environmentId: params.environmentId,
           error: error instanceof Error ? error.message : String(error),
         });
       }
     }
-    const deleteFn = asFn(envRecord?.["delete"]);
-    const cleanupFn = asFn(envRecord?.["experimental_cleanup"]);
-    let lastError: string | undefined;
-    if (deleteFn !== undefined) {
-      try {
-        await deleteFn({ environmentId: params.environmentId });
-        logger.info("cleanupManagedWorktree", "Managed BB worktree deleted cleanly", {
-          environmentId: params.environmentId,
-          archivedThreads,
-        });
-        return { ok: true, archivedThreads, deleted: true };
-      } catch (error) {
-        lastError = error instanceof Error ? error.message : String(error);
-      }
-    }
-    if (cleanupFn !== undefined) {
-      try {
-        await cleanupFn({ environmentId: params.environmentId, recover: true });
-        logger.info("cleanupManagedWorktree", "Managed BB worktree cleaned via experimental_cleanup", {
-          environmentId: params.environmentId,
-          archivedThreads,
-        });
-        return { ok: true, archivedThreads, deleted: true };
-      } catch (error) {
-        lastError = error instanceof Error ? error.message : String(error);
-      }
-    }
-    return {
-      ok: false,
-      archivedThreads,
-      deleted: false,
-      error: lastError ?? "BB SDK environments.delete is unavailable",
-    };
-  }
-
-  async function listManagedWorktrees(
-    params?: ListManagedWorktreesParams,
-  ): Promise<ManagedWorktreeSummary[]> {
-    const sdk = safeRead(() => bb.sdk);
-    const environments = sdk?.environments;
-    const listFn = asFn(asRecord(environments)?.["list"]);
-    if (listFn === undefined) {
-      return [];
+    const deleteFn = asFn(environments?.["delete"]);
+    if (deleteFn === undefined) {
+      return { ok: false, archivedThreads, error: "BB SDK environments.delete is unavailable" };
     }
     try {
-      const rows = await listFn({
-        environmentProviderId: "git-worktree",
-        ...(params?.projectId !== undefined ? { projectId: params.projectId } : {}),
-        ...(params?.hostId !== undefined ? { hostId: params.hostId } : {}),
-        limit: params?.limit ?? 50,
-        ...(params?.signal === undefined ? {} : { signal: params.signal }),
+      await deleteFn({ environmentId: params.environmentId });
+      logger.info("disconnectWorkingCopy", "Working copy disconnected from BB", {
+        environmentId: params.environmentId, archivedThreads,
       });
-      if (!Array.isArray(rows)) {
-        return [];
-      }
-      return rows
-        .map((item) => asRecord(item))
-        .filter((rec): rec is Record<string, unknown> => rec !== undefined && typeof rec["id"] === "string")
-        .map((rec) => ({
-          environmentId: String(rec["id"]),
-          projectId: typeof rec["projectId"] === "string" ? rec["projectId"] : null,
-          hostId: typeof rec["hostId"] === "string" ? rec["hostId"] : null,
-          path: typeof rec["path"] === "string" ? rec["path"] : null,
-          branchName: typeof rec["branchName"] === "string" ? rec["branchName"] : null,
-          name: typeof rec["name"] === "string" ? rec["name"] : null,
-          status: typeof rec["status"] === "string" ? rec["status"] : "unknown",
-        }));
+      return { ok: true, archivedThreads };
     } catch (error) {
-      logger.warn("listManagedWorktrees", "Failed to list managed worktrees", {
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return [];
+      return { ok: false, archivedThreads, error: error instanceof Error ? error.message : String(error) };
     }
   }
 
@@ -2268,9 +2184,8 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     inspectThreadCompletion,
     resolveEnvironmentWorkspace,
     resolveProjectWorkspace,
-    createManagedWorktree,
-    cleanupManagedWorktree,
-    listManagedWorktrees,
+    connectWorkingCopy,
+    disconnectWorkingCopy,
     updateThreadPluginMetadata,
     probeEnvCatalogKeys,
     getEnvCatalogSecret,

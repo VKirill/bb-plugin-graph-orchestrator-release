@@ -118,6 +118,13 @@ describe("v0.8.0 subthread nesting, shared environment inheritance, Stage-0 mani
         ...host.bb.hosts,
         experimental_client: () => ({
           call: async (method: string, input: unknown) => {
+            if (method === "inspectRunSource") {
+              // These tests are about the source folder itself, so the run gets no copy of its own.
+              return {
+                kind: "not-a-repository", repoRoot: null, branch: null, headCommit: null,
+                changedFiles: [], changedFileCount: 0, unfinishedOperation: null,
+              };
+            }
             if (method === "runZeroLeakWorker") {
               const workerInput = input as { argv: string[]; secretScanMode?: string };
               const argv = workerInput.argv;
@@ -280,6 +287,21 @@ describe("v0.8.0 subthread nesting, shared environment inheritance, Stage-0 mani
           registeredTools.set(tool.name, tool);
           host.bb.agents.registerTool(tool as Parameters<typeof host.bb.agents.registerTool>[0]);
         },
+      },
+      hosts: {
+        ...host.bb.hosts,
+        experimental_client: () => ({
+          call: async (method: string) => {
+            if (method === "inspectRunSource") {
+              // These tests are about the source folder itself, so the run gets no copy of its own.
+              return {
+                kind: "not-a-repository", repoRoot: null, branch: null, headCommit: null,
+                changedFiles: [], changedFileCount: 0, unfinishedOperation: null,
+              };
+            }
+            throw new Error("Unexpected host method: " + method);
+          },
+        }),
       },
       sdk: {
         ...host.bb.sdk,

@@ -37,12 +37,15 @@ export const MEMORY_HUB_BITEMPORAL_MIGRATION_STATEMENTS: readonly string[] = [
   "CREATE VIRTUAL TABLE IF NOT EXISTS memory_dead_ends_fts USING fts5(dead_end_id UNINDEXED, project_id, task_archetype, failure_signature, hypothesis)",
 ];
 
-const DEFAULT_BITEMPORAL_MIGRATION_PREFIX: readonly string[] = [
-  ...CORE_BRIDGE_MIGRATION_STATEMENTS,
-  ...DAG_SQLITE_MIGRATION_STATEMENTS,
-  ...MEMORY_HUB_MIGRATION_STATEMENTS,
-  ...PM_ROOM_MIGRATION_STATEMENTS,
-];
+/** Read on use: pm-room and memory-hub import each other, so at load time one of them is still empty. */
+function defaultBitemporalMigrationPrefix(): readonly string[] {
+  return [
+    ...CORE_BRIDGE_MIGRATION_STATEMENTS,
+    ...DAG_SQLITE_MIGRATION_STATEMENTS,
+    ...MEMORY_HUB_MIGRATION_STATEMENTS,
+    ...PM_ROOM_MIGRATION_STATEMENTS,
+  ];
+}
 
 interface BitemporalEdgeRow {
   edge_id: string;
@@ -263,7 +266,7 @@ export function createBitemporalMemoryRepo(
   options?: BitemporalMemoryRepoOptions,
 ): BitemporalMemoryRepo {
   const logger = options?.logger ?? createLogger("BitemporalMemoryRepo");
-  const migrationPrefix = options?.migrationPrefix ?? DEFAULT_BITEMPORAL_MIGRATION_PREFIX;
+  const migrationPrefix = options?.migrationPrefix ?? defaultBitemporalMigrationPrefix();
   let db: Database.Database | null = null;
 
   function ensureDb(): Database.Database {

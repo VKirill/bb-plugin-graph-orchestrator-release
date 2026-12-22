@@ -10,6 +10,7 @@ import type { PluginMessageDirectiveProps } from "@get-bb/plugin-sdk/app";
 import { z } from "zod";
 import type { DagRunDetail } from "@/src/contracts/dag-schemas";
 import type {
+  HandoffPauseOrResumeCallInput,
   HandoffPipelineRecord,
   HandoffPipelineStatus,
   HandoffStage,
@@ -538,7 +539,7 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
   }, [briefId, refresh, runId]);
   useRealtime("graph-orchestrator", handleRealtime);
 
-  const runPipelineControl = useCallback(async (action: "pause" | "resume" | "advance" | "retry") => {
+  const runPipelineControl = useCallback(async (action: HandoffPauseOrResumeCallInput["action"]) => {
     if (handoffPipeline === null || busyAction) {
       return;
     }
@@ -551,12 +552,12 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
         action,
       });
       if (!result.ok) {
-        setError("Не удалось выполнить действие: " + result.reasonCode);
+        setError("Не удалось выполнить действие: " + (result.message ?? result.reasonCode));
       } else {
         setNotice(
           action === "pause"
             ? "Работа поставлена на паузу."
-            : action === "resume"
+            : action === "resume" || action === "continue"
               ? "Работа продолжена."
               : action === "retry"
                 ? "Этап перезапущен — работа продолжается."
@@ -603,8 +604,11 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
     const canPauseOrResume = handoffPipeline.status === "running" || handoffPipeline.status === "paused";
     const canAdvance = handoffPipeline.status === "awaiting_human";
     const canRetry = handoffPipeline.status === "failed";
+    const checksStopped = handoffPipeline.humanStopReason === "infrastructure_offline";
     const advanceLabel =
-      handoffPipeline.stage === "plan_critic"
+      checksStopped
+        ? "Продолжить без этих проверок"
+        : handoffPipeline.stage === "plan_critic"
         ? "Запустить план в работу"
         : handoffPipeline.stage === "wave_exec"
           ? "Продолжить к проверке"
@@ -804,6 +808,16 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
                 onClick={() => void runPipelineControl("advance")}
               >
                 {busyAction ? "Переводим…" : advanceLabel}
+              </button>
+            ) : null}
+            {canAdvance ? (
+              <button
+                type="button"
+                className="go-live-btn"
+                disabled={busyAction}
+                onClick={() => void runPipelineControl("continue")}
+              >
+                {checksStopped ? "Повторить проверки" : "Доработать и проверить"}
               </button>
             ) : null}
             {canRetry ? (

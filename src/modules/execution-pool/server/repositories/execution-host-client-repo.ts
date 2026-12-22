@@ -10,12 +10,32 @@ import {
   type ScanAddedSecretsResult,
   type SecretLeakFinding,
 } from "@/src/contracts/execution-schemas";
+import type {
+  CreateRunWorkspaceHostInput,
+  CreateRunWorkspaceHostOutput,
+  InspectRunSourceHostInput,
+  InspectRunSourceHostOutput,
+  RemoveRunWorkspaceHostInput,
+  RemoveRunWorkspaceHostOutput,
+  RestoreReviewedFilesHostInput,
+  RestoreReviewedFilesHostOutput,
+  WriteReviewChangeHostInput,
+  WriteReviewChangeHostOutput,
+} from "@/src/contracts/run-workspace-schemas";
 import { SECRET_SCAN_DIFF_ARGS, unpushedSecretScanArgs } from "../../models/stage0-checks";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
 import {
   probeWorkerProcessOnHost,
   runZeroLeakWorkerOnHost,
 } from "./execution-host-repo";
+import {
+  createRunWorkspaceOnHost,
+  inspectRunSourceOnHost,
+  removeRunWorkspaceOnHost,
+  restoreReviewedFilesOnHost,
+  writeReviewChangeOnHost,
+  type RunWorkspaceHostOptions,
+} from "./run-workspace-host-repo";
 
 export interface ExecutionHostCallOptions {
   hostId: string;
@@ -36,9 +56,31 @@ export interface ExecutionHostCaller {
     input: ProbeWorkerProcessHostCallInput,
     options: ExecutionHostCallOptions,
   ): Promise<ProbeWorkerProcessHostOutput>;
+  inspectRunSource(
+    input: InspectRunSourceHostInput,
+    options: ExecutionHostCallOptions,
+  ): Promise<InspectRunSourceHostOutput>;
+  createRunWorkspace(
+    input: CreateRunWorkspaceHostInput,
+    options: ExecutionHostCallOptions,
+  ): Promise<CreateRunWorkspaceHostOutput>;
+  removeRunWorkspace(
+    input: RemoveRunWorkspaceHostInput,
+    options: ExecutionHostCallOptions,
+  ): Promise<RemoveRunWorkspaceHostOutput>;
+  restoreReviewedFiles(
+    input: RestoreReviewedFilesHostInput,
+    options: ExecutionHostCallOptions,
+  ): Promise<RestoreReviewedFilesHostOutput>;
+  writeReviewChange(
+    input: WriteReviewChangeHostInput,
+    options: ExecutionHostCallOptions,
+  ): Promise<WriteReviewChangeHostOutput>;
 }
 
 export interface ExecutionHostClientRepoOptions {
+  /** Where a local (same process) call creates working copies; hosts use their own default. */
+  localWorktreesRoot?: string;
   logger?: StructuredLogger;
   defaultTimeoutMs?: number;
   allowLocalHostFallback?: boolean;
@@ -154,6 +196,33 @@ export function createExecutionHostClientRepo(
         timeoutMs,
       }),
     );
+  }
+
+  /** One host method whose local fallback runs the same function in this process. */
+  function hostMethod<Input, Output>(
+    method: string,
+    local: (input: Input, options: RunWorkspaceHostOptions) => Promise<Output>,
+    remote: (
+      input: Input,
+      options: { hostId: string; signal?: AbortSignal; timeoutMs?: number },
+    ) => Promise<Output>,
+  ): (input: Input, callOptions: ExecutionHostCallOptions) => Promise<Output> {
+    return (input, callOptions) => {
+      if (callOptions.hostId === "local") {
+        const denied = ensureLocalHostAllowed(method);
+        if (denied !== null) return Promise.reject(denied);
+        return local(input, {
+          logger,
+          signal: callOptions.signal,
+          ...(options?.localWorktreesRoot === undefined ? {} : { worktreesRoot: options.localWorktreesRoot }),
+        });
+      }
+      return withCallLogging(method, callOptions.hostId, () => remote(input, {
+        hostId: callOptions.hostId,
+        signal: callOptions.signal,
+        timeoutMs: resolveTimeoutMs(callOptions),
+      }));
+    };
   }
 
   async function scanAddedSecrets(
@@ -331,6 +400,16 @@ export function createExecutionHostClientRepo(
   return {
     runZeroLeakWorker: invokeRunZeroLeakWorker,
     scanAddedSecrets,
+    inspectRunSource: hostMethod("inspectRunSource", inspectRunSourceOnHost,
+      (input, call) => client.call("inspectRunSource", input, call)),
+    createRunWorkspace: hostMethod("createRunWorkspace", createRunWorkspaceOnHost,
+      (input, call) => client.call("createRunWorkspace", input, call)),
+    removeRunWorkspace: hostMethod("removeRunWorkspace", removeRunWorkspaceOnHost,
+      (input, call) => client.call("removeRunWorkspace", input, call)),
+    restoreReviewedFiles: hostMethod("restoreReviewedFiles", restoreReviewedFilesOnHost,
+      (input, call) => client.call("restoreReviewedFiles", input, call)),
+    writeReviewChange: hostMethod("writeReviewChange", writeReviewChangeOnHost,
+      (input, call) => client.call("writeReviewChange", input, call)),
     probeWorkerProcess(
       input: ProbeWorkerProcessHostCallInput,
       callOptions: ExecutionHostCallOptions,

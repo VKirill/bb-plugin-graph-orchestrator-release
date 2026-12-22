@@ -1,0 +1,998 @@
+import { execFile } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { constants, createReadStream } from "node:fs";
+import {
+  copyFile, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, unlink, writeFile,
+} from "node:fs/promises";
+import { homedir } from "node:os";
+import path from "node:path";
+import {
+  BASELINE_COPY_SUFFIX,
+  createRunWorkspaceHostInputSchema,
+  deliveredCommitRef,
+  inspectRunSourceHostInputSchema,
+  removeRunWorkspaceHostInputSchema,
+  restoreReviewedFilesHostInputSchema,
+  writeReviewChangeHostInputSchema,
+  type CreateRunWorkspaceHostInput,
+  type CreateRunWorkspaceHostOutput,
+  type InspectRunSourceHostInput,
+  type InspectRunSourceHostOutput,
+  type RemoveRunWorkspaceHostInput,
+  type RemoveRunWorkspaceHostOutput,
+  type RestoreReviewedFilesHostInput,
+  type RestoreReviewedFilesHostOutput,
+  type ReviewChangeFile,
+  type WriteReviewChangeHostInput,
+  type WriteReviewChangeHostOutput,
+} from "@/src/contracts/run-workspace-schemas";
+import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import { matchSecretLeakRules, redactSecrets, scanAddedLinesForSecretLeaks } from "../../models/stage0-checks";
+import { projectZeroLeakEnv } from "../../models/watchdog-failover";
+
+/** Folder inside a working copy for files the orchestrator hands to agents. It ignores itself in git. */
+export const RUN_FILES_DIR = ".graph-orchestrator";
+export const RUN_TASK_FILE = RUN_FILES_DIR + "/task.txt";
+
+const RUN_META_FILE = "graph-orchestrator-run.json";
+/** Next to a copy while it is being built. Only a copy with this file may be removed as unfinished. */
+const BUILDING_SUFFIX = ".building";
+/** Next to a copy: what was taken out of it before delivery. It outlives the copy. */
+const LEFTOVERS_SUFFIX = ".leftovers";
+const PARALLEL_COPIES = 8;
+const CHANGED_FILES_LIMIT = 40;
+const LEFT_OUT_LIMIT = 40;
+const REVIEW_FILES_LIMIT = 300;
+const MAX_SNAPSHOT_FILE_BYTES = 50 * 1024 * 1024;
+const MAX_ENV_FILE_BYTES = 256 * 1024;
+const MAX_PATCH_LINES_PER_FILE = 3000;
+const MAX_PATCH_BYTES = 2 * 1024 * 1024;
+const LOCK_FILES = [
+  "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb",
+];
+const GENERATED_FILE_RE =
+  /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|poetry\.lock|uv\.lock|composer\.lock|Gemfile\.lock|go\.sum)$|\.(?:min\.(?:js|css)|map|snap)$/i;
+
+export interface RunWorkspaceHostOptions {
+  logger?: StructuredLogger;
+  signal?: AbortSignal;
+  /** Where working copies live; outside every project so that no tool of a project scans them. */
+  worktreesRoot?: string;
+}
+
+interface GitOutput<T> {
+  code: number;
+  stdout: T;
+  stderr: string;
+}
+
+type GitResult = GitOutput<string>;
+
+interface GitCallOptions {
+  env?: Record<string, string>;
+  signal?: AbortSignal | undefined;
+  timeoutMs?: number;
+}
+
+class GitError extends Error {}
+
+function runGitBytes(
+  cwd: string,
+  args: readonly string[],
+  options: GitCallOptions = {},
+): Promise<GitOutput<Buffer>> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      "git",
+      // No hooks: creating or reading a working copy must not run a project's scripts.
+      ["-c", "core.hooksPath=" + path.join(cwd, ".git", "graph-orchestrator-no-hooks"), "-c", "core.longpaths=true",
+        "-c", "core.quotePath=false", ...args],
+      {
+        cwd,
+        env: {
+          ...projectZeroLeakEnv(process.env).env,
+          LC_ALL: "C",
+          GIT_TERMINAL_PROMPT: "0",
+          GIT_OPTIONAL_LOCKS: "0",
+          ...options.env,
+        },
+        encoding: "buffer",
+        maxBuffer: 256 * 1024 * 1024,
+        timeout: options.timeoutMs ?? 120000,
+        windowsHide: true,
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+      },
+      (error, stdout, stderr) => {
+        if (error === null) {
+          resolve({ code: 0, stdout, stderr: stderr.toString("utf8") });
+          return;
+        }
+        if (typeof error.code === "number" && error.killed !== true) {
+          resolve({ code: error.code, stdout, stderr: stderr.toString("utf8") });
+          return;
+        }
+        reject(new GitError("git " + args.slice(0, 2).join(" ") + " did not finish: " + error.message.slice(0, 300)));
+      },
+    );
+  });
+}
+
+async function runGit(cwd: string, args: readonly string[], options?: GitCallOptions): Promise<GitResult> {
+  const result = await runGitBytes(cwd, args, options);
+  return { ...result, stdout: result.stdout.toString("utf8") };
+}
+
+function requireSuccess<T>(args: readonly string[], result: GitOutput<T>): T {
+  if (result.code !== 0) {
+    throw new GitError(
+      "git " + args.slice(0, 2).join(" ") + " failed (exit " + String(result.code) + "): " +
+        (result.stderr || String(result.stdout)).trim().slice(0, 500),
+    );
+  }
+  return result.stdout;
+}
+
+async function git(cwd: string, args: readonly string[], options?: GitCallOptions): Promise<string> {
+  return requireSuccess(args, await runGit(cwd, args, options));
+}
+
+/** For content that must come back byte for byte: not every text file is UTF-8. */
+async function gitBytes(cwd: string, args: readonly string[], options?: GitCallOptions): Promise<Buffer> {
+  return requireSuccess(args, await runGitBytes(cwd, args, options));
+}
+
+async function gitCommitOrNull(cwd: string, rev: string, options?: GitCallOptions): Promise<string | null> {
+  const result = await runGit(cwd, ["rev-parse", "--verify", "--quiet", rev + "^{commit}"], options);
+  return result.code === 0 ? result.stdout.trim() : null;
+}
+
+async function gitDirOf(cwd: string, options?: GitCallOptions): Promise<string> {
+  return path.resolve(cwd, (await git(cwd, ["rev-parse", "--git-dir"], options)).trim());
+}
+
+function splitNul(value: string): string[] {
+  return value.split("\0").filter((entry) => entry !== "");
+}
+
+async function pathExists(target: string): Promise<boolean> {
+  return lstat(target).then(() => true, () => false);
+}
+
+function isInside(parent: string, child: string): boolean {
+  const relative = path.relative(parent, child);
+  return relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Puts a file in place without ever writing through a link that stands there. */
+async function replaceFile(target: string, content: string | Buffer): Promise<void> {
+  const temporary = target + "." + randomBytes(4).toString("hex") + ".tmp";
+  await writeFile(temporary, content, { flag: "wx" });
+  await rename(temporary, target).catch(async (error: unknown) => {
+    await unlink(temporary).catch(() => undefined);
+    throw error;
+  });
+}
+
+const queues = new Map<string, Promise<unknown>>();
+
+/** Copies of one repository are made and removed one after another: a repeated call must not meet a half-built copy. */
+async function oneAtATime<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const current = (queues.get(key) ?? Promise.resolve()).then(work, work);
+  queues.set(key, current);
+  try {
+    return await current;
+  } finally {
+    if (queues.get(key) === current) queues.delete(key);
+  }
+}
+
+export async function inspectRunSourceOnHost(
+  input: InspectRunSourceHostInput,
+  options: RunWorkspaceHostOptions = {},
+): Promise<InspectRunSourceHostOutput> {
+  const { sourcePath } = inspectRunSourceHostInputSchema.parse(input);
+  const nothing = {
+    repoRoot: null, branch: null, headCommit: null, changedFiles: [], changedFileCount: 0, unfinishedOperation: null,
+  };
+  const isFolder = await stat(sourcePath).then((entry) => entry.isDirectory(), () => false);
+  if (!isFolder) {
+    return { kind: "missing", ...nothing };
+  }
+  const call = { signal: options.signal };
+  const top = await runGit(sourcePath, ["rev-parse", "--show-toplevel"], call);
+  if (top.code !== 0) {
+    if (/not a git repository/i.test(top.stderr)) {
+      return { kind: "not-a-repository", ...nothing };
+    }
+    throw new GitError("git could not read " + sourcePath + ": " + top.stderr.trim().slice(0, 500));
+  }
+  const repoRoot = await realpath(top.stdout.replace(/\r?\n$/, ""));
+  const headCommit = await gitCommitOrNull(repoRoot, "HEAD", call);
+  if (headCommit === null) {
+    return { kind: "no-commits", ...nothing, repoRoot };
+  }
+  // The full name: git shortens a branch that shares its name with a tag to "heads/<name>".
+  const branch = await runGit(repoRoot, ["symbolic-ref", "--quiet", "HEAD"], call);
+  // With -z a rename is followed by its old name as a separate entry without a status.
+  const entries = splitNul(await git(repoRoot, [
+    "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none",
+  ], call));
+  const changedFiles: string[] = [];
+  let conflicts = 0;
+  for (let index = 0; index < entries.length; index += 1) {
+    const status = entries[index]!.slice(0, 2);
+    changedFiles.push(entries[index]!.slice(3));
+    if (/U|AA|DD/.test(status)) conflicts += 1;
+    if (/[RC]/.test(status)) index += 1;
+  }
+  const gitDir = await gitDirOf(repoRoot, call);
+  let unfinishedOperation = conflicts > 0 ? "files with merge conflicts" : null;
+  for (const [marker, name] of [
+    ["MERGE_HEAD", "merge"], ["rebase-merge", "rebase"], ["rebase-apply", "rebase"], ["CHERRY_PICK_HEAD", "cherry-pick"],
+  ] as const) {
+    if (await pathExists(path.join(gitDir, marker))) unfinishedOperation = "an unfinished " + name;
+  }
+  return {
+    kind: "repository",
+    repoRoot,
+    branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : null,
+    headCommit,
+    changedFiles: changedFiles.slice(0, CHANGED_FILES_LIMIT).map(redactSecrets),
+    changedFileCount: changedFiles.length,
+    unfinishedOperation,
+  };
+}
+
+/**
+ * Lets `work` use a throwaway index that holds the whole content of a working folder: committed,
+ * changed and new files, minus what .gitignore excludes and `leaveOut` names. The real index is untouched.
+ */
+async function withFolderIndex<T>(
+  repoRoot: string,
+  leaveOut: readonly string[],
+  signal: AbortSignal | undefined,
+  work: (call: GitCallOptions) => Promise<T>,
+): Promise<T> {
+  const gitDir = await gitDirOf(repoRoot, { signal });
+  const indexFile = path.join(gitDir, "graph-orchestrator-index-" + randomBytes(6).toString("hex"));
+  const call = { signal, env: { GIT_INDEX_FILE: indexFile } };
+  try {
+    const copied = await copyFile(path.join(gitDir, "index"), indexFile).then(() => true, () => false);
+    if (!copied) await git(repoRoot, ["read-tree", "HEAD"], call);
+    await git(repoRoot, ["add", "-A", "--", ".", ...leaveOut.map((file) => ":(top,exclude,literal)" + file)], call);
+    return await work(call);
+  } finally {
+    await unlink(indexFile).catch(() => undefined);
+    await unlink(indexFile + ".lock").catch(() => undefined);
+  }
+}
+
+async function writeTree(repoRoot: string, call: GitCallOptions): Promise<string> {
+  return (await git(repoRoot, ["write-tree"], call)).trim();
+}
+
+async function writeFolderTree(repoRoot: string, signal: AbortSignal | undefined): Promise<string> {
+  return withFolderIndex(repoRoot, [], signal, (call) => writeTree(repoRoot, call));
+}
+
+async function holdsSecret(file: string): Promise<boolean> {
+  let tail = "";
+  for await (const chunk of createReadStream(file, { encoding: "latin1", highWaterMark: 1024 * 1024 })) {
+    const text = tail + String(chunk);
+    if (matchSecretLeakRules(text).length > 0) return true;
+    // A key can lie across two chunks.
+    tail = text.slice(-4096);
+  }
+  return false;
+}
+
+/** Why a file that no commit holds must not become part of the run's history, or null when it may. */
+async function reasonToLeaveOut(repoRoot: string, file: string): Promise<string | null> {
+  if (file.endsWith("/")) return "a separate git repository";
+  if (matchSecretLeakRules(file).length > 0) return "looks like a secret";
+  const absolute = path.join(repoRoot, file);
+  const entry = await lstat(absolute).catch(() => null);
+  if (entry === null || !entry.isFile()) return null;
+  if (entry.size > MAX_SNAPSHOT_FILE_BYTES) return "larger than 50 MB";
+  return holdsSecret(absolute).then((found) => found ? "looks like a secret" : null, () => "cannot be read");
+}
+
+interface FolderSnapshot {
+  commit: string | null;
+  fileCount: number;
+  leftOut: string[];
+}
+
+async function commitUncommittedChanges(
+  repoRoot: string,
+  headCommit: string,
+  signal: AbortSignal | undefined,
+): Promise<FolderSnapshot> {
+  const leftOut = new Map<string, string>();
+  const untracked = splitNul(
+    await git(repoRoot, ["ls-files", "--others", "--exclude-standard", "-z"], { signal }),
+  );
+  for (const entry of untracked) {
+    const reason = await reasonToLeaveOut(repoRoot, entry);
+    if (reason !== null) leftOut.set(entry.replace(/\/$/, ""), reason);
+  }
+  const tree = await withFolderIndex(repoRoot, [...leftOut.keys()], signal, async (call) => {
+    const everything = await writeTree(repoRoot, call);
+    const screened = new Set(untracked);
+    const refused: string[] = [];
+    // Staged files and edits of committed files can bring a secret just as well as new files.
+    const entries = splitNul(await git(
+      repoRoot, ["diff", "--no-renames", "--name-status", "-z", headCommit, everything], call,
+    ));
+    for (let index = 0; index + 1 < entries.length; index += 2) {
+      const [status, file] = [entries[index]!, entries[index + 1]!];
+      if (status === "D" || screened.has(file)) continue;
+      let reason = await reasonToLeaveOut(repoRoot, file);
+      if (status !== "A" && reason === "looks like a secret") {
+        // What the last commit already holds is no news: only the added lines count.
+        const added = await git(repoRoot, [
+          "diff", "--unified=0", "--no-color", "--text", "--no-ext-diff", "--no-textconv", headCommit, everything, "--",
+          ":(top,literal)" + file,
+        ], call);
+        if (scanAddedLinesForSecretLeaks(added).length === 0) reason = null;
+      }
+      if (reason === null) continue;
+      leftOut.set(file, status === "A" ? reason : "its edit: " + reason);
+      refused.push(file);
+    }
+    if (refused.length === 0) return everything;
+    for (let start = 0; start < refused.length; start += 200) {
+      await git(
+        repoRoot, ["--literal-pathspecs", "reset", "-q", headCommit, "--", ...refused.slice(start, start + 200)], call,
+      );
+    }
+    return writeTree(repoRoot, call);
+  });
+  const names = [...leftOut].map(([file, reason]) => redactSecrets(file) + " (" + reason + ")");
+  if (tree === await treeOf(repoRoot, headCommit, { signal })) {
+    return { commit: null, fileCount: 0, leftOut: names };
+  }
+  const commit = (await git(
+    repoRoot,
+    ["commit-tree", tree, "-p", headCommit, "-m", "chore(orchestrator): uncommitted changes the run started from"],
+    { signal },
+  )).trim();
+  const files = splitNul(await git(repoRoot, ["diff", "--name-only", "-z", headCommit, commit], { signal }));
+  return { commit, fileCount: files.length, leftOut: names };
+}
+
+async function treeOf(repoRoot: string, commit: string, call: GitCallOptions): Promise<string> {
+  return (await git(repoRoot, ["rev-parse", commit + "^{tree}"], call)).trim();
+}
+
+/** Submodules with edits that no commit of theirs holds; the parent repository cannot take them along. */
+async function editedSubmodules(repoRoot: string, call: GitCallOptions): Promise<string[]> {
+  const entries = splitNul(await git(
+    repoRoot, ["status", "--porcelain=v2", "-z", "--untracked-files=no", "--ignore-submodules=none"], call,
+  ));
+  return entries.flatMap((entry) => {
+    const match = /^1 \S+ S.(?:M.|.U) (?:\S+ ){5}([\s\S]+)$/.exec(entry);
+    return match === null ? [] : [match[1]!];
+  });
+}
+
+/** Copies the plain files of a folder tree, several at once, and returns the links it met instead of copying them. */
+async function copyFiles(source: string, target: string, signal: AbortSignal | undefined): Promise<string[]> {
+  const links: string[] = [];
+  let level = [""];
+  while (level.length > 0) {
+    const deeper: string[] = [];
+    const folders = level.values();
+    const copyFolders = async (): Promise<void> => {
+      for (const folder of folders) {
+        signal?.throwIfAborted();
+        await mkdir(path.join(target, folder), { recursive: true });
+        for (const entry of await readdir(path.join(source, folder), { withFileTypes: true })) {
+          const relative = path.join(folder, entry.name);
+          if (entry.isSymbolicLink()) links.push(path.join(source, relative));
+          else if (entry.isDirectory()) deeper.push(relative);
+          else if (entry.isFile()) await copyFile(path.join(source, relative), path.join(target, relative), constants.COPYFILE_FICLONE);
+        }
+      }
+    };
+    // All of them end before an error is reported: nothing may still write into a folder that is being removed.
+    const ends = await Promise.allSettled(Array.from({ length: PARALLEL_COPIES }, copyFolders));
+    for (const end of ends) if (end.status === "rejected") throw end.reason;
+    level = deeper;
+  }
+  return links;
+}
+
+/**
+ * Copies installed packages. Links are made anew: those that name the source repository by its full
+ * path must point into the copy, or an agent that writes through one would change the owner's files,
+ * and Windows lets an ordinary user create folder links only as junctions. A package linked from outside
+ * the repository stays linked: the project does not run without it.
+ */
+async function copyPackages(
+  source: string, target: string, repoRoot: string, worktreePath: string, signal: AbortSignal | undefined,
+): Promise<void> {
+  for (const link of await copyFiles(source, target, signal)) {
+    const copied = path.join(target, path.relative(source, link));
+    let place = await readlink(link);
+    const named = path.resolve(path.dirname(link), place);
+    const real = await realpath(named).catch(() => named);
+    if (!isInside(repoRoot, real)) place = real;
+    else if (path.isAbsolute(place)) place = path.join(worktreePath, path.relative(repoRoot, real));
+    const isFolder = await stat(link).then((entry) => entry.isDirectory(), () => true);
+    await symlink(place, copied, isFolder ? "junction" : "file").catch(async (error: unknown) => {
+      if (isFolder) throw error;
+      await copyFile(link, copied);
+    });
+  }
+}
+
+/** Whether git in the copy would ignore this path too. The starting point can have other rules and other files. */
+async function isIgnoredInCopy(worktreePath: string, relative: string, isFolder: boolean, call: GitCallOptions): Promise<boolean> {
+  const probe = isFolder ? relative + "/.probe" : relative;
+  if ((await runGit(worktreePath, ["check-ignore", "--quiet", "--", probe], call)).code !== 0) return false;
+  return (await git(worktreePath, ["ls-files", "-z", "--", ":(top,literal)" + relative], call)) === "";
+}
+
+async function declaresPackages(folder: string): Promise<boolean> {
+  const raw = await readFile(path.join(folder, "package.json"), "utf8").catch(() => null);
+  if (raw === null) return false;
+  try {
+    const manifest = JSON.parse(raw) as Record<string, unknown>;
+    return ["dependencies", "devDependencies", "optionalDependencies"]
+      .some((key) => Object.keys((manifest[key] ?? {}) as object).length > 0);
+  } catch {
+    return false;
+  }
+}
+
+/** The project of `folder` needs installed packages, and the copy has none for it. */
+async function lacksPackages(worktreePath: string, folder: string): Promise<boolean> {
+  const upwards = [folder];
+  while (upwards.at(-1) !== worktreePath) upwards.push(path.dirname(upwards.at(-1)!));
+  for (let index = 0; index < upwards.length; index += 1) {
+    if (!(await declaresPackages(upwards[index]!))) continue;
+    for (const place of upwards.slice(index)) {
+      if (await pathExists(path.join(place, "node_modules")) || await pathExists(path.join(place, ".pnp.cjs"))) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+async function sameLockFiles(repoRoot: string, worktreePath: string, folder: string): Promise<boolean> {
+  for (const name of LOCK_FILES) {
+    const [source, copy] = await Promise.all(
+      [repoRoot, worktreePath].map((root) => readFile(path.join(root, folder, name)).catch(() => null)),
+    );
+    if (source === null && copy === null) continue;
+    if (source === null || copy === null || !source!.equals(copy!)) return false;
+  }
+  return true;
+}
+
+/**
+ * Brings over what git ignores but the project needs to run: installed packages and local settings
+ * files. Everything else that is ignored is build output and is left behind.
+ */
+async function copyIgnoredEssentials(
+  repoRoot: string,
+  worktreePath: string,
+  workspacePath: string,
+  signal: AbortSignal | undefined,
+): Promise<{ dependenciesReady: boolean }> {
+  const ignored = splitNul(await git(
+    repoRoot,
+    ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
+    { signal },
+  ));
+  let dependenciesReady = true;
+  for (const entry of ignored) {
+    signal?.throwIfAborted();
+    const relative = entry.replace(/\/$/, "");
+    const name = path.posix.basename(relative);
+    const source = path.join(repoRoot, relative);
+    const target = path.join(worktreePath, relative);
+    if (name === "node_modules" && entry.endsWith("/")) {
+      const folder = path.dirname(relative);
+      if (
+        // A package of a workspace is installed by the lock file of the repository root.
+        !(await sameLockFiles(repoRoot, worktreePath, folder)) || !(await sameLockFiles(repoRoot, worktreePath, ".")) ||
+        !(await isIgnoredInCopy(worktreePath, relative, true, { signal }))
+      ) {
+        dependenciesReady = false;
+        continue;
+      }
+      await mkdir(path.dirname(target), { recursive: true });
+      await copyPackages(source, target, repoRoot, worktreePath, signal);
+      // A rule can ignore the folder and still name a package in it, which would then look like work of the run.
+      const visible = ["ls-files", "--others", "--exclude-standard", "--directory", "-z", "--", ":(top,literal)" + relative];
+      if (await git(worktreePath, visible, { signal }) !== "") {
+        await rm(target, { recursive: true, force: true, maxRetries: 5 });
+        dependenciesReady = false;
+      }
+    } else if (/^\.env(?:\.[\w.-]+)?$/.test(name) && !entry.endsWith("/")) {
+      const info = await lstat(source).catch(() => null);
+      if (info === null || !info.isFile() || info.size > MAX_ENV_FILE_BYTES || (await pathExists(target))) continue;
+      if (!(await isIgnoredInCopy(worktreePath, relative, false, { signal }))) continue;
+      await mkdir(path.dirname(target), { recursive: true });
+      await copyFile(source, target);
+    }
+  }
+  return { dependenciesReady: dependenciesReady && !(await lacksPackages(worktreePath, workspacePath)) };
+}
+
+async function findParentRuleFiles(repoRoot: string): Promise<string[]> {
+  const home = await realpath(homedir()).catch(() => homedir());
+  if (!isInside(home, repoRoot)) return [];
+  const found: string[] = [];
+  for (let folder = path.dirname(repoRoot); folder !== home && isInside(home, folder); folder = path.dirname(folder)) {
+    for (const name of ["AGENTS.md", "CLAUDE.md"]) {
+      const file = path.join(folder, name);
+      if (await pathExists(file)) {
+        found.push(file);
+        break;
+      }
+    }
+  }
+  return found;
+}
+
+async function ensureRunFilesDir(workspacePath: string): Promise<string> {
+  const folder = path.join(workspacePath, RUN_FILES_DIR);
+  const entry = await lstat(folder).catch(() => null);
+  // A link here would send everything the orchestrator writes out of the working copy.
+  if (entry !== null && !entry.isDirectory()) throw new GitError(folder + " is not a folder of the working copy");
+  await mkdir(folder, { recursive: true });
+  await replaceFile(path.join(folder, ".gitignore"), "*\n");
+  return folder;
+}
+
+export function defaultWorktreesRoot(): string {
+  return path.join(homedir(), ".graph-orchestrator", "worktrees");
+}
+
+/** Creates the branch itself, so that two runs with one title can never get, or undo, the same one. */
+async function claimBranch(repoRoot: string, wanted: string, commit: string, call: GitCallOptions): Promise<string> {
+  await git(repoRoot, ["check-ref-format", "--branch", wanted], call);
+  for (let attempt = 1; attempt <= 50; attempt += 1) {
+    const name = attempt === 1 ? wanted : wanted + "-" + String(attempt);
+    const ref = "refs/heads/" + name;
+    // The zeros make git refuse a branch that exists: it holds somebody's work.
+    const created = await runGit(repoRoot, ["update-ref", ref, commit, "0".repeat(commit.length)], call);
+    if (created.code === 0) return name;
+    const taken = await runGit(repoRoot, ["show-ref", "--verify", "--quiet", ref], call);
+    if (taken.code !== 0) throw new GitError("the branch " + name + " was not created: " + created.stderr.trim().slice(0, 300));
+  }
+  throw new GitError("no free branch name for " + wanted);
+}
+
+async function resolveStart(
+  repoRoot: string,
+  startRef: string,
+  call: GitCallOptions,
+): Promise<{ commit: string; branch: string | null }> {
+  const local = startRef.replace(/^refs\/heads\//, "");
+  const remote = startRef.replace(/^(?:refs\/remotes\/)?origin\//, "");
+  // Whoever names the kind of a ref gets exactly that one; a plain name means the local branch first.
+  const candidates: ReadonlyArray<readonly [string, string | null]> = local !== startRef
+    ? [[startRef, local]]
+    : remote !== startRef
+      ? [["refs/remotes/origin/" + remote, remote]]
+      : startRef.startsWith("refs/") ? [[startRef, null]] : [["refs/heads/" + startRef, startRef], ["refs/remotes/origin/" + startRef, startRef], [startRef, null]];
+  for (const [rev, branch] of candidates) {
+    const commit = await gitCommitOrNull(repoRoot, rev, call);
+    if (commit !== null) return { commit, branch };
+  }
+  throw new GitError("the starting point " + startRef + " does not exist in " + repoRoot);
+}
+
+type RunCopy = Omit<CreateRunWorkspaceHostOutput, "ok" | "error" | "reused">;
+
+interface StoredRunMeta {
+  copy: RunCopy;
+  /** With the tree of `copy.baseCommit` this tells whether a repeated call asks for the same copy. */
+  startCommit: string;
+  baseTree: string;
+}
+
+async function readRunMeta(worktreePath: string, call: GitCallOptions): Promise<StoredRunMeta | null> {
+  try {
+    const gitDir = await gitDirOf(worktreePath, call);
+    const meta = JSON.parse(await readFile(path.join(gitDir, RUN_META_FILE), "utf8")) as Partial<StoredRunMeta>;
+    return meta.copy === undefined ? null : meta as StoredRunMeta;
+  } catch {
+    return null;
+  }
+}
+
+async function dropCopy(
+  repoRoot: string,
+  worktreePath: string,
+  branch: { name: string | null; commit: string | null } | null,
+  call: GitCallOptions = {},
+): Promise<void> {
+  // Also clears the registration of this one path when its folder is already gone.
+  await runGit(repoRoot, ["worktree", "remove", "--force", worktreePath], { ...call, timeoutMs: 240000 });
+  await rm(worktreePath, { recursive: true, force: true, maxRetries: 5 });
+  // Only an untouched branch: git refuses when it already moved on.
+  if (branch !== null && branch.name !== null && branch.commit !== null) {
+    await runGit(repoRoot, ["update-ref", "-d", "refs/heads/" + branch.name, branch.commit], call);
+  }
+}
+
+async function isUntouched(worktreePath: string, copy: RunCopy, call: GitCallOptions): Promise<boolean> {
+  return await gitCommitOrNull(worktreePath, "HEAD", call) === copy.baseCommit &&
+    (await git(worktreePath, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], call)) === "";
+}
+
+async function refuseLinkOut(worktreePath: string, workspacePath: string): Promise<void> {
+  const folder = path.relative(worktreePath, workspacePath);
+  const real = await realpath(workspacePath).catch(() => null);
+  if (real === null) throw new GitError("the folder " + folder + " does not exist at the starting point");
+  if (!isInside(await realpath(worktreePath), real)) {
+    throw new GitError("the folder " + folder + " is a link that leads out of the working copy at the starting point");
+  }
+}
+
+async function writeRunFiles(workspacePath: string, taskText: string | undefined): Promise<void> {
+  await ensureRunFilesDir(workspacePath);
+  if (taskText !== undefined) await replaceFile(path.join(workspacePath, RUN_TASK_FILE), taskText);
+}
+
+/**
+ * Gives a run its own folder and branch. Safe to call again for the same slug: a finished copy of the
+ * same starting point is returned as it is, and one that nobody worked in is built anew.
+ */
+export async function createRunWorkspaceOnHost(
+  input: CreateRunWorkspaceHostInput,
+  options: RunWorkspaceHostOptions = {},
+): Promise<CreateRunWorkspaceHostOutput> {
+  const parsed = createRunWorkspaceHostInputSchema.parse(input);
+  const logger = options.logger ?? createLogger("RunWorkspaceHostRepo");
+  const failed = (error: string): CreateRunWorkspaceHostOutput => ({
+    ok: false, error, repoRoot: null, worktreePath: null, workspacePath: null, branchName: null, startBranch: null,
+    baseCommit: null, snapshotCommit: null, snapshotFileCount: 0, leftOut: [], dependenciesReady: false,
+    parentRuleFiles: [], reused: false,
+  });
+  try {
+    const source = await inspectRunSourceOnHost({ sourcePath: parsed.sourcePath }, options);
+    if (source.kind !== "repository" || source.repoRoot === null) {
+      return failed("no working copy can be made of " + parsed.sourcePath + ": " + source.kind);
+    }
+    return await oneAtATime(source.repoRoot, async () => buildRunWorkspace(parsed, options));
+  } catch (error) {
+    logger.warn("createRunWorkspace", "Working copy was not created", { error: errorText(error) });
+    return failed(errorText(error));
+  }
+}
+
+async function buildRunWorkspace(
+  parsed: ReturnType<typeof createRunWorkspaceHostInputSchema.parse>,
+  options: RunWorkspaceHostOptions,
+): Promise<CreateRunWorkspaceHostOutput> {
+  const signal = options.signal;
+  const call = { signal };
+  // Read inside the queue: an earlier call may have taken its time.
+  const source = await inspectRunSourceOnHost({ sourcePath: parsed.sourcePath }, options);
+  const { repoRoot, headCommit } = source;
+  if (repoRoot === null || headCommit === null) throw new GitError("the source folder changed: " + source.kind);
+  const root = options.worktreesRoot ?? defaultWorktreesRoot();
+  const repoId = createHash("sha256").update(repoRoot).digest("hex").slice(0, 8);
+  const repoName = path.basename(repoRoot).replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 40);
+  const container = path.join(root, repoName + "-" + repoId);
+  await mkdir(container, { recursive: true });
+  const worktreePath = path.join(await realpath(container), parsed.slug);
+  const buildingFile = worktreePath + BUILDING_SUFFIX;
+  const folder = path.relative(repoRoot, await realpath(parsed.sourcePath));
+  const workspacePath = path.join(worktreePath, folder);
+
+  const start = parsed.startRef === undefined
+    ? { commit: headCommit, branch: source.branch }
+    : await resolveStart(repoRoot, parsed.startRef, call);
+  let snapshot: FolderSnapshot = { commit: null, fileCount: 0, leftOut: [] };
+  if (parsed.uncommittedChanges === "include" && source.changedFileCount > 0) {
+    if (source.unfinishedOperation !== null) {
+      throw new GitError("the source folder has " + source.unfinishedOperation + "; finish it first");
+    }
+    if (start.commit !== headCommit) {
+      throw new GitError("uncommitted changes belong to " + headCommit.slice(0, 12) +
+        " and cannot be included when the run starts from " + String(parsed.startRef));
+    }
+    const submodules = await editedSubmodules(repoRoot, call);
+    if (submodules.length > 0) {
+      throw new GitError("uncommitted changes inside submodules cannot be included: " + submodules.slice(0, 10).join(", ") +
+        ". Commit them there, or leave the changes out");
+    }
+    snapshot = await commitUncommittedChanges(repoRoot, start.commit, signal);
+  }
+  const baseCommit = snapshot.commit ?? start.commit;
+  const baseTree = await treeOf(repoRoot, baseCommit, call);
+
+  const meta = await pathExists(worktreePath) ? await readRunMeta(worktreePath, call) : null;
+  if (meta !== null) {
+    const { copy } = meta;
+    const disposable = parsed.slug.endsWith(BASELINE_COPY_SUFFIX);
+    const same = meta.startCommit === start.commit && meta.baseTree === baseTree &&
+      copy.workspacePath === workspacePath && copy.startBranch === start.branch;
+    if (same && !disposable) {
+      await refuseLinkOut(worktreePath, workspacePath);
+      await writeRunFiles(workspacePath, parsed.taskText);
+      await rm(buildingFile, { force: true });
+      return { ...copy, ok: true, error: null, reused: true };
+    }
+    if (!disposable && !(await isUntouched(worktreePath, copy, call))) {
+      throw new GitError("this run already has a working copy with work in it, made from another starting point: " + worktreePath);
+    }
+    await dropCopy(repoRoot, worktreePath, { name: copy.branchName, commit: copy.baseCommit }, call);
+  } else {
+    const begun = await readFile(buildingFile, "utf8").then((raw) => JSON.parse(raw) as { name: string; commit: string })
+      .catch(() => null);
+    // An attempt that never finished, so no agent has worked in it.
+    if (begun !== null) await dropCopy(repoRoot, worktreePath, begun, call);
+    else if (await pathExists(worktreePath)) {
+      throw new GitError("the folder " + worktreePath + " exists, and nothing shows that the orchestrator made it. " +
+        "Move it away or start the run under another runId");
+    }
+  }
+
+  const branchName = await claimBranch(repoRoot, parsed.branchName, baseCommit, call);
+  const claimed = { name: branchName, commit: baseCommit };
+  try {
+    await replaceFile(buildingFile, JSON.stringify(claimed));
+    // Forced only because a lost folder may still be registered at this very path.
+    await git(repoRoot, ["worktree", "add", "--force", worktreePath, branchName], { signal, timeoutMs: 240000 });
+    await refuseLinkOut(worktreePath, workspacePath);
+    const { dependenciesReady } = await copyIgnoredEssentials(repoRoot, worktreePath, workspacePath, signal);
+    await writeRunFiles(workspacePath, parsed.taskText);
+    const submodules = splitNul(await git(worktreePath, ["ls-files", "--stage", "-z"], call))
+      .filter((entry) => entry.startsWith("160000 "))
+      .map((entry) => entry.slice(entry.indexOf("\t") + 1) + " (a submodule, its files are not in the copy)");
+    const copy: RunCopy = {
+      repoRoot,
+      worktreePath,
+      workspacePath,
+      branchName,
+      startBranch: start.branch,
+      baseCommit,
+      snapshotCommit: snapshot.commit,
+      snapshotFileCount: snapshot.fileCount,
+      leftOut: [...submodules, ...snapshot.leftOut].slice(0, LEFT_OUT_LIMIT),
+      dependenciesReady,
+      parentRuleFiles: await findParentRuleFiles(repoRoot),
+    };
+    // Written last: its presence means the copy is complete.
+    const finished: StoredRunMeta = { copy, startCommit: start.commit, baseTree };
+    await replaceFile(path.join(await gitDirOf(worktreePath, call), RUN_META_FILE), JSON.stringify(finished));
+    await rm(buildingFile, { force: true });
+    return { ...copy, ok: true, error: null, reused: false };
+  } catch (error) {
+    // Without the signal: an aborted call must still clean up after itself.
+    await dropCopy(repoRoot, worktreePath, claimed).then(() => rm(buildingFile, { force: true })).catch(() => undefined);
+    throw error;
+  }
+}
+
+/** A commit made without a branch would be lost together with the folder, so it gets a branch first. */
+async function keepCommitsReachable(repoRoot: string, worktreePath: string, branchName: string | null, call: GitCallOptions): Promise<void> {
+  const head = await gitCommitOrNull(worktreePath, "HEAD", call);
+  if (head === null) return;
+  const holders = await git(repoRoot, [
+    "for-each-ref", "--count=1", "--contains", head, "--format=%(refname)", "refs/heads", "refs/remotes", "refs/tags",
+  ], call);
+  if (holders.trim() !== "") return;
+  // Fails when the name is taken, and then the folder stays.
+  await git(repoRoot, ["branch", "--no-track", (branchName ?? "graph-orchestrator/run") + "-detached-" + head.slice(0, 12), head], call);
+}
+
+/** Removes a finished working copy. Refuses when it holds work that no commit has. */
+export async function removeRunWorkspaceOnHost(
+  input: RemoveRunWorkspaceHostInput,
+  options: RunWorkspaceHostOptions = {},
+): Promise<RemoveRunWorkspaceHostOutput> {
+  const { repoRoot, worktreePath, discard } = removeRunWorkspaceHostInputSchema.parse(input);
+  const call = { signal: options.signal };
+  try {
+    if (!(await pathExists(worktreePath))) {
+      // Clears the registration of this path only: a general prune also forgets copies on a drive that is away.
+      await runGit(repoRoot, ["worktree", "remove", "--force", worktreePath], call);
+      return { removed: true, reason: null };
+    }
+    const meta = await readRunMeta(worktreePath, call);
+    if (meta === null) {
+      return { removed: false, reason: "the folder was not created by the orchestrator" };
+    }
+    if (discard === true) {
+      if (!path.basename(worktreePath).endsWith(BASELINE_COPY_SUFFIX)) {
+        return { removed: false, reason: "only a copy of the starting code can be discarded" };
+      }
+      await dropCopy(repoRoot, worktreePath, { name: meta.copy.branchName, commit: meta.copy.baseCommit }, call);
+      return { removed: true, reason: null };
+    }
+    const changes = splitNul(await git(worktreePath, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], call));
+    if (changes.length > 0) {
+      return { removed: false, reason: "it holds " + String(changes.length) + " uncommitted files" };
+    }
+    await keepCommitsReachable(repoRoot, worktreePath, meta.copy.branchName, call);
+    await git(repoRoot, ["worktree", "remove", worktreePath], { ...call, timeoutMs: 240000 });
+    return { removed: true, reason: null };
+  } catch (error) {
+    return { removed: false, reason: errorText(error) };
+  }
+}
+
+function parseNumstat(value: string): ReviewChangeFile[] {
+  const files: ReviewChangeFile[] = [];
+  const entries = value.split("\0");
+  for (let index = 0; index < entries.length; index += 1) {
+    const match = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(entries[index]!);
+    if (match === null) continue;
+    let file = match[3]!;
+    if (file === "") {
+      // A rename has an empty name here, followed by the old and the new one.
+      file = entries[index + 2] ?? "";
+      index += 2;
+    }
+    files.push({
+      path: file,
+      added: match[1] === "-" ? null : Number(match[1]),
+      deleted: match[2] === "-" ? null : Number(match[2]),
+      omitted: false,
+    });
+  }
+  return files;
+}
+
+/**
+ * Writes everything the run changed since `baseCommit` into one patch file in the working copy:
+ * committed, uncommitted and new files. Reviewers read it instead of rebuilding the change with git.
+ */
+export async function writeReviewChangeOnHost(
+  input: WriteReviewChangeHostInput,
+  options: RunWorkspaceHostOptions = {},
+): Promise<WriteReviewChangeHostOutput> {
+  const { workspacePath, round, ...parsed } = writeReviewChangeHostInputSchema.parse(input);
+  const call = { signal: options.signal };
+  try {
+    const repoRoot = (await git(workspacePath, ["rev-parse", "--show-toplevel"], call)).replace(/\r?\n$/, "");
+    const baseCommit = await gitCommitOrNull(repoRoot, parsed.baseCommit, call);
+    if (baseCommit === null) throw new GitError("the start commit " + parsed.baseCommit + " does not exist in " + repoRoot);
+    const tree = await writeFolderTree(repoRoot, options.signal);
+    const diff = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M"];
+    const files = parseNumstat(await git(repoRoot, [...diff, "--numstat", "-z", baseCommit, tree], call));
+    for (const file of files) {
+      const lines = (file.added ?? 0) + (file.deleted ?? 0);
+      file.omitted = file.added === null || GENERATED_FILE_RE.test(file.path) || lines > MAX_PATCH_LINES_PER_FILE;
+    }
+    const patchOf = async (): Promise<string> => {
+      if (files.every((file) => file.omitted)) return "";
+      const leaveOut = files.filter((file) => file.omitted).map((file) => ":(top,exclude,literal)" + file.path);
+      return git(repoRoot, [...diff, baseCommit, tree, "--", ":(top)", ...leaveOut], call);
+    };
+    let patch = await patchOf();
+    // The largest files go first, so a reviewer keeps as many whole files as fit.
+    for (const file of [...files].sort((a, b) => (b.added ?? 0) + (b.deleted ?? 0) - (a.added ?? 0) - (a.deleted ?? 0))) {
+      if (Buffer.byteLength(patch) <= MAX_PATCH_BYTES) break;
+      if (file.omitted) continue;
+      file.omitted = true;
+      patch = await patchOf();
+    }
+    const omitted = files.filter((file) => file.omitted);
+    const header = [
+      "Everything the run changed since " + baseCommit.slice(0, 12) + ": " + String(files.length) + " files.",
+      ...(omitted.length === 0 ? [] : [
+        "Lines not shown (generated, binary or too large), open these files in the workspace if they matter:",
+        ...omitted.map((file) => "  " + file.path +
+          (file.added === null ? " (binary)" : " (+" + String(file.added) + "/-" + String(file.deleted) + ")")),
+      ]),
+      "", "",
+    ].join("\n");
+    await ensureRunFilesDir(workspacePath);
+    const patchPath = RUN_FILES_DIR + "/change-" + round + ".patch";
+    await replaceFile(path.join(workspacePath, patchPath), header + patch);
+    return {
+      ok: true,
+      error: null,
+      change: {
+        patchPath,
+        baseCommit,
+        tree,
+        headCommit: await gitCommitOrNull(repoRoot, "HEAD", call),
+        round,
+        fileCount: files.length,
+        added: files.reduce((sum, file) => sum + (file.added ?? 0), 0),
+        deleted: files.reduce((sum, file) => sum + (file.deleted ?? 0), 0),
+        files: files.slice(0, REVIEW_FILES_LIMIT).map((file) => ({ ...file, omitted: file.omitted ?? false })),
+      },
+    };
+  } catch (error) {
+    return { ok: false, error: errorText(error), change: null };
+  }
+}
+
+/**
+ * Puts the files of a run's own copy back to what was checked and reviewed. A reviewer that can run
+ * commands may leave reports or edits behind, and none of them was checked. Everything that is taken
+ * out is kept next to the copy, where it outlives the copy.
+ */
+export async function restoreReviewedFilesOnHost(
+  input: RestoreReviewedFilesHostInput,
+  options: RunWorkspaceHostOptions = {},
+): Promise<RestoreReviewedFilesHostOutput> {
+  const { workspacePath, checkOnly, ...parsed } = restoreReviewedFilesHostInputSchema.parse(input);
+  const call = { signal: options.signal };
+  try {
+    const copyRoot = (await git(workspacePath, ["rev-parse", "--show-toplevel"], call)).replace(/\r?\n$/, "");
+    if (await readRunMeta(copyRoot, call) === null) throw new GitError("the folder was not created by the orchestrator");
+    const delivered = await gitCommitOrNull(copyRoot, deliveredCommitRef(parsed.tree), call);
+    const tree = delivered === null ? parsed.tree : await treeOf(copyRoot, delivered, call);
+    const newRepositories: string[] = [];
+    for (const entry of splitNul(await git(copyRoot, ["ls-files", "--others", "--exclude-standard", "-z"], call))) {
+      const file = entry.replace(/\/$/, "");
+      if (file === entry) continue;
+      if ((await git(copyRoot, ["ls-tree", "-z", tree, "--", file], call)) === "") newRepositories.push(file);
+    }
+    const current = await withFolderIndex(copyRoot, newRepositories, options.signal, (index) => writeTree(copyRoot, index));
+    const diff = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"];
+    const entries = splitNul(await git(copyRoot, [...diff, "--name-status", "-z", tree, current], call));
+    const added: string[] = [...newRepositories];
+    const changed: string[] = [];
+    for (let index = 0; index + 1 < entries.length; index += 2) {
+      (entries[index] === "A" ? added : changed).push(entries[index + 1]!);
+    }
+    const files = [...added, ...changed];
+    if (files.length === 0 || checkOnly === true) return { ok: true, error: null, files, savedAs: null };
+
+    const leftovers = copyRoot + LEFTOVERS_SUFFIX;
+    if (await lstat(leftovers).then((entry) => !entry.isDirectory(), () => false)) {
+      throw new GitError(leftovers + " is not a folder, so nothing can be kept there");
+    }
+    const savedAs = path.join(leftovers, current.slice(0, 12) + "-" + randomBytes(3).toString("hex"));
+    await mkdir(savedAs, { recursive: true });
+    await writeFile(path.join(savedAs, "change.patch"), await gitBytes(copyRoot, [...diff, "--binary", tree, current], call));
+    const setAside = async (file: string): Promise<void> => {
+      let kept = path.join(savedAs, "files", file);
+      // A folder can be emptied file by file and then be in the way itself.
+      for (let more = 2; await pathExists(kept); more += 1) kept = path.join(savedAs, "files-" + String(more), file);
+      await mkdir(path.dirname(kept), { recursive: true });
+      await rename(path.join(copyRoot, file), kept);
+    };
+    // New files first: one of them can stand where a reviewed folder was. The files themselves are kept, because
+    // a filter of the project can make git store, and the patch show, less than they hold.
+    for (const file of added) {
+      if (await pathExists(path.join(copyRoot, file))) await setAside(file);
+    }
+    for (const file of changed) {
+      // The patch does not hold what git ignores, so whatever still stands in the way is moved, not deleted.
+      const parts = file.split("/");
+      for (let depth = 1; depth <= parts.length; depth += 1) {
+        const place = parts.slice(0, depth).join("/");
+        const entry = await lstat(path.join(copyRoot, place)).catch(() => null);
+        if (entry === null) break;
+        if (entry.isDirectory() !== (depth < parts.length)) {
+          if (depth < parts.length || entry.isDirectory()) await setAside(place);
+          break;
+        }
+        if (depth === parts.length && entry.isFile()) {
+          await mkdir(path.dirname(path.join(savedAs, "files", file)), { recursive: true });
+          await copyFile(path.join(copyRoot, file), path.join(savedAs, "files", file), constants.COPYFILE_FICLONE);
+        }
+      }
+    }
+    for (let start = 0; start < changed.length; start += 200) {
+      await git(copyRoot, [
+        "--literal-pathspecs", "restore", "--source=" + tree, "--worktree", "--", ...changed.slice(start, start + 200),
+      ], call);
+    }
+    if (await writeFolderTree(copyRoot, options.signal) !== tree) {
+      throw new GitError("the reviewed files could not be put back; what was taken out is in " + savedAs);
+    }
+    return { ok: true, error: null, files, savedAs };
+  } catch (error) {
+    return { ok: false, error: errorText(error), files: [], savedAs: null };
+  }
+}

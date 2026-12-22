@@ -1,5 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { RuntimeMode, VkCapabilityFlags } from "../../models/capabilities";
+import type { AgentAccess } from "../../models/agent-access";
 import {
   buildRoleSessionPolicy,
   buildRoleSpawnOptions,
@@ -10,14 +11,12 @@ import { createLogger, type StructuredLogger } from "../../../../shared/logger";
 import {
   createBbRuntimeRepo,
   type BbRuntimeRepo,
-  type CleanupManagedWorktreeParams,
-  type CleanupManagedWorktreeResult,
-  type CreateManagedWorktreeParams,
-  type CreateManagedWorktreeResult,
+  type ConnectWorkingCopyParams,
+  type ConnectWorkingCopyResult,
+  type DisconnectWorkingCopyParams,
+  type DisconnectWorkingCopyResult,
   type EnvCatalogKeyStatus,
   type InspectThreadCompletionParams,
-  type ListManagedWorktreesParams,
-  type ManagedWorktreeSummary,
   type ProbeEnvCatalogKeysParams,
   type RegisterIsolatedScheduleResult,
   type RegisterSessionPoliciesOptions,
@@ -76,6 +75,8 @@ export interface SpawnRoleThreadParams {
   model?: string;
   reasoningLevel?: string;
   serviceTier?: string;
+  /** Limits BB applies to the agent; without it the role gets its usual tools. */
+  access?: AgentAccess;
   extraMetadata?: Record<string, unknown>;
 }
 
@@ -116,9 +117,8 @@ export interface CoreBridgeService {
   inspectThreadCompletion(params: InspectThreadCompletionParams): Promise<ThreadCompletionSnapshot>;
   resolveEnvironmentWorkspace(params: ResolveEnvironmentWorkspaceParams): Promise<ResolvedEnvironmentWorkspace>;
   resolveProjectWorkspace(params: ResolveProjectWorkspaceParams): Promise<ResolvedProjectWorkspace>;
-  createManagedWorktree(params: CreateManagedWorktreeParams): Promise<CreateManagedWorktreeResult>;
-  cleanupManagedWorktree(params: CleanupManagedWorktreeParams): Promise<CleanupManagedWorktreeResult>;
-  listManagedWorktrees(params?: ListManagedWorktreesParams): Promise<ManagedWorktreeSummary[]>;
+  connectWorkingCopy(params: ConnectWorkingCopyParams): Promise<ConnectWorkingCopyResult>;
+  disconnectWorkingCopy(params: DisconnectWorkingCopyParams): Promise<DisconnectWorkingCopyResult>;
   updateThreadPluginMetadata(params: UpdateThreadPluginMetadataParams): Promise<boolean>;
   probeEnvCatalogKeys(params: ProbeEnvCatalogKeysParams): Promise<Record<string, EnvCatalogKeyStatus>>;
   getEnvCatalogSecret(name: string, signal?: AbortSignal): Promise<string | null>;
@@ -249,6 +249,7 @@ export function createCoreBridgeService(
         model: params.model,
         reasoningLevel: params.reasoningLevel,
         serviceTier: params.serviceTier,
+        access: params.access,
       });
       logger.info("spawnRoleThread", "Role thread spawned", {
         threadKey: params.threadKey,
@@ -359,16 +360,12 @@ export function createCoreBridgeService(
       return runTrackedOperation("resolveProjectWorkspace", () => repo.resolveProjectWorkspace(params));
     },
 
-    createManagedWorktree(params: CreateManagedWorktreeParams): Promise<CreateManagedWorktreeResult> {
-      return runTrackedOperation("createManagedWorktree", () => repo.createManagedWorktree(params));
+    connectWorkingCopy(params: ConnectWorkingCopyParams): Promise<ConnectWorkingCopyResult> {
+      return runTrackedOperation("connectWorkingCopy", () => repo.connectWorkingCopy(params));
     },
 
-    cleanupManagedWorktree(params: CleanupManagedWorktreeParams): Promise<CleanupManagedWorktreeResult> {
-      return runTrackedOperation("cleanupManagedWorktree", () => repo.cleanupManagedWorktree(params));
-    },
-
-    listManagedWorktrees(params?: ListManagedWorktreesParams): Promise<ManagedWorktreeSummary[]> {
-      return runTrackedOperation("listManagedWorktrees", () => repo.listManagedWorktrees(params));
+    disconnectWorkingCopy(params: DisconnectWorkingCopyParams): Promise<DisconnectWorkingCopyResult> {
+      return runTrackedOperation("disconnectWorkingCopy", () => repo.disconnectWorkingCopy(params));
     },
 
     updateThreadPluginMetadata(params: UpdateThreadPluginMetadataParams): Promise<boolean> {

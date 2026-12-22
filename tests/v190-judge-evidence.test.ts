@@ -157,8 +157,9 @@ describe("v1.9.0 merge judge latest-round evidence block", () => {
     });
 
     const evidence = evidenceBlockOf(prompt);
-    expect(prompt).toContain("[handoff_context truncated to 14000 characters]");
-    expect(prompt.indexOf("[handoff_context truncated to 14000 characters]")).toBeLessThan(prompt.indexOf("Latest-round evidence"));
+    const cut = prompt.search(/\[background shortened to \d+ characters/);
+    expect(cut).toBeGreaterThan(0);
+    expect(cut).toBeLessThan(prompt.indexOf("Latest-round evidence"));
     expect(evidence).toContain("STAGE0 cwd=/workspace/invented-run commit=abc123def456 source=environment-worktree");
     expect(evidence).toContain("STAGE0 check=typecheck cmd=npm run typecheck exit=0 durationMs=1201");
     expect(evidence).toContain("STAGE0 check=lint cmd=npm run lint exit=0 durationMs=1302");

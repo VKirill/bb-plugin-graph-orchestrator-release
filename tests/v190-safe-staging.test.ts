@@ -80,16 +80,6 @@ function makePipeline(workspaceRoot: string): HandoffPipelineRecord {
   };
 }
 
-const kv = {
-  createManagedWorktree: async () => ({
-    ok: false, environmentId: null, workspacePath: null, hostId: null, branchName: null,
-  }),
-  cleanupManagedWorktree: async () => ({ ok: true, archivedThreads: 0, deleted: true }),
-  listManagedWorktrees: async () => [],
-  kvGet: async () => undefined,
-  kvSet: async () => undefined,
-};
-
 type ScriptedResult = Partial<RunZeroLeakWorkerHostOutput>;
 
 async function deliverScripted(
@@ -98,7 +88,7 @@ async function deliverScripted(
 ) {
   const commands: string[] = [];
   const service = createGitDeliveryService({
-    coreBridgeService: kv,
+    coreBridgeService: {},
     hostCaller: {
       runZeroLeakWorker: async ({ argv }) => {
         const command = argv.join(" ");
@@ -231,7 +221,7 @@ describe("v1.9.0 safe staging", () => {
     git("config", "diff.relative", "true");
     const caller = makeLocalCaller();
     const service = createGitDeliveryService({
-      coreBridgeService: kv,
+      coreBridgeService: {},
       hostCaller: caller,
       getGitDeliverySettings: () => ({
         ...DEFAULT_GIT_DELIVERY_SETTINGS,
@@ -261,7 +251,7 @@ describe("v1.9.0 safe staging", () => {
     git("checkout", "-q", "--detach");
     writeFileSync(join(root, "index.ts"), "export const a = 2;\n");
     const service = createGitDeliveryService({
-      coreBridgeService: kv,
+      coreBridgeService: {},
       hostCaller: makeLocalCaller(),
       getGitDeliverySettings: () => ({
         ...DEFAULT_GIT_DELIVERY_SETTINGS,
@@ -305,7 +295,7 @@ describe("v1.9.0 safe staging", () => {
       const local = makeLocalCaller();
       let writeLateSecret = true;
       const service = createGitDeliveryService({
-        coreBridgeService: kv,
+        coreBridgeService: {},
         hostCaller: {
           ...local,
           runZeroLeakWorker: async (input, options) => {
@@ -346,7 +336,7 @@ describe("v1.9.0 safe staging", () => {
   ): ReturnType<typeof createGitDeliveryService> {
     const local = makeLocalCaller();
     return createGitDeliveryService({
-      coreBridgeService: kv,
+      coreBridgeService: {},
       hostCaller: {
         ...local,
         runZeroLeakWorker: async (input, options) => {
@@ -971,7 +961,7 @@ describe("v1.9.0 safe staging", () => {
   it("commits clean work and refuses secrets on an unborn repository", async () => {
     const { root, git } = makeRepo();
     const service = createGitDeliveryService({
-      coreBridgeService: kv,
+      coreBridgeService: {},
       hostCaller: makeLocalCaller(),
       getGitDeliverySettings: () => ({
         ...DEFAULT_GIT_DELIVERY_SETTINGS,

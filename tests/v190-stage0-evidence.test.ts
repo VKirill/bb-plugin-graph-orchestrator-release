@@ -90,7 +90,7 @@ describe("v1.9.0 Stage-0 workspace evidence and timeout reruns", () => {
     });
 
     expect(result.ok).toBe(true);
-    expect(npmTestCalls.map((call) => call.timeoutMs)).toEqual([60000, 120000]);
+    expect(npmTestCalls.map((call) => call.timeoutMs)).toEqual([60000, 300000]);
     expect(result.summary).toContain("STAGE0 check=test cmd=npm test exit=timeout durationMs=60000 rerun=0");
   });
 
@@ -216,6 +216,13 @@ describe("v1.9.0 Stage-0 workspace evidence and timeout reruns", () => {
         ...host.bb.hosts,
         experimental_client: () => ({
           call: async (method: string, input: unknown) => {
+            if (method === "inspectRunSource") {
+              // These tests are about the source folder itself, so the run gets no copy of its own.
+              return {
+                kind: "not-a-repository", repoRoot: null, branch: null, headCommit: null,
+                changedFiles: [], changedFileCount: 0, unfinishedOperation: null,
+              };
+            }
             if (method === "inspectRepoGrounding") {
               const groundingInput = input as { workspaceRoot: string };
               return {

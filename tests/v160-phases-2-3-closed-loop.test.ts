@@ -180,7 +180,8 @@ describe("v1.6.0 Phases 1-3: Finding Ledger, Quick-Loop, CI Classifier, Watchdog
   });
 
   it("classifies CI failures and auto-retries flaky Stage-0 once before spawning a fixer", () => {
-    expect(classifyStage0Failure(["ERR_CHILD_PROCESS_STDIO_MAXBUFFER"])).toBe("infra_ci");
+    expect(classifyStage0Failure(["secret scan could not run: ENOSPC"])).toBe("infra_ci");
+    expect(classifyStage0Failure(["ERR_CHILD_PROCESS_STDIO_MAXBUFFER"])).toBe("flaky_test");
     expect(classifyStage0Failure(["connect ECONNREFUSED 127.0.0.1:5432"])).toBe("flaky_test");
     expect(classifyStage0Failure(["AssertionError: expected 2 to equal 3"])).toBe("code_regression");
 

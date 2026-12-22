@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { reviewChangeSchema, runWorkspaceSchema, startRefSchema, uncommittedChangesModeSchema } from "./run-workspace-schemas";
 
 export const handoffWorkTypeSchema = z.enum([
   "backend",
@@ -135,6 +136,13 @@ export const handoffStartPipelineInputSchema = z.strictObject({
   pilotFirstRequired: z.boolean().optional(),
   parallelResearchEnabled: z.boolean().optional(),
   waveTasks: z.array(handoffWaveTaskSchema).max(200).optional(),
+  /**
+   * What to do with uncommitted files of the source folder. Leave it out first: the start is refused
+   * with the file list when there are any, and nothing is stored.
+   */
+  uncommittedChanges: uncommittedChangesModeSchema.optional(),
+  /** Branch or commit to start from, for example the branch of an earlier run that is not merged yet. */
+  startRef: startRefSchema.optional(),
 });
 export type HandoffStartPipelineInput = z.infer<typeof handoffStartPipelineInputSchema>;
 export type HandoffStartPipelineCallInput = z.input<typeof handoffStartPipelineInputSchema>;
@@ -174,6 +182,10 @@ export const handoffPipelineRecordSchema = z.strictObject({
   infrastructureInterruptionCounts: z.record(z.string().min(1), z.number().int().nonnegative()).default({}),
   humanStopReason: handoffHumanStopReasonSchema.nullable().default(null),
   ownerNeed: z.string().min(1).max(1000).nullable().default(null),
+  /** Null for runs stored before v1.10.0; they work in the source folder. */
+  runWorkspace: runWorkspaceSchema.nullable().default(null),
+  /** The change file of the latest checks; reviewers read it. Null when it could not be written. */
+  reviewChange: reviewChangeSchema.nullable().default(null),
   waveTasks: z.array(handoffWaveTaskSchema),
   error: z.string().min(1).nullable(),
   createdAt: z.number().int().nonnegative(),
@@ -241,6 +253,9 @@ export const handoffStartPipelineOutputSchema = z.strictObject({
   pipeline: handoffPipelineRecordSchema.nullable(),
   previewDirective: z.string().min(1).optional(),
   triage: handoffAutoTriageDecisionSchema.optional(),
+  /** What the caller should know or do next; always present when the start was refused. */
+  message: z.string().min(1).optional(),
+  uncommittedFiles: z.array(z.string()).optional(),
 });
 export type HandoffStartPipelineOutput = z.input<typeof handoffStartPipelineOutputSchema>;
 export type HandoffStartPipelineOutputInput = z.input<typeof handoffStartPipelineOutputSchema>;
@@ -297,7 +312,8 @@ export type HandoffListPipelinesOutputInput = z.input<typeof handoffListPipeline
 
 export const handoffPauseOrResumeInputSchema = z.strictObject({
   runId: z.string().min(1).max(160),
-  action: z.enum(["pause", "resume", "advance", "retry"]),
+  /** `continue` repeats stopped checks or starts one more round of work; `advance` accepts the state as it is. */
+  action: z.enum(["pause", "resume", "advance", "retry", "continue"]),
 });
 export type HandoffPauseOrResumeInput = z.infer<typeof handoffPauseOrResumeInputSchema>;
 export type HandoffPauseOrResumeCallInput = z.input<typeof handoffPauseOrResumeInputSchema>;
@@ -305,6 +321,8 @@ export type HandoffPauseOrResumeCallInput = z.input<typeof handoffPauseOrResumeI
 export const handoffPauseOrResumeOutputSchema = z.strictObject({
   ok: z.boolean(),
   reasonCode: z.string().min(1),
+  /** What to do about a refusal, in one or two sentences. */
+  message: z.string().optional(),
   pipeline: handoffPipelineRecordSchema.nullable(),
 });
 export type HandoffPauseOrResumeOutput = z.input<typeof handoffPauseOrResumeOutputSchema>;

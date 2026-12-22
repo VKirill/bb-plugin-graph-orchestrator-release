@@ -163,7 +163,7 @@ export type WorkerSecretScanResult = z.infer<typeof workerSecretScanResultSchema
 export const runZeroLeakWorkerHostInputSchema = z.strictObject({
   workspaceRoot: z.string().min(1),
   argv: z.array(z.string().min(1)).min(1),
-  timeoutMs: z.number().int().min(100).max(180000).default(30000),
+  timeoutMs: z.number().int().min(100).max(600000).default(30000),
   extraSafeEnv: z.record(z.string(), z.string()).optional(),
   secretScanMode: workerSecretScanModeSchema.optional(),
 });
@@ -425,6 +425,8 @@ export const execSpawnRoleThreadInputSchema = z.strictObject({
   threadKey: z.string().min(1).max(120),
   title: z.string().min(1).max(200),
   prompt: z.string().min(1).max(32000),
+  /** Limits BB applies to an agent of a run; other callers keep the usual tools of the role. */
+  access: z.enum(["review", "change", "explore"]).optional(),
   runId: z.string().min(1).optional(),
   nodeId: z.string().min(1).optional(),
 });

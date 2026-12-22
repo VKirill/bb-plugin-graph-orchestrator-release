@@ -21,6 +21,7 @@ import type {
   PluginNewThreadPanelProps,
 } from "@get-bb/plugin-sdk/app";
 import type {
+  HandoffPauseOrResumeCallInput,
   HandoffPipelineRecord,
   HandoffPipelineStatus,
   HandoffStage,
@@ -1150,9 +1151,9 @@ function WorkTab(props: {
   }, [navigate]);
 
   const pauseOrResume = useCallback(async (pipeline: HandoffPipelineRecord) => {
-    const action: "pause" | "resume" | "advance" | "retry" =
+    const action: HandoffPauseOrResumeCallInput["action"] =
       pipeline.status === "awaiting_human"
-        ? "advance"
+        ? pipeline.humanStopReason === "infrastructure_offline" ? "continue" : "advance"
         : pipeline.status === "failed"
           ? "retry"
           : pipeline.status === "paused"
@@ -1164,7 +1165,7 @@ function WorkTab(props: {
     try {
       const result = await rpc.call("handoffPauseOrResume", { runId: pipeline.runId, action });
       if (!result.ok) {
-        work.setError("Не удалось изменить работу: " + result.reasonCode);
+        work.setError("Не удалось изменить работу: " + (result.message ?? result.reasonCode));
       } else {
         setNotice(
           action === "pause"

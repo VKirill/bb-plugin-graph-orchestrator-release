@@ -156,13 +156,7 @@ describe("v1.9.0 bounded worker output", () => {
       completedAt: null,
     };
     const service = createGitDeliveryService({
-      coreBridgeService: {
-        createManagedWorktree: async () => ({ ok: false, environmentId: null, workspacePath: null, hostId: null, branchName: null }),
-        cleanupManagedWorktree: async () => ({ ok: true, archivedThreads: 0, deleted: true }),
-        listManagedWorktrees: async () => [],
-        kvGet: async () => undefined,
-        kvSet: async () => undefined,
-      },
+      coreBridgeService: {},
       hostCaller: {
         runZeroLeakWorker: async ({ argv }) => {
           commands.push(argv.join(" "));

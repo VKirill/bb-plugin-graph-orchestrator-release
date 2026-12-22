@@ -14,6 +14,14 @@ export {
 } from "./models/capabilities";
 
 export {
+  AGENT_ACCESS_KINDS,
+  agentAccessPolicy,
+  readingAgentSource,
+  type AgentAccess,
+  type AgentAccessPolicy,
+} from "./models/agent-access";
+
+export {
   buildRoleSessionPolicy,
   buildRoleSpawnOptions,
   ROLE_POLICY_PROFILES,

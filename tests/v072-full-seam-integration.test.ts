@@ -31,6 +31,12 @@ describe("v0.7.2 full seam integration (Stage-0, cold-start AI-PM prompt, taste/
         ...host.bb.hosts,
         experimental_client: () => ({
           call: async (method: string, input: unknown) => {
+            if (method === "inspectRunSource") {
+              return {
+                kind: "not-a-repository", repoRoot: null, branch: null, headCommit: null,
+                changedFiles: [], changedFileCount: 0, unfinishedOperation: null,
+              };
+            }
             if (method === "runZeroLeakWorker") {
               const workerInput = input as { argv: string[]; secretScanMode?: string };
               const cmd = workerInput.argv.join(" ");

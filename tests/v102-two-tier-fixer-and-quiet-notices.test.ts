@@ -119,7 +119,7 @@ function createInMemoryBbMock(db: Database.Database): BbPluginApi {
 }
 
 describe("v1.0.2 two-tier N-coder -> M-fixer escalation, quiet notices, Node skill & memory recall", () => {
-  it("runs N coder-model fix attempts first, then escalates to M fixer-model attempts, then recovery_architect", () => {
+  it("runs N coder-model fix attempts first, then escalates to M strong-fixer attempts, then recovery_architect", () => {
     const pipeline = makeTwoTierPipeline({
       workType: "frontend-design",
       coderFixAttempts: 2,
@@ -177,7 +177,7 @@ describe("v1.0.2 two-tier N-coder -> M-fixer escalation, quiet notices, Node ski
       expect(r2Spawn.threads[0]?.title).toContain("coder fix 2/2");
     }
 
-    // Round 2 fails -> Coder exhausted all N=2 attempts -> MUST escalate to dedicated "fixer" model (attempt 1/2)!
+    // Round 2 fails -> Coder exhausted all N=2 attempts -> MUST escalate to the strong fixer (attempt 1/2)!
     const r2ReviewThreads: HandoffStageThreadRecord[] = [
       ...r1ReviewThreads,
       makeReviewThread({ stageKey: "review_fanout:r2:spec-critic", modelRole: "spec-critic", verdict: "pass", blockers: [] }),
@@ -197,7 +197,7 @@ describe("v1.0.2 two-tier N-coder -> M-fixer escalation, quiet notices, Node ski
     expect(r3Spawn?.type).toBe("spawn_threads");
     if (r3Spawn?.type === "spawn_threads") {
       expect(r3Spawn.stage).toBe("fixer");
-      expect(r3Spawn.threads[0]?.modelRole).toBe("fixer");
+      expect(r3Spawn.threads[0]?.modelRole).toBe("fixer-strong");
       expect(r3Spawn.threads[0]?.title).toContain("fixer escalation 1/2");
       expect(r3Spawn.threads[0]?.prompt).toContain("escalated fixer attempt 1/2");
     }
@@ -226,7 +226,7 @@ describe("v1.0.2 two-tier N-coder -> M-fixer escalation, quiet notices, Node ski
     }
   });
 
-  it("supports N=0 coder attempts (escalates directly to dedicated fixer) and M=2 different blockers", () => {
+  it("supports N=0 coder attempts (escalates directly to the strong fixer) and M=2 different blockers", () => {
     const pipeline = makeTwoTierPipeline({
       coderFixAttempts: 0,
       fixerEscalationAttempts: 2,
@@ -244,7 +244,7 @@ describe("v1.0.2 two-tier N-coder -> M-fixer escalation, quiet notices, Node ski
     const spawn = actions.find((a) => a.type === "spawn_threads");
     expect(spawn?.type).toBe("spawn_threads");
     if (spawn?.type === "spawn_threads") {
-      expect(spawn.threads[0]?.modelRole).toBe("fixer");
+      expect(spawn.threads[0]?.modelRole).toBe("fixer-strong");
       expect(spawn.threads[0]?.title).toContain("fixer escalation 1/2");
     }
   });
@@ -364,8 +364,8 @@ describe("v1.0.2 two-tier N-coder -> M-fixer escalation, quiet notices, Node ski
     ]);
 
     const defaults = parseResilientOrchestratorSettings({});
-    expect(defaults.coderFixAttempts).toBe(2);
-    expect(defaults.fixerEscalationAttempts).toBe(2);
+    expect(defaults.coderFixAttempts).toBe(1);
+    expect(defaults.fixerEscalationAttempts).toBe(1);
     expect(defaults.parentChatNotifications).toBe("errors-and-human");
   });
 

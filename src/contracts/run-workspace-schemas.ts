@@ -1,0 +1,180 @@
+import { z } from "zod";
+
+const absolutePathSchema = z.string().min(1).max(4000);
+const commitSchema = z.string().regex(/^[0-9a-f]{40,64}$/i);
+
+/** What to do with edits of the source folder that no commit holds yet. */
+export const uncommittedChangesModeSchema = z.enum(["include", "leave"]);
+export type UncommittedChangesMode = z.infer<typeof uncommittedChangesModeSchema>;
+
+/** A branch or commit name as people write it; never something git could read as an option or range. */
+export const startRefSchema = z
+  .string()
+  .min(1)
+  .max(200)
+  .regex(/^[A-Za-z0-9_][A-Za-z0-9_./@+#-]*$/)
+  .refine((ref) => !ref.includes(".."), "ranges are not allowed");
+
+export const inspectRunSourceHostInputSchema = z.strictObject({
+  sourcePath: absolutePathSchema,
+});
+export type InspectRunSourceHostInput = z.infer<typeof inspectRunSourceHostInputSchema>;
+
+export const inspectRunSourceHostOutputSchema = z.strictObject({
+  /** `missing`: no such folder. `not-a-repository` and `no-commits` cannot get a working copy. */
+  kind: z.enum(["repository", "not-a-repository", "no-commits", "missing"]),
+  repoRoot: z.string().nullable(),
+  branch: z.string().nullable(),
+  headCommit: z.string().nullable(),
+  changedFiles: z.array(z.string()),
+  changedFileCount: z.number().int().nonnegative(),
+  /** A merge, rebase or cherry-pick that is not finished, or files with conflicts. */
+  unfinishedOperation: z.string().nullable(),
+});
+export type InspectRunSourceHostOutput = z.infer<typeof inspectRunSourceHostOutputSchema>;
+
+export const createRunWorkspaceHostInputSchema = z.strictObject({
+  sourcePath: absolutePathSchema,
+  /** Folder name of the copy; unique per run. */
+  slug: z.string().regex(/^[a-z0-9][a-z0-9-]{0,59}$/),
+  branchName: startRefSchema,
+  startRef: startRefSchema.optional(),
+  uncommittedChanges: uncommittedChangesModeSchema,
+  taskText: z.string().max(40000).optional(),
+});
+export type CreateRunWorkspaceHostInput = z.infer<typeof createRunWorkspaceHostInputSchema>;
+
+export const createRunWorkspaceHostOutputSchema = z.strictObject({
+  ok: z.boolean(),
+  error: z.string().nullable(),
+  repoRoot: z.string().nullable(),
+  worktreePath: z.string().nullable(),
+  /** The folder agents work in: the same subfolder of the copy that `sourcePath` is of the repository. */
+  workspacePath: z.string().nullable(),
+  branchName: z.string().nullable(),
+  /** Branch the run started from; null for a detached HEAD or a bare commit. */
+  startBranch: z.string().nullable(),
+  /** The run's own work is everything after this commit; it already holds the included changes. */
+  baseCommit: z.string().nullable(),
+  snapshotCommit: z.string().nullable(),
+  snapshotFileCount: z.number().int().nonnegative(),
+  /** Files of the source folder that were left out, with the reason. */
+  leftOut: z.array(z.string()),
+  /** False when the lock files differ from the source, so its dependencies were not copied. */
+  dependenciesReady: z.boolean(),
+  /** Rule files of the folders above the repository; agents in the copy cannot find them on their own. */
+  parentRuleFiles: z.array(z.string()),
+  reused: z.boolean(),
+});
+export type CreateRunWorkspaceHostOutput = z.infer<typeof createRunWorkspaceHostOutputSchema>;
+
+export const removeRunWorkspaceHostInputSchema = z.strictObject({
+  repoRoot: absolutePathSchema,
+  worktreePath: absolutePathSchema,
+  /** Only for a copy that was made to check the starting code: remove it with everything the checks left. */
+  discard: z.boolean().optional(),
+});
+export type RemoveRunWorkspaceHostInput = z.infer<typeof removeRunWorkspaceHostInputSchema>;
+
+export const removeRunWorkspaceHostOutputSchema = z.strictObject({
+  removed: z.boolean(),
+  reason: z.string().nullable(),
+});
+export type RemoveRunWorkspaceHostOutput = z.infer<typeof removeRunWorkspaceHostOutputSchema>;
+
+export const reviewChangeFileSchema = z.strictObject({
+  path: z.string().min(1),
+  /** Null for a binary file. */
+  added: z.number().int().nonnegative().nullable(),
+  deleted: z.number().int().nonnegative().nullable(),
+  /** The file is listed, but its lines are not in the patch: generated, binary or too large. */
+  omitted: z.boolean().default(false),
+});
+export type ReviewChangeFile = z.infer<typeof reviewChangeFileSchema>;
+
+export const reviewChangeSchema = z.strictObject({
+  /** Relative to the workspace folder. */
+  patchPath: z.string().min(1),
+  baseCommit: commitSchema,
+  /** Tree of the reviewed content; an unchanged tree means an unchanged change. */
+  tree: commitSchema,
+  /** The commit the checked files stood on; commits made later were never checked. */
+  headCommit: commitSchema.nullable().default(null),
+  round: z.string().min(1).max(80),
+  fileCount: z.number().int().nonnegative(),
+  added: z.number().int().nonnegative(),
+  deleted: z.number().int().nonnegative(),
+  files: z.array(reviewChangeFileSchema).max(300),
+});
+export type ReviewChange = z.input<typeof reviewChangeSchema>;
+
+/**
+ * Names the commit delivery made of a reviewed tree. A commit hook of the project may format the files, so
+ * a repeated delivery cannot recognise its own commit by its content. The ref goes away with the copy.
+ */
+export function deliveredCommitRef(tree: string): string {
+  return "refs/worktree/graph-orchestrator/delivery-" + tree;
+}
+
+export const writeReviewChangeHostInputSchema = z.strictObject({
+  workspacePath: absolutePathSchema,
+  /** Full or abbreviated; the answer names the full one. */
+  baseCommit: z.string().regex(/^[0-9a-f]{7,64}$/i),
+  round: z.string().regex(/^[a-z0-9][a-z0-9-]{0,60}$/),
+});
+export type WriteReviewChangeHostInput = z.infer<typeof writeReviewChangeHostInputSchema>;
+
+export const writeReviewChangeHostOutputSchema = z.strictObject({
+  ok: z.boolean(),
+  error: z.string().nullable(),
+  change: reviewChangeSchema.nullable(),
+});
+export type WriteReviewChangeHostOutput = z.infer<typeof writeReviewChangeHostOutputSchema>;
+
+export const restoreReviewedFilesHostInputSchema = z.strictObject({
+  workspacePath: absolutePathSchema,
+  /** The tree that was checked and reviewed. */
+  tree: commitSchema,
+  /** Only names the files that differ; nothing is changed. */
+  checkOnly: z.boolean().optional(),
+});
+export type RestoreReviewedFilesHostInput = z.infer<typeof restoreReviewedFilesHostInputSchema>;
+
+export const restoreReviewedFilesHostOutputSchema = z.strictObject({
+  ok: z.boolean(),
+  error: z.string().nullable(),
+  /** Files that differed from the reviewed ones; empty when nothing had changed. */
+  files: z.array(z.string()),
+  /** Folder outside the copy with a patch and everything else that was taken out. */
+  savedAs: z.string().nullable(),
+});
+export type RestoreReviewedFilesHostOutput = z.infer<typeof restoreReviewedFilesHostOutputSchema>;
+
+/** Where a run works. Decided before the run is stored, so a stored run never waits for its folder. */
+export const runWorkspaceSchema = z.strictObject({
+  /** `own`: a separate folder and branch. `shared`: the source folder itself, see `sharedReason`. */
+  mode: z.enum(["own", "shared"]),
+  sourcePath: z.string().nullable(),
+  sharedReason: z.string().nullable().default(null),
+  repoRoot: z.string().nullable().default(null),
+  worktreePath: z.string().nullable().default(null),
+  branchName: z.string().nullable().default(null),
+  startBranch: z.string().nullable().default(null),
+  baseCommit: z.string().nullable().default(null),
+  snapshotCommit: z.string().nullable().default(null),
+  leftOut: z.array(z.string()).default([]),
+  dependenciesReady: z.boolean().default(true),
+  parentRuleFiles: z.array(z.string()).default([]),
+  /** Set once the folder is gone; the branch stays. */
+  removedAt: z.number().int().nonnegative().nullable().default(null),
+});
+export type RunWorkspace = z.output<typeof runWorkspaceSchema>;
+export type RunWorkspaceInput = z.input<typeof runWorkspaceSchema>;
+
+/** Folder name ending of a throwaway copy of the starting code; nothing else may be discarded. */
+export const BASELINE_COPY_SUFFIX = "-baseline";
+
+/** Working copies of runs are never the folder of a project. */
+export function isRunWorkspacePath(value: string): boolean {
+  return /[\\/]\.graph-orchestrator[\\/]worktrees[\\/]/.test(value);
+}

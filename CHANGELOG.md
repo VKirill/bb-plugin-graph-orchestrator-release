@@ -6,6 +6,48 @@ Format: `[version] — YYYY-MM-DD` · Every release MUST update this file and re
 
 ---
 
+## [1.10.0] — 2026-12-22
+
+### Why this release exists
+An audit of 21 real runs (1411 minutes) showed why small tasks took hours: tasks waited for each other without a reason, every code run worked in the owner's folder although isolation was switched on, 36 of 87 reviews never saw which files had changed, and coders were sent to repair faults of the machine. This is batch 1 of the conveyor plan: a run gets its own place, and a reviewer gets the real change. See [ADR-011](docs/adr/ADR-011-own-working-copy-and-reviewed-change.md).
+
+### Added
+- **Own working copy per run.** The host creates a git worktree and branch outside the repository, with dependencies and ignored `.env` files; BB only connects it. If that fails, the start is refused with a reason instead of silently using the shared folder.
+- **Uncommitted changes are asked about.** `handoff_start` lists them and stores nothing until `uncommittedChanges` is `include` or `leave`. `startRef` starts a run from another branch or commit.
+- **One change file for reviewers.** Stage-0 writes the complete change as a patch; critics and the judge read it instead of rebuilding it.
+- **What is delivered is what was checked.** Files a reviewer changed or left behind are taken out after the review and again before delivery, and kept in a folder beside the copy that outlives it. Delivery commits exactly the checked files and pushes exactly that commit, also when the owner has added commits to the same branch.
+- **Edits of the owner are not lost.** Approving a waiting run is refused while its copy holds unchecked edits; the message names them, and "continue" has them checked.
+- **Real tool limits.** Reviewers on Claude Code can only read; coders have no code maps; no agent of a run gets the orchestrator's own tools. BB applies the limits, and the prompt of every stage names what its role allows. A short fault of BB no longer starts an agent without its limits.
+- **Machine or change?** A check that does not finish is repeated on the starting code. A fault of the machine stops the run with a named need and starts no fixer. A check that is too slow with and without the change does not stop it. The card offers "repeat the checks" and "go on without them".
+
+### Changed
+- **Tasks of one wave start together.** The pilot is opt-in, and path patterns are compared by their folder.
+- **The strong fixer comes after the first failed repair.** Both attempt limits default to 1.
+- **Coders check their own files;** the whole suite runs once, in Stage-0.
+- **Required text is never cut.** Only background text is shortened, and the prompt says so.
+- **A run from a feature branch delivers into it,** by fast-forward only.
+- **`merge-to-main-and-push` applies only to runs that started from the base branch.** Others are pushed on the branch they started from, which may hold unfinished work.
+- **`cleanup-worktrees` removes the copies of finished runs** and keeps every copy with uncommitted work.
+
+### Fixed
+- **Secrets stay out of pull requests.** Title, text and comment are cleaned before they are sent.
+- **A merge delivery never works in the owner's folder.** The merge is built apart, the folder only moves forward to it, and edits or ignored files in the way keep the work on its own branch. Only the merge is sent, not what the owner committed since.
+- **Commits made after the checks are not published.** They stay on this machine on a branch the delivery names.
+- **A failed push is repeated with the same commit,** also in projects whose commit hook formats files, and a fault during cleanup no longer makes a delivery start again.
+- **The judge sees all its evidence** and every item of a closing round, however long the goal is.
+- **A stopped environment is not repaired by code.** Continuing a run that stopped at its checks repeats the checks. A failing test that merely mentions a full disk still goes to a fixer.
+- **A trusted small fix gets its reviewers** when one of the checks gave no answer.
+- **A circular import** between memory-hub and pm-room no longer depends on load order.
+
+### Verification
+- Independent review of the first implementation: 35 findings, 31 confirmed and 4 called overstated by a second model, all 35 addressed. A closing review of the fixes brought 29 more; 33 new tests that fail on the earlier code cover the ones that were fixed, and ADR-011 lists the four that were left as known limits. Real-repository tests cover copying, delivery and removal. See [ADR-011](docs/adr/ADR-011-own-working-copy-and-reviewed-change.md).
+
+### Compatibility
+- Runs stored before this version have no own copy and finish in the source folder. Nothing is ever put back there.
+- Stored settings keep their values: set both fixer limits to 1 in the settings to get the new order.
+
+---
+
 ## [1.9.0] — 2026-12-22
 
 ### Why this release exists

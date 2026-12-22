@@ -1,6 +1,6 @@
 # ADR-002: Native BB Managed Worktrees & Configurable Git Delivery
 
-- **Status:** Accepted
+- **Status:** Accepted; provisioning superseded by [ADR-011](ADR-011-own-working-copy-and-reviewed-change.md) in `v1.10.0`
 - **Date:** 2026-12-19 (updated 2026-12-21)
 - **Sources:** Sonar *Building a Safe Software Factory* (`c3Zw3I_aowU`), Factory *Missions to Workstreams* (`PEkRWqhBbl4`), Google DeepMind *AFK Engineering Parts 1 & 2* (`GURwzKssTnk`, `8y9S9nh60zQ`).
 

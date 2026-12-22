@@ -20,6 +20,9 @@ export interface DeliveryClosingProgressDecision {
 /** Marks a git step that did not run to completion, so delivery is safe to repeat. */
 export const TRANSIENT_GIT_STEP_MARKER = "transient git step failure";
 
+/** The run's own copy could not be brought back to the checked files. No change to the code repairs that. */
+export const WORKING_COPY_FAULT_MARKER = "the reviewed files could not be put back";
+
 const OWNER_ONLY_FAILURE_RE =
   /authentication failed|auth(?:entication|orization)? (?:failure|failed|required|error)|unauthorized|not authorized|permission denied|access denied|forbidden|\b403\b|could not read username|missing (?:credential|credentials|token|secret)|(?:credential|credentials|token|secret) (?:missing|required|not configured)|ssh key|deploy key|write access|protected[- ]branch|branch protection|repository rule|policy (?:denies|forbids|requires|rejects|blocks)/i;
 
@@ -70,6 +73,18 @@ export function classifyDeliveryFailure(input: {
   const openItem = formatDeliveryOpenItem(input.operation, message);
   if (SECRET_FINDING_RE.test(message)) {
     return { kind: "agent-fixable", retryOnce: false, openItem, ownerNeed: null };
+  }
+  if (message.startsWith(WORKING_COPY_FAULT_MARKER)) {
+    return {
+      kind: "owner-only",
+      retryOnce: true,
+      openItem,
+      ownerNeed: bounded(
+        "Nothing was delivered: the run's own copy could not be brought back to the checked files. " +
+          "Repair the copy, then advance the run to deliver it. Evidence: " + message,
+        800,
+      ),
+    };
   }
   // Checked first: a locked file during staging reads like a permission error but is not one.
   const gitStepDidNotComplete = message.includes(TRANSIENT_GIT_STEP_MARKER);

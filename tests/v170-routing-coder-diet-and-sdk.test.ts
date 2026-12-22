@@ -284,7 +284,7 @@ describe("v1.7.0 three-tier routing, coder diet, code-intelligence prompts, and 
     }
   });
 
-  it("cleans up running pipelines and managed worktrees when parent thread is deleted and parses Stage-0 files for FileLink", async () => {
+  it("stops running pipelines and removes their working copies when parent thread is deleted and parses Stage-0 files for FileLink", async () => {
     const db = new Database(":memory:");
     for (const sql of [
       ...HANDOFF_MIGRATION_STATEMENTS,
@@ -300,8 +300,8 @@ describe("v1.7.0 three-tier routing, coder diet, code-intelligence prompts, and 
       const cleanedIds: string[] = [];
       const driver = createHandoffDriverService({
         handoffRepo,
-        cleanupPipelineWorktree: async (pipelineId) => {
-          cleanedIds.push(pipelineId);
+        releaseRunWorkspace: async (pipeline) => {
+          cleanedIds.push(pipeline.pipelineId);
         },
         executionPoolService: {
           spawnRoleThread: vi.fn(async () => ({

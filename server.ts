@@ -1,3 +1,4 @@
+import type { GitDeliverySettings } from "@/src/contracts/pm-schemas";
 import type { PoolSchedulerLimits } from "@/src/contracts/execution-schemas";
 import { rpcContract } from "@/src/contracts/rpc";
 import { CORE_BRIDGE_MIGRATION_STATEMENTS, createCoreBridgeService, type LifecycleDrainOptions, type LifecycleHandler } from "@/src/modules/core-bridge/server";
@@ -29,6 +30,7 @@ import {
 } from "@/src/modules/dag-engine/server";
 import {
   resolveStage0EnvironmentWorkspace,
+  reviewRoundOf,
   runStage0DeterministicChecks,
   type Stage0WorkspaceSource,
 } from "@/src/modules/execution-pool";
@@ -46,6 +48,7 @@ import {
   createExecutionPoolSqliteRepo,
   createExecutionRpcHandlers,
   createGitDeliveryService,
+  createRunWorkspaceService,
   createHandoffDriverService,
   createHandoffRpcHandlers,
   createHandoffSqliteRepo,
@@ -335,10 +338,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     },
     nowFn,
   });
-  const gitDeliveryService = createGitDeliveryService({
-    coreBridgeService,
-    hostCaller: executionHostClientRepo,
-    getGitDeliverySettings: async () => {
+  const getGitDeliverySettings = async (): Promise<GitDeliverySettings> => {
       const s = await settingsService.getSettings();
       return s.gitDelivery ?? {
         worktreeIsolation: "managed-worktree",
@@ -352,14 +352,19 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
         autoCleanupWorktree: true,
         deleteBranchAfterMerge: true,
       };
-    },
-    listActiveManagedEnvironmentIds: () => {
-      const active = handoffSqliteRepo.listPipelines({ limit: 200 }).filter(
-        (p) => p.status === "running" || p.status === "awaiting_human" || p.status === "paused",
-      );
-      return new Set(active.map((p) => p.environmentId).filter((id): id is string => id !== null));
-    },
-    nowFn,
+  };
+  const runWorkspaceService = createRunWorkspaceService({
+    coreBridgeService,
+    hostCaller: executionHostClientRepo,
+    getGitDeliverySettings,
+    listPipelines: (input) => handoffSqliteRepo.listPipelines(input),
+    markRunWorkspaceRemoved: (pipelineId) => handoffSqliteRepo.markRunWorkspaceRemoved(pipelineId),
+  });
+  const gitDeliveryService = createGitDeliveryService({
+    coreBridgeService,
+    hostCaller: executionHostClientRepo,
+    getGitDeliverySettings,
+    releaseRunWorkspace: (pipeline) => runWorkspaceService.release(pipeline),
   });
   const reviewGateSqliteRepo = createReviewGateSqliteRepo(bb, { nowFn });
   const reviewHostClientRepo = createReviewHostClientRepo(bb);
@@ -493,8 +498,8 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
       return {
         maxParallelWorkers: settings.maxParallelWorkers,
         autoEscalateFailures: settings.autoEscalateFailures,
-        coderFixAttempts: settings.coderFixAttempts ?? 2,
-        fixerEscalationAttempts: settings.fixerEscalationAttempts ?? 2,
+        coderFixAttempts: settings.coderFixAttempts ?? 1,
+        fixerEscalationAttempts: settings.fixerEscalationAttempts ?? 1,
         parentChatNotifications: settings.parentChatNotifications ?? "errors-and-human",
         parallelResearchEnabled: settings.parallelResearchEnabled ?? true,
         slopFreeZones: settings.slopFreeZones,
@@ -503,7 +508,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
         allowGreenAutoAdvance: settings.allowGreenAutoAdvance,
       };
     },
-    runStage0Check: async ({ pipeline }) => {
+    runStage0Check: async ({ pipeline, stageKey }) => {
       let workspaceRoot: string | null = null;
       let hostId = pipeline.hostId;
       let workspaceSource: Stage0WorkspaceSource = "pipeline-workspace-fallback";
@@ -568,8 +573,9 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
         };
       }
 
+      const startingCode = runWorkspaceService.openStartingCode(pipeline);
       try {
-        return await runStage0DeterministicChecks({
+        const result = await runStage0DeterministicChecks({
           routeKind: pipeline.routeKind,
           workspaceRoot: resolvedWorkspaceRoot,
           hostId: resolvedHostId,
@@ -599,12 +605,44 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
             );
             return grounding.packageJsonRaw;
           },
+          runOnStartingCode: (command) => startingCode.run(command),
         });
+        const ownBase = pipeline.runWorkspace?.mode === "own" ? pipeline.runWorkspace.baseCommit : null;
+        const baseCommit = ownBase ?? result.changeBase ?? null;
+        if (pipeline.routeKind === "research" || baseCommit === null || baseCommit.length < 7) return result;
+        const written = await executionHostClientRepo.writeReviewChange(
+          {
+            workspacePath: resolvedWorkspaceRoot,
+            baseCommit,
+            round: reviewRoundOf(stageKey),
+          },
+          { hostId: resolvedHostId, timeoutMs: 120000 },
+        ).catch((error: unknown) => {
+          // The machine did not answer, so the whole check waits for it.
+          if (ownBase !== null) throw error;
+          return { change: null, error: null };
+        });
+        // Without its own copy a run may work in a folder where no such file can be made, as before.
+        if (written.change === null && ownBase !== null) {
+          // The machine answered: git cannot read what the run made, for example an empty repository inside it.
+          return {
+            ...result,
+            ok: false,
+            reviewChange: null,
+            blockers: [
+              ...(result.blockers ?? []),
+              "Stage-0 could not collect the changed files, so nobody can review or deliver them: " + (written.error ?? "unknown error"),
+            ],
+          };
+        }
+        return { ...result, reviewChange: written.change };
       } catch (error) {
-        return {
-          ok: false,
-          error: "stage0_host_error: " + (error instanceof Error ? error.message : String(error)),
-        };
+        // The checks did not run or did not reach their end. That is no defect a fixer could repair.
+        return stage0InfrastructureWaitResult(
+          "stage0_host_error: " + (error instanceof Error ? error.message : String(error)),
+        );
+      } finally {
+        await startingCode.close();
       }
     },
     resolveProjectContext: async (pipeline) => {
@@ -711,16 +749,11 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
       const joined = sections.join("\n\n").trim();
       return joined === "" ? null : joined.slice(0, 2400);
     },
-    provisionWorktree: (input) => gitDeliveryService.provisionWorktree(input),
+    prepareRunWorkspace: (input) => runWorkspaceService.prepare(input),
     deliverAndCleanup: (input) => gitDeliveryService.deliverAndCleanup(input),
-    cleanupPipelineWorktree: async (pipelineId) => {
-      const wt = await gitDeliveryService.getManagedWorktree(pipelineId);
-      if (wt !== null) {
-        await coreBridgeService.cleanupManagedWorktree({
-          environmentId: wt.managedEnvironmentId,
-        });
-      }
-    },
+    releaseRunWorkspace: (pipeline) => runWorkspaceService.release(pipeline),
+    restoreReviewedFiles: (pipeline, tree) => runWorkspaceService.restoreReviewedFiles(pipeline, tree),
+    findUncheckedFiles: (pipeline, tree) => runWorkspaceService.findUncheckedFiles(pipeline, tree),
     autonomyLedgerRepo,
     onPipelineSettled: (input) => learningLoopService.recordRunLearningAndSyncWiki(input),
     nowFn,
@@ -922,7 +955,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     nightReviewer: nightReviewerService,
     creativePortfolio: creativePortfolioService,
     growthPacks: growthPacksService,
-    gitDelivery: gitDeliveryService,
+    runWorkspaces: runWorkspaceService,
   });
   registerReviewTools(bb, { reviewGateService, coreBridgeService });
   registerDistillerTools(bb, { distillerService, coreBridgeService });

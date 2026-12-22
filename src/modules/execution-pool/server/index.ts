@@ -32,12 +32,18 @@ export {
 } from "./services/execution-pool-service";
 export {
   createGitDeliveryService,
-  type CleanupStaleWorktreesResult,
   type DeliverPipelineInput,
   type GitDeliveryService,
   type GitDeliveryServiceDeps,
-  type ProvisionWorktreeInput,
 } from "./services/git-delivery-service";
+export {
+  createRunWorkspaceService,
+  type PreparedRunWorkspace,
+  type PrepareRunWorkspaceInput,
+  type ReleaseFinishedRunWorkspacesResult,
+  type RunWorkspaceService,
+  type RunWorkspaceServiceDeps,
+} from "./services/run-workspace-service";
 export {
   createLearningLoopService,
   type LearningLoopDistillerPort,
@@ -90,6 +96,7 @@ export {
 export {
   boundedPrompt,
   createHandoffDriverService,
+  hostCheckIsDue,
   type HandoffDriverService,
   type HandoffDriverServiceDeps,
   type HandoffDriverSettings,

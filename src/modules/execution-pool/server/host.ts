@@ -9,3 +9,11 @@ export {
   runZeroLeakWorkerOnHost,
   type ExecutionHostRepoOptions,
 } from "./repositories/execution-host-repo";
+export {
+  createRunWorkspaceOnHost,
+  inspectRunSourceOnHost,
+  removeRunWorkspaceOnHost,
+  restoreReviewedFilesOnHost,
+  writeReviewChangeOnHost,
+  type RunWorkspaceHostOptions,
+} from "./repositories/run-workspace-host-repo";

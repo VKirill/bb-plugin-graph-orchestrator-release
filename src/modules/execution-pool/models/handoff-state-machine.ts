@@ -22,8 +22,11 @@ import {
 } from "./handoff-prompts";
 import {
   classifyStage0Failure,
+  isMachineFaultBlocker,
+  ENVIRONMENT_BLOCKER_PREFIX,
   filterAcceptedFindings,
 } from "./autonomy-and-feedback";
+import { namesUncheckedParts } from "./stage0-checks";
 
 export interface StructuredHandoffVerdict {
   status: HandoffVerdictStatus;
@@ -143,6 +146,7 @@ export interface HandoffInfrastructureRetryContext {
 }
 
 export interface HandoffPromptContext {
+  role?: HandoffSpawnThreadPlan["role"];
   task?: HandoffWaveTask;
   criticKind?: string;
   researchRay?: string;
@@ -353,15 +357,25 @@ function normalizeOwnedPath(path: string): string {
   return path.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\.\//, "").replace(/\/$/, "");
 }
 
+/** The fixed part of an owned path: `src/core/**` and `src/core/*.ts` both own `src/core`. */
+function ownedPathRoot(path: string): string {
+  const segments = normalizeOwnedPath(path).split("/");
+  const firstGlob = segments.findIndex(segment => /[*?[\]{}]/.test(segment));
+  return (firstGlob < 0 ? segments : segments.slice(0, firstGlob)).join("/");
+}
+
 export function handoffOwnsPathsOverlap(left: readonly string[], right: readonly string[]): boolean {
   for (const leftPath of left) {
     for (const rightPath of right) {
-      const normalizedLeft = normalizeOwnedPath(leftPath);
-      const normalizedRight = normalizeOwnedPath(rightPath);
-      if (normalizedLeft === "" || normalizedRight === "") {
+      if (normalizeOwnedPath(leftPath) === "" || normalizeOwnedPath(rightPath) === "") {
         continue;
       }
+      const normalizedLeft = ownedPathRoot(leftPath);
+      const normalizedRight = ownedPathRoot(rightPath);
       if (
+        // A pattern such as `**/*.test.ts` can match anywhere in the repository.
+        normalizedLeft === "" ||
+        normalizedRight === "" ||
         normalizedLeft === normalizedRight ||
         normalizedLeft.startsWith(normalizedRight + "/") ||
         normalizedRight.startsWith(normalizedLeft + "/")
@@ -1126,7 +1140,7 @@ function makeSpawnAction(
     threads: plans.map(plan => ({
       ...plan,
       threadKey: plan.threadKey ?? stableHandoffThreadKey(pipeline.pipelineId, plan.stageKey),
-      prompt: buildStagePrompt(stage, pipeline, plan.promptContext ?? {}),
+      prompt: buildStagePrompt(stage, pipeline, { ...plan.promptContext, role: plan.role }),
       promptPipeline: pipeline,
     })),
   };
@@ -1167,6 +1181,7 @@ function enrichSpawnActionsWithUpstreamContext(
         const promptPipeline = thread.promptPipeline ?? fallbackPipeline;
         const promptContext: HandoffPromptContext = {
           ...(thread.promptContext ?? {}),
+          role: thread.role,
           upstreamStageThreads,
           ...(runtimeContext.projectContextSummary === undefined
             ? {}
@@ -1357,7 +1372,8 @@ function fixerModelRole(pipeline: HandoffPipelineRecord, round: number): string 
     if (round <= budget.coderAttempts) {
       return waveWorkerModelRole(pipeline.routeKind, effectivePipelineWorkType(pipeline));
     }
-    return "fixer";
+    // The coder already failed on these items; another model of the same strength would repeat that.
+    return "fixer-strong";
   }
   return round >= pipeline.autoEscalateFailures ? "fixer-strong" : "fixer";
 }
@@ -2511,9 +2527,11 @@ function progressStage0Verify(
     return failPipelineActions(pipeline, error);
   }
   if (ok) {
+    const summary = event.type === "stage0.completed" ? event.summary : record?.summary;
     if (
       activeClosingRound(pipeline) === 0 &&
       directQuickLoopDelivery &&
+      !namesUncheckedParts(summary) &&
       pipeline.quickLoopEligible === true &&
       pipeline.routeKind === "fix" &&
       pipeline.allowGreenAutoAdvance
@@ -2537,7 +2555,8 @@ function progressStage0Verify(
   const failureKind = classifyStage0Failure(effectiveBlockers, error);
   const retryKey = stageKey + ":retry1";
   const alreadyRetriedStage0 = stageThreads.some((r) => r.stageKey === retryKey);
-  if (failureKind === "flaky_test" && !alreadyRetriedStage0) {
+  const comparedWithStartingCode = effectiveBlockers.some((item) => item.startsWith(ENVIRONMENT_BLOCKER_PREFIX));
+  if ((failureKind === "flaky_test" || (failureKind === "infra_ci" && !comparedWithStartingCode)) && !alreadyRetriedStage0) {
     return [{
       type: "run_host_stage0",
       stageKey: retryKey,
@@ -2545,18 +2564,31 @@ function progressStage0Verify(
       round: pipeline.fixRound,
     }];
   }
+  if (failureKind === "infra_ci") {
+    // No agent can repair the machine, so none is started; `continue` runs the same checks again.
+    const need = "The checks cannot run on this machine. Repair that" +
+      (pipeline.workspaceRoot === null ? "" : " in " + pipeline.workspaceRoot) +
+      " and continue the run: it repeats the checks. " +
+      effectiveBlockers.map((item) => item.replace(ENVIRONMENT_BLOCKER_PREFIX, "")).join(" | ");
+    const bounded = need.length <= 1000 ? need : need.slice(0, 997) + "...";
+    return humanStopActions(
+      pipeline, "infrastructure_offline", bounded, "The checks cannot run on this machine", bounded, "error",
+    );
+  }
+  // Faults of the machine stay in the evidence, but a fixer gets only what it can repair.
+  const codeBlockers = effectiveBlockers.filter((item) => !isMachineFaultBlocker(item));
   if (activeClosingRound(pipeline) > 0) {
     return spawnReviewFanoutActions(
       pipeline,
       uniqueStrings([...closingRoundOpenItems(pipeline), ...effectiveBlockers]),
     );
   }
-  if (canSpawnRecoveryArchitect(pipeline, stageThreads, effectiveBlockers, pipeline.fixRound)) {
-    return spawnRecoveryArchitectActions(pipeline, effectiveBlockers, error);
+  if (canSpawnRecoveryArchitect(pipeline, stageThreads, codeBlockers, pipeline.fixRound)) {
+    return spawnRecoveryArchitectActions(pipeline, codeBlockers, error);
   }
   const fixBudget = resolveFixTierBudget(pipeline).totalBudget;
   if (pipeline.fixRound < fixBudget && countLlmStageSpawns(stageThreads) < MAX_TOTAL_STAGE_SPAWNS) {
-    return spawnFixerActions(pipeline, pipeline.fixRound + 1, effectiveBlockers, error);
+    return spawnFixerActions(pipeline, pipeline.fixRound + 1, codeBlockers, error);
   }
   return spawnMergeJudgeActions(pipeline, effectiveBlockers);
 }

@@ -977,6 +977,8 @@ describe("night-reviewer service flow with a fake model executable", () => {
 
       const backfill = await harness.service.runNight({ backfill: true });
       expect(backfill.ok).toBe(true);
+      // One faulty model call leaves its run for the next night; this names the fault.
+      expect(backfill.night?.skippedRuns.filter((entry) => entry.reason.startsWith("review failed"))).toEqual([]);
       expect(harness.lessonsRepo.listRunReviewStates()).toHaveLength(12);
     } finally {
       await expectHarnessCleanup(harness);

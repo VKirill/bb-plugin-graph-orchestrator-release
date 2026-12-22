@@ -28,24 +28,50 @@ export interface AutonomyEnvelopeEvaluation {
   reason: string;
 }
 
-const INFRA_CI_RE =
-  /ERR_CHILD_PROCESS_STDIO_MAXBUFFER|maxBuffer length exceeded|ENOSPC|ENOMEM|spawn\s+\S+\s+ENOENT|command not found|stage0_unavailable/i;
+/** Stage-0 compared a check with the starting code and put the answer in front of the blocker. */
+export const ENVIRONMENT_BLOCKER_PREFIX = "[environment] ";
+export const CAUSED_BY_CHANGE_BLOCKER_PREFIX = "[caused-by-change] ";
+
+/** The machine itself: nothing an agent changes in the project repairs it. */
+const MACHINE_FAULT_RE =
+  /could not read package\.json on host|secret scan could not run|ENOSPC|ENOMEM|stage0_unavailable/i;
+
+/** A blocker that quotes the output of a project check: a failing test can name any of these faults. */
+const PROJECT_CHECK_BLOCKER_RE = /^(?:\[infra-ci\] )?Stage-0 [^\n]{1,80}? (?:failed \(exit|timed out after) /;
+
+/** The command could not do its work. The machine may lack something, but the change may be the reason too. */
+const COMMAND_FAULT_RE =
+  /ERR_CHILD_PROCESS_STDIO_MAXBUFFER|maxBuffer length exceeded|spawn\s+\S+\s+ENOENT|command not found|ENOSPC|ENOMEM/i;
 
 const FLAKY_CI_RE =
-  /\b(?:429|502|503|504)\b|ECONNREFUSED|ECONNRESET|ETIMEDOUT|socket hang up|network error|timed?\s*out\s+after|flaky|rate[- ]?limit/i;
+  /\b(?:429|502|503|504)\b|ECONNREFUSED|ECONNRESET|ETIMEDOUT|socket hang up|network error|timed?\s*out\s+after|did not finish|flaky|rate[- ]?limit/i;
 
+/** A command that could not do its work: the machine lacks something, or the process was killed. */
+export function isEnvironmentFailureText(text: string): boolean {
+  return MACHINE_FAULT_RE.test(text) || COMMAND_FAULT_RE.test(text);
+}
+
+/** A blocker no fixer can repair: proven on the starting code, or a fault of the machine itself. */
+export function isMachineFaultBlocker(blocker: string): boolean {
+  return blocker.startsWith(ENVIRONMENT_BLOCKER_PREFIX) ||
+    (!blocker.startsWith(CAUSED_BY_CHANGE_BLOCKER_PREFIX) && !PROJECT_CHECK_BLOCKER_RE.test(blocker) &&
+      MACHINE_FAULT_RE.test(blocker));
+}
+
+/**
+ * Judges every blocker on its own, so one fault of the machine never hides a defect beside it.
+ * `infra_ci`: only the machine is at fault. `flaky_test`: worth one repeat before a fixer starts.
+ */
 export function classifyStage0Failure(
   blockers: readonly string[],
   error?: string | null,
 ): Stage0FailureKind {
-  const combined = [...blockers, ...(error ? [error] : [])].join("\n");
-  if (INFRA_CI_RE.test(combined)) {
-    return "infra_ci";
-  }
-  if (FLAKY_CI_RE.test(combined)) {
-    return "flaky_test";
-  }
-  return "code_regression";
+  const items = [...blockers, ...(error ? [error] : [])];
+  const repairable = items.filter((item) => !isMachineFaultBlocker(item));
+  if (repairable.length === 0) return items.length === 0 ? "code_regression" : "infra_ci";
+  const unclear = repairable.every((item) =>
+    !item.startsWith(CAUSED_BY_CHANGE_BLOCKER_PREFIX) && (COMMAND_FAULT_RE.test(item) || FLAKY_CI_RE.test(item)));
+  return unclear ? "flaky_test" : "code_regression";
 }
 
 function fnv1aHex(input: string): string {

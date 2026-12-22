@@ -5,16 +5,7 @@ import type {
   HandoffWorkType,
 } from "@/src/contracts/handoff-schemas";
 import type { GitDeliverySettings } from "@/src/contracts/pm-schemas";
-
-export interface ManagedWorktreeMetadata {
-  managedEnvironmentId: string;
-  worktreePath: string;
-  baseWorkspaceRoot: string | null;
-  branchName: string;
-  hostId: string | null;
-  cleanedUp: boolean;
-  createdAt: number;
-}
+import { redactSecrets } from "./stage0-checks";
 
 export interface GitDeliveryReceipt {
   ok: boolean;
@@ -107,7 +98,7 @@ export function shouldAutoCleanupWorktreeAfterDelivery(
   if (policy === undefined || !policy.autoCleanupWorktree || !receipt.ok) {
     return false;
   }
-  // Never destroy a managed worktree that holds unpushed, unmerged local-only commits.
+  // Until the work left this machine or reached the base branch, its folder is the place to look at it.
   return receipt.pushed || receipt.mergedToBase;
 }
 
@@ -125,7 +116,7 @@ export function buildPrBody(input: {
     `- **Branch:** \`${input.branchName}\` → \`${input.baseBranch}\``,
     ``,
     `### Goal`,
-    input.pipeline.goal.slice(0, 1200),
+    redactSecrets(input.pipeline.goal).slice(0, 1200),
     ``,
     `### Verification Ledger`,
   ];
@@ -134,7 +125,7 @@ export function buildPrBody(input: {
     const verdict = stage.verdict ?? stage.status;
     lines.push(`- **${stage.stage}** (\`${modelLabel}\`): \`${verdict}\``);
   }
-  return lines.join("\n");
+  return redactSecrets(lines.join("\n"));
 }
 
 export function buildPrReviewComment(input: {
@@ -150,8 +141,8 @@ export function buildPrReviewComment(input: {
   for (const stage of input.stageThreads) {
     const actor = stage.model ?? stage.providerId ?? stage.role;
     const verdict = stage.verdict ?? stage.status;
-    const note = (stage.summary ?? "").replace(/\s+/g, " ").trim().slice(0, 140).replace(/\|/g, "\\|") || "—";
+    const note = redactSecrets(stage.summary ?? "").replace(/\s+/g, " ").trim().slice(0, 140).replace(/\|/g, "\\|") || "—";
     lines.push(`| \`${stage.stage}\` | \`${actor}\` | **${verdict}** | ${note} |`);
   }
-  return lines.join("\n");
+  return redactSecrets(lines.join("\n"));
 }

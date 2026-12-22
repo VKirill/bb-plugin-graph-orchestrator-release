@@ -530,6 +530,7 @@ export function createExecutionPoolService(deps: ExecutionPoolServiceDeps): Exec
       ...(model !== undefined ? { model } : {}),
       ...(reasoningLevel !== undefined ? { reasoningLevel } : {}),
       ...(serviceTier !== undefined ? { serviceTier } : {}),
+      ...(parsed.access !== undefined ? { access: parsed.access } : {}),
       extraMetadata,
     });
     coreBridgeService.publishRealtime("graph-orchestrator", {

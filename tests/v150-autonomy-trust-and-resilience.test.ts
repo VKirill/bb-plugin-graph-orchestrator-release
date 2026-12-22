@@ -20,7 +20,9 @@ import {
   HANDOFF_MIGRATION_STATEMENTS,
   HANDOFF_RESEARCH_FANOUT_MIGRATION_STATEMENTS,
   HANDOFF_TWO_TIER_MIGRATION_STATEMENTS,
+  type PreparedRunWorkspace,
 } from "@/src/modules/execution-pool/server";
+import { runWorkspaceSchema } from "@/src/contracts/run-workspace-schemas";
 import { DEFAULT_INVERSION_CRITICS, inferReviewModelFamily } from "@/src/modules/review-gate";
 
 function makePipeline(overrides: Partial<HandoffPipelineRecord> = {}): HandoffPipelineRecord {
@@ -359,14 +361,10 @@ describe("v1.5.0 autonomy, trust, review filtering, transient retries, and Opus 
     }
     const bb = { storage: { database: () => db } } as unknown as BbPluginApi;
     const handoffRepo = createHandoffSqliteRepo(bb);
-    const provisionWorktree = vi.fn(async () => ({
-      managedEnvironmentId: "env_wt_target",
-      worktreePath: "/tmp/target-wt",
-      baseWorkspaceRoot: "/tmp/target-repo",
-      branchName: "go/fix/cross-project",
-      hostId: "host_mac",
-      cleanedUp: false,
-      createdAt: Date.now(),
+    const prepareRunWorkspace = vi.fn(async (): Promise<PreparedRunWorkspace> => ({
+      kind: "ready",
+      own: { environmentId: "env_wt_target", workspacePath: "/tmp/target-wt", hostId: "host_mac" },
+      runWorkspace: runWorkspaceSchema.parse({ mode: "own", sourcePath: "/tmp/target-repo" }),
     }));
     const driver = createHandoffDriverService({
       handoffRepo,
@@ -396,7 +394,7 @@ describe("v1.5.0 autonomy, trust, review filtering, transient retries, and Opus 
           branchName: null,
         })),
       },
-      provisionWorktree,
+      prepareRunWorkspace,
     });
 
     try {
@@ -422,10 +420,10 @@ describe("v1.5.0 autonomy, trust, review filtering, transient retries, and Opus 
       });
 
       expect(started.ok).toBe(true);
-      expect(provisionWorktree).toHaveBeenCalledWith(
+      expect(prepareRunWorkspace).toHaveBeenCalledWith(
         expect.objectContaining({
           projectId: "proj_target",
-          baseWorkspaceRoot: "/tmp/target-repo",
+          sourcePath: "/tmp/target-repo",
           hostId: "host_mac",
         }),
       );

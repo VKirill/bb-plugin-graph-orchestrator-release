@@ -258,7 +258,7 @@ export function HandoffPipelinePanel(props: HandoffPipelinePanelProps): React.JS
         try {
           const result = await rpc.call("handoffPauseOrResume", { runId, action });
           if (!result.ok) {
-            setError("Handoff action failed: " + result.reasonCode + ".");
+            setError("Handoff action failed: " + (result.message ?? result.reasonCode + "."));
           } else {
             setNotice("Handoff action completed: " + result.reasonCode + ".");
           }

@@ -29,6 +29,13 @@ describe("v1.9.0 Stage-0 workspace resolution", () => {
         ...host.bb.hosts,
         experimental_client: () => ({
           call: async (method: string, input: unknown) => {
+            if (method === "inspectRunSource") {
+              // These tests are about the source folder itself, so the run gets no copy of its own.
+              return {
+                kind: "not-a-repository", repoRoot: null, branch: null, headCommit: null,
+                changedFiles: [], changedFileCount: 0, unfinishedOperation: null,
+              };
+            }
             if (method === "runZeroLeakWorker") {
               const workerInput = input as { workspaceRoot: string; argv: string[] };
               hostCalls.push({

@@ -22,7 +22,9 @@ import {
   createHandoffSqliteRepo,
   type HandoffDriverService,
   type HandoffSqliteRepo,
+  type PreparedRunWorkspace,
 } from "@/src/modules/execution-pool/server";
+import { runWorkspaceSchema } from "@/src/contracts/run-workspace-schemas";
 import { runZeroLeakWorkerOnHost } from "@/src/modules/execution-pool/server/host";
 import {
   diffCheckLocationLines,
@@ -80,7 +82,7 @@ function createHarness(options?: {
   parentWorkspace?: boolean;
   resolveEnvironmentHostId?: string | null;
   notifyDelivered?: (threadId: string) => boolean;
-  provisionWorktree?: () => Promise<{ managedEnvironmentId: string; worktreePath: string; hostId: string | null }>;
+  prepareRunWorkspace?: () => Promise<PreparedRunWorkspace>;
 }): Harness {
   const db = new Database(":memory:");
   migrateHandoffSchema(db);
@@ -153,19 +155,7 @@ function createHarness(options?: {
     ...(options?.isHostConnected === undefined
       ? {}
       : { isHostConnected: (input: { hostId: string | null }) => options.isHostConnected!(input) }),
-    ...(options?.provisionWorktree === undefined
-      ? {}
-      : {
-          provisionWorktree: async () => {
-            const worktree = await options.provisionWorktree!();
-            return {
-              ...worktree,
-              branchName: "feat/invented",
-              baseBranch: "main",
-              createdAt: now,
-            } as never;
-          },
-        }),
+    ...(options?.prepareRunWorkspace === undefined ? {} : { prepareRunWorkspace: options.prepareRunWorkspace }),
     nowFn: () => now,
     getSettings: () => ({ parentChatNotifications: "off" }),
   });
@@ -573,38 +563,73 @@ describe("v1.9.0 recovery architect r3: infrastructure waits", () => {
 });
 
 describe("v1.9.0 recovery architect r3: run start and notice outbox", () => {
-  it("does not let a reconcile sweep start the first agent while the worktree is still being provisioned", async () => {
-    let releaseWorktree: (() => void) | null = null;
+  it("stores the run only after its working copy exists and starts it once for repeated calls", async () => {
+    let finishCopy: (() => void) | null = null;
     const harness = createHarness({
-      provisionWorktree: () => new Promise((resolve) => {
-        releaseWorktree = () => resolve({
-          managedEnvironmentId: "env-worktree-invented",
-          worktreePath: "/invented/worktrees/run",
-          hostId: "host-invented",
+      prepareRunWorkspace: () => new Promise((resolve) => {
+        finishCopy = () => resolve({
+          kind: "ready",
+          own: { environmentId: "env-copy-invented", workspacePath: "/invented/copies/run", hostId: "host-invented" },
+          runWorkspace: runWorkspaceSchema.parse({ mode: "own", sourcePath: "/invented/source-checkout" }),
+          message: "The run works in its own copy.",
         });
       }),
     });
+    const start = {
+      runId: "run_r3_start_race",
+      projectId: "proj-invented",
+      workspaceRoot: "/invented/source-checkout",
+      hostId: "host-invented",
+      routeKind: "fix" as const,
+      title: "Invented fix run",
+      goal: "Fix an invented defect.",
+      waveTasks: [TWO_NODE_WAVE[0]!],
+    };
     try {
-      const started = harness.driver.startPipeline({
-        runId: "run_r3_start_race",
-        projectId: "proj-invented",
-        workspaceRoot: "/invented/source-checkout",
-        hostId: "host-invented",
-        routeKind: "fix",
-        title: "Invented fix run",
-        goal: "Fix an invented defect.",
-        waveTasks: [TWO_NODE_WAVE[0]!],
-      });
+      const started = harness.driver.startPipeline(start);
       await new Promise((resolve) => setTimeout(resolve, 0));
-      const sweep = harness.driver.reconcileRunningPipelines();
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(await harness.driver.startPipeline(start)).toMatchObject({ ok: false, reasonCode: "start_in_progress" });
+      await harness.driver.reconcileRunningPipelines();
+      expect(harness.driver.listPipelines()).toHaveLength(0);
       expect(harness.spawns).toHaveLength(0);
-      releaseWorktree!();
-      await started;
-      await sweep;
-      expect(harness.spawns.length).toBeGreaterThan(0);
-      expect(harness.spawns.every((spawn) => spawn.environmentId === "env-worktree-invented")).toBe(true);
-      expect(new Set(harness.spawns.map((spawn) => spawn.threadKey)).size).toBe(harness.spawns.length);
+
+      finishCopy!();
+      expect(await started).toMatchObject({
+        ok: true,
+        message: "The run works in its own copy.",
+        pipeline: { workspaceRoot: "/invented/copies/run", runWorkspace: { mode: "own" } },
+      });
+      await harness.driver.reconcileRunningPipelines();
+      expect(harness.spawns).toHaveLength(1);
+      expect(harness.spawns[0]!.environmentId).toBe("env-copy-invented");
+      expect(await harness.driver.startPipeline(start)).toMatchObject({ reasonCode: "pipeline_already_exists" });
+    } finally {
+      harness.close();
+    }
+  });
+
+  it("stores nothing when the working copy is refused, so the same call can be repeated", async () => {
+    let attempt = 0;
+    const harness = createHarness({
+      prepareRunWorkspace: async () => {
+        attempt += 1;
+        return attempt === 1
+          ? { kind: "refused", reasonCode: "uncommitted_changes", message: "Two files.", uncommittedFiles: ["a.ts", "b.ts"] }
+          : { kind: "ready", runWorkspace: runWorkspaceSchema.parse({ mode: "shared", sourcePath: null }) };
+      },
+    });
+    const start = {
+      runId: "run_r3_refused", projectId: "proj-invented", routeKind: "fix" as const,
+      title: "Invented fix run", goal: "Fix an invented defect.", waveTasks: [TWO_NODE_WAVE[0]!],
+    };
+    try {
+      expect(await harness.driver.startPipeline(start)).toEqual({
+        ok: false, reasonCode: "uncommitted_changes", pipeline: null, message: "Two files.",
+        uncommittedFiles: ["a.ts", "b.ts"],
+      });
+      expect(harness.driver.listPipelines()).toHaveLength(0);
+      expect(harness.spawns).toHaveLength(0);
+      expect(await harness.driver.startPipeline(start)).toMatchObject({ ok: true });
     } finally {
       harness.close();
     }
@@ -721,7 +746,6 @@ describe("v1.9.0 recovery architect r3: Stage-0 secret handling", () => {
     const calls: unknown[] = [];
     const service = createGitDeliveryService({
       coreBridgeService: {
-        kvGet: async () => undefined,
         resolveEnvironmentWorkspace: async () => ({
           environmentId: "env-target", hostId: "host-target", projectId: "proj-invented", workspacePath: "/target",
         }),
@@ -747,17 +771,8 @@ describe("v1.9.0 recovery architect r3: Stage-0 secret handling", () => {
 
   it("refuses the delivery auto-commit when the staged tree holds an added secret", async () => {
     const commands: string[] = [];
-    const kv = new Map<string, unknown>();
     const service = createGitDeliveryService({
-      coreBridgeService: {
-        createManagedWorktree: vi.fn(),
-        cleanupManagedWorktree: vi.fn(),
-        listManagedWorktrees: vi.fn(async () => []),
-        kvGet: vi.fn(async (key: string) => kv.get(key) ?? null),
-        kvSet: vi.fn(async (key: string, value: unknown) => {
-          kv.set(key, value);
-        }),
-      } as never,
+      coreBridgeService: {},
       hostCaller: {
         runZeroLeakWorker: vi.fn(async (input: { argv: string[] }) => {
           const command = input.argv.join(" ");

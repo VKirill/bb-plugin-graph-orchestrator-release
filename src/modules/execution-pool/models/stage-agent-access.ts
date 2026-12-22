@@ -1,0 +1,46 @@
+import type { HandoffPipelineRecord, HandoffStage, HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
+import type { AgentAccess } from "@/src/modules/core-bridge";
+
+const REVIEWER_ROLES: ReadonlySet<string> = new Set(["spec-critic", "code-critic", "security-critic", "merge-judge"]);
+const REVIEW_STAGES: ReadonlySet<HandoffStage> = new Set(["review_fanout", "merge_judge"]);
+const CHANGE_STAGES: ReadonlySet<HandoffStage> = new Set(["wave_exec", "fixer", "recovery_architect"]);
+
+/** Reviewers lose their shell only when the change lies ready in a file: without it they need git to see it. */
+export function stageAgentAccess(
+  stage: HandoffStage,
+  modelRole: string,
+  pipeline: Pick<HandoffPipelineRecord, "reviewChange">,
+): AgentAccess {
+  if (CHANGE_STAGES.has(stage)) return "change";
+  const hasChangeFile = (pipeline.reviewChange ?? null) !== null;
+  return REVIEW_STAGES.has(stage) && REVIEWER_ROLES.has(modelRole) && hasChangeFile ? "review" : "explore";
+}
+
+/**
+ * The checked files a run's own copy must hold once its reviewers are done, or null when nothing may
+ * be put back: a reviewer still works, or somebody was allowed to edit after the last checks.
+ */
+export function reviewedTreeToKeep(
+  pipeline: Pick<HandoffPipelineRecord, "reviewChange" | "runWorkspace">,
+  records: readonly HandoffStageThreadRecord[],
+): string | null {
+  const change = pipeline.reviewChange ?? null;
+  const workspace = pipeline.runWorkspace ?? null;
+  if (change === null || workspace?.mode !== "own" || (workspace.removedAt ?? null) !== null) return null;
+  if (records.some((record) => record.status === "running")) return null;
+  const checks = records
+    .filter((record) => record.stage === "stage0_verify" && record.completedAt !== null)
+    .sort((left, right) => left.completedAt! - right.completedAt!)
+    .at(-1);
+  // Checks that never ran to their end write no change file, so the stored one belongs to older files.
+  if (checks === undefined || reviewRoundOf(checks.stageKey) !== change.round) return null;
+  const editedLater = records.some((record) =>
+    record.stage !== "stage0_verify" && !REVIEW_STAGES.has(record.stage) &&
+      Math.max(record.createdAt, record.completedAt ?? 0) > checks.completedAt!);
+  return editedLater ? null : change.tree;
+}
+
+/** The round a Stage-0 key names; its change file carries the same name. */
+export function reviewRoundOf(stageKey: string): string {
+  return (stageKey.split(":")[1] ?? "r0").toLowerCase();
+}

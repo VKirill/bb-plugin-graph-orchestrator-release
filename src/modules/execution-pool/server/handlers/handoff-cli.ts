@@ -1,6 +1,7 @@
 import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import type { NightReviewerService } from "@/src/modules/night-reviewer/server";
+import type { RunWorkspaceService } from "../services/run-workspace-service";
 import type { HandoffDriverService } from "../services/handoff-driver-service";
 
 export interface HandoffCliDeps {
@@ -42,19 +43,7 @@ export interface HandoffCliDeps {
     };
   };
   nightReviewer?: NightReviewerService;
-  gitDelivery?: {
-    cleanupStaleWorktrees(options?: {
-      projectId?: string;
-      hostId?: string;
-      dryRun?: boolean;
-    }): Promise<{
-      scanned: number;
-      cleaned: number;
-      keptActive: number;
-      cleanedEnvironmentIds: string[];
-      errors: string[];
-    }>;
-  };
+  runWorkspaces?: Pick<RunWorkspaceService, "releaseFinished">;
 }
 
 function formatStageLine(stage: {
@@ -551,19 +540,19 @@ export function registerHandoffCli(bb: BbPluginApi, deps: HandoffCliDeps): void 
         }),
 
         "cleanup-worktrees": cliCommand({
-          summary: "Remove finished or orphaned Graph Orchestrator BB git-worktrees (keeps active runs intact)",
+          summary: "Remove the working copies of finished runs (keeps active runs and copies with uncommitted work)",
           options: {
             project: { type: "string", description: "Filter by project ID" },
-            "dry-run": { type: "boolean", description: "Report stale worktrees without deleting them" },
+            "dry-run": { type: "boolean", description: "Report working copies without deleting them" },
             json: { type: "boolean", description: "Output JSON" },
           },
           async run({ options }) {
             const endOp = deps.coreBridgeService.beginOperation("cli.graph-orchestrator.cleanup-worktrees");
             try {
-              if (deps.gitDelivery === undefined) {
-                throw new PluginCliError("Git delivery worktree manager is unavailable.", { code: "git_delivery_unavailable" });
+              if (deps.runWorkspaces === undefined) {
+                throw new PluginCliError("The working copy service is unavailable.", { code: "run_workspaces_unavailable" });
               }
-              const result = await deps.gitDelivery.cleanupStaleWorktrees({
+              const result = await deps.runWorkspaces.releaseFinished({
                 ...(options.project === undefined ? {} : { projectId: options.project }),
                 dryRun: options["dry-run"] === true,
               });
@@ -576,7 +565,7 @@ export function registerHandoffCli(bb: BbPluginApi, deps: HandoffCliDeps): void 
                   " | cleaned: " + String(result.cleaned) +
                   " | kept active: " + String(result.keptActive),
                 ...result.cleanedEnvironmentIds.map((id) => "  - cleaned " + id),
-                ...result.errors.map((err) => "  ! error: " + err),
+                ...result.errors.map((err) => "  ! kept: " + err),
               ];
               return { exitCode: 0, stdout: lines.join("\n") + "\n" };
             } finally {

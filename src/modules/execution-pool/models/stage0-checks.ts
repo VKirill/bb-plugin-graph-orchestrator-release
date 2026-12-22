@@ -1,4 +1,7 @@
 import type { HandoffRouteKind } from "@/src/contracts/handoff-schemas";
+import {
+  CAUSED_BY_CHANGE_BLOCKER_PREFIX, ENVIRONMENT_BLOCKER_PREFIX, isEnvironmentFailureText,
+} from "./autonomy-and-feedback";
 import { formatStage0ChangeManifest } from "./handoff-prompts";
 
 export interface Stage0CheckSpec {
@@ -6,6 +9,8 @@ export interface Stage0CheckSpec {
   label: string;
   argv: string[];
   timeoutMs: number;
+  /** Limit of the second attempt, long enough for a slow project; the first one only catches a hang early. */
+  rerunTimeoutMs: number;
 }
 
 export interface Stage0CheckAttemptSummary {
@@ -145,12 +150,21 @@ export interface RunStage0DeterministicChecksInput {
   runCommand: Stage0CommandRunner;
   scanSecrets?: Stage0SecretScanRunner;
   readPackageJsonRaw?: () => Promise<string | null>;
+  /**
+   * Runs a command on the code the run started from. Used for a check that hangs or cannot run, to
+   * tell a fault of the machine from a fault of the change. Null when there is no such code to run on.
+   */
+  runOnStartingCode?: Stage0StartingCodeRunner;
 }
+
+export type Stage0StartingCodeRunner = (input: Stage0RunCommandInput) => Promise<Stage0CommandExecutionResult | null>;
 
 export interface Stage0DeterministicChecksResult {
   ok: boolean;
   summary: string;
   blockers?: string[];
+  /** Everything after this commit is the change: HEAD, or the fork point when all work is committed. */
+  changeBase?: string;
 }
 
 function isRunnableScript(value: unknown): value is string {
@@ -197,6 +211,7 @@ export function detectStage0ProjectChecks(packageJsonRaw: string | null | undefi
       label: "npm run typecheck",
       argv: ["npm", "run", "typecheck"],
       timeoutMs: 45000,
+      rerunTimeoutMs: 180000,
     });
   }
   if (isRunnableScript(record["lint"])) {
@@ -205,6 +220,7 @@ export function detectStage0ProjectChecks(packageJsonRaw: string | null | undefi
       label: "npm run lint",
       argv: ["npm", "run", "lint"],
       timeoutMs: 45000,
+      rerunTimeoutMs: 180000,
     });
   }
   if (isRunnableScript(record["test"])) {
@@ -213,6 +229,7 @@ export function detectStage0ProjectChecks(packageJsonRaw: string | null | undefi
       label: "npm test",
       argv: ["npm", "test"],
       timeoutMs: 60000,
+      rerunTimeoutMs: 300000,
     });
   }
   if (isRunnableScript(record["build"])) {
@@ -221,6 +238,7 @@ export function detectStage0ProjectChecks(packageJsonRaw: string | null | undefi
       label: "npm run build",
       argv: ["npm", "run", "build"],
       timeoutMs: 90000,
+      rerunTimeoutMs: 300000,
     });
   }
 
@@ -247,6 +265,7 @@ export function formatStage0EvidenceBlock(input: {
   commitSha: string | null;
   workspaceSource: Stage0WorkspaceSource;
   checks: readonly Stage0EvidenceCheck[];
+  notes?: readonly string[];
 }): string {
   const commit = input.commitSha !== null && input.commitSha.trim() !== "" ? singleLine(input.commitSha) : "unknown";
   const lines = [
@@ -268,7 +287,17 @@ export function formatStage0EvidenceBlock(input: {
     }
     lines.push(line);
   }
-  return lines.join("\n");
+  return [...lines, ...(input.notes ?? [])].join("\n");
+}
+
+/** Tells the judge about a check that gave no answer, in a line that reaches it word for word. */
+export function formatNotCheckedLine(check: string, reason: string): string {
+  return "STAGE0 not-checked=" + singleLine(check) + " reason=" + singleLine(reason);
+}
+
+/** Whether a passed Stage-0 went on without the answer of a check, so somebody still has to look. */
+export function namesUncheckedParts(summary: string | null | undefined): boolean {
+  return /^STAGE0 not-checked=/m.test(summary ?? "");
 }
 
 function attemptDurationMs(result: Stage0CommandExecutionResult): number {
@@ -313,6 +342,7 @@ async function runCommandWithTimeoutRerun(
   runCommand: Stage0CommandRunner,
   argv: readonly string[],
   timeoutMs: number,
+  rerunTimeoutMs = timeoutMs * 2,
 ): Promise<Stage0CommandWithRerun> {
   const first = await runCommand({ argv, timeoutMs });
   const attempts: Stage0CheckAttemptSummary[] = [toAttemptSummary(first)];
@@ -324,7 +354,6 @@ async function runCommandWithTimeoutRerun(
       rerunTimeoutMs: null,
     };
   }
-  const rerunTimeoutMs = timeoutMs * 2;
   const rerun = await runCommand({ argv, timeoutMs: rerunTimeoutMs });
   attempts.push(toAttemptSummary(rerun));
   return {
@@ -346,6 +375,47 @@ function timeoutDescription(label: string, execution: Stage0CommandWithRerun): s
     );
   }
   return "Stage-0 " + label + " timed out after " + String(execution.initialTimeoutMs) + "ms";
+}
+
+/** The check hung, was killed or could not start, so its result says nothing about the code yet. */
+function couldNotFinish(result: Stage0CommandExecutionResult): boolean {
+  return result.timedOut || result.exitCode === null ||
+    (result.exitCode !== 0 && isEnvironmentFailureText(result.stderrSnippet + "\n" + result.stdoutSnippet));
+}
+
+interface StartingCodeComparison {
+  attempt: Stage0CheckAttemptSummary;
+  /** What the comparison proves, put in front of the blocker; empty when it proves nothing. */
+  explanation: string;
+  /** The command is too slow for the limit with and without the change, so it says nothing about it. */
+  tooSlow: boolean;
+}
+
+async function compareWithStartingCode(
+  runOnStartingCode: Stage0StartingCodeRunner | undefined,
+  command: Stage0RunCommandInput,
+  changed: Stage0CommandExecutionResult,
+): Promise<StartingCodeComparison | null> {
+  const base = await runOnStartingCode?.(command).catch(() => null) ?? null;
+  if (base === null) return null;
+  const attempt = toAttemptSummary(base);
+  if (!couldNotFinish(base)) {
+    return {
+      attempt, tooSlow: false,
+      explanation: CAUSED_BY_CHANGE_BLOCKER_PREFIX + "The same command finishes on the starting code (exit " +
+        String(base.exitCode) + " in " + String(Math.max(1, Math.round(attempt.durationMs / 1000))) +
+        " s), so the change is the cause. ",
+    };
+  }
+  if (changed.timedOut && base.timedOut) return { attempt, tooSlow: true, explanation: "" };
+  // Only the same failure on both sides clears the change: a missing tool there does not explain a hang here.
+  const same = !changed.timedOut && !base.timedOut && changed.exitCode === base.exitCode;
+  return {
+    attempt, tooSlow: false,
+    explanation: same
+      ? ENVIRONMENT_BLOCKER_PREFIX + "The same command cannot do its work on the starting code either, so the change is not the cause. "
+      : "",
+  };
 }
 
 function describeUnreadablePackageJson(packageJsonRaw: string | null): string | null {
@@ -602,12 +672,14 @@ export async function runStage0DeterministicChecks(
   input: RunStage0DeterministicChecksInput,
 ): Promise<Stage0DeterministicChecksResult> {
   const evidenceChecks: Stage0EvidenceCheck[] = [];
+  const evidenceNotes: string[] = [];
   let commitSha: string | null = null;
   const evidenceBlock = (): string => formatStage0EvidenceBlock({
     cwd: input.workspaceRoot,
     commitSha,
     workspaceSource: input.workspaceSource,
     checks: evidenceChecks,
+    notes: evidenceNotes,
   });
 
   const headRes = await input.runCommand({
@@ -688,7 +760,9 @@ export async function runStage0DeterministicChecks(
   }
   const checks = detectStage0ProjectChecks(packageJsonRaw);
   for (const check of checks) {
-    const execution = await runCommandWithTimeoutRerun(input.runCommand, check.argv, check.timeoutMs);
+    const execution = await runCommandWithTimeoutRerun(
+      input.runCommand, check.argv, check.timeoutMs, check.rerunTimeoutMs,
+    );
     const res = execution.effective;
     const passed = !res.timedOut && res.exitCode === 0;
     const tail = (res.stderrSnippet + "\n" + res.stdoutSnippet).trim().slice(-420);
@@ -709,17 +783,26 @@ export async function runStage0DeterministicChecks(
       attempts: execution.attempts,
     });
     if (!passed) {
-      if (res.timedOut) {
-        checkBlockers.push(
-          timeoutDescription(check.label, execution) +
-            "; the command did not complete, so this is timeout evidence rather than a test failure" +
-            (tail === "" ? "." : ": " + tail),
-        );
-      } else {
-        checkBlockers.push(
-          `Stage-0 ${check.label} failed (exit ${String(res.exitCode)}): ${tail || "non-zero exit"}`,
-        );
+      const origin = couldNotFinish(res)
+        ? await compareWithStartingCode(input.runOnStartingCode, {
+            argv: check.argv, timeoutMs: execution.rerunTimeoutMs ?? check.timeoutMs,
+          }, res)
+        : null;
+      if (origin !== null) {
+        evidenceChecks.push({ name: check.id + "-on-starting-code", command, attempts: [origin.attempt] });
       }
+      if (origin?.tooSlow === true) {
+        // Neither a defect nor a reason to stop: no fixer and no owner makes these tests faster in this run.
+        evidenceNotes.push(formatNotCheckedLine(check.id, check.label + " needs more than " +
+          String(Math.round(check.rerunTimeoutMs / 1000)) + " s here, also on the starting code, so it says nothing about the change"));
+        continue;
+      }
+      const failure = res.timedOut
+        ? timeoutDescription(check.label, execution) +
+          "; the command did not complete, so this is timeout evidence rather than a test failure" +
+          (tail === "" ? "." : ": " + tail)
+        : `Stage-0 ${check.label} failed (exit ${String(res.exitCode)}): ${tail || "non-zero exit"}`;
+      checkBlockers.push((origin?.explanation ?? "") + failure);
     }
   }
   // The worktree secret scan runs after the project checks so files the checks themselves
@@ -911,6 +994,7 @@ export async function runStage0DeterministicChecks(
   return {
     ok: true,
     summary: evidenceBlock() + "\n" + manifest + checksLine + truncationLine,
+    ...(headSha === null ? {} : { changeBase: commitRange?.split("..")[0] ?? headSha }),
   };
 }
 
@@ -920,6 +1004,21 @@ const SECRET_LEAK_PATTERNS: readonly { name: string; regex: RegExp }[] = [
   { name: "OpenAI/Anthropic API key", regex: /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{24,}\b/ },
   { name: "Private key block", regex: /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/ },
 ];
+
+const REDACTED_SECRETS: readonly RegExp[] = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
+  /\bAIza[A-Za-z0-9_-]{20,}/g,
+  /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi,
+  /\bAuthorization["']?\s*[:=]\s*["']?(?:Basic|Token|Digest|ApiKey)\s+[^\s"']{6,}/gi,
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@"']+:[^\s/@"']+@/gi,
+  ...SECRET_LEAK_PATTERNS.map((pattern) => new RegExp(pattern.regex.source, "g")),
+];
+
+/** For text that leaves the machine without passing the scan of commits. Call it before shortening the text. */
+export function redactSecrets(text: string): string {
+  return REDACTED_SECRETS.reduce((result, pattern) => result.replace(pattern, "[redacted]"), text);
+}
 
 export function matchSecretLeakRules(text: string): string[] {
   // ASCII credentials in UTF-16LE/BE have interleaved NULs. Keep the original

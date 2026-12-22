@@ -35,6 +35,18 @@ import {
   writePmPlanningArtifactsHostOutputSchema,
 } from "./pm-schemas";
 import {
+  createRunWorkspaceHostInputSchema,
+  createRunWorkspaceHostOutputSchema,
+  inspectRunSourceHostInputSchema,
+  inspectRunSourceHostOutputSchema,
+  removeRunWorkspaceHostInputSchema,
+  removeRunWorkspaceHostOutputSchema,
+  restoreReviewedFilesHostInputSchema,
+  restoreReviewedFilesHostOutputSchema,
+  writeReviewChangeHostInputSchema,
+  writeReviewChangeHostOutputSchema,
+} from "./run-workspace-schemas";
+import {
   runStage0ScratchMergeHostInputSchema,
   runStage0ScratchMergeHostOutputSchema,
   verifyFindingEvidenceHostInputSchema,
@@ -151,6 +163,26 @@ export const execHostEndpoints = {
   probeWorkerProcess: {
     input: probeWorkerProcessHostInputSchema,
     output: probeWorkerProcessHostOutputSchema,
+  },
+  inspectRunSource: {
+    input: inspectRunSourceHostInputSchema,
+    output: inspectRunSourceHostOutputSchema,
+  },
+  createRunWorkspace: {
+    input: createRunWorkspaceHostInputSchema,
+    output: createRunWorkspaceHostOutputSchema,
+  },
+  removeRunWorkspace: {
+    input: removeRunWorkspaceHostInputSchema,
+    output: removeRunWorkspaceHostOutputSchema,
+  },
+  restoreReviewedFiles: {
+    input: restoreReviewedFilesHostInputSchema,
+    output: restoreReviewedFilesHostOutputSchema,
+  },
+  writeReviewChange: {
+    input: writeReviewChangeHostInputSchema,
+    output: writeReviewChangeHostOutputSchema,
   },
 } as const;
 

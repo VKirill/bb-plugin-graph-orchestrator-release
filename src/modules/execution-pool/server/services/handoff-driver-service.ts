@@ -11,11 +11,13 @@ import {
   type HandoffPauseOrResumeCallInput,
   type HandoffPauseOrResumeOutput,
   type HandoffInfrastructureInterruptionKind,
+  type HandoffInfrastructureWait,
   type HandoffPipelineRecord,
   type HandoffSidebarThreadStatusesCallInput,
   type HandoffSidebarThreadStatusesOutput,
   type HandoffStageThreadRecord,
   type HandoffStartPipelineCallInput,
+  type HandoffStartPipelineInput,
   type HandoffStartPipelineOutput,
   type HandoffWaveTask,
 } from "@/src/contracts/handoff-schemas";
@@ -23,21 +25,27 @@ import {
   analyzeAiSlopRisk,
   buildHandoffPreviewDirective,
   classifyInfrastructureInterruption,
+  ENVIRONMENT_BLOCKER_PREFIX,
   evaluateAutonomyTrackRecord,
   evaluateHandoffAutoTriage,
   extractHandoffFrictionEntries,
   extractStructuredHandoffVerdict,
+  formatNotCheckedLine,
+  INFRASTRUCTURE_WAIT_TIMEOUT_MS,
   initialHandoffStageForRoute,
   MAX_CLOSING_ROUNDS,
+  MAX_STAGE_PROMPT_CHARS,
   MAX_INFRASTRUCTURE_INTERRUPTIONS_PER_STAGE_KEY,
   planNextHandoffTransition,
+  reviewedTreeToKeep,
+  stageAgentAccess,
   startClosingRound,
   type AiSlopAnalysisResult,
   type GitDeliveryReceipt,
   type HandoffPlannerAction,
   type HandoffPlannerEvent,
-  type ManagedWorktreeMetadata,
 } from "@/src/modules/execution-pool";
+import type { ReviewChange } from "@/src/contracts/run-workspace-schemas";
 import type { CoreBridgeService, ThreadCompletionSnapshot } from "@/src/modules/core-bridge/server";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
 import type { AutonomyLedgerSqliteRepo } from "../repositories/autonomy-ledger-sqlite-repo";
@@ -48,8 +56,10 @@ import {
 import {
   classifyDeliveryFailure,
   evaluateDeliveryClosingProgress,
+  WORKING_COPY_FAULT_MARKER,
   type DeliveryOperation,
 } from "../../models/delivery-recovery";
+import type { PreparedRunWorkspace, PrepareRunWorkspaceInput, RestoredFiles } from "./run-workspace-service";
 import type { ExecutionPoolService } from "./execution-pool-service";
 
 export interface HandoffDriverSettings {
@@ -77,6 +87,8 @@ export interface HandoffStage0CheckResult {
   summary?: string;
   blockers?: string[];
   error?: string;
+  /** The change file written for the reviewers. */
+  reviewChange?: ReviewChange | null;
 }
 
 export interface HandoffDriverServiceDeps {
@@ -87,21 +99,17 @@ export interface HandoffDriverServiceDeps {
   runStage0Check?: (input: HandoffStage0CheckInput) => Promise<HandoffStage0CheckResult> | HandoffStage0CheckResult;
   resolveProjectContext?: (pipeline: HandoffPipelineRecord) => Promise<string | null>;
   runContentAiDetect?: (text: string) => Promise<AiSlopAnalysisResult>;
-  provisionWorktree?: (input: {
-    pipelineId: string;
-    runId: string;
-    projectId: string;
-    routeKind: HandoffPipelineRecord["routeKind"];
-    workType?: HandoffPipelineRecord["workType"];
-    title: string;
-    baseWorkspaceRoot: string | null;
-    hostId: string | null;
-  }) => Promise<ManagedWorktreeMetadata | null>;
+  /** Decides where a run works and creates its own working copy, before the run is stored. */
+  prepareRunWorkspace?: (input: PrepareRunWorkspaceInput) => Promise<PreparedRunWorkspace>;
   deliverAndCleanup?: (input: {
     pipeline: HandoffPipelineRecord;
     stageThreads: readonly HandoffStageThreadRecord[];
   }) => Promise<GitDeliveryReceipt>;
-  cleanupPipelineWorktree?: (pipelineId: string) => Promise<void>;
+  releaseRunWorkspace?: (pipeline: HandoffPipelineRecord) => Promise<unknown>;
+  /** Puts the run's own copy back to the checked files; throws when that did not work. */
+  restoreReviewedFiles?: (pipeline: HandoffPipelineRecord, tree: string) => Promise<RestoredFiles>;
+  /** Names the files of the copy that differ from the checked ones and leaves them alone. */
+  findUncheckedFiles?: (pipeline: HandoffPipelineRecord, tree: string) => Promise<string[]>;
   verifyPostDelivery?: (input: {
     pipeline: HandoffPipelineRecord;
     deliveryReceipt: GitDeliveryReceipt | null;
@@ -152,11 +160,21 @@ const SPAWN_RECOVERY_FIRST_RETRY_BACKOFF_MS = 5 * 60_000;
 const SPAWN_RECOVERY_LATER_RETRY_BACKOFF_MS = 15 * 60_000;
 const STAGE0_INFRASTRUCTURE_WAIT_PREFIX = "stage0_infrastructure_wait:";
 
+/**
+ * Checks that could not reach the machine are repeated by the next sweep at first, then after a pause that
+ * grows with the wait up to 15 minutes: a full run every minute would keep a troubled machine busy for a day.
+ */
+export function hostCheckIsDue(
+  wait: Pick<HandoffInfrastructureWait, "stage" | "startedAt">, lastAttemptAt: number | null, now: number,
+): boolean {
+  if (wait.stage !== "stage0_verify" || lastAttemptAt === null) return true;
+  const pause = Math.min(15 * 60_000, (lastAttemptAt - wait.startedAt) / 2);
+  return now - lastAttemptAt >= pause || now >= wait.startedAt + INFRASTRUCTURE_WAIT_TIMEOUT_MS;
+}
+
 function boundedTitle(value: string): string {
   return value.length <= 200 ? value : value.slice(0, 197) + "...";
 }
-
-const MAX_STAGE_PROMPT_CHARS = 32000;
 
 /**
  * Keeps a stage prompt within the spawn limit without silently dropping its tail. The stage mission and
@@ -365,6 +383,7 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
   const operationChains = new Map<string, Promise<void>>();
   const pendingLateResultThreadIds = new Set<string>();
   const activeSyntheticHostThreadIds = new Set<string>();
+  const startingRunIds = new Set<string>();
 
   /**
    * Prefer the current environment binding, including for runs stored with an inherited host.
@@ -564,6 +583,7 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
         threadKey: thread.threadKey,
         title: boundedTitle(thread.title),
         prompt: boundedPrompt(thread.prompt),
+        access: stageAgentAccess(action.stage, thread.modelRole, pipeline),
         runId: pipeline.runId,
         ...(thread.nodeId === null ? {} : { nodeId: thread.nodeId }),
       });
@@ -746,7 +766,7 @@ const INFRA_CI_FAILURE_RE =
 
 function annotateStage0Blockers(blockers: readonly string[]): string[] {
   return blockers.map((blocker) =>
-    INFRA_CI_FAILURE_RE.test(blocker) && !blocker.startsWith("[infra-ci]")
+    INFRA_CI_FAILURE_RE.test(blocker) && !/^\[(?:infra-ci|environment|caused-by-change)\]/.test(blocker)
       ? "[infra-ci] " + blocker
       : blocker,
   );
@@ -836,6 +856,7 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
       });
       return;
     }
+    handoffRepo.setReviewChange(pipeline.pipelineId, result.reviewChange ?? null);
     const blockers = annotateStage0Blockers(result.blockers ?? []);
     const passed = result.ok && blockers.length === 0 && result.error === undefined;
     handoffRepo.completeStageThread({
@@ -1121,6 +1142,96 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
     return updated;
   }
 
+  /** What is delivered is what was checked: edits a reviewer made on the way are taken out again. */
+  async function putReviewedFilesBack(pipelineId: string): Promise<void> {
+    const pipeline = handoffRepo.getPipelineById(pipelineId);
+    if (pipeline === null || deps.restoreReviewedFiles === undefined) return;
+    const tree = reviewedTreeToKeep(pipeline, handoffRepo.listStageThreads(pipelineId));
+    if (tree === null) return;
+    const { files, savedAs } = await deps.restoreReviewedFiles(pipeline, tree);
+    if (files.length === 0) return;
+    await executeNotifyParent(pipeline, {
+      type: "notify_parent",
+      level: "warn",
+      title: "Unchecked edits were left out",
+      body: "Kept in " + String(savedAs) + ". Files: " + files.slice(0, 5).join(", ") +
+        (files.length > 5 ? " and " + String(files.length - 5) + " more" : ""),
+    }).catch((error: unknown) => {
+      logger.warn("putReviewedFilesBack", "The owner was not told where the unchecked edits are", {
+        pipelineId, savedAs, error: normalizeError(error),
+      });
+    });
+  }
+
+  /**
+   * While a run waits for its owner no agent works, so edits in its copy are the owner's. Delivery would
+   * take them out as unchecked; the owner has to know that before the run is let through.
+   */
+  async function refuseUncheckedEdits(pipeline: HandoffPipelineRecord): Promise<HandoffPauseOrResumeOutput | null> {
+    if (deps.findUncheckedFiles === undefined) return null;
+    const tree = reviewedTreeToKeep(pipeline, handoffRepo.listStageThreads(pipeline.pipelineId));
+    if (tree === null) return null;
+    let files: string[];
+    try {
+      files = await deps.findUncheckedFiles(pipeline, tree);
+    } catch (error) {
+      return {
+        ok: false, reasonCode: "working_copy_unavailable", pipeline,
+        message: "The run's working copy could not be read: " + normalizeError(error).slice(0, 300) + ". Nothing was delivered.",
+      };
+    }
+    if (files.length === 0) return null;
+    return {
+      ok: false, reasonCode: "unchecked_edits", pipeline,
+      message: "The working copy has edits made after the last checks: " + files.slice(0, 5).join(", ") +
+        (files.length > 5 ? " and " + String(files.length - 5) + " more" : "") +
+        ". Continue the run to have them checked, or undo them and try again.",
+    };
+  }
+
+  /** The stop of a run whose checks could not run on the machine, or undefined for any other stop. */
+  function stoppedChecksOf(pipeline: HandoffPipelineRecord): HandoffStageThreadRecord | undefined {
+    return pipeline.humanStopReason === "infrastructure_offline" && pipeline.stage === "stage0_verify"
+      ? handoffRepo.listStageThreads(pipeline.pipelineId).filter((record) => record.stage === "stage0_verify").at(-1)
+      : undefined;
+  }
+
+  /** The owner lets the run go on without checks that the machine cannot run; the reviewers are told which. */
+  async function goOnWithoutStoppedChecks(pipeline: HandoffPipelineRecord): Promise<boolean> {
+    const record = stoppedChecksOf(pipeline);
+    if (
+      record === undefined || record.blockers.length === 0 ||
+      !record.blockers.every((item) => item.startsWith(ENVIRONMENT_BLOCKER_PREFIX))
+    ) return false;
+    const summary = [
+      record.summary ?? "",
+      ...record.blockers.map((item) => formatNotCheckedLine(
+        "accepted-by-owner", item.slice(ENVIRONMENT_BLOCKER_PREFIX.length).slice(0, 400),
+      )),
+    ].join("\n");
+    const { pipelineId, stage, stageKey, threadId, role, modelRole, providerId, model, waveIndex, nodeId } = record;
+    handoffRepo.restartStageThreadAttempt({
+      pipelineId, stage, stageKey, threadId, role, modelRole, providerId, model, waveIndex, nodeId,
+    });
+    handoffRepo.completeStageThread({ threadId, status: "completed", verdict: "pass", summary, blockers: [], error: null });
+    handoffRepo.updatePipelineState({
+      pipelineId, status: "running", humanStopReason: null, ownerNeed: null, error: null,
+    });
+    publishPipelineUpdated(pipelineId);
+    await planAndExecute(pipelineId, { type: "stage0.completed", ok: true, summary });
+    return true;
+  }
+
+  /** A fixer must not start on top of a reviewer's edits either. Delivery tries again if this fails. */
+  async function putReviewedFilesBackAfter(record: HandoffStageThreadRecord): Promise<void> {
+    if (record.stage !== "review_fanout" && record.stage !== "merge_judge") return;
+    await putReviewedFilesBack(record.pipelineId).catch((error: unknown) => {
+      logger.warn("putReviewedFilesBack", "The copy may still hold edits of a reviewer", {
+        pipelineId: record.pipelineId, error: normalizeError(error),
+      });
+    });
+  }
+
   async function executeGitDeliveryWithRecovery(
     pipeline: HandoffPipelineRecord,
   ): Promise<{ pipeline: HandoffPipelineRecord; receipt: GitDeliveryReceipt | null; canComplete: boolean }> {
@@ -1128,6 +1239,11 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
       return { pipeline, receipt: null, canComplete: true };
     }
     const invokeDelivery = async (): Promise<{ receipt: GitDeliveryReceipt | null; error: string | null }> => {
+      try {
+        await putReviewedFilesBack(pipeline.pipelineId);
+      } catch (error) {
+        return { receipt: null, error: WORKING_COPY_FAULT_MARKER + ": " + normalizeError(error) };
+      }
       try {
         return {
           receipt: await deps.deliverAndCleanup!({
@@ -1310,6 +1426,24 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
 
   async function startPipeline(input: HandoffStartPipelineCallInput): Promise<HandoffStartPipelineOutput> {
     const parsed = handoffStartPipelineInputSchema.parse(input);
+    // Creating the working copy takes seconds; a repeated call must not build the same copy twice.
+    if (startingRunIds.has(parsed.runId)) {
+      return {
+        ok: false,
+        reasonCode: "start_in_progress",
+        pipeline: null,
+        message: "An earlier call is still starting this run. Check it with graph_orchestrator_handoff_status.",
+      };
+    }
+    startingRunIds.add(parsed.runId);
+    try {
+      return await startParsedPipeline(parsed);
+    } finally {
+      startingRunIds.delete(parsed.runId);
+    }
+  }
+
+  async function startParsedPipeline(parsed: HandoffStartPipelineInput): Promise<HandoffStartPipelineOutput> {
     const existing = handoffRepo.getPipelineByRunId(parsed.runId);
     if (existing !== null) {
       return {
@@ -1366,10 +1500,10 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
       (parsed.maxFixRounds === undefined &&
         (settings.coderFixAttempts !== undefined || settings.fixerEscalationAttempts !== undefined));
     const resolvedCoderFixAttempts = useTwoTierFixer
-      ? (parsed.coderFixAttempts ?? settings.coderFixAttempts ?? 2)
+      ? (parsed.coderFixAttempts ?? settings.coderFixAttempts ?? 1)
       : undefined;
     const resolvedFixerEscalationAttempts = useTwoTierFixer
-      ? (parsed.fixerEscalationAttempts ?? settings.fixerEscalationAttempts ?? 2)
+      ? (parsed.fixerEscalationAttempts ?? settings.fixerEscalationAttempts ?? 1)
       : undefined;
     const resolvedMaxFixRounds =
       parsed.maxFixRounds ??
@@ -1407,12 +1541,34 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
         reasons: triage.reasons,
       });
     }
-    let pipeline = handoffRepo.createPipeline({
+    const prepared = await deps.prepareRunWorkspace?.({
       runId: parsed.runId,
       projectId: parsed.projectId,
-      environmentId: resolvedEnvironmentId,
-      workspaceRoot: resolvedWorkspaceRoot,
+      routeKind: effectiveRouteKind,
+      workType: effectiveWorkType,
+      title: parsed.title,
+      taskText: parsed.goal,
+      sourcePath: resolvedWorkspaceRoot,
       hostId: resolvedHostId,
+      uncommittedChanges: parsed.uncommittedChanges,
+      startRef: parsed.startRef,
+    });
+    if (prepared?.kind === "refused") {
+      return {
+        ok: false,
+        reasonCode: prepared.reasonCode,
+        pipeline: null,
+        message: prepared.message,
+        ...(prepared.uncommittedFiles === undefined ? {} : { uncommittedFiles: prepared.uncommittedFiles }),
+      };
+    }
+    const pipeline = handoffRepo.createPipeline({
+      runId: parsed.runId,
+      projectId: parsed.projectId,
+      environmentId: prepared?.own?.environmentId ?? resolvedEnvironmentId,
+      workspaceRoot: prepared?.own?.workspacePath ?? resolvedWorkspaceRoot,
+      hostId: prepared?.own?.hostId ?? resolvedHostId,
+      runWorkspace: prepared?.runWorkspace ?? null,
       parentThreadId: parsed.parentThreadId ?? null,
       routeKind: effectiveRouteKind,
       workType: effectiveWorkType,
@@ -1428,7 +1584,7 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
         settings.autoEscalateFailures ?? DEFAULT_AUTO_ESCALATE_FAILURES,
       maxParallelWorkers: parsed.maxParallelWorkers ??
         settings.maxParallelWorkers ?? DEFAULT_MAX_PARALLEL_WORKERS,
-      pilotFirstRequired: parsed.pilotFirstRequired ?? true,
+      pilotFirstRequired: parsed.pilotFirstRequired ?? false,
       ...(resolvedParallelResearch !== undefined
         ? { parallelResearchEnabled: resolvedParallelResearch }
         : {}),
@@ -1461,42 +1617,8 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
       ),
       waveTasks: parsed.waveTasks ?? [],
     });
-    // The pipeline is stored as running before its worktree exists. Everything after the
-    // insert runs inside the pipeline's operation queue, entered synchronously right after the
-    // insert, so a reconcile sweep can never plan the first agent on the source checkout
-    // while the worktree is still being provisioned.
+    // Entered synchronously right after the insert, so a reconcile sweep cannot plan the first agent too.
     return enqueuePipelineOp(pipeline.pipelineId, async () => {
-      // When caller did not pin an explicit environmentId, provision a native BB git-worktree if policy enables it.
-      if (parsed.environmentId === undefined && deps.provisionWorktree !== undefined) {
-        try {
-          const worktree = await deps.provisionWorktree({
-            pipelineId: pipeline.pipelineId,
-            runId: pipeline.runId,
-            projectId: pipeline.projectId,
-            routeKind: pipeline.routeKind,
-            workType: pipeline.workType,
-            title: pipeline.title,
-            baseWorkspaceRoot: resolvedWorkspaceRoot,
-            hostId: resolvedHostId,
-          });
-          if (worktree !== null) {
-            const updated = handoffRepo.updatePipelineEnvironment({
-              pipelineId: pipeline.pipelineId,
-              environmentId: worktree.managedEnvironmentId,
-              workspaceRoot: worktree.worktreePath,
-              ...(worktree.hostId !== null ? { hostId: worktree.hostId } : {}),
-            });
-            if (updated !== null) {
-              pipeline = updated;
-            }
-          }
-        } catch (error) {
-          logger.warn("startPipeline", "Managed worktree provisioning failed; continuing on resolved checkout", {
-            pipelineId: pipeline.pipelineId,
-            error: normalizeError(error),
-          });
-        }
-      }
       publishPipelineUpdated(pipeline.pipelineId);
       await planAndExecute(pipeline.pipelineId, { type: "pipeline.started" });
       logger.info("startPipeline", "Autonomous handoff pipeline started", {
@@ -1511,6 +1633,7 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
         pipeline: current,
         previewDirective: buildHandoffPreviewDirective(pipeline.runId),
         triage,
+        ...(prepared?.message === undefined ? {} : { message: prepared.message }),
       };
     });
   }
@@ -1595,6 +1718,7 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
         }
       }
       publishPipelineUpdated(existing.pipelineId);
+      await putReviewedFilesBackAfter(current);
       await planAndExecute(existing.pipelineId, {
         type: "thread.idle",
         threadId: input.threadId,
@@ -1629,6 +1753,7 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
         error: input.error,
       });
       publishPipelineUpdated(existing.pipelineId);
+      await putReviewedFilesBackAfter(current);
       const pipeline = handoffRepo.getPipelineById(existing.pipelineId);
       const infrastructureKind = classifyInfrastructureInterruption(input.error);
       if (pipeline === null) {
@@ -1684,6 +1809,7 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
         error: "thread archived while running",
       });
       publishPipelineUpdated(existing.pipelineId);
+      await putReviewedFilesBackAfter(current);
       await planAndExecute(existing.pipelineId, {
         type: "thread.archived",
         threadId: input.threadId,
@@ -1719,6 +1845,7 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
 
   async function pauseOrResume(input: HandoffPauseOrResumeCallInput): Promise<HandoffPauseOrResumeOutput> {
     const parsed = handoffPauseOrResumeInputSchema.parse(input);
+    if (parsed.action === "continue") return continuePipeline({ runId: parsed.runId });
     const initialPipeline = handoffRepo.getPipelineByRunId(parsed.runId);
     if (initialPipeline === null) {
       return { ok: false, reasonCode: "pipeline_not_found", pipeline: null };
@@ -1787,9 +1914,19 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
       if (pipeline.status !== "awaiting_human") {
         return { ok: false, reasonCode: "pipeline_not_awaiting_human", pipeline };
       }
+      const refusal = await refuseUncheckedEdits(pipeline);
+      if (refusal !== null) return refusal;
+      if (await goOnWithoutStoppedChecks(pipeline)) {
+        return { ok: true, reasonCode: "advanced", pipeline: handoffRepo.getPipelineById(pipeline.pipelineId) };
+      }
       const work = await planOwedWork(pipeline.pipelineId, { type: "manual.advance" });
       if (work === null || work.actions.length === 0) {
-        return { ok: false, reasonCode: "advance_not_available", pipeline };
+        return {
+          ok: false, reasonCode: "advance_not_available", pipeline,
+          ...(pipeline.humanStopReason === "infrastructure_offline"
+            ? { message: "The machine did not finish the work of this stage. Continue the run to repeat it." }
+            : {}),
+        };
       }
       await executeActions(work.pipeline, work.actions);
       return {
@@ -1876,6 +2013,23 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
       }
       if (pipeline.status !== "awaiting_human") {
         return { ok: false, reasonCode: "pipeline_not_awaiting_human", pipeline };
+      }
+      const stoppedChecks = stoppedChecksOf(pipeline);
+      if (stoppedChecks !== undefined) {
+        // The machine was repaired, the code was never at fault: the next sweep repeats the checks.
+        const stageKey = logicalStageKeyOf(stoppedChecks.stageKey);
+        const repeated = handoffRepo.updatePipelineState({
+          pipelineId: pipeline.pipelineId,
+          status: "running",
+          humanStopReason: null,
+          ownerNeed: null,
+          infrastructureWaits: {
+            [stageKey]: { stageKey, stage: "stage0_verify", kind: "host_offline", startedAt: nowFn() },
+          },
+          error: null,
+        });
+        publishPipelineUpdated(pipeline.pipelineId);
+        return { ok: true, reasonCode: "continued", pipeline: repeated ?? pipeline };
       }
       const openItems = collectContinueOpenItems(pipeline);
       const continued = await startClosingRoundAndSpawnFixer(
@@ -2447,6 +2601,12 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
     if (existingRecoveryState !== null && !spawnRecoveryIsDue(existingRecoveryState, nowFn())) {
       return true;
     }
+    const hostStages = handoffRepo.listStageThreads(pipeline.pipelineId).filter((record) => record.role === "host");
+    if (waits.every((wait) => !hostCheckIsDue(
+      wait, hostStages.find((record) => record.stageKey === wait.stageKey)?.completedAt ?? null, nowFn(),
+    ))) {
+      return true;
+    }
     const conservativeKind: HandoffInfrastructureInterruptionKind = waits.some((wait) => wait.kind === "host_offline")
       ? "host_offline"
       : waits.some((wait) => wait.kind === "host_daemon_disconnected")
@@ -2728,14 +2888,14 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
           pipelineId: latest.pipelineId,
           stage: "failed",
           status: "failed",
-          error: "Parent thread was deleted; pipeline stopped and worktree cleanup triggered.",
+          error: "Parent thread was deleted; pipeline stopped.",
         });
         publishPipelineUpdated(latest.pipelineId);
-        if (deps.cleanupPipelineWorktree !== undefined) {
+        if (deps.releaseRunWorkspace !== undefined) {
           try {
-            await deps.cleanupPipelineWorktree(latest.pipelineId);
+            await deps.releaseRunWorkspace(latest);
           } catch (error) {
-            logger.warn("handleParentThreadDeleted", "Managed worktree cleanup failed on parent thread deletion", {
+            logger.warn("handleParentThreadDeleted", "Working copy was not removed after parent thread deletion", {
               pipelineId: latest.pipelineId,
               error: normalizeError(error),
             });

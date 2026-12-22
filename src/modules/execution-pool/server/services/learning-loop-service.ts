@@ -199,7 +199,9 @@ export function createLearningLoopService(deps: LearningLoopServiceDeps): Learni
     }
 
     // Update RULES.md, IN-FLIGHT.md, ROADMAP.md and write patch files inside bound workspace.
-    if (pipeline.workspaceRoot !== null && pipeline.hostId !== null) {
+    // Not for a run with its own copy: the copy is delivered or gone by now, and edits in the source
+    // folder would be uncommitted changes in the way of the next run. Lessons stay in the database.
+    if (pipeline.workspaceRoot !== null && pipeline.hostId !== null && pipeline.runWorkspace?.mode !== "own") {
       try {
         const grounding = await deps.pmHost.inspectRepoGrounding(
           {
