@@ -5,7 +5,7 @@ import { EXECUTION_ROUTES } from "../../models/routes";
 import type { DagRunService } from "./dag-run-service";
 
 /** Kept equal to package.json by tests/plugin-version.test.ts. */
-export const PLUGIN_VERSION = "1.11.0";
+export const PLUGIN_VERSION = "1.11.1";
 
 export interface OrchestratorStatusDeps {
   coreBridgeService?: CoreBridgeService;

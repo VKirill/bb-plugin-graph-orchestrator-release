@@ -1769,9 +1769,14 @@ const REVIEW_THE_GOAL_TOO_RULE =
 const ANSWER_THE_POINTS_RULE =
   "When the context lists Points that must be true, answer each one by its number with met or missing and the file:line that shows it. Then compare the sum of the points with the goal itself: a part of the goal that no point covers and the change does not hold is missing too. Every missing one is a blocker that starts with its number.";
 
+/** Without a bar every round finds a rarer input, and a finished change never gets through. */
+const BLOCKER_BAR_RULE =
+  "Blocker bar: a finding holds the run only when ordinary use of this change meets it, or when it loses data, leaks a secret, opens access or breaks something that worked in ordinary use before. Say in the finding who meets it and how. A rare spelling or input beyond that goes into your prose marked [later].";
+
 const REPAIR_ROUND_RULES: readonly string[] = [
   "This is a repair round. Answer first for each finding listed under Findings of the previous round, by its number: closed, or still open with the file:line that shows it. A finding that is still open is a blocker that starts with its number.",
   "Then read the change once more. A new finding is a blocker only when it lies inside this change and names the file:line and the input or state that fails. Put anything outside this change into your prose marked [later]; it does not hold the run.",
+  "The next rare variant of a finding that was just closed is [later] as well, unless it loses data, leaks a secret or opens access.",
 ];
 
 function criticMission(
@@ -1800,6 +1805,7 @@ function criticMission(
       ...(coversGoal ? [REVIEW_THE_GOAL_TOO_RULE, ANSWER_THE_POINTS_RULE] : []),
       "Hunt concrete runtime bugs, race conditions, contract mismatches, edge-case failures, broken migrations, and missing tests.",
       "Every material blocker must include a file:line citation plus the exact failing scenario or missing test evidence.",
+      BLOCKER_BAR_RULE,
       "Do not report style nits, subjective naming, formatting, or speculative refactors.",
       "If you cannot execute or verify a claim, mark it unverified instead of fabricating evidence.",
     ];

@@ -702,17 +702,6 @@ export function OrchestratorSettingsSection(): React.JSX.Element {
               onChange={(event) => patchSettings({ maxParallelWorkers: numericInputValue(event.target.value, 1) })}
             />
           </div>
-          <div className="go-field">
-            <label htmlFor="go-max-reviews">Max active reviews</label>
-            <input
-              id="go-max-reviews"
-              type="number"
-              min={1}
-              value={settings.maxActiveReviews}
-              disabled={disabled}
-              onChange={(event) => patchSettings({ maxActiveReviews: numericInputValue(event.target.value, 1) })}
-            />
-          </div>
           <div className="go-checkbox-row">
             <input
               id="go-parallel-research"
@@ -904,19 +893,6 @@ export function OrchestratorSettingsSection(): React.JSX.Element {
         className="go-settings-panel"
       >
         <div className="go-settings-grid">
-          <div className="go-field">
-            <label htmlFor="go-memory-token-cap">Node memory token cap</label>
-            <input
-              id="go-memory-token-cap"
-              type="number"
-              min={500}
-              max={4500}
-              step={100}
-              value={settings.nodeMemoryTokenCap}
-              disabled={disabled}
-              onChange={(event) => patchSettings({ nodeMemoryTokenCap: numericInputValue(event.target.value, 500) })}
-            />
-          </div>
           <div className="go-checkbox-row">
             <input
               id="go-nightly-distiller"

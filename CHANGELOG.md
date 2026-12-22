@@ -6,6 +6,22 @@ Format: `[version] — YYYY-MM-DD` · Every release MUST update this file and re
 
 ---
 
+## [1.11.1] — 2026-12-22
+
+### Why this release exists
+The first live run with cards (`three-small-text-defects-20261222`): three coders worked at once and were done after 1.9 minutes. Two cards were accepted after 11 minutes, the third one went through three more rounds, because every review found a rarer spelling of a path in free text. That card was dropped: cards name their files, so no further pattern is needed.
+
+### Changed
+- **Reviewers of code have a bar for blockers.** A finding holds the run when ordinary use meets it, or when it loses data, leaks a secret, opens access or breaks what worked before. Rare input, and the next rare variant of a finding that was just closed, is noted as `[later]`.
+- **The answer to a start names the stages that run** and says why research, the architect or the security reviewer are left out.
+
+### Fixed
+- **Lessons end at a whole sentence or word.** They were cut in the middle of a word, and the second cut could drop the fix and leave only the quoted problem.
+- **The chat shows the result card also for result lines in bold or backticks.** The owner saw raw technical lines instead.
+
+### Removed
+- **"Max active reviews" and "Node memory token cap" are gone from the settings screen.** No code reads either value, so changing them did nothing. Both stay stored.
+
 ## [1.11.0] — 2026-12-22
 
 ### Why this release exists

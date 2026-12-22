@@ -132,4 +132,13 @@ describe("owner night review", () => {
     await screen.findByText("Settings saved.");
     expect(rpc.call).toHaveBeenCalledWith("settingsUpdate", expect.objectContaining({ nightReviewerModel: "test-model" }));
   });
+
+  it("does not offer the two stored settings that nothing reads", async () => {
+    render(<OrchestratorSettingsSection />);
+    await screen.findByRole("tab", { name: /Memory/ });
+    expect(screen.queryByLabelText("Max active reviews")).toBeNull();
+    expect(screen.queryByLabelText("Node memory token cap")).toBeNull();
+    expect(screen.getByLabelText("Max parallel workers")).toBeTruthy();
+    expect(screen.getByLabelText("Enable nightly Pass + Fail distiller")).toBeTruthy();
+  });
 });

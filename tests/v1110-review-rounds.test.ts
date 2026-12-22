@@ -192,6 +192,8 @@ describe("an agent that replaces a lost one knows the same", () => {
     expect(threads).toHaveLength(1);
     expect(threads[0]!.prompt).toContain("- F1 src/K1.ts:4 crashes on null");
     expect(threads[0]!.prompt).toContain("This is a repair round");
+    expect(threads[0]!.prompt).toContain("Blocker bar: a finding holds the run only when ordinary use of this change meets it");
+    expect(threads[0]!.prompt).toContain("The next rare variant of a finding that was just closed is [later]");
   });
 
   it("as a fixer", () => {

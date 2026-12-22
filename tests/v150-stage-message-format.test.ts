@@ -145,3 +145,88 @@ it.each([
 ])("ignores ordinary text and lookalikes %j", text => {
   expect(parseStageMessage(text)).toBeNull();
 });
+
+describe("result lines in bold or backticks", () => {
+  const lines = [
+    ["HANDOFF_LANE", "yellow"],
+    ["HANDOFF_STATUS", "pass"],
+    ["HANDOFF_SUMMARY", "done"],
+    ["HANDOFF_BLOCKERS", '["missing build"]'],
+  ];
+  const spellings: [string, (name: string, value: string) => string][] = [
+    ["bold up to the colon", (name, value) => "**" + name + ":** " + value],
+    ["bold name", (name, value) => "**" + name + "**: " + value],
+    ["bold line", (name, value) => "**" + name + ": " + value + "**"],
+    ["backticked line", (name, value) => "`" + name + ": " + value + "`"],
+    ["backticked name", (name, value) => "`" + name + "`: " + value],
+    ["backticked name and colon", (name, value) => "`" + name + ":` " + value],
+    ["underscored name", (name, value) => "__" + name + "__: " + value],
+    ["bold backticked line", (name, value) => "**`" + name + ": " + value + "`**"],
+  ];
+  const footer = (write: (name: string, value: string) => string) =>
+    lines.map(([name, value]) => write(name, value)).join("\n");
+  const fields = (text: string) => {
+    const { raw, footer: _footer, blockersRaw, ...rest } = parseStageVerdict(text)!;
+    return { ...rest, blockersRaw };
+  };
+
+  it.each(spellings)("reads a %s like the plain line", (_name, write) => {
+    const body = "## Report\n\n";
+    const text = body + footer(write);
+    expect(fields(text)).toEqual(fields(body + footer((name, value) => name + ": " + value)));
+    expect(parseStageVerdict(text)).toMatchObject({
+      status: "pass", lane: "yellow", summary: "done", blockers: ["missing build"], partial: false,
+      body: "## Report", footer: footer(write),
+    });
+  });
+
+  it.each([
+    "**HANDOFF_BLOCKERS:**\n[\"a\"]", "`HANDOFF_BLOCKERS:`\n```json\n[\"a\"]\n```", "**HANDOFF_BLOCKERS: [\n\"a\"\n]**",
+  ])("reads a list on the following lines %j", blockers => {
+    expect(parseStageVerdict("**HANDOFF_STATUS:** fail\n**HANDOFF_SUMMARY:** no\n" + blockers))
+      .toMatchObject({ status: "fail", blockers: ["a"], partial: false });
+  });
+
+  it.each([
+    "**Fixed** the `parse` call in **bold**",
+    "`parse` keeps **bold**",
+    "kept `x`",
+  ])("keeps markup inside the summary %j", summary => {
+    for (const [, write] of spellings.filter(([name]) => !name.includes("backticked line"))) {
+      expect(parseStageVerdict("HANDOFF_STATUS: pass\n" + write("HANDOFF_SUMMARY", summary))?.summary).toBe(summary);
+    }
+    expect(parseStageVerdict("HANDOFF_STATUS: pass\nHANDOFF_SUMMARY: " + summary)?.summary).toBe(summary);
+  });
+
+  it("keeps markup inside a summary written in a backticked line", () => {
+    expect(parseStageVerdict("HANDOFF_STATUS: pass\n`HANDOFF_SUMMARY: **bold** stays`")?.summary).toBe("**bold** stays");
+  });
+
+  it.each([
+    "```\n**HANDOFF_STATUS:** pass\n```",
+    "~~~text\n`HANDOFF_STATUS: pass`\n~~~",
+    "**HANDOFF_STATUS:** pass|fail|blocked",
+    "> **HANDOFF_STATUS:** pass",
+    "Note `HANDOFF_STATUS: pass`",
+    "`HANDOFF_STATUS: pass`\nThis is an example, not a footer.",
+  ])("still ignores %j", text => {
+    expect(parseStageVerdict(text)).toBeNull();
+  });
+
+  it("does not take fields from a fenced example in the message text", () => {
+    const body = "```\n**HANDOFF_SUMMARY:** example\n`HANDOFF_BLOCKERS: [\"example\"]`\n```";
+    expect(parseStageVerdict(body + "\n**HANDOFF_STATUS:** pass")).toMatchObject({
+      body, summary: null, blockersRaw: null, partial: true,
+    });
+  });
+
+  it.each(spellings)("retains complete fields while a %s is being written", (_name, write) => {
+    const prefix = write("HANDOFF_STATUS", "pass") + "\n" + write("HANDOFF_SUMMARY", "done") + "\n";
+    const line = write("HANDOFF_BLOCKERS", '["a"]');
+    for (let i = 0; i <= line.length; i++) {
+      const raw = prefix + line.slice(0, i);
+      expect(parseStageVerdict(raw), line.slice(0, i)).toMatchObject({ raw, footer: raw, status: "pass", summary: "done" });
+    }
+    expect(parseStageVerdict(prefix + line)).toMatchObject({ blockers: ["a"], partial: false });
+  });
+});

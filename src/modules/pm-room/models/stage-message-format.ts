@@ -167,23 +167,37 @@ function parseArray<T>(raw: string | null, project: (value: unknown) => T | null
   return { items, partial: true };
 }
 
+// A line in bold or backticks, without the markup around it. Markup inside the value stays.
+// The server reads these spellings too (plainMarkerLine), but this file also runs in the browser.
+function unwrapValue(written: string, opening: string, closedAtName: boolean): string {
+  const value = written.trim();
+  if (!opening || closedAtName) return value;
+  const closer = value.match(/^[*_`]+(?=\s|$)/)?.[0];
+  if (closer) return value.slice(closer.length).trim();
+  const mirrored = [...opening].reverse().join("");
+  return value.endsWith(mirrored) ? value.slice(0, -mirrored.length).trim() : value;
+}
+
 export function parseStageVerdict(text: string): StageVerdict | null {
-  if (!/^HANDOFF_STATUS:\s*(pass|fail|blocked)\s*$/im.test(text)) return null;
-  const markers = /^ *(`{3,}|~{3,})|^HANDOFF_(STATUS|LANE|SUMMARY|BLOCKERS|WAVE_TASKS):/gim;
+  if (!/HANDOFF_STATUS/i.test(text)) return null;
+  const markers = /^ *(`{3,}|~{3,})|^([*_`]*)HANDOFF_(STATUS|LANE|SUMMARY|BLOCKERS|WAVE_TASKS)([*_`]*):/gim;
   const matches = [...outsideFences(text, markers)];
   const fields = new Map<string, string>();
   // A streaming marker is not part of the preceding summary or JSON payload.
   const lastLine = text.slice(text.lastIndexOf("\n") + 1).toUpperCase();
-  const pending = lastLine !== "" && !lastLine.includes(":") &&
-    ["HANDOFF_LANE", "HANDOFF_SUMMARY", "HANDOFF_BLOCKERS", "HANDOFF_WAVE_TASKS"]
-      .some(marker => marker.startsWith(lastLine));
+  const lastName = lastLine.replace(/^[*_`]+|[*_`]+$/g, "");
+  // Bold and one backtick can open the next marker; a code fence has three backticks.
+  const pending = !lastLine.includes(":") && (lastName === ""
+    ? lastLine !== "" && /^(\*{1,2}|_{1,2})?`?$/.test(lastLine)
+    : ["HANDOFF_LANE", "HANDOFF_SUMMARY", "HANDOFF_BLOCKERS", "HANDOFF_WAVE_TASKS"]
+      .some(marker => marker.startsWith(lastName)));
   let start = pending ? text.length - lastLine.length : text.length;
   for (let i = matches.length - 1; i >= 0; i--) {
     const match = matches[i];
-    const key = match[2].toUpperCase();
+    const key = match[3].toUpperCase();
     // merge_judge emits LANE before STATUS, other replies can put it after.
     if (fields.has("STATUS") && (key !== "LANE" || fields.has("LANE"))) break;
-    const value = text.slice(match.index + match[0].length, start).trim();
+    const value = unwrapValue(text.slice(match.index + match[0].length, start), match[2], match[4] !== "");
     if (key !== "BLOCKERS" && key !== "WAVE_TASKS" && /[\r\n]/.test(value)) {
       if (fields.has("STATUS")) break;
       return null;

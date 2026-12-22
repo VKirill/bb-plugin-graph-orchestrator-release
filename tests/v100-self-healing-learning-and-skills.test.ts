@@ -6,6 +6,7 @@ import type { HandoffPipelineRecord, HandoffStageThreadRecord } from "@/src/cont
 import {
   detectRepeatedBlockerLoop,
   detectStage0ProjectChecks,
+  extractPreventionRuleFromBlockers,
   formatStage0ChecksReceipt,
   markRoadmapMilestoneDoneIfMatched,
   mergeDistilledRulesIntoMarkdown,
@@ -370,5 +371,80 @@ describe("v1.0.0 Recovery Architect, real Stage-0 checks, project-local skills, 
     } finally {
       rmSync(workspaceRoot, { recursive: true, force: true });
     }
+  });
+});
+
+describe("a distilled lesson never ends in the middle of a word", () => {
+  /** Words of five letters, exactly `length` characters long. */
+  const words = (length: number) => "abcde ".repeat(length).slice(0, length - 1) + "z";
+  const merged = (rule: string) =>
+    mergeDistilledRulesIntoMarkdown(null, [rule])
+      .split("\n")
+      .find((line) => line.startsWith("- "))
+      ?.slice(2);
+
+  it("keeps a text that fits its limit exactly as it is", () => {
+    const blocker = words(120);
+    const fix = words(180);
+    expect(extractPreventionRuleFromBlockers([blocker], fix)).toBe(`Prevent recurrence of "${blocker}": ${fix}`);
+    expect(extractPreventionRuleFromBlockers([words(220)], "")).toBe(`Guard against: ${words(220)}`);
+    expect(extractPreventionRuleFromBlockers([], words(220))).toBe(`Verified fix pattern: ${words(220)}`);
+    expect(merged(words(260))).toBe(words(260));
+  });
+
+  it("ends after the last whole sentence that fits", () => {
+    const kept = "Check src/a.ts in release 1.10.0 first! Then run it, e.g. with 2.5 workers.";
+    const long = `${kept} ${words(300)}`;
+    expect(extractPreventionRuleFromBlockers([long], "")).toBe(`Guard against: ${kept}`);
+    expect(extractPreventionRuleFromBlockers([], long)).toBe(`Verified fix pattern: ${kept}`);
+    expect(extractPreventionRuleFromBlockers([long], long)).toBe(`Prevent recurrence of "${kept}": ${kept}`);
+    expect(merged(long)).toBe(kept);
+  });
+
+  it("ends after a whole word with one … when the first sentence is too long", () => {
+    for (const limit of [120, 180, 220, 260]) {
+      const long = `${"abcde ".repeat(60)}end.`;
+      const cut =
+        limit === 260
+          ? merged(long)!
+          : limit === 220
+            ? extractPreventionRuleFromBlockers([long], "").slice("Guard against: ".length)
+            : extractPreventionRuleFromBlockers([long], long)
+                .slice("Prevent recurrence of \"".length)
+                .split('": ')[limit === 120 ? 0 : 1]!;
+      expect(cut).toMatch(/^(abcde )*abcde…$/);
+      expect(cut.length).toBeLessThanOrEqual(limit);
+      expect(cut.length).toBeGreaterThan(limit - 6);
+    }
+  });
+
+  it("counts the … inside the limit and does not split at a dot inside a name or number", () => {
+    // The last word ends exactly at the limit, so there is no room for "…" after it.
+    const exact = `${words(260)} tail`;
+    expect(merged(exact)!.length).toBeLessThanOrEqual(260);
+    expect(merged(exact)).toMatch(/abcde…$/);
+    // A full word ending one character before the limit is kept.
+    expect(merged(`${words(259)} tail`)).toBe(`${words(259)}…`);
+    expect(merged(`Bump src/a.ts to 1.10.0 ${words(300)}`)).toMatch(/^Bump src\/a\.ts to 1\.10\.0 .*abcde…$/);
+    expect(merged(`1. ${words(300)}`)).toMatch(/^1\. abcde .*abcde…$/);
+  });
+
+  it("keeps no part of a word when not one whole word fits", () => {
+    const word = "x".repeat(300);
+    expect(extractPreventionRuleFromBlockers([word], "")).toBe("Guard against: …");
+    expect(extractPreventionRuleFromBlockers([], word)).toBe("Verified fix pattern: …");
+    expect(merged(word)).toBeUndefined();
+    expect(merged(`Fix ${word}`)).toBe("Fix…");
+  });
+
+  it("keeps the quote closed and the fix when the rules file shortens a composed rule", () => {
+    const blocker = `Crash. ${"retry ".repeat(15)}`;
+    const long = merged(extractPreventionRuleFromBlockers([blocker], "check ".repeat(30)))!;
+    expect(long).toMatch(/^Prevent recurrence of "Crash\. (retry ){14}retry": (check )+check…$/);
+    expect(long.length).toBeLessThanOrEqual(260);
+    const fix = `Restart it. ${"check ".repeat(27)}`;
+    expect(merged(extractPreventionRuleFromBlockers([blocker], fix))).toBe(
+      `Prevent recurrence of "${blocker.trim()}": Restart it.`,
+    );
   });
 });

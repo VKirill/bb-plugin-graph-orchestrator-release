@@ -15,6 +15,7 @@ import {
   changeStayedTiny,
   classifyRepoPath,
   evaluateHandoffAutoTriage,
+  explainRoutePlan,
   matchesRiskZone,
   planNextHandoffTransition,
   reviewersForRoutePlan,
@@ -157,6 +158,22 @@ describe("risk of a task", () => {
     expect(["src/a.test.ts", "tests/a.ts", "pkg/test_a.py", "e2e/login.ts"].map(classifyRepoPath)).toEqual(["test", "test", "test", "test"]);
     expect(["README.md", "docs/a.png", "requirements.txt", "yarn.lock", "src/spec-planner/a.ts"].map(classifyRepoPath))
       .toEqual(["doc", "doc", "code", "generated", "code"]);
+  });
+});
+
+describe("the answer to a start", () => {
+  const plan = (extra: Partial<HandoffRoutePlan>): HandoffRoutePlan =>
+    ({ version: 1, size: "normal", researchRays: [], reviewers: ["code-critic"], riskZones: [], ...extra });
+
+  it("names the stages that come and says why others do not", () => {
+    expect(explainRoutePlan("fix", plan({ size: "tiny" }), 0)).toBe(
+      "Stages: coder → project checks → code-critic → judge → delivery. " +
+      "Left out: research (nothing in the request is unknown); architect (one small task); " +
+      "security-critic (no named file is a risk; it joins when the real change touches one).",
+    );
+    expect(explainRoutePlan("feature", plan({ researchRays: ["research-arch"], reviewers: ["spec-critic", "code-critic", "security-critic"] }), 0)).toBe(
+      "Stages: research → architect → coders → project checks → spec-critic + code-critic + security-critic → judge → delivery.",
+    );
   });
 });
 
@@ -324,6 +341,11 @@ describe("a stored run", () => {
       ...start, routeKind: "feature", cards: [card("K1"), card("K2"), card("K3", ["K1"])],
     });
     expect(started).toMatchObject({ ok: true, pipeline: { stage: "wave_exec", routePlan: { size: "large", fromCards: true } } });
+    expect(started.message).toBe(
+      "Stages: one coder per card (3) → project checks → spec-critic + code-critic → judge → delivery. " +
+      "Left out: research (the cards name the files); architect (the cards are the plan); " +
+      "security-critic (no named file is a risk; it joins when the real change touches one).",
+    );
     expect(env.roles).toEqual(["code-worker", "code-worker"]);
     await env.idle(1);
     await env.idle(2);

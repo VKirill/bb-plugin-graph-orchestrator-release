@@ -3,7 +3,7 @@ title = "bb-plugin-graph-orchestrator gitleaks config"
 [extend]
 useDefault = true
 
-[allowlist]
+[[allowlists]]
 description = "Synthetic secret-masking fixtures in quarantined reference/sma and AI Factory bundled security-checklist example"
 paths = [
   '''^reference/sma/''',
@@ -12,4 +12,13 @@ paths = [
   '''^\.repowise/''',
   '''^\.gitnexus/''',
   '''^(\.agents|\.claude|\.codex)/skills/aif-security-checklist/SKILL\.md$''',
+]
+
+# Exact text only: gitleaks skips a whole file when a path is named here, also for real keys.
+[[allowlists]]
+description = "Invented keys of the masking tests, and a variable whose name ends in Token"
+regexTarget = "line"
+regexes = [
+  '''(?:sk-|sk-live|sk-secret|ghp_|abc|AKIA|")0?123456789[0-9a-zA-Z]*''',
+  '''const stage0RoundToken = singletonRoundIdentity\(''',
 ]

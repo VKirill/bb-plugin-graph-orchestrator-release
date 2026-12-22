@@ -521,10 +521,10 @@ Orchestrator settings defaults are:
 | `maxFixRoundsBlockers` | `2` |
 | `maxFixRoundsZeroBug` | `5` |
 | `maxParallelWorkers` | `3` |
-| `maxActiveReviews` | `2` |
+| `maxActiveReviews` | `2` (stored but not used; not shown in settings) |
 | `allowGreenAutoAdvance` | `true` |
 | `slopFreeZones` | the default eight patterns listed in section 7.4 |
-| `nodeMemoryTokenCap` | `4500` |
+| `nodeMemoryTokenCap` | `4500` (stored but not used; not shown in settings) |
 | `nightlyDistillerEnabled` | `true` |
 | `repowiseUrl` | `http://127.0.0.1:7339/mcp` |
 | `gitnexusUrl` | `http://127.0.0.1:7340/mcp` |

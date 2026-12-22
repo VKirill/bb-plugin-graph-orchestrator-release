@@ -26,6 +26,7 @@ import {
   buildHandoffPreviewDirective,
   classifyInfrastructureInterruption,
   buildRoutePlan,
+  explainRoutePlan,
   cardProblems,
   cardsToWaveTasks,
   closingRoundsUsed,
@@ -1678,13 +1679,19 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
         routeKind: pipeline.routeKind,
       });
       const current = handoffRepo.getPipelineById(pipeline.pipelineId);
+      const startNotes = [
+        ...(prepared?.message === undefined ? [] : [prepared.message]),
+        ...(pipeline.routePlan === null || pipeline.routePlan === undefined
+          ? []
+          : [explainRoutePlan(pipeline.routeKind, pipeline.routePlan, pipeline.waveTasks.length)]),
+      ];
       return {
         ok: true,
         reasonCode: "started",
         pipeline: current,
         previewDirective: buildHandoffPreviewDirective(pipeline.runId),
         triage,
-        ...(prepared?.message === undefined ? {} : { message: prepared.message }),
+        ...(startNotes.length === 0 ? {} : { message: startNotes.join(" ") }),
       };
     });
   }

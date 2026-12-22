@@ -33,6 +33,44 @@ function slugifyPatch(raw: string): string {
   return clean === "" ? "fix" : clean;
 }
 
+// A terminator counts only before a space or the end, so "src/a.ts" and "1.10.0" stay whole.
+// "e.g.", "i.e.", "vs.", "cf." and a leading list number ("1.") do not end a sentence.
+const SENTENCE_END = /(?<=\S)(?<!\b(?:e\.g|i\.e|vs|cf))(?<!^\d{1,2})[.!?]+["'”’»)\]`]*(?=\s|$)/g;
+
+/** A rule with a problem and its fix begins so, and quotes the problem in at most QUOTED_LIMIT characters. */
+const QUOTING_RULE_START = 'Prevent recurrence of "';
+const QUOTED_LIMIT = 120;
+
+/** Fits `text` into `limit` characters: whole sentences first, else whole words and "…". */
+function cutLesson(text: string, limit: number): string {
+  if (text.length <= limit) {
+    return text;
+  }
+  // A sentence inside the quoted problem does not end the rule: the quote would stay open and the fix be lost.
+  const quoteEnd = text.startsWith(QUOTING_RULE_START)
+    ? text.lastIndexOf('": ', QUOTING_RULE_START.length + QUOTED_LIMIT)
+    : -1;
+  let sentenceEnd = 0;
+  for (const match of text.matchAll(SENTENCE_END)) {
+    const end = match.index + match[0].length;
+    if (end > limit) {
+      break;
+    }
+    if (end > quoteEnd) {
+      sentenceEnd = end;
+    }
+  }
+  if (sentenceEnd > 0) {
+    return text.slice(0, sentenceEnd);
+  }
+  // One place is kept for "…"; the extra character shows whether the last word is complete.
+  const head = text.slice(0, limit);
+  const space = head.lastIndexOf(" ");
+  // Without a space no whole word fits, and a part of one is not kept.
+  const words = head.slice(0, Math.max(space, 0));
+  return `${words.replace(/[\s.,;:…–—-]+$/u, "")}…`;
+}
+
 export function extractPreventionRuleFromBlockers(
   blockers: readonly string[],
   resolutionSummary: string,
@@ -40,12 +78,12 @@ export function extractPreventionRuleFromBlockers(
   const primary = blockers[0]?.replace(/\s+/g, " ").trim() ?? "";
   const fixNote = resolutionSummary.replace(/\s+/g, " ").trim();
   if (primary !== "" && fixNote !== "") {
-    return `Prevent recurrence of "${primary.slice(0, 120)}": ${fixNote.slice(0, 180)}`;
+    return `${QUOTING_RULE_START}${cutLesson(primary, QUOTED_LIMIT)}": ${cutLesson(fixNote, 180)}`;
   }
   if (primary !== "") {
-    return `Guard against: ${primary.slice(0, 220)}`;
+    return `Guard against: ${cutLesson(primary, 220)}`;
   }
-  return `Verified fix pattern: ${fixNote.slice(0, 220) || "run narrow verification before handoff"}`;
+  return `Verified fix pattern: ${cutLesson(fixNote, 220) || "run narrow verification before handoff"}`;
 }
 
 export function buildPostmortemPatchArtifact(input: {
@@ -139,7 +177,7 @@ export function mergeDistilledRulesIntoMarkdown(
   const seenNormalized = new Set<string>();
   const combined: string[] = [];
   for (const candidate of [...newRules, ...existingLines]) {
-    const clean = candidate.replace(/\s+/g, " ").trim().slice(0, 260);
+    const clean = cutLesson(candidate.replace(/\s+/g, " ").trim(), 260);
     if (clean === "") {
       continue;
     }

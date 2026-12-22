@@ -192,6 +192,27 @@ export function buildRoutePlan(input: BuildRoutePlanInput): HandoffRoutePlan | n
   };
 }
 
+/** One paragraph for the agent that started the run: which stages come, which do not, and why. */
+export function explainRoutePlan(routeKind: HandoffRouteKind, plan: HandoffRoutePlan, coderCount: number): string {
+  const fromCards = plan.fromCards === true;
+  const withArchitect = routeKind === "feature" && !fromCards;
+  const runs = [
+    ...(plan.researchRays.length > 0 ? [plan.researchRays.length === 1 ? "research" : `${plan.researchRays.length} research passes`] : []),
+    ...(withArchitect ? ["architect"] : []),
+    fromCards ? `one coder per card (${coderCount})` : withArchitect ? "coders" : "coder",
+    "project checks",
+    plan.reviewers.join(" + "),
+    "judge",
+    "delivery",
+  ];
+  const leftOut = [
+    ...(plan.researchRays.length > 0 ? [] : [`research (${fromCards ? "the cards name the files" : "nothing in the request is unknown"})`]),
+    ...(withArchitect ? [] : [`architect (${fromCards ? "the cards are the plan" : "one small task"})`]),
+    ...(plan.reviewers.includes("security-critic") ? [] : ["security-critic (no named file is a risk; it joins when the real change touches one)"]),
+  ];
+  return `Stages: ${runs.join(" → ")}.` + (leftOut.length === 0 ? "" : ` Left out: ${leftOut.join("; ")}.`);
+}
+
 export interface MeasuredChange {
   codeFileCount: number;
   codeLineCount: number;

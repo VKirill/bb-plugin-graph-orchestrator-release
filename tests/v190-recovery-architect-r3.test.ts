@@ -596,7 +596,7 @@ describe("v1.9.0 recovery architect r3: run start and notice outbox", () => {
       finishCopy!();
       expect(await started).toMatchObject({
         ok: true,
-        message: "The run works in its own copy.",
+        message: expect.stringMatching(/^The run works in its own copy\. Stages: coder → project checks → /) as string,
         pipeline: { workspaceRoot: "/invented/copies/run", runWorkspace: { mode: "own" } },
       });
       await harness.driver.reconcileRunningPipelines();
