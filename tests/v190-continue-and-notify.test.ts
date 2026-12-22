@@ -271,7 +271,7 @@ describe("v1.9.0 continue command and guaranteed parent notices", () => {
       expect(continued.stage).toBe("fixer");
       expect(continued.closingRound).toBe(1);
       expect(continued.closingHistory).toEqual([
-        { round: 1, openItems: ["record the missing invented smoke evidence"] },
+        { round: 1, openItems: ["C1 record the missing invented smoke evidence"] },
       ]);
       expect(continued.humanStopReason).toBeNull();
       expect(harness.spawns).toHaveLength(1);

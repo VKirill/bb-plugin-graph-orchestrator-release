@@ -77,7 +77,7 @@ export default definePluginApp(app => {
   app.slots.settingsSection({
     id: "graph-orchestrator-settings",
     title: "Graph Orchestrator",
-    description: "Models, quality loops, Wiki-Graph memory cap, and VK core hooks.",
+    description: "Models, quality loops, limits, and VK core hooks.",
     component: OrchestratorSettingsSection,
   });
 });

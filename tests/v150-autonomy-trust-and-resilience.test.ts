@@ -10,6 +10,7 @@ import {
   classifyBlockerSeverity,
   countLlmStageSpawns,
   detectRepeatedBlockerLoop,
+  buildRoutePlan,
   evaluateHandoffAutoTriage,
   isTransientExecutionError,
   planNextHandoffTransition,
@@ -325,7 +326,7 @@ describe("v1.5.0 autonomy, trust, review filtering, transient retries, and Opus 
     expect(prompt).toContain("Stage-0 r2 green");
   });
 
-  it("escalates even a 1-file JWT/auth fix to feature for security review and includes Opus 5.6 in inversion critics", () => {
+  it("gives even a 1-file JWT/auth fix a security reviewer without a longer route and includes Opus 5.6 in inversion critics", () => {
     const decision = evaluateHandoffAutoTriage({
       requestedRouteKind: "fix",
       requestedWorkType: "backend",
@@ -343,8 +344,11 @@ describe("v1.5.0 autonomy, trust, review filtering, transient retries, and Opus 
       ],
     });
     expect(decision.riskTier).toBe("high");
-    expect(decision.effectiveRouteKind).toBe("feature");
-    expect(decision.upgraded).toBe(true);
+    expect(decision.effectiveRouteKind).toBe("fix");
+    expect(buildRoutePlan({
+      routeKind: decision.effectiveRouteKind, workType: decision.effectiveWorkType, size: decision.routeSize!,
+      knownPaths: decision.knownPaths ?? [], riskTags: decision.signals.highRiskHits, riskZones: [], researchRays: [],
+    })?.reviewers).toEqual(["code-critic", "security-critic"]);
 
     expect(DEFAULT_INVERSION_CRITICS.some((c) => c.model === "claude-opus-5-6" && c.family === "anthropic")).toBe(true);
     expect(inferReviewModelFamily("claude-opus-5-6")).toBe("anthropic");

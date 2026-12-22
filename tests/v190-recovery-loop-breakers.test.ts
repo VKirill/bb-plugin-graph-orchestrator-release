@@ -225,7 +225,7 @@ describe("v1.9.0 loop breakers: closing fixer evidence for wave nodes", () => {
     expect(mark).toMatchObject({ stage: "fixer", closingRound: 2 });
     expect(mark?.closingHistory?.find((entry) => entry.round === 2)).toEqual({
       round: 2,
-      openItems: [fresh],
+      openItems: ["C2 " + fresh],
       originStage: "wave_exec",
       originNodeId: "pilot",
     });

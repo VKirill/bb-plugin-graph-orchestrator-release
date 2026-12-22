@@ -526,6 +526,25 @@ describe("own working copy of a run", () => {
     expect(mixed.error).toContain("uncommitted changes belong to");
   });
 
+  it("is not made when the starting point lacks a file the task names", async () => {
+    const { root, git, worktreesRoot, create } = makeRepo();
+    write(root, "app/main.txt", "main\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "app");
+    write(root, "src/new.txt", "only in the folder\n");
+    const branches = git("branch", "--list");
+    expect(await create({ expectedPaths: ["src/a.txt", "src/typo.txt", "src/new.txt", "src"] })).toMatchObject({
+      ok: false, workspacePath: null, missingPaths: ["src/typo.txt", "src/new.txt", "src"],
+    });
+    expect(git("branch", "--list")).toBe(branches);
+    expect(readdirSync(worktreesRoot).flatMap((folder) => readdirSync(join(worktreesRoot, folder)))).toEqual([]);
+    // The uncommitted file counts once it comes along, and paths start at the project folder.
+    expect(await create({ expectedPaths: ["src/new.txt"], uncommittedChanges: "include" })).toMatchObject({ ok: true, missingPaths: [] });
+    const nested = { slug: "run-nested", sourcePath: join(root, "app") };
+    expect(await create({ ...nested, expectedPaths: ["src/a.txt"] })).toMatchObject({ ok: false, missingPaths: ["src/a.txt"] });
+    expect(await create({ ...nested, expectedPaths: ["main.txt"] })).toMatchObject({ ok: true });
+  });
+
   it("leaves no branch and no folder behind after a failure", async () => {
     const { root, git, create, worktreesRoot } = makeRepo();
     git("checkout", "-q", "-b", "with-app");
@@ -641,6 +660,21 @@ describe("change handed to reviewers", () => {
     expect(patch).toContain("+small");
     expect(patch).toContain("rename to src/renamed.txt");
     expect(patch.length).toBeLessThan(5000);
+  });
+
+  it("names the old place of a moved file and every file beyond the list", async () => {
+    const { create } = makeRepo();
+    const copy = await create();
+    renameSync(join(copy.workspacePath!, "src/b.txt"), join(copy.workspacePath!, "src/renamed.txt"));
+    for (let index = 0; index < 300; index += 1) write(copy.workspacePath!, "docs/" + String(index).padStart(3, "0") + ".txt", String(index) + "\n");
+
+    const { change } = await writeReviewChangeOnHost({
+      workspacePath: copy.workspacePath!, baseCommit: copy.baseCommit!, round: "r0",
+    });
+
+    expect(change).toMatchObject({ fileCount: 301, otherPathCount: 2 });
+    expect(change!.files).toHaveLength(300);
+    expect(change!.otherPaths).toEqual(["src/b.txt", "src/renamed.txt"]);
   });
 
   it("reports an unreadable base instead of an empty change", async () => {

@@ -6,6 +6,41 @@ Format: `[version] — YYYY-MM-DD` · Every release MUST update this file and re
 
 ---
 
+## [1.11.0] — 2026-12-22
+
+### Why this release exists
+Batch 2 of the conveyor plan. The first live run on 1.10 gave a three-file fix three research passes, an architect and three reviewers, and then spent two repairs and three closing rounds on one lost review verdict, although the code was right after 77 seconds. Requests still travelled whole through every stage, and reviewers never saw what they had found before a repair. See [ADR-012](docs/adr/ADR-012-task-cards-and-route-by-files.md).
+
+### Added
+- **Task cards.** `handoff_start` takes `cards`: one result, up to 5 numbered points with their check, up to 5 files, 2,500 characters. Cards beyond the limits or with files that do not exist are sent back before anything starts, with advice where to split. Good cards go straight to the coders, all independent ones at once.
+- **A route for the size of the task.** A small fix runs coder, checks, one reviewer and judge. Larger tasks get an architect; research runs only when the cause or the place is unknown, and then once instead of three times.
+- **Numbered points and findings.** Coders and the reviewer of the goal answer for every promised point. Findings keep their number from the reviewer to the fixer and back.
+
+### Changed
+- **Risk comes from the changed files,** not from words of the request. It adds a security reviewer instead of a longer route, and the real change is measured again after coding.
+- **An oversized or unordered plan goes back to the architect once.** A broken order used to fail the run.
+- **Fixers repair every place with the same cause** inside the change.
+
+### Fixed
+- **A reviewer that ends without a verdict is asked again** instead of starting a repair. If it stays silent, the judge does that review and gets what this reviewer had found before the repair.
+- **Half an answer is no decision.** A bare "pass" without the list of findings, or a judge without a lane, could finish a run. Reviewers, the plan reviewer and the judge are now asked again.
+- **A plan is complete or it is none.** One unreadable task used to disappear with its part of the goal. The architect is asked again, and everyone who judges a plan finds it in full in the working copy, because the texts of a prompt are shortened.
+- **An empty list of findings is empty in every usual spelling.** `**HANDOFF_BLOCKERS:** []`, "none" in bold or a list in a code fence was read as a finding that nobody could repair, and used up the repair rounds.
+- **A finding keeps its number in closing rounds too.** What the judge and the reviewers say about one item stays one item, failed checks have one number for all, and a late answer no longer renumbers the others. The point `F3.1` of a card named F3 is not taken for finding F3.
+- **Files named in a request are found in every usual spelling:** route groups such as `(auth)`, absolute paths, bold text, Russian quotes, line suffixes, `Dockerfile`. Versions, web addresses and product names such as `Next.js` are none.
+- **Code changed under a work type for texts is checked and reviewed like code,** with a security reviewer when its files call for one. Plain texts and tables (`.txt`, `.csv`) stay with the writers.
+- **Risk is also seen behind an acronym:** `JWTVerifier.ts` counted as harmless.
+- **A pilot that waits for a task of its own wave no longer stops the run.**
+- **A defect found by one reviewer is repaired** even when another reviewer is unavailable; it used to go to the judge.
+- **A reviewer added because the change grew stays** when a repair makes the change small again. Its findings used to be dropped.
+- **Moved files and very long changes are measured completely,** so a sensitive file cannot leave its folder without a security review.
+- **Risk zones work across folders** (`src/**/vault/**`) and for protected documents such as `AGENTS.md`.
+- **A stored run can always be read back.** One broken row used to break every list of runs.
+- **Trust is earned only by runs without a repair.**
+- **The settings screen no longer mentions the memory cap.**
+
+---
+
 ## [1.10.1] — 2026-12-22
 
 ### Why this release exists

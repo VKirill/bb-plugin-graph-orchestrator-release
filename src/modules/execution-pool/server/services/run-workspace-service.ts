@@ -11,7 +11,7 @@ import {
 } from "@/src/contracts/run-workspace-schemas";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import {
-  buildFeatureBranchName, sanitizeGitBranchSegment, shouldIsolateWorktree, type Stage0StartingCodeRunner,
+  buildFeatureBranchName, renderPlanFile, sanitizeGitBranchSegment, shouldIsolateWorktree, type Stage0StartingCodeRunner,
 } from "@/src/modules/execution-pool";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
 import type { ExecutionHostCaller } from "../repositories/execution-host-client-repo";
@@ -32,6 +32,8 @@ export interface PrepareRunWorkspaceInput {
   hostId: string | null;
   uncommittedChanges?: UncommittedChangesMode | undefined;
   startRef?: string | undefined;
+  /** Files the task cards name; the run is refused when the starting point does not have them. */
+  expectedPaths?: readonly string[] | undefined;
 }
 
 export type PreparedRunWorkspace =
@@ -59,7 +61,7 @@ export interface ReleaseFinishedRunWorkspacesResult {
 
 export interface RunWorkspaceServiceDeps {
   coreBridgeService: Pick<CoreBridgeService, "connectWorkingCopy" | "disconnectWorkingCopy">;
-  hostCaller: Pick<ExecutionHostCaller, "inspectRunSource" | "createRunWorkspace" | "removeRunWorkspace" | "restoreReviewedFiles" | "runZeroLeakWorker">;
+  hostCaller: Pick<ExecutionHostCaller, "inspectRunSource" | "createRunWorkspace" | "removeRunWorkspace" | "restoreReviewedFiles" | "runZeroLeakWorker" | "writeRunPlan">;
   getGitDeliverySettings: () => Promise<GitDeliverySettings> | GitDeliverySettings;
   listPipelines: (input: { projectId?: string; limit: number }) => HandoffPipelineRecord[];
   markRunWorkspaceRemoved: (pipelineId: string) => void;
@@ -81,6 +83,8 @@ export interface RunWorkspaceService {
   /** Runs commands on the code a run started from. The copy for it appears on first use; `close` removes it. */
   openStartingCode(pipeline: HandoffPipelineRecord): StartingCode;
   prepare(input: PrepareRunWorkspaceInput): Promise<PreparedRunWorkspace>;
+  /** Stores the plan as a file in the run's own copy. Throws when that did not work. */
+  writePlan(pipeline: HandoffPipelineRecord): Promise<void>;
   /** Puts the run's own copy back to the checked files. Throws when that did not work. */
   restoreReviewedFiles(pipeline: HandoffPipelineRecord, tree: string): Promise<RestoredFiles>;
   /** Names the files of the copy that differ from the checked ones and leaves them alone. */
@@ -203,11 +207,20 @@ export function createRunWorkspaceService(deps: RunWorkspaceServiceDeps): RunWor
         uncommittedChanges: uncommittedChanges!,
         ...(input.startRef === undefined ? {} : { startRef: input.startRef }),
         taskText: input.taskText,
+        ...(input.expectedPaths === undefined || input.expectedPaths.length === 0 ? {} : { expectedPaths: [...input.expectedPaths] }),
       }, { hostId, timeoutMs: CREATE_TIMEOUT_MS }).catch((error): Partial<CreateRunWorkspaceHostOutput> => (
         { ok: false, error: errorText(error) }
       )),
-      (result) => result.ok !== true,
+      (result) => result.ok !== true && (result.missingPaths ?? []).length === 0,
     ) as CreateRunWorkspaceHostOutput;
+    if (!copy.ok && (copy.missingPaths ?? []).length > 0) {
+      return refused(
+        "paths_not_found",
+        "The starting point does not have " + copy.missingPaths.slice(0, 10).join(", ") +
+          (copy.missingPaths.length > 10 ? " and " + String(copy.missingPaths.length - 10) + " more" : "") +
+          ". Nothing was started. Correct the paths; files that a card creates belong in its newFiles.",
+      );
+    }
     if (!copy.ok || copy.workspacePath === null) {
       return refused(
         "working_copy_failed",
@@ -304,6 +317,15 @@ export function createRunWorkspaceService(deps: RunWorkspaceServiceDeps): RunWor
     return { files, savedAs };
   }
 
+  async function writePlan(pipeline: HandoffPipelineRecord): Promise<void> {
+    if (pipeline.hostId === null || pipeline.workspaceRoot === null) return;
+    const { ok, error } = await deps.hostCaller.writeRunPlan(
+      { workspacePath: pipeline.workspaceRoot, planText: renderPlanFile(pipeline.waveTasks) },
+      { hostId: pipeline.hostId, timeoutMs: INSPECT_TIMEOUT_MS },
+    );
+    if (!ok) throw new Error("the plan could not be stored in the run's own copy: " + (error ?? "unknown error"));
+  }
+
   async function restoreReviewedFiles(pipeline: HandoffPipelineRecord, tree: string): Promise<RestoredFiles> {
     const restored = await compareWithReviewed(pipeline, tree, false);
     if (restored.files.length > 0) {
@@ -380,5 +402,5 @@ export function createRunWorkspaceService(deps: RunWorkspaceServiceDeps): RunWor
     return result;
   }
 
-  return { prepare, openStartingCode, restoreReviewedFiles, findUncheckedFiles, release, releaseFinished };
+  return { prepare, openStartingCode, writePlan, restoreReviewedFiles, findUncheckedFiles, release, releaseFinished };
 }

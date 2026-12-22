@@ -32,7 +32,13 @@ export function registerHandoffTools(bb: BbPluginApi, deps: HandoffToolsDeps): v
 
   bb.agents.registerTool({
     name: "graph_orchestrator_handoff_start",
-    description: "Start an autonomous server-side BB handoff pipeline for a feature, fix, docs, or research goal.",
+    description:
+      "Start an autonomous server-side BB handoff pipeline for a feature, fix, docs, or research goal. " +
+      "Write goal as one short task (up to 2500 characters): Result in one sentence; Done when, 1-5 numbered points, each with the command that proves it; Files, the known source files with paths; Do not. " +
+      "Name places as path:line instead of pasting code, and leave the discussion out. " +
+      "When the files are known and the request holds several results, keep the whole request in goal and add cards, one per result: they start at once and in parallel unless dependsOn says otherwise. " +
+      "When files or cause are unknown, leave cards out: the run finds them first. " +
+      "ok:false means nothing was started; message says what to correct before the same call is repeated.",
     parameters: handoffStartPipelineInputSchema,
     async execute(params, ctx) {
       const caller = extractVkCaller(ctx);

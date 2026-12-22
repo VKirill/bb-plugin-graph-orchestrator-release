@@ -13,6 +13,7 @@ import {
   type HandoffPipelineStatus,
   type HandoffQualityLoopMode,
   type HandoffRouteKind,
+  type HandoffRoutePlan,
   type HandoffSidebarThreadBadge,
   type HandoffStage,
   type HandoffStageThreadRecord,
@@ -106,6 +107,7 @@ export interface CreateHandoffPipelineInput {
   stage: HandoffStage;
   waveTasks: HandoffWaveTask[];
   runWorkspace?: RunWorkspaceInput | null;
+  routePlan?: HandoffRoutePlan | null;
 }
 
 export interface UpdateHandoffPipelineStateInput {
@@ -276,6 +278,7 @@ interface HandoffPipelineRow {
   wave_tasks_json: string;
   run_workspace_json: string | null;
   review_change_json: string | null;
+  route_plan_json: string | null;
   error: string | null;
   created_at: number;
   updated_at: number;
@@ -411,6 +414,16 @@ function hasLaterRetryStageThread(
   });
 }
 
+/**
+ * Once a fixer or the judge has started from a round of reviews, that round is closed: a late answer would change
+ * the findings they were given, and with them every number. The reviewer looks at the next round again.
+ */
+function runMovedOnFromReview(database: Database.Database, existing: HandoffStageThreadRow): boolean {
+  return existing.stage === "review_fanout" && database
+    .prepare("SELECT 1 FROM handoff_stage_threads WHERE pipeline_id = ? AND stage <> 'review_fanout' AND created_at > ? LIMIT 1")
+    .get(existing.pipeline_id, existing.created_at) !== undefined;
+}
+
 function toPipelineRecord(row: HandoffPipelineRow): HandoffPipelineRecord {
   return handoffPipelineRecordSchema.parse({
     pipelineId: row.pipeline_id,
@@ -456,6 +469,7 @@ function toPipelineRecord(row: HandoffPipelineRow): HandoffPipelineRecord {
     ownerNeed: row.owner_need,
     runWorkspace: row.run_workspace_json === null ? null : JSON.parse(row.run_workspace_json) as unknown,
     reviewChange: row.review_change_json === null ? null : JSON.parse(row.review_change_json) as unknown,
+    routePlan: row.route_plan_json === null ? null : JSON.parse(row.route_plan_json) as unknown,
     waveTasks: parseJsonArray(row.wave_tasks_json),
     error: row.error,
     createdAt: row.created_at,
@@ -516,7 +530,7 @@ function pipelineSelectColumns(): string {
     "max_parallel_workers, pilot_first_required, parallel_research_enabled, risk_tier, quick_loop_eligible, allow_green_auto_advance, stage, status, fix_round, " +
     "current_wave_index, failed_stage, closing_round, closing_history_json, infrastructure_waits_json, infrastructure_interruption_counts_json, " +
     "spawn_recovery_stage, spawn_recovery_attempts, spawn_recovery_first_attempt_at, spawn_recovery_last_attempt_at, spawn_recovery_last_error, " +
-    "human_stop_reason, owner_need, wave_tasks_json, run_workspace_json, review_change_json, error, created_at, updated_at, completed_at";
+    "human_stop_reason, owner_need, wave_tasks_json, run_workspace_json, review_change_json, route_plan_json, error, created_at, updated_at, completed_at";
 }
 
 function stageThreadSelectColumns(): string {
@@ -647,6 +661,9 @@ export function createHandoffSqliteRepo(
           if (!names.has("review_change_json")) {
             db.exec("ALTER TABLE handoff_pipelines ADD COLUMN review_change_json TEXT");
           }
+          if (!names.has("route_plan_json")) {
+            db.exec("ALTER TABLE handoff_pipelines ADD COLUMN route_plan_json TEXT");
+          }
           pipelineColumnsEnsured = true;
         }
       } catch {
@@ -692,8 +709,8 @@ export function createHandoffSqliteRepo(
           "parent_thread_id, route_kind, work_type, title, goal, quality_loop_mode, max_fix_rounds, " +
           "coder_fix_attempts, fixer_escalation_attempts, auto_escalate_failures, " +
           "max_parallel_workers, pilot_first_required, parallel_research_enabled, risk_tier, quick_loop_eligible, allow_green_auto_advance, stage, status, fix_round, " +
-          "current_wave_index, wave_tasks_json, run_workspace_json, error, created_at, updated_at, completed_at) VALUES " +
-          "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, ?, ?, NULL, ?, ?, NULL)",
+          "current_wave_index, wave_tasks_json, run_workspace_json, route_plan_json, error, created_at, updated_at, completed_at) VALUES " +
+          "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, ?, ?, ?, NULL, ?, ?, NULL)",
       ).run(
         pipelineId,
         input.runId,
@@ -720,16 +737,18 @@ export function createHandoffSqliteRepo(
         input.stage,
         stringifyJsonArray(input.waveTasks),
         (input.runWorkspace ?? null) === null ? null : JSON.stringify(input.runWorkspace),
+        (input.routePlan ?? null) === null ? null : JSON.stringify(input.routePlan),
         now,
         now,
       );
+      const row = readPipelineRow(database, "pipeline_id", pipelineId);
+      if (row === null) {
+        throw new Error("handoff_pipeline_insert_missing");
+      }
+      // Read back before the commit: one row that cannot be read would break every list of runs.
+      return toPipelineRecord(row);
     });
-    insert();
-    const row = readPipelineRow(database, "pipeline_id", pipelineId);
-    if (row === null) {
-      throw new Error("handoff_pipeline_insert_missing");
-    }
-    return toPipelineRecord(row);
+    return insert();
   }
 
   function getPipelineByRunId(runId: string): HandoffPipelineRecord | null {
@@ -940,7 +959,8 @@ export function createHandoffSqliteRepo(
       const acceptsLateResult =
         existing.status === "failed" &&
         input.status === "completed" &&
-        !hasLaterRetryStageThread(database, existing);
+        !hasLaterRetryStageThread(database, existing) &&
+        !runMovedOnFromReview(database, existing);
       if (existing.status !== "running" && !acceptsLateResult) {
         return;
       }

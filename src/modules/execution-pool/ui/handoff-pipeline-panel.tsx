@@ -348,7 +348,10 @@ export function HandoffPipelinePanel(props: HandoffPipelinePanelProps): React.JS
                 <strong className="go-exec-metric-value go-exec-metric-value-small">
                   {stageLabel(pipeline.stage)}
                 </strong>
-                <span className="go-exec-metric-hint">route {pipeline.routeKind}</span>
+                <span className="go-exec-metric-hint">
+                  route {pipeline.routeKind}
+                  {pipeline.routePlan ? ` · ${pipeline.routePlan.size}` : ""}
+                </span>
               </div>
               <div className="go-exec-metric">
                 <span className="go-exec-metric-label">Fix loop</span>

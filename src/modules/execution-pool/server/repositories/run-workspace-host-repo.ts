@@ -14,6 +14,7 @@ import {
   removeRunWorkspaceHostInputSchema,
   restoreReviewedFilesHostInputSchema,
   writeReviewChangeHostInputSchema,
+  writeRunPlanHostInputSchema,
   type CreateRunWorkspaceHostInput,
   type CreateRunWorkspaceHostOutput,
   type InspectRunSourceHostInput,
@@ -25,14 +26,15 @@ import {
   type ReviewChangeFile,
   type WriteReviewChangeHostInput,
   type WriteReviewChangeHostOutput,
+  type WriteRunPlanHostInput,
+  type WriteRunPlanHostOutput,
+  RUN_FILES_DIR,
+  RUN_PLAN_FILE,
+  RUN_TASK_FILE,
 } from "@/src/contracts/run-workspace-schemas";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
 import { matchSecretLeakRules, redactSecrets, scanAddedLinesForSecretLeaks } from "../../models/stage0-checks";
 import { projectZeroLeakEnv } from "../../models/watchdog-failover";
-
-/** Folder inside a working copy for files the orchestrator hands to agents. It ignores itself in git. */
-export const RUN_FILES_DIR = ".graph-orchestrator";
-export const RUN_TASK_FILE = RUN_FILES_DIR + "/task.txt";
 
 const RUN_META_FILE = "graph-orchestrator-run.json";
 /** Next to a copy while it is being built. Only a copy with this file may be removed as unfinished. */
@@ -43,6 +45,7 @@ const PARALLEL_COPIES = 8;
 const CHANGED_FILES_LIMIT = 40;
 const LEFT_OUT_LIMIT = 40;
 const REVIEW_FILES_LIMIT = 300;
+const OTHER_PATHS_LIMIT = 1000;
 const MAX_SNAPSHOT_FILE_BYTES = 50 * 1024 * 1024;
 const MAX_ENV_FILE_BYTES = 256 * 1024;
 const MAX_PATCH_LINES_PER_FILE = 3000;
@@ -75,6 +78,12 @@ interface GitCallOptions {
 }
 
 class GitError extends Error {}
+
+class MissingPathsError extends Error {
+  constructor(readonly paths: string[]) {
+    super("the starting point does not have these files: " + paths.join(", "));
+  }
+}
 
 function runGitBytes(
   cwd: string,
@@ -591,7 +600,7 @@ async function resolveStart(
   throw new GitError("the starting point " + startRef + " does not exist in " + repoRoot);
 }
 
-type RunCopy = Omit<CreateRunWorkspaceHostOutput, "ok" | "error" | "reused">;
+type RunCopy = Omit<CreateRunWorkspaceHostOutput, "ok" | "error" | "reused" | "missingPaths">;
 
 interface StoredRunMeta {
   copy: RunCopy;
@@ -639,6 +648,17 @@ async function refuseLinkOut(worktreePath: string, workspacePath: string): Promi
   }
 }
 
+/** Asks the commit, not the folder: an uncommitted file that stays behind is missing for the run as well. */
+async function requireFiles(
+  repoRoot: string, commit: string, folder: string, expected: readonly string[], call: GitCallOptions,
+): Promise<void> {
+  if (expected.length === 0) return;
+  const prefix = folder === "" ? "" : folder.split(path.sep).join("/") + "/";
+  const known = new Set(splitNul(await git(repoRoot, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit], call)));
+  const missing = expected.filter((file) => !known.has(prefix + file));
+  if (missing.length > 0) throw new MissingPathsError(missing);
+}
+
 async function writeRunFiles(workspacePath: string, taskText: string | undefined): Promise<void> {
   await ensureRunFilesDir(workspacePath);
   if (taskText !== undefined) await replaceFile(path.join(workspacePath, RUN_TASK_FILE), taskText);
@@ -654,10 +674,10 @@ export async function createRunWorkspaceOnHost(
 ): Promise<CreateRunWorkspaceHostOutput> {
   const parsed = createRunWorkspaceHostInputSchema.parse(input);
   const logger = options.logger ?? createLogger("RunWorkspaceHostRepo");
-  const failed = (error: string): CreateRunWorkspaceHostOutput => ({
+  const failed = (error: string, missingPaths: string[] = []): CreateRunWorkspaceHostOutput => ({
     ok: false, error, repoRoot: null, worktreePath: null, workspacePath: null, branchName: null, startBranch: null,
     baseCommit: null, snapshotCommit: null, snapshotFileCount: 0, leftOut: [], dependenciesReady: false,
-    parentRuleFiles: [], reused: false,
+    parentRuleFiles: [], reused: false, missingPaths,
   });
   try {
     const source = await inspectRunSourceOnHost({ sourcePath: parsed.sourcePath }, options);
@@ -667,7 +687,7 @@ export async function createRunWorkspaceOnHost(
     return await oneAtATime(source.repoRoot, async () => buildRunWorkspace(parsed, options));
   } catch (error) {
     logger.warn("createRunWorkspace", "Working copy was not created", { error: errorText(error) });
-    return failed(errorText(error));
+    return failed(errorText(error), error instanceof MissingPathsError ? error.paths : []);
   }
 }
 
@@ -712,6 +732,7 @@ async function buildRunWorkspace(
   }
   const baseCommit = snapshot.commit ?? start.commit;
   const baseTree = await treeOf(repoRoot, baseCommit, call);
+  await requireFiles(repoRoot, baseCommit, folder, parsed.expectedPaths ?? [], call);
 
   const meta = await pathExists(worktreePath) ? await readRunMeta(worktreePath, call) : null;
   if (meta !== null) {
@@ -723,7 +744,7 @@ async function buildRunWorkspace(
       await refuseLinkOut(worktreePath, workspacePath);
       await writeRunFiles(workspacePath, parsed.taskText);
       await rm(buildingFile, { force: true });
-      return { ...copy, ok: true, error: null, reused: true };
+      return { ...copy, ok: true, error: null, reused: true, missingPaths: [] };
     }
     if (!disposable && !(await isUntouched(worktreePath, copy, call))) {
       throw new GitError("this run already has a working copy with work in it, made from another starting point: " + worktreePath);
@@ -769,7 +790,7 @@ async function buildRunWorkspace(
     const finished: StoredRunMeta = { copy, startCommit: start.commit, baseTree };
     await replaceFile(path.join(await gitDirOf(worktreePath, call), RUN_META_FILE), JSON.stringify(finished));
     await rm(buildingFile, { force: true });
-    return { ...copy, ok: true, error: null, reused: false };
+    return { ...copy, ok: true, error: null, reused: false, missingPaths: [] };
   } catch (error) {
     // Without the signal: an aborted call must still clean up after itself.
     await dropCopy(repoRoot, worktreePath, claimed).then(() => rm(buildingFile, { force: true })).catch(() => undefined);
@@ -863,7 +884,13 @@ export async function writeReviewChangeOnHost(
     if (baseCommit === null) throw new GitError("the start commit " + parsed.baseCommit + " does not exist in " + repoRoot);
     const tree = await writeFolderTree(repoRoot, options.signal);
     const diff = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M"];
-    const files = parseNumstat(await git(repoRoot, [...diff, "--numstat", "-z", baseCommit, tree], call));
+    const [numstat, names] = await Promise.all([
+      git(repoRoot, [...diff, "--numstat", "-z", baseCommit, tree], call),
+      git(repoRoot, [...diff, "--no-renames", "--name-only", "-z", baseCommit, tree], call),
+    ]);
+    const files = parseNumstat(numstat);
+    const listed = new Set(files.slice(0, REVIEW_FILES_LIMIT).map((file) => file.path));
+    const otherPaths = splitNul(names).filter((name) => !listed.has(name));
     for (const file of files) {
       const lines = (file.added ?? 0) + (file.deleted ?? 0);
       file.omitted = file.added === null || GENERATED_FILE_RE.test(file.path) || lines > MAX_PATCH_LINES_PER_FILE;
@@ -907,10 +934,31 @@ export async function writeReviewChangeOnHost(
         added: files.reduce((sum, file) => sum + (file.added ?? 0), 0),
         deleted: files.reduce((sum, file) => sum + (file.deleted ?? 0), 0),
         files: files.slice(0, REVIEW_FILES_LIMIT).map((file) => ({ ...file, omitted: file.omitted ?? false })),
+        otherPaths: otherPaths.slice(0, OTHER_PATHS_LIMIT),
+        otherPathCount: otherPaths.length,
       },
     };
   } catch (error) {
     return { ok: false, error: errorText(error), change: null };
+  }
+}
+
+/** Writes the plan where the stages that judge it can read every task in full. */
+export async function writeRunPlanOnHost(
+  input: WriteRunPlanHostInput,
+  options: RunWorkspaceHostOptions = {},
+): Promise<WriteRunPlanHostOutput> {
+  const { workspacePath, planText } = writeRunPlanHostInputSchema.parse(input);
+  try {
+    const copyRoot = (await git(workspacePath, ["rev-parse", "--show-toplevel"], { signal: options.signal })).replace(/\r?\n$/, "");
+    if (await readRunMeta(copyRoot, { signal: options.signal }) === null) {
+      throw new GitError("the folder was not created by the orchestrator");
+    }
+    await ensureRunFilesDir(workspacePath);
+    await replaceFile(path.join(workspacePath, RUN_PLAN_FILE), planText);
+    return { ok: true, error: null };
+  } catch (error) {
+    return { ok: false, error: errorText(error) };
   }
 }
 

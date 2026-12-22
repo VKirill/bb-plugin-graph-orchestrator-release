@@ -7,6 +7,10 @@ import type {
   HandoffWorkType,
 } from "@/src/contracts/handoff-schemas";
 import { ROLE_POLICY_PROFILES, type OrchestratorRole } from "@/src/modules/core-bridge";
+import { RUN_PLAN_FILE, RUN_TASK_FILE } from "@/src/contracts/run-workspace-schemas";
+import { splitFindingLabel } from "./autonomy-and-feedback";
+import { CARD_MAX_CHARS, reviewersForRoutePlan } from "./route-plan";
+import { CARD_MAX_DONE_POINTS, CARD_MAX_FILES, numberedPoints } from "./task-cards";
 
 export interface WorkTypeProfile {
   workerModelRole: string;
@@ -211,6 +215,8 @@ export interface HierarchicalHandoffPromptContext {
   researchRay?: string;
   planRevisionRound?: number;
   blockers?: readonly string[];
+  /** What this reviewer found before the last repair, under the numbers the fixer got. */
+  previousFindings?: readonly HandoffFinding[];
   error?: string;
   stage0Summary?: string;
   upstreamStageThreads?: readonly HandoffStageThreadRecord[];
@@ -439,10 +445,53 @@ function truncateHandoffContext(value: string, budget = HANDOFF_CONTEXT_CHAR_BUD
   return value.slice(0, budget - suffix.length) + suffix;
 }
 
-function blockerLines(blockers: readonly string[] | undefined): string[] {
-  return blockers !== undefined && blockers.length > 0
-    ? ["Known blockers:", ...blockers.map(blocker => "- " + blocker)]
-    : [];
+export interface HandoffFinding {
+  /** `F1`, `F2`: the number of this finding in the whole run. */
+  id: string;
+  text: string;
+}
+
+/**
+ * Numbers the findings of one round. `highest` is the last number the run has used: a finding that comes back
+ * with such a number keeps it, every other one gets the next free number. `mayKeep` tells whether whoever wrote
+ * the finding was ever given that number; a reviewer that counts its own list from F1 means new findings.
+ */
+export function numberFindings(
+  blockers: readonly string[],
+  highest = 0,
+  mayKeep: (index: number, number: number) => boolean = () => true,
+): HandoffFinding[] {
+  const used = new Set<number>();
+  const parsed = blockers.map((blocker, index) => {
+    const { label, text } = splitFindingLabel(blocker);
+    const number = label === null || !label.startsWith("F") ? 0 : Number(label.slice(1));
+    if (number < 1 || number > highest) return { number: null, text: blocker };
+    // Two reviewers that name the same number mean two findings; the second one needs its own.
+    if (used.has(number) || !mayKeep(index, number)) return { number: null, text };
+    used.add(number);
+    return { number, text };
+  });
+  let next = highest;
+  return parsed.map(({ number, text }) => ({ id: "F" + String(number ?? (next += 1)), text }));
+}
+
+/** The highest number of one kind that these items carry. */
+export function highestLabel(items: readonly string[], kind: "F" | "C"): number {
+  return items.reduce((max, item) => {
+    const { label } = splitFindingLabel(item);
+    return label !== null && label.startsWith(kind) ? Math.max(max, Number(label.slice(1))) : max;
+  }, 0);
+}
+
+/** Findings of reviewers arrive with their number (F); failed checks and unfinished work get one here (C). */
+function blockerLines(blockers: readonly string[] | undefined, numbered = false): string[] {
+  if (blockers === undefined || blockers.length === 0) return [];
+  let next = highestLabel(blockers, "C");
+  return [
+    "Known blockers:",
+    ...blockers.map((blocker) =>
+      "- " + (!numbered || splitFindingLabel(blocker).label !== null ? "" : "C" + String(next += 1) + " ") + blocker),
+  ];
 }
 
 function compactOwnedPathsForSibling(paths: readonly string[]): string {
@@ -1378,6 +1427,10 @@ function taskContextLines(task: HandoffWaveTask | undefined): string[] {
     "- ownsPaths: " + (task.ownsPaths.length > 0 ? task.ownsPaths.join(", ") : "none declared"),
     "- dependsOn: " + (task.dependsOn.length > 0 ? task.dependsOn.join(", ") : "none"),
     "- instructions: " + task.prompt,
+    // The text of a card already lists its points.
+    ...((task.doneWhen ?? []).length > 0 && !task.prompt.includes(task.doneWhen![0]!)
+      ? ["- done when:", ...numberedPoints(task).map((point) => "  - " + point)]
+      : []),
   ];
 }
 
@@ -1416,15 +1469,100 @@ function compactWaveGraphLines(
         "  ownsPaths: " + (task.ownsPaths.length > 0 ? task.ownsPaths.join(", ") : "none"),
         "  dependsOn: " + (task.dependsOn.length > 0 ? task.dependsOn.join(", ") : "none"),
         "  contract: " + truncateText(task.prompt.trim().replace(/\s+/g, " "), perTaskPromptCap),
+        ...(isPlanningStage && (task.doneWhen ?? []).length > 0 ? ["  doneWhen: " + numberedPoints(task).join(" | ")] : []),
+        ...(isPlanningStage && task.sizeException !== undefined ? ["  sizeException: " + task.sizeException] : []),
       ].join("\n"),
     ),
   ];
+}
+
+/**
+ * Every promised point, for the stages that decide whether the run is finished. None may vanish and none may
+ * lose its number: too many are all shortened alike, and when even that does not fit, each task names its range.
+ */
+function donePointLines(tasks: readonly HandoffWaveTask[], maxChars: number): string[] {
+  const points = tasks.flatMap((task) => numberedPoints(task).map((point, index) => {
+    const id = task.nodeId + "." + String(index + 1);
+    return { id, text: point.slice(id.length).trim() };
+  }));
+  if (points.length === 0) return [];
+  const title = "Points that must be true (each one needs an answer):";
+  const whole = points.map((point) => "- " + point.id + " " + point.text);
+  if (whole.join("\n").length <= maxChars) return [title, ...whole];
+  const ids = points.reduce((sum, point) => sum + point.id.length + 4, 0);
+  const each = Math.floor((maxChars - ids) / points.length);
+  if (each >= MIN_POINT_CHARS || points.every((point) => point.text.length <= MIN_POINT_CHARS)) {
+    return [
+      title + " Long ones are shortened here; the goal and the task texts say more.",
+      ...points.map((point) => "- " + point.id + " " + truncateText(point.text, Math.max(MIN_POINT_CHARS, each))),
+    ];
+  }
+  const tasksWithPoints = tasks.filter((task) => (task.doneWhen ?? []).length > 0);
+  const room = Math.floor(maxChars / tasksWithPoints.length);
+  return [
+    title + " There are too many to repeat here; the task texts hold them.",
+    ...tasksWithPoints.map((task) => {
+      const count = task.doneWhen!.length;
+      const range = "- " + task.nodeId + ".1" + (count > 1 ? " to " + task.nodeId + "." + String(count) : "") + ": ";
+      return range + truncateText(task.title, Math.max(MIN_POINT_CHARS, room - range.length));
+    }),
+  ];
+}
+
+/** Stages that decide about the plan or by it. Their texts may shorten a task, the file never does. */
+export function readsPlanFile(stage: HandoffStage, pipeline: Pick<HandoffPipelineRecord, "runWorkspace" | "waveTasks">): boolean {
+  return pipeline.runWorkspace?.mode === "own" && pipeline.waveTasks.length > 0 &&
+    (stage === "spec_architect" || stage === "plan_critic" || stage === "review_fanout" || stage === "merge_judge");
+}
+
+/** The whole plan as a text file for those stages. */
+export function renderPlanFile(tasks: readonly HandoffWaveTask[]): string {
+  return tasks.map((task) => [
+    "=== " + task.nodeId + ": " + task.title,
+    "waveIndex: " + String(task.waveIndex),
+    "workType: " + (task.workType ?? "backend"),
+    "ownsPaths: " + task.ownsPaths.join(", "),
+    "dependsOn: " + (task.dependsOn.length > 0 ? task.dependsOn.join(", ") : "none"),
+    ...(task.sizeException === undefined ? [] : ["sizeException: " + task.sizeException]),
+    "doneWhen:",
+    ...numberedPoints(task).map((point) => "- " + point),
+    "prompt:",
+    task.prompt,
+    "",
+  ].join("\n")).join("\n");
+}
+
+function planFileLines(stage: HandoffStage, pipeline: HandoffPipelineRecord): string[] {
+  if (!readsPlanFile(stage, pipeline)) return [];
+  return [
+    "Complete plan, every task with its full text and points: " + inWorkspace(pipeline, RUN_PLAN_FILE) + ". " +
+      (stage === "spec_architect"
+        ? "Take the tasks nobody objected to from it word for word."
+        : "Read it wherever a text here is shortened."),
+  ];
+}
+
+/** All of them, shortened alike when there are too many. */
+function evenlyShortened(items: readonly string[], maxChars: number): string[] {
+  if (items.join("\n").length <= maxChars) return [...items];
+  const each = Math.max(MIN_ITEM_CHARS, Math.floor(maxChars / items.length));
+  return items.map((item) => truncateText(item, each));
+}
+
+/** Findings keep their number from the reviewer to the fixer and back to the reviewer. */
+function findingLines(findings: readonly HandoffFinding[] | undefined): string[] {
+  return findings === undefined || findings.length === 0
+    ? []
+    : ["Findings of the previous round:", ...findings.map((finding) => "- " + finding.id + " " + finding.text)];
 }
 
 const REVIEW_CHANGE_LISTED_FILES = 100;
 const MIN_LISTED_FILES_CHARS = 1000;
 const MIN_BACKGROUND_CHARS = 2000;
 const MIN_GOAL_CHARS = 2000;
+const MIN_POINTS_CHARS = 3000;
+const MIN_POINT_CHARS = 40;
+const MIN_ITEM_CHARS = 160;
 
 function inWorkspace(pipeline: HandoffPipelineRecord, relativePath: string): string {
   return pipeline.workspaceRoot === null ? relativePath : pipeline.workspaceRoot.replace(/[\\/]+$/, "") + "/" + relativePath;
@@ -1514,9 +1652,16 @@ function buildHandoffContext(
       ? ["Closing round: c" + String(pipeline.closingRound) + "/4; closing rounds do not consume maxFixRounds."]
       : []),
   ];
-  // The judge's own evidence block names what the reviewers found, but not what a closing round was given.
-  const blockersAreInEvidence = stage === "merge_judge" && (pipeline.closingRound ?? 0) === 0;
-  if (!blockersAreInEvidence) lines.push(...blockerLines(context.blockers));
+  // The judge's items stay whole unless its evidence, the goal and the change would no longer fit beside them.
+  const roomForItems = room - lines.join("\n").length - Math.min(pipeline.goal.length, MIN_GOAL_CHARS) - MIN_BACKGROUND_CHARS -
+    ((pipeline.reviewChange ?? null) === null ? 0 : MIN_LISTED_FILES_CHARS) -
+    (pipeline.waveTasks.some((task) => (task.doneWhen ?? []).length > 0) ? MIN_POINTS_CHARS : 0) - 900;
+  // The reviewers of a closing round and the judge answer for the same numbers as the fixer.
+  lines.push(...blockerLines(
+    stage === "merge_judge" ? evenlyShortened(context.blockers ?? [], roomForItems) : context.blockers,
+    stage === "fixer" || stage === "recovery_architect" || stage === "review_fanout" || stage === "merge_judge",
+  ));
+  lines.push(...findingLines(context.previousFindings));
   if (context.error !== undefined && context.error !== "") {
     lines.push("Previous failure: " + context.error);
   }
@@ -1530,20 +1675,30 @@ function buildHandoffContext(
   }
   // Everything up to here, the goal, the assigned task and the change are what the stage cannot work
   // without. The rest shares what is left of the budget. Only a text too long for BB shortens the goal.
-  const afterGoal = taskContextLines(context.task);
+  const afterGoal = [...taskContextLines(context.task), ...planFileLines(stage, pipeline)];
   if (stage === "review_fanout" || stage === "merge_judge" || stage === "recovery_architect") {
     const taken = [...lines, pipeline.goal, ...afterGoal].join("\n").length;
     afterGoal.push(...reviewChangeLines(pipeline, Math.max(MIN_LISTED_FILES_CHARS, budget - taken)));
+    if (stage !== "recovery_architect") {
+      const fixed = [...lines, ...afterGoal].join("\n").length + Math.min(pipeline.goal.length, MIN_GOAL_CHARS);
+      afterGoal.push(...donePointLines(pipeline.waveTasks, Math.max(MIN_POINTS_CHARS, room - MIN_BACKGROUND_CHARS - fixed - 400)));
+    }
   }
+  // A finished card says all its coder needs, and the request with the other cards would only distract.
+  const goal = stage === "wave_exec" && context.task !== undefined && pipeline.routePlan?.fromCards === true &&
+      pipeline.runWorkspace?.mode === "own"
+    ? "Your card below is the whole job. The request it comes from is in " + inWorkspace(pipeline, RUN_TASK_FILE) +
+      "; open it only when a point of the card is unclear."
+    : pipeline.goal;
   const goalRoom = Math.max(MIN_GOAL_CHARS, room - MIN_BACKGROUND_CHARS - [...lines, ...afterGoal].join("\n").length - 200);
   lines.push(
     "Goal:",
-    pipeline.goal.length <= goalRoom
-      ? pipeline.goal
-      : pipeline.goal.slice(0, goalRoom) + "\n[goal shortened to its first " + String(goalRoom) + " characters]",
+    goal.length <= goalRoom
+      ? goal
+      : goal.slice(0, goalRoom) + "\n[goal shortened to its first " + String(goalRoom) + " characters]",
     ...afterGoal,
   );
-  const background: string[] = blockersAreInEvidence ? blockerLines(context.blockers) : [];
+  const background: string[] = [];
   if (stage === "wave_exec") {
     background.push(...compactWaveGraphLines(stage, pipeline.waveTasks, context.task?.nodeId));
   }
@@ -1584,7 +1739,7 @@ function structuredOutputLines(stage: HandoffStage): string[] {
   }
   if (stage === "spec_architect") {
     lines.push(
-      "After the required lines, emit HANDOFF_WAVE_TASKS: followed by a valid JSON array. Every item must include nodeId, title, prompt, waveIndex, ownsPaths, dependsOn, and workType.",
+      "After the required lines, emit HANDOFF_WAVE_TASKS: followed by a valid JSON array. Every item must include nodeId, title, prompt, waveIndex, ownsPaths, dependsOn, workType, and doneWhen; sizeException only when needed.",
       "Use HANDOFF_STATUS: blocked with HANDOFF_STOP_REASON: owner_input|no_go and HANDOFF_OWNER_NEED: <one sentence> only when the owner alone can supply something (login, CAPTCHA, access, paid spend, a product decision the goal leaves open) or a No-Go would be broken; other blocked items get another autonomous revision round.",
     );
   }
@@ -1608,7 +1763,23 @@ const NO_CODE_MAPS_RULE =
 const REVIEW_THE_PATCH_RULE =
   "Read the patch file named under Change under review to its end, in parts when it is long: it is the complete change, so do not rebuild it with git. Then open the changed files and their callers in the Shared workspace root. Do not run builds, tests or anything else that writes: the checks have already run, and whatever you leave there is taken out again before the next stage. Do not read code through code-map MCP tools such as gitnexus or repowise: they show another copy of the project, not this change. Put only genuine actionable blockers in HANDOFF_BLOCKERS; keep non-blocking advisories or style notes in prose (or prefix them with [advisory]).";
 
-function criticMission(criticKind: string, routeKind: HandoffRouteKind = "feature", hasPatch = false): string[] {
+const REVIEW_THE_GOAL_TOO_RULE =
+  "No spec reviewer runs beside you: also go through the goal point by point. A promised result that is missing from the change, or an explicit prohibition the change breaks, is a blocker; quote the point.";
+
+const ANSWER_THE_POINTS_RULE =
+  "When the context lists Points that must be true, answer each one by its number with met or missing and the file:line that shows it. Then compare the sum of the points with the goal itself: a part of the goal that no point covers and the change does not hold is missing too. Every missing one is a blocker that starts with its number.";
+
+const REPAIR_ROUND_RULES: readonly string[] = [
+  "This is a repair round. Answer first for each finding listed under Findings of the previous round, by its number: closed, or still open with the file:line that shows it. A finding that is still open is a blocker that starts with its number.",
+  "Then read the change once more. A new finding is a blocker only when it lies inside this change and names the file:line and the input or state that fails. Put anything outside this change into your prose marked [later]; it does not hold the run.",
+];
+
+function criticMission(
+  criticKind: string,
+  routeKind: HandoffRouteKind = "feature",
+  hasPatch = false,
+  coversGoal = false,
+): string[] {
   const sharedWorkspaceRule = hasPatch ? REVIEW_THE_PATCH_RULE :
     "Inspect only the relevant changed files listed in the Stage-0 manifest directly inside the shared workspace using your available read-only tools (targeted read_file, grep/glob, or plain reading commands); do not expect raw multi-file diffs inline in <handoff_context>. Code Intelligence First: when gitnexus (detect_changes, impact, context) or repowise (get_change_risk, get_symbol) MCP tools are available, use them for the blast radius of code this run did not change. Put only genuine actionable blockers in HANDOFF_BLOCKERS; keep non-blocking advisories or style notes in prose (or prefix them with [advisory]).";
   if (criticKind === "spec-critic") {
@@ -1617,6 +1788,7 @@ function criticMission(criticKind: string, routeKind: HandoffRouteKind = "featur
       sharedWorkspaceRule,
       "Audit only one-to-one coverage of the approved goal, wave plan, ARCHITECTURE.md constraints, and explicit No-Gos.",
       "Check that every promised behavior is implemented and that no unrequested expansion slipped in.",
+      ANSWER_THE_POINTS_RULE,
       "Do not review style, formatting, naming taste, security posture, or micro-performance; those belong to other rays.",
       "Every blocker must cite the uncovered requirement, forbidden scope, or missing evidence exactly.",
     ];
@@ -1625,6 +1797,7 @@ function criticMission(criticKind: string, routeKind: HandoffRouteKind = "featur
     return [
       "Cold review ray: code-critic.",
       sharedWorkspaceRule,
+      ...(coversGoal ? [REVIEW_THE_GOAL_TOO_RULE, ANSWER_THE_POINTS_RULE] : []),
       "Hunt concrete runtime bugs, race conditions, contract mismatches, edge-case failures, broken migrations, and missing tests.",
       "Every material blocker must include a file:line citation plus the exact failing scenario or missing test evidence.",
       "Do not report style nits, subjective naming, formatting, or speculative refactors.",
@@ -1644,6 +1817,7 @@ function criticMission(criticKind: string, routeKind: HandoffRouteKind = "featur
     return [
       "Cold review ray: visual-critic.",
       sharedWorkspaceRule,
+      ...(coversGoal ? [REVIEW_THE_GOAL_TOO_RULE, ANSWER_THE_POINTS_RULE] : []),
       "Inspect layout overflow, overlap, clipping, responsive desktop and mobile viewports, visual hierarchy, focus states, empty/loading/error states, contrast, and accessibility-critical interactions.",
       ...(routeKind === "feature"
         ? [
@@ -1670,13 +1844,36 @@ function criticMission(criticKind: string, routeKind: HandoffRouteKind = "featur
   ];
 }
 
-function researchRayMission(ray: string): string[] {
+/** True when this reviewer is the one that answers for the goal, because no spec reviewer was needed. */
+function reviewerCoversGoal(
+  pipeline: HandoffPipelineRecord,
+  criticKind: string,
+  stageThreads: readonly HandoffStageThreadRecord[] = [],
+): boolean {
+  const plan = pipeline.routePlan ?? null;
+  if (plan === null) return false;
+  const reviewers = reviewersForRoutePlan(
+    plan, pipeline.reviewChange, stageThreads.filter((record) => record.stage === "review_fanout").map((record) => record.modelRole),
+  );
+  if (reviewers.includes("spec-critic")) return false;
+  // Only these two are told how to answer for the goal; a security reviewer looks for attacks alone.
+  return criticKind === (["code-critic", "visual-critic"].find((kind) => reviewers.includes(kind)) ?? reviewers[0]);
+}
+
+function researchRayMission(ray: string, onlyPass = false): string[] {
   const common = [
     "You are a read-only parallel research worker. Do NOT create, edit, delete, or commit any files.",
     "Code Intelligence First: start with repowise (search_codebase, get_overview, get_context) and gitnexus (query, context, impact) MCP tools plus your file reading and search tools.",
     "Write your concise structured findings (exact file:line map, key symbols/contracts, and open questions) BEFORE the HANDOFF_STATUS lines so downstream coders do not re-read files blindly.",
     "Never invent files, symbols, or facts; explicitly mark anything unverified.",
   ];
+  if (onlyPass) {
+    return [
+      "Research pass (" + ray + "): the only one of this run, so the plan rests on it.",
+      ...common,
+      "Answer in this order: (1) the exact files, functions and lines the goal touches; (2) the cause, when the goal reports a fault, with the evidence for it; (3) the closest existing pattern or helper to reuse; (4) what else depends on these places and could break. Stop when these are answered.",
+    ];
+  }
   if (ray === "research-arch") {
     return [
       "Parallel research ray 1/3: architecture & affected modules (research-arch).",
@@ -1712,7 +1909,7 @@ function stageMission(
   const workType = effectiveWorkType(pipeline, context.task);
   const profile = WORK_TYPE_PROFILES[workType];
   if (stage === "research_fanout") {
-    return researchRayMission(context.researchRay ?? "research-arch");
+    return researchRayMission(context.researchRay ?? "research-arch", (pipeline.routePlan?.researchRays.length ?? 0) === 1);
   }
   if (stage === "spec_architect") {
     const revRound = context.planRevisionRound ?? 0;
@@ -1720,16 +1917,18 @@ function stageMission(
       revRound > 0
         ? "Stage: spec architect (targeted revision round " + String(revRound) + "/2)."
         : "Stage: spec architect.",
-      "First inspect the supplied project passport summary, wiki facts, architecture constraints, No-Gos, and any 3-ray parallel research reports (research-arch, research-patterns, research-deps) in <handoff_context>; do not plan in a vacuum.",
-      "Shared Plan Contract Ruler (same checklist used by plan_critic): decompose the goal into 1-5 focused executable wave tasks (use 1 single task when the feature is small or localized; split into parallel tasks only when files/modules are genuinely independent). Keep EACH task prompt lean (400-1800 characters; hard target <= 2400 characters) with strictly 4 fields: (1) Goal (observable outcome), (2) Files & Boundaries (ownsPaths + non-goals), (3) Key External/API Contracts & Invariants only, (4) Exact Verification Command.",
+      "First inspect the supplied project passport summary, wiki facts, architecture constraints, No-Gos, and any research reports in <handoff_context>; do not plan in a vacuum.",
+      "Shared Plan Contract Ruler (same checklist used by plan_critic): one task is one result that one coder finishes and one reviewer checks in one go. Limits checked by a program: at most " + String(CARD_MAX_FILES) + " files in ownsPaths (tests included, no patterns), " + String(CARD_MAX_DONE_POINTS) + " doneWhen points and " + String(CARD_MAX_CHARS) + " characters of prompt. Use 1 task when the whole goal fits these limits, otherwise as many as it takes. A task that cannot be split, such as one rename in 12 files, says why in sizeException.",
+      "Prefer independent tasks: a chain of dependent tasks runs one after another. Keep EACH task prompt lean with strictly 4 fields: (1) Goal (observable outcome), (2) Files & Boundaries (ownsPaths + non-goals), (3) Key External/API Contracts & Invariants only, (4) Exact Verification Command.",
+      "Every numbered point of the goal belongs to a task. Write each task's doneWhen as an array of strings, each one checkable: what is true at the end and the command that proves it, or \"a reviewer checks it\".",
       "Plan Diet (CRITICAL): NEVER pre-write full implementation code, helper bodies, internal mocking mechanics, or verbose essays inside task prompts. Coders and code-critics own code-level details; plans own contracts, boundaries, wave order, and verification commands.",
       "No Redundant Verification Waves (CRITICAL): NEVER create a standalone final \"verify\", \"integration-verify\", \"smoke-test\", or \"run-tests-and-push\" wave node. Deterministic Stage-0 automatically runs typecheck, lint, tests, and diff checks right after the last implementation wave in seconds. Every wave node must own real source, config, doc, or test edits.",
-      "Code Intelligence First: when 3-ray research findings are absent, use repowise (get_overview, search_codebase), gitnexus (context, impact), and ast-grep outline to confirm real file paths and exports before finalizing ownsPaths.",
+      "Code Intelligence First: when research findings are absent, use repowise (get_overview, search_codebase), gitnexus (context, impact), and ast-grep outline to confirm real file paths and exports before finalizing ownsPaths.",
       "Every node must declare an accurate workType: backend, frontend-design, content-post, marketing-ads, or research-docs. Parallel nodes must have disjoint ownsPaths. Shared integration work belongs in a later dependent wave. Tasks of one wave start at the same time, so add a dependsOn entry only when a task really needs the result of another one.",
       "Workspace isolation rule: Do NOT prescribe manual git worktree creation commands (such as git worktree add .worktrees/...) inside task prompts; the BB orchestrator manages workspace and branch isolation. Keep task prompts focused on files inside the Shared workspace root.",
-      ...(revRound > 0
+      ...(revRound > 0 && (context.blockers ?? []).length > 0
         ? [
-            "Revision Mode: fix ONLY the previous plan_critic blockers listed under Known blockers. Preserve all unflagged tasks, shrink bloated prompts instead of expanding them, and do NOT introduce new scope.",
+            "Revision Mode: fix ONLY the blockers listed under Known blockers; the plan they belong to is under Current wave task graph. Preserve all unflagged tasks, shrink bloated prompts instead of expanding them, and do NOT introduce new scope.",
           ]
         : [
             "Reject bloat: omit speculative abstraction, broad rewrites, and work not required by the goal.",
@@ -1737,7 +1936,8 @@ function stageMission(
     ];
   }
   if (stage === "plan_critic") {
-    const revRound = context.planRevisionRound ?? 0;
+    // Nothing to verify again when no reviewer has judged a plan of this run yet.
+    const revRound = (context.blockers ?? []).length > 0 ? context.planRevisionRound ?? 0 : 0;
     return [
       revRound > 0
         ? "Stage: plan critic (re-verification round " + String(revRound) + " of up to 6; rounds continue only while open items shrink or change)."
@@ -1781,6 +1981,9 @@ function stageMission(
       "Single Narrow Verification: run ONE focused verification command covering your slice (its own test files) instead of a project-wide typecheck, which can fail on the unfinished files of a parallel worker, and instead of repeating full-repo suites or multiple redundant scripts; Stage-0 automatically runs the full typecheck, lint, test, and build gate right after waves.",
       "Git Boundary: do NOT run git push, open pull requests, or switch branches — leave clean edits on the active workspace/worktree branch for Stage-0 and the orchestrator's delivery step.",
       "Verdict contract (CRITICAL): return HANDOFF_STATUS: pass when your assigned ownsPaths slice and its slice-scoped checks pass. Mention any pre-existing out-of-scope repo warnings (e.g. untouched folders) or future owner rollout/deploy prerequisites in HANDOFF_SUMMARY rather than HANDOFF_STATUS: blocked, so Stage-0, cold critics, and Merge Judge evaluate them cleanly. Use HANDOFF_STATUS: blocked ONLY when a missing secret, missing access, or contradictory requirement literally prevents completing or verifying your own assigned slice.",
+      ...((context.task?.doneWhen ?? []).length > 0
+        ? ["Self-check: read your own diff once against the done-when points. Before HANDOFF_STATUS write one line per point, by its number: met with the command and its exit code or the file:line, or not met with the reason. A point that is not met means HANDOFF_STATUS: fail."]
+        : []),
       "Explicitly list anything unverified. Zero fabricated checks, zero invented output, zero claims without evidence.",
     ];
   }
@@ -1794,6 +1997,7 @@ function stageMission(
   if (stage === "review_fanout") {
     const baseMission = criticMission(
       context.criticKind ?? "unknown", pipeline.routeKind, (pipeline.reviewChange ?? null) !== null,
+      reviewerCoversGoal(pipeline, context.criticKind ?? "unknown", context.upstreamStageThreads),
     );
     if ((pipeline.closingRound ?? 0) > 0) {
       return [
@@ -1803,7 +2007,7 @@ function stageMission(
         ...baseMission,
       ];
     }
-    return baseMission;
+    return (context.previousFindings ?? []).length > 0 ? [...baseMission, ...REPAIR_ROUND_RULES] : baseMission;
   }
   if (stage === "fixer") {
     if ((pipeline.closingRound ?? 0) > 0) {
@@ -1838,7 +2042,8 @@ function stageMission(
       : ["Stage: fixer round " + String(pipeline.fixRound) + "."];
     return [
       ...tierLines,
-      "Repair the smallest root cause of the verified blockers in <handoff_context>.",
+      "Repair the smallest root cause of the verified blockers in <handoff_context>. Each one starts with its number, F for a reviewer's finding and C for a failed check or unfinished work: before HANDOFF_STATUS write one line per number, either what closed it with file:line, or the evidence that it is no defect.",
+      "Look for the same cause in the rest of this change and repair every such place now, so that the next review does not find it again. Name places outside this change in your summary instead of editing them.",
       "Jump directly to the cited file:line (use ast-grep outline on large files and rg for the callers of a shared signature before changing it) instead of dumping unrelated files. " + NO_CODE_MAPS_RULE,
       "Do not weaken tests, hide failures, rewrite unaffected slices, expand scope, or use blanket refactors to make the gate pass.",
       "Run ONE narrow meaningful verification command covering the fix and report command plus exit-code evidence. Do NOT run git push, open pull requests, or switch branches.",
@@ -1870,6 +2075,7 @@ function stageMission(
             "Every remaining actionable open item must be a concise HANDOFF_BLOCKERS entry; do not hide a yellow/red reason only in prose.",
           ]
         : []),
+      "When a blocker says that a review is unavailable, that reviewer gave no result after repeated attempts and no fixer can change that: read the patch file named under Change under review and do that review yourself. If you find no defect in its scope, the review counts as done, so do not list it as a blocker and do not choose yellow because of it; name it in the summary.",
       "Structured stop contract: use HANDOFF_STOP_REASON: none for normal autonomous continuation or completion, owner_input only when the owner must supply login, CAPTCHA, access, paid spend, or a product decision left open by the goal, no_go when continuing would break a No-Go, and no_progress only when verified progress has really stopped.",
       "When HANDOFF_STOP_REASON is owner_input or no_go, HANDOFF_OWNER_NEED must be one plain sentence naming exactly what is needed; otherwise write HANDOFF_OWNER_NEED: none.",
     ];

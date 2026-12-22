@@ -3,6 +3,13 @@ import { z } from "zod";
 const absolutePathSchema = z.string().min(1).max(4000);
 const commitSchema = z.string().regex(/^[0-9a-f]{40,64}$/i);
 
+/** Folder inside a working copy for files the orchestrator hands to agents. It ignores itself in git. */
+export const RUN_FILES_DIR = ".graph-orchestrator";
+/** The whole request, word for word. */
+export const RUN_TASK_FILE = RUN_FILES_DIR + "/task.txt";
+/** The current plan of the run with the full text of every task. */
+export const RUN_PLAN_FILE = RUN_FILES_DIR + "/plan.txt";
+
 /** What to do with edits of the source folder that no commit holds yet. */
 export const uncommittedChangesModeSchema = z.enum(["include", "leave"]);
 export type UncommittedChangesMode = z.infer<typeof uncommittedChangesModeSchema>;
@@ -41,6 +48,8 @@ export const createRunWorkspaceHostInputSchema = z.strictObject({
   startRef: startRefSchema.optional(),
   uncommittedChanges: uncommittedChangesModeSchema,
   taskText: z.string().max(40000).optional(),
+  /** Files the task relies on, relative to `sourcePath`. No copy is made when one of them is missing. */
+  expectedPaths: z.array(z.string().min(1).max(500)).max(500).optional(),
 });
 export type CreateRunWorkspaceHostInput = z.infer<typeof createRunWorkspaceHostInputSchema>;
 
@@ -65,6 +74,8 @@ export const createRunWorkspaceHostOutputSchema = z.strictObject({
   /** Rule files of the folders above the repository; agents in the copy cannot find them on their own. */
   parentRuleFiles: z.array(z.string()),
   reused: z.boolean(),
+  /** Expected files that the starting point does not have. */
+  missingPaths: z.array(z.string()).default([]),
 });
 export type CreateRunWorkspaceHostOutput = z.infer<typeof createRunWorkspaceHostOutputSchema>;
 
@@ -105,6 +116,9 @@ export const reviewChangeSchema = z.strictObject({
   added: z.number().int().nonnegative(),
   deleted: z.number().int().nonnegative(),
   files: z.array(reviewChangeFileSchema).max(300),
+  /** Changed paths that `files` does not name: old names of moved files and everything beyond its limit. */
+  otherPaths: z.array(z.string().min(1)).max(1000).optional(),
+  otherPathCount: z.number().int().nonnegative().optional(),
 });
 export type ReviewChange = z.input<typeof reviewChangeSchema>;
 
@@ -130,6 +144,19 @@ export const writeReviewChangeHostOutputSchema = z.strictObject({
   change: reviewChangeSchema.nullable(),
 });
 export type WriteReviewChangeHostOutput = z.infer<typeof writeReviewChangeHostOutputSchema>;
+
+/** Replaces the plan file of a working copy, before a stage starts that reads it. */
+export const writeRunPlanHostInputSchema = z.strictObject({
+  workspacePath: absolutePathSchema,
+  planText: z.string().min(1).max(2_000_000),
+});
+export type WriteRunPlanHostInput = z.infer<typeof writeRunPlanHostInputSchema>;
+
+export const writeRunPlanHostOutputSchema = z.strictObject({
+  ok: z.boolean(),
+  error: z.string().nullable(),
+});
+export type WriteRunPlanHostOutput = z.infer<typeof writeRunPlanHostOutputSchema>;
 
 export const restoreReviewedFilesHostInputSchema = z.strictObject({
   workspacePath: absolutePathSchema,

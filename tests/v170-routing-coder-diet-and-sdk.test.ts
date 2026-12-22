@@ -85,7 +85,7 @@ describe("v1.7.0 three-tier routing, coder diet, code-intelligence prompts, and 
     });
     expect(localizedFeature.effectiveRouteKind).toBe("feature");
     expect(localizedFeature.effectiveParallelResearch).toBe(false);
-    expect(localizedFeature.reasons.join(" ")).toContain("Skipped 3-ray research");
+    expect(localizedFeature.routeSize).toBe("normal");
 
     const threeFileFix = evaluateHandoffAutoTriage({
       requestedRouteKind: "fix",
@@ -171,7 +171,8 @@ describe("v1.7.0 three-tier routing, coder diet, code-intelligence prompts, and 
     expect(uiFeaturePrompt).toContain("HANDOFF_FRICTION:");
     expect(uiFeaturePrompt).toContain("do NOT run git push");
 
-    expect(architectPrompt).toContain("1-5 focused executable wave tasks");
+    expect(architectPrompt).toContain("one task is one result that one coder finishes and one reviewer checks in one go");
+    expect(architectPrompt).toContain("at most 5 files in ownsPaths");
 
     const fixVisualCritic = buildHierarchicalStagePrompt("review_fanout", smallUiFix, {
       criticKind: "visual-critic",
@@ -255,6 +256,11 @@ describe("v1.7.0 three-tier routing, coder diet, code-intelligence prompts, and 
         runStage0Check: vi.fn(async () => ({
           ok: true,
           summary: "Stage-0 passed\n  - src/math.ts (+2/-1)",
+          // Delivery without a reviewer needs proof that the change stayed as small as promised.
+          reviewChange: {
+            patchPath: ".graph-orchestrator/r0/change.patch", baseCommit: "a".repeat(40), tree: "b".repeat(40),
+            round: "r0", fileCount: 1, added: 2, deleted: 1, files: [{ path: "src/math.ts", added: 2, deleted: 1 }],
+          },
         })),
       });
 

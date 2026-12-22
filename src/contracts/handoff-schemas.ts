@@ -99,6 +99,23 @@ export const handoffRouteKindSchema = z.enum(["feature", "fix", "docs", "researc
 export type HandoffRouteKind = z.infer<typeof handoffRouteKindSchema>;
 export type HandoffRouteKindInput = z.input<typeof handoffRouteKindSchema>;
 
+/** How much of the pipeline a code task needs. */
+export const handoffRouteSizeSchema = z.enum(["tiny", "normal", "large", "unclear"]);
+export type HandoffRouteSize = z.infer<typeof handoffRouteSizeSchema>;
+
+/** Stages chosen at the start of a code run. The real change may add reviewers later, never remove one. */
+export const handoffRoutePlanSchema = z.strictObject({
+  version: z.literal(1),
+  size: handoffRouteSizeSchema,
+  researchRays: z.array(z.string().min(1).max(80)).max(8),
+  reviewers: z.array(z.string().min(1).max(80)).min(1).max(8),
+  /** Risk zones of the settings at the start of the run. */
+  riskZones: z.array(z.string().min(1)),
+  /** The caller sent finished task cards, so no architect and no plan reviewer ran. */
+  fromCards: z.boolean().optional(),
+});
+export type HandoffRoutePlan = z.infer<typeof handoffRoutePlanSchema>;
+
 export const handoffQualityLoopModeSchema = z.enum(["blockers-only", "zero-bug-hunt"]);
 export type HandoffQualityLoopMode = z.infer<typeof handoffQualityLoopModeSchema>;
 export type HandoffQualityLoopModeInput = z.input<typeof handoffQualityLoopModeSchema>;
@@ -112,9 +129,34 @@ export const handoffWaveTaskSchema = z.strictObject({
   dependsOn: z.array(z.string().min(1).max(160)).max(200),
   isPilot: z.boolean().optional(),
   workType: handoffWorkTypeSchema.optional(),
+  /** Numbered points that must be true at the end; reviewers answer for each one. */
+  doneWhen: z.array(z.string().min(1).max(4500)).max(60).optional(),
+  /** Why this task may be larger than the limits of `task-cards.ts`. */
+  sizeException: z.string().max(500).optional(),
 });
 export type HandoffWaveTask = z.input<typeof handoffWaveTaskSchema>;
 export type HandoffWaveTaskInput = z.input<typeof handoffWaveTaskSchema>;
+
+/**
+ * One piece of work for one coder. The real limits live in `task-cards.ts`: a card beyond them is refused
+ * with advice where to split it, which a schema error could not give.
+ */
+export const handoffTaskCardSchema = z.strictObject({
+  id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/).describe("Short name, for example K1"),
+  result: z.string().min(1).max(1000).describe("One observable result in one sentence"),
+  doneWhen: z.array(z.strictObject({
+    text: z.string().min(1).max(2000).describe("What is true at the end"),
+    check: z.string().max(2000).optional().describe("Command that proves it; leave it out when a reviewer has to look"),
+  })).min(1).max(60).describe("1-5 points"),
+  files: z.array(z.string().min(1).max(500)).max(200).default([]).describe("Existing files to change, tests included; at most 5 together with newFiles, no patterns. The coder edits no others. Two cards may name the same file: they then run one after another without dependsOn"),
+  newFiles: z.array(z.string().min(1).max(500)).max(200).default([]).describe("Files this card creates"),
+  readFirst: z.array(z.string().min(1).max(500)).max(20).default([]).describe("Places to read before coding, also outside files: path:line and symbol"),
+  doNot: z.array(z.string().min(1).max(1000)).max(20).default([]).describe("Limits of the request that matter for this card; its coder does not see the others"),
+  dependsOn: z.array(z.string().min(1).max(40)).max(60).default([]).describe("Ids of cards whose result this one needs, not of cards that only touch the same file"),
+  sizeException: z.string().max(500).optional().describe("Only when the card cannot be split, for example one rename in 12 files: the reason"),
+  workType: handoffWorkTypeSchema.optional().describe("Only when it differs from the workType of the call"),
+});
+export type HandoffTaskCard = z.infer<typeof handoffTaskCardSchema>;
 
 export const handoffStartPipelineInputSchema = z.strictObject({
   runId: z.string().min(1).max(160),
@@ -126,7 +168,13 @@ export const handoffStartPipelineInputSchema = z.strictObject({
   routeKind: handoffRouteKindSchema,
   workType: handoffWorkTypeSchema.default("backend"),
   title: z.string().min(1).max(240),
-  goal: z.string().min(1).max(12000),
+  goal: z.string().min(1).max(12000).describe(
+    "The whole request: result, done-when points, known source files with paths, limits. Without cards it is one task and fits 2500 characters; with cards it keeps every point of the request and may be longer",
+  ),
+  /** Several results in one request: one card each. Coders start at once, without an architect. */
+  cards: z.array(handoffTaskCardSchema).min(1).max(60).optional().describe(
+    "Use when the files are known and the request holds several results: one card per result. Every point of the goal belongs to a card. A coder reads only its own card, so repeat there what it must know. Typecheck, lint, tests and build of the whole project run by themselves and need no card",
+  ),
   qualityLoopMode: handoffQualityLoopModeSchema.optional(),
   maxFixRounds: z.number().int().positive().max(20).optional(),
   coderFixAttempts: z.number().int().min(0).max(10).optional(),
@@ -135,14 +183,13 @@ export const handoffStartPipelineInputSchema = z.strictObject({
   maxParallelWorkers: z.number().int().positive().max(32).optional(),
   pilotFirstRequired: z.boolean().optional(),
   parallelResearchEnabled: z.boolean().optional(),
-  waveTasks: z.array(handoffWaveTaskSchema).max(200).optional(),
-  /**
-   * What to do with uncommitted files of the source folder. Leave it out first: the start is refused
-   * with the file list when there are any, and nothing is stored.
-   */
-  uncommittedChanges: uncommittedChangesModeSchema.optional(),
-  /** Branch or commit to start from, for example the branch of an earlier run that is not merged yet. */
-  startRef: startRefSchema.optional(),
+  waveTasks: z.array(handoffWaveTaskSchema).max(200).optional().describe("Older form of cards; use cards"),
+  uncommittedChanges: uncommittedChangesModeSchema.optional().describe(
+    "Leave it out first. When the source folder has uncommitted files the start is refused with their list; then repeat the call with include when the task builds on them, or leave when they are other work",
+  ),
+  startRef: startRefSchema.optional().describe(
+    "Branch or commit to start from, for example the branch of an earlier run that is not merged yet",
+  ),
 });
 export type HandoffStartPipelineInput = z.infer<typeof handoffStartPipelineInputSchema>;
 export type HandoffStartPipelineCallInput = z.input<typeof handoffStartPipelineInputSchema>;
@@ -182,6 +229,8 @@ export const handoffPipelineRecordSchema = z.strictObject({
   infrastructureInterruptionCounts: z.record(z.string().min(1), z.number().int().nonnegative()).default({}),
   humanStopReason: handoffHumanStopReasonSchema.nullable().default(null),
   ownerNeed: z.string().min(1).max(1000).nullable().default(null),
+  /** Null for runs stored before v1.11.0 and for texts, documents and research: they keep the fixed stages. */
+  routePlan: handoffRoutePlanSchema.nullable().default(null),
   /** Null for runs stored before v1.10.0; they work in the source folder. */
   runWorkspace: runWorkspaceSchema.nullable().default(null),
   /** The change file of the latest checks; reviewers read it. Null when it could not be written. */
@@ -238,6 +287,10 @@ export const handoffAutoTriageDecisionSchema = z.strictObject({
   effectiveWorkType: handoffWorkTypeSchema,
   effectiveParallelResearch: z.boolean(),
   upgraded: z.boolean(),
+  /** Only for code tasks. */
+  routeSize: handoffRouteSizeSchema.optional(),
+  /** Files the request and its tasks name. */
+  knownPaths: z.array(z.string().min(1)).max(400).optional(),
   sizeTier: z.enum(["small", "medium", "large"]),
   riskTier: z.enum(["low", "medium", "high"]),
   designNeeded: z.boolean(),

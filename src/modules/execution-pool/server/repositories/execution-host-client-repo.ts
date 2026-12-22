@@ -21,6 +21,8 @@ import type {
   RestoreReviewedFilesHostOutput,
   WriteReviewChangeHostInput,
   WriteReviewChangeHostOutput,
+  WriteRunPlanHostInput,
+  WriteRunPlanHostOutput,
 } from "@/src/contracts/run-workspace-schemas";
 import { SECRET_SCAN_DIFF_ARGS, unpushedSecretScanArgs } from "../../models/stage0-checks";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
@@ -34,6 +36,7 @@ import {
   removeRunWorkspaceOnHost,
   restoreReviewedFilesOnHost,
   writeReviewChangeOnHost,
+  writeRunPlanOnHost,
   type RunWorkspaceHostOptions,
 } from "./run-workspace-host-repo";
 
@@ -76,6 +79,10 @@ export interface ExecutionHostCaller {
     input: WriteReviewChangeHostInput,
     options: ExecutionHostCallOptions,
   ): Promise<WriteReviewChangeHostOutput>;
+  writeRunPlan(
+    input: WriteRunPlanHostInput,
+    options: ExecutionHostCallOptions,
+  ): Promise<WriteRunPlanHostOutput>;
 }
 
 export interface ExecutionHostClientRepoOptions {
@@ -410,6 +417,8 @@ export function createExecutionHostClientRepo(
       (input, call) => client.call("restoreReviewedFiles", input, call)),
     writeReviewChange: hostMethod("writeReviewChange", writeReviewChangeOnHost,
       (input, call) => client.call("writeReviewChange", input, call)),
+    writeRunPlan: hostMethod("writeRunPlan", writeRunPlanOnHost,
+      (input, call) => client.call("writeRunPlan", input, call)),
     probeWorkerProcess(
       input: ProbeWorkerProcessHostCallInput,
       callOptions: ExecutionHostCallOptions,

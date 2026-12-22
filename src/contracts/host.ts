@@ -45,6 +45,8 @@ import {
   restoreReviewedFilesHostOutputSchema,
   writeReviewChangeHostInputSchema,
   writeReviewChangeHostOutputSchema,
+  writeRunPlanHostInputSchema,
+  writeRunPlanHostOutputSchema,
 } from "./run-workspace-schemas";
 import {
   runStage0ScratchMergeHostInputSchema,
@@ -183,6 +185,10 @@ export const execHostEndpoints = {
   writeReviewChange: {
     input: writeReviewChangeHostInputSchema,
     output: writeReviewChangeHostOutputSchema,
+  },
+  writeRunPlan: {
+    input: writeRunPlanHostInputSchema,
+    output: writeRunPlanHostOutputSchema,
   },
 } as const;
 

@@ -431,7 +431,9 @@ describe("review-gate service, persistence, host verification, and RPC integrati
         testArgv: [
           process.execPath,
           "-e",
-          "process.stdout.write(JSON.stringify(process.env))",
+          // Only the answer: the whole environment does not fit the stored output on every machine.
+          "const e = process.env; process.stdout.write(JSON.stringify({ samePath: e.PATH === " + JSON.stringify(originalPath) +
+            ", leaked: Object.keys(e).filter((k) => /OPENAI_API_KEY|STAGE0_PROBE_SECRET/.test(k) || /must-not-leak/.test(e[k])) }))",
         ],
         lintArgv: undefined,
         gitleaksArgv: undefined,
@@ -447,12 +449,7 @@ describe("review-gate service, persistence, host verification, and RPC integrati
       }
       const outputSnippet = output.receipt.checks.tests.outputSnippet;
       expect(output.receipt.checks.tests.exitCode).toBe(0);
-      expect(outputSnippet).not.toContain("stage0-openai-secret-must-not-leak");
-      expect(outputSnippet).not.toContain("stage0-probe-secret-must-not-leak");
-      expect(outputSnippet).not.toContain("OPENAI_API_KEY");
-      expect(outputSnippet).not.toContain("STAGE0_PROBE_SECRET");
-      const childEnv = JSON.parse(outputSnippet) as Record<string, string>;
-      expect(childEnv.PATH).toBe(originalPath);
+      expect(JSON.parse(outputSnippet)).toEqual({ samePath: true, leaked: [] });
     } finally {
       restoreEnvironment();
       await disposeReviewIntegrationEnv(env);

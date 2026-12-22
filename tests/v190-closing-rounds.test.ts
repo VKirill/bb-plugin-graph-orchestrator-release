@@ -308,7 +308,7 @@ describe("v1.9.0 closing rounds", () => {
       expect(state.pipeline.fixRound).toBe(0);
       expect(state.pipeline.closingRound).toBe(1);
       expect(state.pipeline.closingHistory).toEqual([
-        { round: 1, openItems: ["src/invented.ts must handle the empty result case"] },
+        { round: 1, openItems: ["F1 src/invented.ts must handle the empty result case"] },
       ]);
       expect(state.pipeline.humanStopReason).toBeNull();
       expect(state.pipeline.ownerNeed).toBeNull();
@@ -561,7 +561,7 @@ describe("v1.9.0 closing rounds", () => {
       const reloaded = reloadedRepo.getPipelineByRunId(runId);
       expect(reloaded).toMatchObject({
         closingRound: 1,
-        closingHistory: [{ round: 1, openItems: ["record the invented dry-run receipt"] }],
+        closingHistory: [{ round: 1, openItems: ["F1 record the invented dry-run receipt"] }],
         humanStopReason: null,
         ownerNeed: null,
       });

@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   evaluateHandoffAutoTriage,
-  RESEARCH_FANOUT_RAYS,
 } from "@/src/modules/execution-pool";
 import {
   createHandoffDriverService,
@@ -118,7 +117,7 @@ describe("v1.2.0 deterministic server-side auto-triage & tighten-only escalation
     expect(decision.upgraded).toBe(false);
   });
 
-  it("auto-escalates multi-module or 4+-file fix to feature with 3-ray parallel research", () => {
+  it("keeps a two-file fix with a known cause short and adds a security reviewer for the billing file", () => {
     const decision = evaluateHandoffAutoTriage({
       requestedRouteKind: "fix",
       requestedWorkType: "backend",
@@ -126,11 +125,12 @@ describe("v1.2.0 deterministic server-side auto-triage & tighten-only escalation
       goal: "Sync status diverges between src/modules/feeds/sync.ts and src/modules/billing/quota.ts.",
     });
 
-    expect(decision.effectiveRouteKind).toBe("feature");
-    expect(decision.effectiveParallelResearch).toBe(true);
-    expect(decision.upgraded).toBe(true);
+    expect(decision.effectiveRouteKind).toBe("fix");
+    expect(decision.effectiveParallelResearch).toBe(false);
+    expect(decision.upgraded).toBe(false);
     expect(decision.signals.touchedModuleCount).toBe(2);
-    expect(decision.reasons.join(" ")).toContain("Auto-upgraded fix -> feature");
+    expect(decision.riskTier).toBe("high");
+    expect(decision.reasons.join(" ")).toContain("security reviewer");
   });
 
   it("auto-escalates Russian unknown-root-cause bug report from fix to feature + 3-ray research", () => {
@@ -224,7 +224,7 @@ describe("v1.2.0 deterministic server-side auto-triage & tighten-only escalation
     expect(researchDecision.upgraded).toBe(false);
   });
 
-  it("wires auto-triage inside handoffDriverService.startPipeline and spawns 3-ray research automatically when fix escalates to feature", async () => {
+  it("wires auto-triage inside handoffDriverService.startPipeline and spawns one research pass when the cause of a fix is unknown", async () => {
     const { db, driver, spawned } = createTestDriver();
     try {
       const started = await driver.startPipeline({
@@ -243,7 +243,7 @@ describe("v1.2.0 deterministic server-side auto-triage & tighten-only escalation
       expect(started.pipeline?.routeKind).toBe("feature");
       expect(started.pipeline?.stage).toBe("research_fanout");
       expect(started.pipeline?.parallelResearchEnabled).toBe(true);
-      expect(spawned.map((s) => s.modelRole)).toEqual([...RESEARCH_FANOUT_RAYS]);
+      expect(spawned.map((s) => s.modelRole)).toEqual(["research-arch"]);
     } finally {
       db.close();
     }

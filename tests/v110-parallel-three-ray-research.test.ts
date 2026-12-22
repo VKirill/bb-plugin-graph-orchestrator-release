@@ -186,6 +186,8 @@ describe("v1.1.0 3-ray parallel research fan-out (research-arch, research-patter
       workType: "backend",
       title: "Add invoice subtotal",
       goal: "Add calculateSubtotal with exact cent rounding",
+      // Three passes on a code task are the caller's explicit choice since v1.11.0.
+      parallelResearchEnabled: true,
     });
     expect(spawned.map((s) => s.modelRole)).toEqual([...RESEARCH_FANOUT_RAYS]);
 

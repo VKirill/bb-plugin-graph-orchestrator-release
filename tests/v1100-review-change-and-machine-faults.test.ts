@@ -259,7 +259,7 @@ describe("what follows a failed check", () => {
   it("gives the fixer only what it can repair", () => {
     const [fixer] = spawnsOf(afterStage0([environment, defect]));
     expect(fixer?.modelRole).toBe("code-worker");
-    expect(contextOf(fixer!.prompt)).toContain("- " + defect);
+    expect(contextOf(fixer!.prompt)).toContain("- C1 " + defect);
     expect(fixer!.prompt.slice(fixer!.prompt.indexOf("Known blockers:"), fixer!.prompt.indexOf("Goal:"))).not.toContain("[environment]");
   });
 
@@ -296,7 +296,7 @@ describe("what follows a failed check", () => {
   it("does not let a fault of the machine hide a defect beside it", () => {
     const actions = afterStage0([defect, "secret scan could not run: spawn git ENOSPC"]);
     expect(spawnsOf(actions)).toHaveLength(1);
-    expect(contextOf(spawnsOf(actions)[0]!.prompt)).toContain("- " + defect);
+    expect(contextOf(spawnsOf(actions)[0]!.prompt)).toContain("- C1 " + defect);
   });
 
   it("sends a hang that the change caused straight to a fixer", () => {

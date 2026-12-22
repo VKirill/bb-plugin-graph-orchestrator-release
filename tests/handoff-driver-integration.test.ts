@@ -564,12 +564,9 @@ describe("handoff driver SQLite, RPC, and tool integration", () => {
       expect(state.pipeline).toMatchObject({ stage: "review_fanout", status: "running" });
 
       const codeCritic = threadByStageKey(state.stageThreads, "review_fanout:r0:code-critic");
-      const specCritic = threadByStageKey(state.stageThreads, "review_fanout:r0:spec-critic");
+      // One named task with a known cause: one reviewer, who also answers for the goal.
+      expect(state.stageThreads.filter(record => record.stage === "review_fanout")).toHaveLength(1);
       await emitIdle(env, codeCritic.threadId, blockedText("code review found a blocker", ["repair misses the regression test"]));
-      state = statusFor(env, "run-handoff-pause-failure");
-      expect(state.stageThreads.filter(record => record.stage === "fixer")).toHaveLength(0);
-
-      await emitIdle(env, specCritic.threadId, passText("spec review passed"));
       state = statusFor(env, "run-handoff-pause-failure");
       expect(state.pipeline).toMatchObject({ stage: "fixer", fixRound: 1 });
       const fixerRoundOne = threadByStageKey(state.stageThreads, "fixer:r1");
@@ -642,6 +639,7 @@ describe("handoff driver SQLite, RPC, and tool integration", () => {
         title: "Restart-proof reconcile test",
         goal: "Recover a completed spec_architect stage whose thread.idle event fired during plugin restart.",
         pilotFirstRequired: false,
+        parallelResearchEnabled: false,
       });
       expect(started.ok).toBe(true);
       const before = statusFor(env, "run-handoff-reconcile");

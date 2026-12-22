@@ -15,6 +15,8 @@ import type {
   RestoreReviewedFilesHostOutput,
   WriteReviewChangeHostInput,
   WriteReviewChangeHostOutput,
+  WriteRunPlanHostInput,
+  WriteRunPlanHostOutput,
 } from "@/src/contracts/run-workspace-schemas";
 import type { StructuredLogger } from "@/src/shared/logger";
 import {
@@ -27,6 +29,7 @@ import {
   removeRunWorkspaceOnHost,
   restoreReviewedFilesOnHost,
   writeReviewChangeOnHost,
+  writeRunPlanOnHost,
 } from "../repositories/run-workspace-host-repo";
 
 export interface ExecutionHostHandlerOptions {
@@ -65,6 +68,10 @@ export interface ExecutionHostHandlers {
     input: WriteReviewChangeHostInput,
     context?: ExecutionHostHandlerContext,
   ): Promise<WriteReviewChangeHostOutput>;
+  writeRunPlan(
+    input: WriteRunPlanHostInput,
+    context?: ExecutionHostHandlerContext,
+  ): Promise<WriteRunPlanHostOutput>;
 }
 
 export function createExecutionHostHandlers(
@@ -94,6 +101,9 @@ export function createExecutionHostHandlers(
     },
     async writeReviewChange(input, context) {
       return writeReviewChangeOnHost(input, { logger: options?.logger, signal: context?.signal });
+    },
+    async writeRunPlan(input, context) {
+      return writeRunPlanOnHost(input, { logger: options?.logger, signal: context?.signal });
     },
   };
 }

@@ -88,7 +88,22 @@ function fnv1aHex(input: string): string {
   return ((hash >>> 0).toString(16).padStart(8, "0") + (hash2 >>> 0).toString(16).padStart(8, "0")).slice(0, 12);
 }
 
-export function computeFindingId(blocker: string): string {
+/** `F3 text`, `[F3] text`, `F3: text`. The point `F3.1` of a card named F3 is no finding number. */
+const FINDING_LABEL_RE = /^\s*(?:[-*]\s+)?\[?([FC]\d{1,4})\]?(?=$|[\s:,)]|[.–—-](?:\s|$))[\s:.,)–—-]*/;
+
+/** The number a finding (`F3`) or a failed check (`C1`) was given in this run, and the text without it. */
+export function splitFindingLabel(text: string): { label: string | null; text: string } {
+  const match = FINDING_LABEL_RE.exec(text);
+  return match === null ? { label: null, text } : { label: match[1]!, text: text.slice(match[0].length) };
+}
+
+/** The same finding must be recognised with and without its number. */
+export function stripFindingLabel(text: string): string {
+  return splitFindingLabel(text).text;
+}
+
+export function computeFindingId(labelledBlocker: string): string {
+  const blocker = stripFindingLabel(labelledBlocker);
   const files = (
     blocker.match(/[a-z0-9_.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|css|py|json|md|sql|yaml|yml)\b/gi) ?? []
   )

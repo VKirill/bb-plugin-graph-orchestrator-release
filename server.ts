@@ -752,6 +752,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     prepareRunWorkspace: (input) => runWorkspaceService.prepare(input),
     deliverAndCleanup: (input) => gitDeliveryService.deliverAndCleanup(input),
     releaseRunWorkspace: (pipeline) => runWorkspaceService.release(pipeline),
+    writePlan: (pipeline) => runWorkspaceService.writePlan(pipeline),
     restoreReviewedFiles: (pipeline, tree) => runWorkspaceService.restoreReviewedFiles(pipeline, tree),
     findUncheckedFiles: (pipeline, tree) => runWorkspaceService.findUncheckedFiles(pipeline, tree),
     autonomyLedgerRepo,

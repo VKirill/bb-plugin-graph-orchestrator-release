@@ -110,10 +110,7 @@ describe("extractStructuredHandoffVerdict", () => {
       "[\"missing test evidence\", \"src/a.ts still fails lint\"]",
       "```",
       "HANDOFF_WAVE_TASKS:",
-      JSON.stringify([
-        makeTask("alpha"),
-        { ...makeTask("invalid"), ownsPaths: "not-an-array" },
-      ]),
+      JSON.stringify([makeTask("alpha")]),
     ].join("\n");
 
     expect(extractStructuredHandoffVerdict(text)).toEqual({

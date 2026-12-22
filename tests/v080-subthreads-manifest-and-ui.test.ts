@@ -256,7 +256,7 @@ describe("v0.8.0 subthread nesting, shared environment inheritance, Stage-0 mani
       expect(hostWorkerArgvs.some((argv) => argv.join(" ") === "git diff --numstat HEAD")).toBe(true);
       expect(hostWorkerArgvs.some((argv) => argv.includes("--unified=2"))).toBe(false);
 
-      expect(spawnCalls.length).toBe(3);
+      expect(spawnCalls.length).toBe(2);
       for (const call of spawnCalls.slice(1)) {
         expect(call["parentThreadId"]).toBe("thr_parent_live");
         expect(call["parentNotifications"]).toBe("off");

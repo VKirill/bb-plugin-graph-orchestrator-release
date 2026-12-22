@@ -25,21 +25,33 @@ import {
   analyzeAiSlopRisk,
   buildHandoffPreviewDirective,
   classifyInfrastructureInterruption,
+  buildRoutePlan,
+  cardProblems,
+  cardsToWaveTasks,
+  closingRoundsUsed,
+  DEFAULT_RESEARCH_RAY,
   ENVIRONMENT_BLOCKER_PREFIX,
   evaluateAutonomyTrackRecord,
   evaluateHandoffAutoTriage,
   extractHandoffFrictionEntries,
   extractStructuredHandoffVerdict,
+  textBeforeHandoffStatus,
   formatNotCheckedLine,
   INFRASTRUCTURE_WAIT_TIMEOUT_MS,
   initialHandoffStageForRoute,
   MAX_CLOSING_ROUNDS,
   MAX_STAGE_PROMPT_CHARS,
   MAX_INFRASTRUCTURE_INTERRUPTIONS_PER_STAGE_KEY,
+  pathsCardsRelyOn,
   planNextHandoffTransition,
+  RESEARCH_FANOUT_RAYS,
   reviewedTreeToKeep,
+  riskTierOfRun,
   stageAgentAccess,
+  numberClosingItems,
+  readsPlanFile,
   startClosingRound,
+  validateHandoffWaveTaskGraph,
   type AiSlopAnalysisResult,
   type GitDeliveryReceipt,
   type HandoffPlannerAction,
@@ -106,6 +118,8 @@ export interface HandoffDriverServiceDeps {
     stageThreads: readonly HandoffStageThreadRecord[];
   }) => Promise<GitDeliveryReceipt>;
   releaseRunWorkspace?: (pipeline: HandoffPipelineRecord) => Promise<unknown>;
+  /** Stores the plan where the stages that judge it can read it in full; throws when that did not work. */
+  writePlan?: (pipeline: HandoffPipelineRecord) => Promise<void>;
   /** Puts the run's own copy back to the checked files; throws when that did not work. */
   restoreReviewedFiles?: (pipeline: HandoffPipelineRecord, tree: string) => Promise<RestoredFiles>;
   /** Names the files of the copy that differ from the checked ones and leaves them alone. */
@@ -204,15 +218,6 @@ export function boundedPrompt(value: string, maxChars = MAX_STAGE_PROMPT_CHARS):
 
 function normalizeError(error: unknown): string {
   return error instanceof Error && error.message !== "" ? error.message : String(error);
-}
-
-function contentDraftTextBeforeStatus(text: string | null): string {
-  if (text === null) {
-    return "";
-  }
-  const statusMatch = text.match(/^HANDOFF_STATUS:\s*(pass|fail|blocked)\s*$/im);
-  const endIndex = statusMatch?.index ?? text.length;
-  return text.slice(0, endIndex).trim();
 }
 
 function evidencePreservingReportSummary(reportText: string, verdictSummary: string | null): string | null {
@@ -372,6 +377,28 @@ function fallbackHostConnectedForInterruption(
   kind: HandoffInfrastructureInterruptionKind | undefined,
 ): boolean {
   return kind === undefined || kind === "bb_server_restart";
+}
+
+/** Cards are checked before anything is stored or started, so sending them back costs nothing. */
+function refuseCards(input: HandoffStartPipelineInput): { reasonCode: string; message: string } | null {
+  const cards = input.cards ?? [];
+  if (cards.length === 0) return null;
+  if (input.waveTasks !== undefined && input.waveTasks.length > 0) {
+    return { reasonCode: "cards_or_wave_tasks", message: "Send either cards or waveTasks, not both. Nothing was started." };
+  }
+  if (input.routeKind === "research" || input.workType === "content-post") {
+    return {
+      reasonCode: "cards_not_for_this_route",
+      message: "Research and posts are not split into cards. Leave cards out and describe the task in goal. Nothing was started.",
+    };
+  }
+  const problems = [...validateHandoffWaveTaskGraph(cardsToWaveTasks(cards)), ...cardProblems(cards)];
+  if (problems.length === 0) return null;
+  return {
+    reasonCode: "cards_need_changes",
+    message: "Nothing was started. Correct the cards and repeat the call:\n" + problems.map((problem) => "- " + problem).join("\n") +
+      "\nA card that really cannot be split may say why in sizeException.",
+  };
 }
 
 export function createHandoffDriverService(deps: HandoffDriverServiceDeps): HandoffDriverService {
@@ -573,6 +600,7 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
         },
       });
     }
+    if (readsPlanFile(action.stage, pipeline)) await deps.writePlan?.(pipeline);
     for (const thread of action.threads) {
       const outcome = await executionPoolService.spawnRoleThread({
         projectId: pipeline.projectId,
@@ -956,7 +984,8 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
     openItems: readonly string[],
     origin?: { stage: HandoffPipelineRecord["stage"]; nodeId?: string | null },
   ): Promise<HandoffPipelineRecord> {
-    const closingPipeline = startClosingRound(pipeline, openItems, origin);
+    const numbered = numberClosingItems(pipeline, handoffRepo.listStageThreads(pipeline.pipelineId), openItems);
+    const closingPipeline = startClosingRound(pipeline, numbered, origin);
     const updated = handoffRepo.updatePipelineState({
       pipelineId: pipeline.pipelineId,
       stage: "fixer",
@@ -1346,16 +1375,18 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
           }
         }
         pipeline = await executeMarkStatus(pipeline, action);
+        // Trust is earned only by work that passed the first time; a repaired run says nothing about it.
+        const passedFirstTime = action.status === "completed" && pipeline.fixRound === 0 && closingRoundsUsed(pipeline) === 0;
         if (
-          (action.status === "completed" || action.status === "failed") &&
+          (passedFirstTime || action.status === "failed") &&
           deps.autonomyLedgerRepo !== undefined
         ) {
           try {
             deps.autonomyLedgerRepo.recordRunOutcome({
               projectId: pipeline.projectId,
               workType: pipeline.workType ?? "backend",
-              riskTier: pipeline.riskTier ?? "medium",
-              outcome: action.status === "completed" ? "clean_pass" : "failed",
+              riskTier: riskTierOfRun(pipeline),
+              outcome: passedFirstTime ? "clean_pass" : "failed",
             });
           } catch (error) {
             logger.warn("autonomyLedger", "Failed to record autonomy track record outcome", {
@@ -1452,6 +1483,14 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
         pipeline: existing,
       };
     }
+    const cards = parsed.cards ?? [];
+    const cardRefusal = refuseCards(parsed);
+    if (cardRefusal !== null) {
+      logger.info("startPipeline", "Task cards were sent back", { runId: parsed.runId, reasonCode: cardRefusal.reasonCode });
+      return { ok: false, pipeline: null, ...cardRefusal };
+    }
+    const fromCards = cards.length > 0;
+    const startTasks = fromCards ? cardsToWaveTasks(cards) : parsed.waveTasks ?? [];
     const settings = await resolveSettings();
     const qualityLoopMode = parsed.qualityLoopMode ?? "blockers-only";
     let resolvedEnvironmentId = parsed.environmentId ?? null;
@@ -1517,7 +1556,8 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
       requestedWorkType: parsed.workType,
       title: parsed.title,
       goal: parsed.goal,
-      waveTasks: parsed.waveTasks ?? [],
+      waveTasks: startTasks,
+      fromCards,
       slopFreeZones: settings.slopFreeZones ?? [],
       ...(parsed.parallelResearchEnabled !== undefined
         ? { parallelResearchEnabled: parsed.parallelResearchEnabled }
@@ -1552,6 +1592,7 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
       hostId: resolvedHostId,
       uncommittedChanges: parsed.uncommittedChanges,
       startRef: parsed.startRef,
+      expectedPaths: pathsCardsRelyOn(cards),
     });
     if (prepared?.kind === "refused") {
       return {
@@ -1589,6 +1630,18 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
         ? { parallelResearchEnabled: resolvedParallelResearch }
         : {}),
       riskTier: triage.riskTier,
+      routePlan: buildRoutePlan({
+        routeKind: effectiveRouteKind,
+        workType: effectiveWorkType,
+        size: triage.routeSize ?? "normal",
+        knownPaths: triage.knownPaths ?? [],
+        riskTags: triage.signals.highRiskHits,
+        riskZones: settings.slopFreeZones ?? [],
+        researchRays: !resolvedParallelResearch
+          ? []
+          : parsed.parallelResearchEnabled === true ? RESEARCH_FANOUT_RAYS : [DEFAULT_RESEARCH_RAY],
+        fromCards,
+      }),
       quickLoopEligible: (() => {
         if (triage.quickLoopEligible !== true || deps.autonomyLedgerRepo === undefined) {
           return false;
@@ -1610,12 +1663,10 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
         }).autoMergeEligible;
       })(),
       allowGreenAutoAdvance: settings.allowGreenAutoAdvance ?? true,
-      stage: initialHandoffStageForRoute(
-        effectiveRouteKind,
-        effectiveWorkType,
-        resolvedParallelResearch === true,
-      ),
-      waveTasks: parsed.waveTasks ?? [],
+      stage: fromCards
+        ? "wave_exec"
+        : initialHandoffStageForRoute(effectiveRouteKind, effectiveWorkType, resolvedParallelResearch === true),
+      waveTasks: startTasks,
     });
     // Entered synchronously right after the insert, so a reconcile sweep cannot plan the first agent too.
     return enqueuePipelineOp(pipeline.pipelineId, async () => {
@@ -1659,8 +1710,8 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
       ) {
         return;
       }
-      const verdict = extractStructuredHandoffVerdict(input.lastAssistantText);
-      const reportText = contentDraftTextBeforeStatus(input.lastAssistantText);
+      const verdict = extractStructuredHandoffVerdict(input.lastAssistantText, current.stage);
+      const reportText = textBeforeHandoffStatus(input.lastAssistantText);
       const draftText =
         current.stage === "content_draft" ||
         current.stage === "content_revise" ||
@@ -1679,7 +1730,7 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
           : preservesReportEvidence
             ? evidencePreservingReportSummary(reportText, verdict.summary)
             : verdict.summary;
-      handoffRepo.completeStageThread({
+      const stored = handoffRepo.completeStageThread({
         threadId: input.threadId,
         status: "completed",
         verdict: verdict.status,
@@ -1689,6 +1740,8 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
         waveTasks: verdict.waveTasks,
         error: null,
       });
+      // The run has moved on without this answer.
+      if (stored?.status !== "completed") return;
       if (current.stage === "merge_judge" && verdict.stopReason !== null) {
         handoffRepo.updatePipelineState({
           pipelineId: existing.pipelineId,

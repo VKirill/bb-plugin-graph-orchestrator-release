@@ -197,7 +197,7 @@ describe("v1.9.0 state-machine closing gaps", () => {
     expect(actions.some(action => action.type === "run_host_stage0")).toBe(false);
     const mark = markActions(actions)[0];
     expect(mark).toMatchObject({ stage: "fixer", closingRound: 2, error: null });
-    expect(mark?.closingHistory?.find(entry => entry.round === 2)?.openItems).toEqual([freshItem]);
+    expect(mark?.closingHistory?.find(entry => entry.round === 2)?.openItems).toEqual(["C2 " + freshItem]);
     expect(spawnActions(actions)[0]?.threads[0]?.stageKey).toBe("fixer:c2");
   });
 

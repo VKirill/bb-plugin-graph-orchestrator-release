@@ -132,7 +132,7 @@ describe("night-reviewer server wiring", () => {
         "nightReviewerHideLesson",
         "nightReviewerRunNight",
       ]));
-      expect(Object.keys(hostContract)).toHaveLength(24);
+      expect(Object.keys(hostContract)).toHaveLength(25);
       expect(Object.keys(hostContract)).toEqual(expect.arrayContaining([
         "runNightReviewModel",
         "probeNightReviewModel",

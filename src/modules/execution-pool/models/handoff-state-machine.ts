@@ -17,16 +17,23 @@ import {
 import {
   WORK_TYPE_PROFILES,
   buildHierarchicalStagePrompt,
+  highestLabel,
+  numberFindings,
   resolveCriticModelRolesForPipeline,
   resolveWorkerModelRoleForWorkType,
+  type HandoffFinding,
 } from "./handoff-prompts";
 import {
   classifyStage0Failure,
   isMachineFaultBlocker,
   ENVIRONMENT_BLOCKER_PREFIX,
   filterAcceptedFindings,
+  splitFindingLabel,
+  stripFindingLabel,
 } from "./autonomy-and-feedback";
+import { changeStayedTiny, classifyRepoPath, isPathPattern, normalizeRepoPath, repoPathKey, reviewersForRoutePlan, riskTagsOfPaths } from "./route-plan";
 import { namesUncheckedParts } from "./stage0-checks";
+import { taskSizeProblems } from "./task-cards";
 
 export interface StructuredHandoffVerdict {
   status: HandoffVerdictStatus;
@@ -152,6 +159,7 @@ export interface HandoffPromptContext {
   researchRay?: string;
   planRevisionRound?: number;
   blockers?: readonly string[];
+  previousFindings?: readonly HandoffFinding[];
   error?: string;
   stage0Summary?: string;
   upstreamStageThreads?: readonly HandoffStageThreadRecord[];
@@ -202,6 +210,40 @@ function uniqueStrings(values: readonly string[]): string[] {
 
 const HANDOFF_MARKER_LINE_RE =
   /^(?:[#>*`_\-\s]*)(HANDOFF_[A-Z_]+)(?:[*`]*)\s*(?::\s*(.*)|$)/i;
+
+/**
+ * One of the required lines in its plain spelling, null for any other line. Models also write
+ * `**HANDOFF_STATUS:** pass`, `**HANDOFF_BLOCKERS: []**` or put a line in backticks.
+ */
+function plainMarkerLine(line: string): string | null {
+  const match = line.trim().match(HANDOFF_MARKER_LINE_RE);
+  if (match === null) return null;
+  const name = match[1]!;
+  const start = line.toUpperCase().indexOf(name.toUpperCase());
+  const isOpened = /[*_`]/.test(line.slice(0, start));
+  const isClosedAtName = /^[*_`]+\s*:/.test(line.slice(start + name.replace(/_+$/, "").length));
+  const written = (match[2] ?? "").trim();
+  const value = written.replace(/^[*_`]+(?=\s|$)/, "").trim();
+  return name.replace(/_+$/, "").toUpperCase() + ": " +
+    (isOpened && !isClosedAtName && value === written ? value.replace(/[*_`]+$/, "").trim() : value);
+}
+
+function plainMarkerLines(text: string): string {
+  return text.split(/\r?\n/).map(line => plainMarkerLine(line) ?? line).join("\n");
+}
+
+/** What an agent wrote before its required lines, for example the text of a post. */
+export function textBeforeHandoffStatus(text: string | null): string {
+  if (text === null) return "";
+  const lines = text.split("\n");
+  const end = lines.findIndex(line => /^HANDOFF_STATUS:\s*[*_`]*(?:pass|fail|blocked)[*_`.\s]*$/i.test(plainMarkerLine(line) ?? ""));
+  if (end < 0) return text.trim();
+  const kept = lines.slice(0, end).join("\n").trimEnd().split("\n");
+  // A fence that was opened for the required lines belongs to them.
+  const isFence = (line: string): boolean => line.trimStart().startsWith("```");
+  if (isFence(kept[kept.length - 1]!) && kept.filter(isFence).length % 2 === 1) kept.pop();
+  return kept.join("\n").trim();
+}
 
 function stripMarkdownFence(value: string): string {
   const trimmed = value.trim();
@@ -254,38 +296,46 @@ function parseJsonValue(raw: string): unknown | null {
   }
 }
 
-function parseStringArray(raw: string): string[] | null {
-  const parsed = parseJsonValue(raw);
-  if (!Array.isArray(parsed)) {
-    return null;
-  }
-  const values: string[] = [];
-  for (const item of parsed) {
-    if (typeof item !== "string") {
-      return null;
+/** The array at the start of a text; whatever a model adds behind it is no finding. */
+function leadingStringArray(text: string): string[] | null {
+  if (!text.startsWith("[")) return null;
+  let depth = 0;
+  let inString = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index]!;
+    if (inString) {
+      if (char === "\\") index += 1;
+      else if (char === "\"") inString = false;
+    } else if (char === "\"") {
+      inString = true;
+    } else if (char === "[") {
+      depth += 1;
+    } else if (char === "]" && (depth -= 1) === 0) {
+      const parsed = parseJsonValue(text.slice(0, index + 1));
+      return Array.isArray(parsed) && parsed.every(item => typeof item === "string") ? parsed : null;
     }
-    values.push(item);
   }
-  return uniqueStrings(values);
+  return null;
 }
 
+const NO_BLOCKERS_RE =
+  /^\(?(?:\[\s*\]|none|nothing|n\/a|no (?:open |new )?(?:blockers?|findings?|defects?|issues?)(?: found)?)\)?\.?$/i;
+
 function parseBlockers(text: string): string[] {
-  const raw = collectMarkerPayload(text, "HANDOFF_BLOCKERS:");
-  if (raw === "" || /^none\.?$/i.test(raw) || raw === "[]") {
-    return [];
-  }
-  const jsonArray = parseStringArray(raw);
-  if (jsonArray !== null) {
-    return jsonArray;
-  }
-  const lines = raw
+  const lines = collectMarkerPayload(text, "HANDOFF_BLOCKERS:")
     .split(/\r?\n/)
     .map(line => line.trim())
     .filter(line => line !== "" && !line.startsWith("```"));
-  if (lines.length > 1) {
-    return uniqueStrings(lines.map(line => line.replace(/^[-*]\s+/, "")));
-  }
-  return uniqueStrings([raw.replace(/^[-*]\s+/, "")]);
+  if (lines.length === 0) return [];
+  const isBullet = (line: string): boolean => /^[-*]\s+/.test(line);
+  const withoutBullet = (line: string): string => line.replace(/^[-*]\s+/, "");
+  const withoutEmphasis = (line: string): string => line.replace(/^([*_`]+)(.+?)\1$/, "$2").trim();
+  const saysNothing = (line: string): boolean => NO_BLOCKERS_RE.test(withoutEmphasis(withoutBullet(line)));
+  const array = leadingStringArray([withoutEmphasis(lines[0]!), ...lines.slice(1)].join("\n"));
+  if (array !== null) return uniqueStrings(array.filter(item => !saysNothing(item)));
+  // "none" and then a remark is an empty list; only a list that follows after all is taken seriously.
+  const items = saysNothing(lines[0]!) ? lines.slice(1).filter(isBullet) : lines;
+  return uniqueStrings(items.filter(item => !saysNothing(item)).map(withoutBullet));
 }
 
 function parseWaveTasks(text: string): HandoffWaveTask[] {
@@ -305,9 +355,9 @@ function parseWaveTasks(text: string): HandoffWaveTask[] {
   const tasks: HandoffWaveTask[] = [];
   for (const candidate of candidateArray) {
     const parsedTask = handoffWaveTaskSchema.safeParse(candidate);
-    if (parsedTask.success) {
-      tasks.push(parsedTask.data);
-    }
+    // Leaving one task out would lose its part of the goal without a word, so half a plan is no plan.
+    if (!parsedTask.success) return [];
+    tasks.push(parsedTask.data);
   }
   return tasks;
 }
@@ -321,7 +371,31 @@ function parseOwnerNeed(text: string): string | null {
   return value;
 }
 
-export function extractStructuredHandoffVerdict(assistantText: string | null): StructuredHandoffVerdict {
+/** The word after a marker; models also write `**HANDOFF_LANE:** green`. An echoed list of choices is no answer. */
+function markerWord<T extends string>(text: string, marker: string, words: readonly T[]): T | undefined {
+  const plain = new RegExp("^" + marker + ":\\s*(" + words.join("|") + ")\\s*$", "im").exec(text)?.[1];
+  const written = plain ?? (collectMarkerPayload(text, marker).split("\n")[0] ?? "").replace(/[*_`\s.]+$|^[*_`\s]+/g, "");
+  return words.find(word => word === written.toLowerCase());
+}
+
+/**
+ * Reviewers and judges decide about the work of others, so half an answer from them is none: a bare
+ * `HANDOFF_STATUS: pass` may be the end of a text that was cut off.
+ */
+function decisionIsCut(text: string, stage: HandoffStage | undefined, verdict: {
+  status: HandoffVerdictStatus | undefined; blockers: readonly string[]; summary: string | null; lane: string | undefined;
+  stopReason: string | undefined;
+}): boolean {
+  if (verdict.blockers.length > 0 || verdict.stopReason === "owner_input" || verdict.stopReason === "no_go") return false;
+  if (stage === "merge_judge" && verdict.lane === undefined) return true;
+  if (stage !== "merge_judge" && stage !== "review_fanout" && stage !== "plan_critic") return false;
+  return verdict.status === "pass"
+    ? !/^HANDOFF_BLOCKERS:/m.test(text)
+    : verdict.summary === null;
+}
+
+/** `stage` is the stage that wrote the text; a decision is held to more than a report. */
+export function extractStructuredHandoffVerdict(assistantText: string | null, stage?: HandoffStage): StructuredHandoffVerdict {
   if (assistantText === null || assistantText.trim() === "") {
     return {
       status: "blocked",
@@ -333,41 +407,50 @@ export function extractStructuredHandoffVerdict(assistantText: string | null): S
       ownerNeed: null,
     };
   }
-  const statusMatch = assistantText.match(/^HANDOFF_STATUS:\s*(pass|fail|blocked)\s*$/im);
-  const summaryMatch = assistantText.match(/^HANDOFF_SUMMARY:\s*(.+?)\s*$/im);
-  const laneMatch = assistantText.match(/^HANDOFF_LANE:\s*(green|yellow|red)\s*$/im);
-  const stopReasonMatch = assistantText.match(/^HANDOFF_STOP_REASON:\s*(none|no_progress|owner_input|no_go)\s*$/im);
-  const explicitStatus = statusMatch?.[1]?.toLowerCase() as HandoffVerdictStatus | undefined;
-  const blockers = parseBlockers(assistantText);
-  const missingStatus = explicitStatus === undefined;
+  const text = plainMarkerLines(assistantText);
+  const statusValue = markerWord(text, "HANDOFF_STATUS", ["pass", "fail", "blocked"] as const);
+  const summaryMatch = text.match(/^HANDOFF_SUMMARY:\s*(.+?)\s*$/im);
+  const lane = markerWord(text, "HANDOFF_LANE", ["green", "yellow", "red"] as const) ??
+    markerWord(text, "HANDOFF_MERGE_LANE", ["green", "yellow", "red"] as const);
+  const stopReasonMatch = text.match(/^HANDOFF_STOP_REASON:\s*(none|no_progress|owner_input|no_go)\s*$/im);
+  const explicitStatus: HandoffVerdictStatus | undefined = statusValue;
+  const summary = summaryMatch?.[1]?.trim() ?? null;
+  const listed = parseBlockers(text);
+  const missingStatus = explicitStatus === undefined ||
+    decisionIsCut(text, stage, {
+      status: explicitStatus, blockers: listed, summary, lane, stopReason: stopReasonMatch?.[1]?.toLowerCase(),
+    });
+  // A reviewer that refuses without a list says why in its summary; that sentence is its finding.
+  const blockers = listed.length === 0 && !missingStatus && explicitStatus !== "pass" && summary !== null &&
+      (stage === "review_fanout" || stage === "plan_critic")
+    ? [summary]
+    : listed;
   const parsedStopReason = stopReasonMatch?.[1]?.toLowerCase() as HandoffHumanStopReason | undefined;
-  const ownerNeed = parseOwnerNeed(assistantText);
+  const ownerNeed = parseOwnerNeed(text);
   return {
-    status: explicitStatus ?? "blocked",
-    blockers: missingStatus ? uniqueStrings([...blockers, MISSING_STATUS_BLOCKER]) : blockers,
-    summary: summaryMatch?.[1]?.trim() ?? null,
-    waveTasks: parseWaveTasks(assistantText),
-    mergeLane: (laneMatch?.[1]?.toLowerCase() as HandoffMergeLane | undefined) ?? null,
+    status: missingStatus ? "blocked" : explicitStatus,
+    // Listed items are an answer even without the status line; the marker is nothing anyone could repair.
+    blockers: missingStatus && blockers.length === 0 ? [MISSING_STATUS_BLOCKER] : blockers,
+    summary,
+    waveTasks: parseWaveTasks(text),
+    mergeLane: lane ?? null,
     stopReason: parsedStopReason ?? null,
     ownerNeed,
   };
 }
 
-function normalizeOwnedPath(path: string): string {
-  return path.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\.\//, "").replace(/\/$/, "");
-}
-
 /** The fixed part of an owned path: `src/core/**` and `src/core/*.ts` both own `src/core`. */
 function ownedPathRoot(path: string): string {
-  const segments = normalizeOwnedPath(path).split("/");
-  const firstGlob = segments.findIndex(segment => /[*?[\]{}]/.test(segment));
+  const segments = repoPathKey(path).split("/");
+  // Braces may hold a slash, so the whole path is asked first and then cut where the pattern begins.
+  const firstGlob = isPathPattern(path) ? segments.findIndex(segment => /[*?{]/.test(segment)) : -1;
   return (firstGlob < 0 ? segments : segments.slice(0, firstGlob)).join("/");
 }
 
 export function handoffOwnsPathsOverlap(left: readonly string[], right: readonly string[]): boolean {
   for (const leftPath of left) {
     for (const rightPath of right) {
-      if (normalizeOwnedPath(leftPath) === "" || normalizeOwnedPath(rightPath) === "") {
+      if (repoPathKey(leftPath) === "" || repoPathKey(rightPath) === "") {
         continue;
       }
       const normalizedLeft = ownedPathRoot(leftPath);
@@ -409,15 +492,16 @@ export function selectNextWaveTasksToDispatch(
   const explicitPilot = waveTasks.find(task => task.isPilot === true);
   const barrierPilot = explicitPilot ??
     (params.pilotFirstRequired && params.waveIndex === firstWaveIndex ? waveTasks[0] : undefined);
-  if (
-    params.pilotFirstRequired &&
-    barrierPilot !== undefined &&
-    !completed.has(barrierPilot.nodeId)
-  ) {
-    if (running.has(barrierPilot.nodeId) || !dependenciesCompleted(barrierPilot)) {
-      return [];
+  // Until the pilot is done, only the tasks it waits for may run beside it; otherwise it could never start.
+  const beforePilot = new Set<string>();
+  if (params.pilotFirstRequired && barrierPilot !== undefined && !completed.has(barrierPilot.nodeId)) {
+    const open = [barrierPilot.nodeId];
+    while (open.length > 0) {
+      const nodeId = open.pop()!;
+      if (beforePilot.has(nodeId)) continue;
+      beforePilot.add(nodeId);
+      open.push(...(params.tasks.find(task => task.nodeId === nodeId)?.dependsOn ?? []));
     }
-    return [barrierPilot];
   }
 
   const selected: HandoffWaveTask[] = [];
@@ -427,6 +511,9 @@ export function selectNextWaveTasksToDispatch(
       break;
     }
     if (completed.has(task.nodeId) || running.has(task.nodeId) || !dependenciesCompleted(task)) {
+      continue;
+    }
+    if (beforePilot.size > 0 && !beforePilot.has(task.nodeId)) {
       continue;
     }
     const collides = [...runningTasks, ...selected].some(other =>
@@ -462,6 +549,16 @@ export const RESEARCH_FANOUT_RAYS = [
 ] as const;
 
 export type ResearchFanoutRay = (typeof RESEARCH_FANOUT_RAYS)[number];
+
+/** Finds the places and the cause; the other two passes answer questions a code task rarely has. */
+export const DEFAULT_RESEARCH_RAY: ResearchFanoutRay = "research-arch";
+
+/** One pass by default for code tasks; runs without a route plan keep all three. */
+export function researchRaysForPipeline(pipeline: HandoffPipelineRecord): ResearchFanoutRay[] {
+  const planned = pipeline.routePlan?.researchRays ?? [];
+  const rays = RESEARCH_FANOUT_RAYS.filter((ray) => planned.includes(ray));
+  return rays.length > 0 ? rays : [...RESEARCH_FANOUT_RAYS];
+}
 
 export function initialHandoffStageForRoute(
   routeKind: HandoffRouteKind,
@@ -527,9 +624,20 @@ export function validateHandoffWaveTaskGraph(tasks: readonly HandoffWaveTask[]):
     ids.add(task.nodeId);
   }
   for (const task of tasks) {
+    for (const path of task.ownsPaths) {
+      // Two spellings of one file would let two coders write it at the same time.
+      if (/[^/]\/\.\.(?:\/|$)/.test(normalizeRepoPath(path))) {
+        errors.push("wave task " + task.nodeId + " names " + path + "; write this path without \"..\"");
+      }
+    }
     for (const dependency of task.dependsOn) {
       if (!ids.has(dependency)) {
         errors.push("unknown dependency " + dependency + " for wave task " + task.nodeId);
+      }
+      const later = tasks.find(other => other.nodeId === dependency && other.waveIndex > task.waveIndex);
+      if (later !== undefined) {
+        errors.push("wave task " + task.nodeId + " in wave " + String(task.waveIndex) + " depends on " + dependency +
+          ", which runs only in wave " + String(later.waveIndex));
       }
     }
   }
@@ -1084,12 +1192,12 @@ function overlayEventOutcome(
       return record;
     }
     if (event.type === "thread.idle") {
-      const verdict = extractStructuredHandoffVerdict(event.lastAssistantText);
+      const verdict = extractStructuredHandoffVerdict(event.lastAssistantText, record.stage);
       const draftText =
         record.stage === "content_draft" ||
         record.stage === "content_revise" ||
         record.stage === "research_fanout"
-          ? contentDraftTextBeforeStatus(event.lastAssistantText)
+          ? textBeforeHandoffStatus(event.lastAssistantText)
           : null;
       const preservesReportEvidence =
         record.stage === "wave_exec" ||
@@ -1179,10 +1287,28 @@ function enrichSpawnActionsWithUpstreamContext(
       ...action,
       threads: action.threads.map(thread => {
         const promptPipeline = thread.promptPipeline ?? fallbackPipeline;
+        const given = thread.promptContext?.blockers ?? [];
+        const accepted = runtimeContext.acceptedFindingIds;
+        const owed = action.stage === "merge_judge"
+          ? judgeOpenItems(promptPipeline, upstreamStageThreads, accepted, given)
+          : action.stage === "review_fanout" && activeClosingRound(promptPipeline) > 0
+          ? closingItemsAndChecks(promptPipeline, upstreamStageThreads, given)
+          : given.length > 0 || thread.nodeId !== null
+            ? given
+            : owedBlockers(action.stage, promptPipeline, upstreamStageThreads, accepted, thread.promptContext?.planRevisionRound);
         const promptContext: HandoffPromptContext = {
           ...(thread.promptContext ?? {}),
+          ...(owed.length > 0 ? { blockers: owed } : {}),
           role: thread.role,
           upstreamStageThreads,
+          // Added here, because a reviewer starts in many ways: planned, asked again, or after a lost connection.
+          ...(action.stage === "review_fanout" && thread.promptContext?.criticKind !== undefined
+            ? {
+                previousFindings: previousFindingsOf(
+                  thread.promptContext.criticKind, promptPipeline, upstreamStageThreads, runtimeContext.acceptedFindingIds,
+                ),
+              }
+            : {}),
           ...(runtimeContext.projectContextSummary === undefined
             ? {}
             : { projectContextSummary: runtimeContext.projectContextSummary }),
@@ -1321,11 +1447,290 @@ function spawnWaveTasksAction(
   })));
 }
 
+/** Whoever broke off or ended without a verdict said nothing about the code. */
+function answerIsMissing(record: HandoffStageThreadRecord): boolean {
+  return record.status === "failed" || record.status === "archived" ||
+    (record.status === "completed" && record.blockers.length === 1 && record.blockers[0] === MISSING_STATUS_BLOCKER);
+}
+
+const NO_VERDICT_RETRY_TEXT = "The previous attempt ended without all of the required structured lines, so it has no result. " +
+  "Do the review and end with exactly those lines.";
+
+/** Joins an item with what someone else said about it later. */
+const STILL_OPEN = " | still open: ";
+
+type RunFinding = HandoffFinding & { reviewers: string[] };
+
+/**
+ * What the reviewers of a round found. Numbers run through the whole run: an open finding keeps its number,
+ * a new one gets the next free one, so the fixer and the reviewer always mean the same finding. Worked out from
+ * the stored reviews, which no longer change once the run has moved on (`completeStageThread`).
+ */
+function replayFindings(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  wantedRound: number,
+): { findings: RunFinding[]; highest: number } {
+  let highest = 0;
+  let findings: RunFinding[] = [];
+  const toldTo = new Map<number, Set<string>>();
+  for (let round = 0; round <= wantedRound; round += 1) {
+    const { records, blockers } = collectReviewEvidence(stageThreads, { ...pipeline, fixRound: round, closingRound: 0 });
+    const reviewersOf = blockers.map(blocker => records
+      .filter(record => !answerIsMissing(record) && record.blockers.some(item => item.trim() === blocker))
+      .map(record => record.modelRole));
+    findings = numberFindings(blockers, highest, (index, number) =>
+      reviewersOf[index]!.some(reviewer => toldTo.get(number)?.has(reviewer) === true))
+      .map((finding, index) => ({ ...finding, reviewers: reviewersOf[index]! }));
+    for (const finding of findings) {
+      const number = Number(finding.id.slice(1));
+      highest = Math.max(highest, number);
+      toldTo.set(number, new Set([...(toldTo.get(number) ?? []), ...finding.reviewers]));
+    }
+  }
+  return { findings, highest };
+}
+
+function findingsOfRound(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  wantedRound: number,
+  acceptedFindingIds?: ReadonlySet<string>,
+): RunFinding[] {
+  // Left out only now, so that accepting a finding does not renumber the others.
+  return replayFindings(pipeline, stageThreads, wantedRound).findings
+    .filter(finding => filterAcceptedFindings([finding.text], acceptedFindingIds).remaining.length > 0);
+}
+
+/** The findings of a round as the fixer gets them. */
+function numberedBlockersOfRound(...args: Parameters<typeof findingsOfRound>): string[] {
+  return findingsOfRound(...args).map(finding => finding.id + " " + finding.text);
+}
+
+/**
+ * What a reviewer found the last time it gave a verdict. The checks in between may have failed as well;
+ * those failures are closed by the checks that pass now, the findings are not.
+ */
+function previousFindingsOf(
+  criticKind: string,
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  acceptedFindingIds?: ReadonlySet<string>,
+): HandoffFinding[] {
+  if (activeClosingRound(pipeline) > 0) return [];
+  for (let round = pipeline.fixRound - 1; round >= 0; round -= 1) {
+    const record = findStageThread(stageThreads, reviewStageKey(criticKind, round));
+    if (record === null || answerIsMissing(record)) continue;
+    return findingsOfRound(pipeline, stageThreads, round, acceptedFindingIds)
+      .filter(finding => finding.reviewers.includes(criticKind))
+      .map(({ id, text }) => ({ id, text }));
+  }
+  return [];
+}
+
+/**
+ * What a closing round was given and what its checks found, each with one number for the reviewers and the judge.
+ * New numbers count on from all closing rounds, because a closed item keeps its own.
+ */
+function closingItemsAndChecks(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  extra: readonly string[] = [],
+): string[] {
+  let next = highestLabel((pipeline.closingHistory ?? []).flatMap(entry => entry.openItems), "C");
+  const texts = new Set<string>();
+  return [...closingRoundOpenItems(pipeline), ...failedChecksOf(pipeline, stageThreads), ...extra].flatMap(item => {
+    const { label, text } = splitFindingLabel(item.trim());
+    if (text === "" || texts.has(text)) return [];
+    texts.add(text);
+    return [(label ?? "C" + String(next += 1)) + " " + text];
+  });
+}
+
+/**
+ * Everything the judge of this round has to settle. Each item has one number that the reviewers, the judge and
+ * the fixer of the next round share: F for a finding, C for a failed check or unfinished work.
+ */
+function judgeOpenItems(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  acceptedFindingIds?: ReadonlySet<string>,
+  extra: readonly string[] = [],
+): string[] {
+  const closing = activeClosingRound(pipeline) > 0;
+  const { findings, highest } = replayFindings(pipeline, stageThreads, pipeline.fixRound);
+  const { records, blockers } = collectReviewEvidence(stageThreads, pipeline, acceptedFindingIds);
+  const isOpen = (text: string): boolean => filterAcceptedFindings([text], acceptedFindingIds).remaining.length > 0;
+  const ledger = (pipeline.closingHistory ?? []).flatMap(entry => entry.openItems);
+  const next = { F: Math.max(highest, highestLabel(ledger, "F")), C: highestLabel(ledger, "C") };
+  const items = new Map<string, string>();
+  const texts = new Set<string>();
+  const add = (raw: string, kind: "F" | "C"): void => {
+    const { label, text } = splitFindingLabel(raw.trim());
+    if (text === "" || texts.has(text)) return;
+    texts.add(text);
+    const known = label === null ? undefined : items.get(label);
+    // Reviewers of a closing round answer by the number of the item; their words belong to that item.
+    if (label !== null && known !== undefined) items.set(label, known + STILL_OPEN + text);
+    else items.set(kind + String(next[kind] += 1), text);
+  };
+  const keep = (label: string, text: string): void => {
+    items.set(label, text);
+    texts.add(text);
+  };
+  if (closing) {
+    for (const item of closingItemsAndChecks(pipeline, stageThreads)) {
+      const { label, text } = splitFindingLabel(item);
+      if (items.has(label!)) add(text, "C");
+      else keep(label!, text);
+      next.C = Math.max(next.C, highestLabel([item], "C"));
+    }
+  } else {
+    for (const finding of findings) if (isOpen(finding.text)) keep(finding.id, finding.text);
+    // Nobody confirmed the repair of what a missing reviewer had found, so the judge has to.
+    for (const record of records.filter(answerIsMissing)) {
+      for (const { id, text } of previousFindingsOf(record.modelRole, pipeline, stageThreads, acceptedFindingIds)) {
+        if (!items.has(id)) keep(id, text + " [found by " + record.modelRole + " in an earlier round; check that the repair closed it]");
+      }
+    }
+  }
+  for (const item of failedChecksOf(pipeline, stageThreads)) add(item, "C");
+  if (closing) for (const blocker of blockers) add(blocker, "F");
+  for (const item of extra) add(item, "C");
+  for (const line of missingReviewLines(records)) add(line, "C");
+  return [...items].map(([label, text]) => label + " " + text);
+}
+
+/**
+ * Gives the items of a new closing round their numbers before they are stored. An item the judge was shown keeps
+ * its number, a new finding gets the next F, and everything a program or a worker reports the next C.
+ */
+export function numberClosingItems(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  openItems: readonly string[],
+  isFinding: (item: string) => boolean = () => false,
+): string[] {
+  const shown = judgeOpenItems(pipeline, stageThreads);
+  const ledger = [
+    ...shown, ...(pipeline.closingHistory ?? []).flatMap(entry => entry.openItems),
+    ...numberedBlockersOfRound(pipeline, stageThreads, pipeline.fixRound),
+  ];
+  const known = new Set(ledger.map(item => splitFindingLabel(item).label));
+  const labelOfText = new Map([...ledger].reverse().flatMap(item => {
+    const { label, text } = splitFindingLabel(item);
+    // The words of a reviewer stand behind the item it answered for.
+    return text.split(STILL_OPEN).map(part => [part, label] as const);
+  }));
+  const next = {
+    F: Math.max(replayFindings(pipeline, stageThreads, pipeline.fixRound).highest, highestLabel(ledger, "F")),
+    C: highestLabel(ledger, "C"),
+  };
+  const items = new Map<string, string>();
+  const texts = new Set<string>();
+  for (const raw of openItems) {
+    const written = splitFindingLabel(raw.trim());
+    if (written.text === "" || texts.has(written.text)) continue;
+    texts.add(written.text);
+    const label = labelOfText.get(raw.trim()) ?? labelOfText.get(written.text) ?? written.label;
+    if (label !== null && known.has(label)) {
+      // The judge and the reviewers answer for the same item, each in its own words.
+      const before = items.get(label);
+      items.set(label, before === undefined ? written.text : before + STILL_OPEN + written.text);
+    } else {
+      const kind = isFinding(raw) ? "F" : "C";
+      items.set(kind + String(next[kind] += 1), written.text);
+    }
+  }
+  return [...items].map(([label, text]) => label + " " + text);
+}
+
+/** The last review of the plan that ended with a verdict, before this round. */
+function lastPlanReview(stageThreads: readonly HandoffStageThreadRecord[], beforeRound: number): HandoffStageThreadRecord | null {
+  for (let round = beforeRound - 1; round >= 0; round -= 1) {
+    const record = findStageThread(stageThreads, singletonStageKey("plan_critic", round));
+    if (record !== null && record.status === "completed" && !answerIsMissing(record)) return record;
+  }
+  return null;
+}
+
+/** The last architect before this round that delivered a plan. */
+function lastDeliveredPlan(stageThreads: readonly HandoffStageThreadRecord[], beforeRound: number): HandoffStageThreadRecord | null {
+  for (let round = beforeRound - 1; round >= 0; round -= 1) {
+    const record = findStageThread(stageThreads, singletonStageKey("spec_architect", round));
+    if (record !== null && record.verdict === "pass" && record.waveTasks.length > 0) return record;
+  }
+  return null;
+}
+
+function planProblems(pipeline: HandoffPipelineRecord, tasks: readonly HandoffWaveTask[]): string[] {
+  return [...validateHandoffWaveTaskGraph(tasks), ...(isCodeRun(pipeline) ? tasks.flatMap(taskSizeProblems) : [])].slice(0, 40);
+}
+
+/** What the plan of this round has to settle: the last review of the plan, or what a program found in it. */
+function owedPlanBlockers(
+  stage: HandoffStage,
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  round: number,
+): string[] {
+  const review = lastPlanReview(stageThreads, round);
+  if (stage === "plan_critic") return review?.blockers ?? [];
+  const plan = lastDeliveredPlan(stageThreads, round);
+  const roundOf = (record: HandoffStageThreadRecord): number =>
+    parsePlanStageRound(baseStageKeyOf(record.stageKey), record.stage as "spec_architect" | "plan_critic") ?? 0;
+  // A plan that came after the last review was sent back by the program, which still knows why.
+  return plan !== null && (review === null || roundOf(plan) > roundOf(review))
+    ? planProblems(pipeline, plan.waveTasks)
+    : review?.blockers ?? [];
+}
+
+function failedChecksOf(pipeline: HandoffPipelineRecord, stageThreads: readonly HandoffStageThreadRecord[]): string[] {
+  const record = findStageThread(
+    stageThreads, singletonStageKey("stage0_verify", pipeline.fixRound, activeClosingRound(pipeline)),
+  );
+  if (record === null || record.status === "running" || record.verdict === "pass") return [];
+  return uniqueStrings([...record.blockers, ...(record.error === null ? [] : [record.error])]);
+}
+
+function missingReviewLines(records: readonly HandoffStageThreadRecord[]): string[] {
+  return records.filter(answerIsMissing).map(record => record.modelRole + " review unavailable: " +
+    (record.status === "completed" ? "it ended without a verdict every time" : recordFailureReason(record)));
+}
+
+/**
+ * What a stage has to deal with when whoever starts it did not say so. An agent that is asked again or
+ * replaced after a lost connection must know the same as the first one.
+ */
+function owedBlockers(
+  stage: HandoffStage,
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  acceptedFindingIds?: ReadonlySet<string>,
+  planRound = 0,
+): string[] {
+  const closing = activeClosingRound(pipeline) > 0;
+  if (stage === "spec_architect" || stage === "plan_critic") {
+    return owedPlanBlockers(stage, pipeline, stageThreads, planRound);
+  }
+  if ((stage === "fixer" || stage === "recovery_architect") && !closing && pipeline.fixRound > 0) {
+    const before = { ...pipeline, fixRound: pipeline.fixRound - 1 };
+    const findings = numberedBlockersOfRound(pipeline, stageThreads, before.fixRound, acceptedFindingIds);
+    if (findings.length > 0) return findings;
+    const checks = failedChecksOf(before, stageThreads).filter(item => !isMachineFaultBlocker(item));
+    return checks.length > 0
+      ? checks
+      : findStageThread(stageThreads, singletonStageKey("fixer", before.fixRound))?.blockers ?? [];
+  }
+  return [];
+}
+
 function spawnReviewFanoutActions(
   pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
   blockers: readonly string[] = [],
 ): HandoffPlannerAction[] {
-  const criticKinds = effectiveReviewCriticKinds(pipeline);
+  const criticKinds = effectiveReviewCriticKinds(pipeline, stageThreads);
   return [
     { type: "mark_status", stage: "review_fanout" },
     makeSpawnAction("review_fanout", pipeline, criticKinds.map(criticKind => ({
@@ -1428,11 +1833,15 @@ function spawnFixerActions(
 
 function spawnClosingFixerActions(
   pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
   openItems: readonly string[],
   error?: string,
   origin?: { stage: HandoffStage; nodeId?: string | null },
+  isFinding?: (item: string) => boolean,
 ): HandoffPlannerAction[] {
-  const closingPipeline = startClosingRound(pipeline, openItems, origin);
+  const closingPipeline = startClosingRound(
+    pipeline, numberClosingItems(pipeline, stageThreads, openItems, isFinding), origin,
+  );
   const round = activeClosingRound(closingPipeline);
   const items = closingRoundOpenItems(closingPipeline, round);
   return [
@@ -1459,6 +1868,7 @@ function spawnClosingFixerActions(
 
 function waveClosingRecoveryActions(
   pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
   blockers: readonly string[],
   error: string,
   originNodeId: string | null,
@@ -1489,6 +1899,7 @@ function waveClosingRecoveryActions(
   }
   return spawnClosingFixerActions(
     pipeline,
+    stageThreads,
     blockers,
     error,
     { stage: "wave_exec", nodeId: originNodeId },
@@ -1529,7 +1940,7 @@ function spawnRecoveryArchitectActions(
 }
 
 function normalizeBlockerFingerprint(text: string): string {
-  return text
+  return stripFindingLabel(text)
     .toLowerCase()
     .replace(/\b\d+\b/g, "#")
     .replace(/[^a-zа-яё0-9]+/giu, " ")
@@ -1871,10 +2282,11 @@ function progressResearchFanout(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
 ): HandoffPlannerAction[] {
-  const missingRays = RESEARCH_FANOUT_RAYS.filter(
+  const plannedRays = researchRaysForPipeline(pipeline);
+  const missingRays = plannedRays.filter(
     (ray) => findStageThread(stageThreads, researchStageKey(ray)) === null,
   );
-  const records = RESEARCH_FANOUT_RAYS
+  const records = plannedRays
     .map((ray) => findStageThread(stageThreads, researchStageKey(ray)))
     .filter((record): record is HandoffStageThreadRecord => record !== null);
   const researchOwnerStop = ownerOnlyStopActions(
@@ -1899,7 +2311,8 @@ function progressResearchFanout(
     const reasons = records.map((record) => record.modelRole + ": " + recordFailureReason(record));
     return failPipelineActions(
       pipeline,
-      "all 3 parallel research rays failed: " + reasons.join("; "),
+      (records.length === 1 ? "the research pass failed: " : "all " + String(records.length) + " parallel research rays failed: ") +
+        reasons.join("; "),
     );
   }
   if (pipeline.routeKind === "feature") {
@@ -1922,6 +2335,24 @@ function progressResearchFanout(
   return startWaveExecutionActions(pipeline, [synthesisTask]);
 }
 
+/**
+ * One small, harmless task has nothing a plan review could compare: no split, no order, no overlap.
+ * The reviewer of the change still checks it against the goal.
+ */
+function isCodeRun(pipeline: HandoffPipelineRecord): boolean {
+  return (pipeline.routePlan ?? null) !== null;
+}
+
+function planNeedsNoCritic(pipeline: HandoffPipelineRecord, tasks: readonly HandoffWaveTask[]): boolean {
+  const plan = pipeline.routePlan ?? null;
+  if (plan === null || plan.size !== "normal" || tasks.length !== 1) {
+    return false;
+  }
+  const paths = tasks[0]!.ownsPaths;
+  return paths.length > 0 && !paths.some((path) => path.includes("*")) && !plan.reviewers.includes("security-critic") &&
+    riskTagsOfPaths(paths, plan.riskZones).length === 0;
+}
+
 function progressSpecArchitect(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
@@ -1939,10 +2370,7 @@ function progressSpecArchitect(
       "pm-readonly",
       "spec-architect",
       round,
-      {
-        ...(round > 0 ? { planRevisionRound: round } : {}),
-        ...(prevCritic !== null && prevCritic.blockers.length > 0 ? { blockers: prevCritic.blockers } : {}),
-      },
+      round > 0 ? { planRevisionRound: round } : {},
     );
   }
   if (record.status === "running") {
@@ -1962,7 +2390,6 @@ function progressSpecArchitect(
         nextRound,
         {
           planRevisionRound: nextRound,
-          blockers,
           error: "Previous spec architect response omitted the required structured HANDOFF_STATUS footer; regenerate the plan with the exact footer.",
         },
       );
@@ -2025,17 +2452,46 @@ function progressSpecArchitect(
   if (record.status !== "completed" || record.verdict !== "pass") {
     return failPipelineActions(pipeline, "spec architect did not pass: " + recordFailureReason(record));
   }
+  const mayAskAgain = round < MAX_PLAN_REVISION_ROUNDS + MAX_CLOSING_ROUNDS &&
+    countLlmStageSpawns(stageThreads) < MAX_TOTAL_STAGE_SPAWNS;
+  const earlierPlan = lastDeliveredPlan(stageThreads, round);
+  if (record.waveTasks.length === 0 && (pipeline.waveTasks.length === 0 || earlierPlan !== null) && mayAskAgain) {
+    const answersWithoutPlan = stageThreads.filter(other =>
+      other.stage === "spec_architect" && other.verdict === "pass" && other.waveTasks.length === 0).length;
+    if (answersWithoutPlan <= MAX_TRANSIENT_RETRIES_PER_STAGE) {
+      return spawnSingletonActions(pipeline, "spec_architect", "pm-readonly", "spec-architect", round + 1, {
+        planRevisionRound: round + 1,
+        error: "The previous answer held no plan that can be read: HANDOFF_WAVE_TASKS was missing, or a task in it lacked a required field. " +
+          "Emit the whole plan as one valid JSON array, unchanged tasks included.",
+      });
+    }
+  }
   const tasks = record.waveTasks.length > 0 ? record.waveTasks : pipeline.waveTasks;
   if (tasks.length === 0) {
     return failPipelineActions(pipeline, "spec architect passed without emitting wave tasks");
   }
   const validationErrors = validateHandoffWaveTaskGraph(tasks);
+  // Only once: a plan that is still large afterwards goes on, because a slow run is better than none.
+  // An earlier answer without a plan was no plan, so it does not use up this chance.
+  const firstPlan = earlierPlan === null;
+  const problems = firstPlan ? planProblems(pipeline, tasks) : [];
+  if (problems.length > 0 && mayAskAgain) {
+    return [
+      // The next architect is a new agent: without the stored plan it could not keep the good tasks.
+      { type: "mark_status", stage: "spec_architect", waveTasks: [...tasks] },
+      ...spawnSingletonActions({ ...pipeline, waveTasks: [...tasks] }, "spec_architect", "pm-readonly", "spec-architect", round + 1, {
+        planRevisionRound: round + 1,
+        blockers: problems,
+        error: "A program checked the plan before any reviewer saw it and sent it back. Correct the listed tasks and emit the whole plan again.",
+      }),
+    ];
+  }
   if (validationErrors.length > 0) {
     return failPipelineActions(pipeline, "invalid spec architect wave task graph: " + validationErrors.join("; "));
   }
-  const prevCritic = round > 0
-    ? findStageThread(stageThreads, singletonStageKey("plan_critic", round - 1))
-    : null;
+  if (firstPlan && planNeedsNoCritic(pipeline, tasks)) {
+    return startWaveExecutionActions({ ...pipeline, waveTasks: [...tasks] }, tasks);
+  }
   return [
     {
       type: "mark_status",
@@ -2048,10 +2504,7 @@ function progressSpecArchitect(
       "critic",
       "plan-critic",
       round,
-      {
-        ...(round > 0 ? { planRevisionRound: round } : {}),
-        ...(prevCritic !== null && prevCritic.blockers.length > 0 ? { blockers: prevCritic.blockers } : {}),
-      },
+      round > 0 ? { planRevisionRound: round } : {},
     ),
   ];
 }
@@ -2063,19 +2516,13 @@ function progressPlanCritic(
   const round = latestPlanRevisionRound(stageThreads);
   const record = findStageThread(stageThreads, singletonStageKey("plan_critic", round));
   if (record === null) {
-    const prevCritic = round > 0
-      ? findStageThread(stageThreads, singletonStageKey("plan_critic", round - 1))
-      : null;
     return spawnSingletonActions(
       pipeline,
       "plan_critic",
       "critic",
       "plan-critic",
       round,
-      {
-        ...(round > 0 ? { planRevisionRound: round } : {}),
-        ...(prevCritic !== null && prevCritic.blockers.length > 0 ? { blockers: prevCritic.blockers } : {}),
-      },
+      round > 0 ? { planRevisionRound: round } : {},
     );
   }
   if (record.status === "running") {
@@ -2083,6 +2530,11 @@ function progressPlanCritic(
   }
   if (record.status === "completed" && record.verdict === "pass") {
     return startWaveExecutionActions(pipeline, effectiveWaveTasks(pipeline));
+  }
+  if (record.status === "completed" && answerIsMissing(record)) {
+    // The plan has no fault that an architect could correct: its reviewer did not answer.
+    return spawnBoundedStageRetryActions(pipeline, stageThreads, record, NO_VERDICT_RETRY_TEXT) ??
+      failPipelineActions(pipeline, "the plan reviewer ended without a verdict every time");
   }
   const currentBlockers =
     record.blockers.length > 0 ? record.blockers : [recordFailureReason(record)];
@@ -2214,17 +2666,14 @@ function runningWaveNodeIds(
 
 function progressAfterWaveExecution(
   pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
 ): HandoffPlannerAction[] {
   if (pipeline.routeKind === "research") {
     return completePipelineActions(pipeline, "research completed and reported to the parent thread");
   }
-  if (
-    pipeline.routeKind === "docs" ||
-    !WORK_TYPE_PROFILES[effectivePipelineWorkType(pipeline)].requiresStage0Build
-  ) {
-    return spawnReviewFanoutActions(pipeline);
-  }
-  return runStage0Actions(pipeline);
+  return requiresStage0Verification(pipeline)
+    ? runStage0Actions(pipeline)
+    : spawnReviewFanoutActions(pipeline, stageThreads);
 }
 
 function progressWaveExecution(
@@ -2288,6 +2737,7 @@ function progressWaveExecution(
     }
     return waveClosingRecoveryActions(
       pipeline,
+      stageThreads,
       blockers,
       "Wave worker " + (blockedRecord.nodeId ?? blockedRecord.stageKey) + " reported blocked",
       blockedRecord.nodeId,
@@ -2330,6 +2780,7 @@ function progressWaveExecution(
     }
     return waveClosingRecoveryActions(
       pipeline,
+      stageThreads,
       blockers,
       "wave worker " + (failedWaveRecord.nodeId ?? failedWaveRecord.stageKey) + " did not pass: " + recordFailureReason(failedWaveRecord),
       failedWaveRecord.nodeId,
@@ -2358,7 +2809,7 @@ function progressWaveExecution(
         spawnWaveTasksAction({ ...pipeline, currentWaveIndex: nextWaveIndex }, selectedNext),
       ];
     }
-    return progressAfterWaveExecution(pipeline);
+    return progressAfterWaveExecution(pipeline, stageThreads);
   }
 
   const selected = selectNextWaveTasksToDispatch({
@@ -2378,14 +2829,30 @@ function progressWaveExecution(
   return failPipelineActions(pipeline, "wave scheduler made no progress in wave " + String(currentWaveIndex));
 }
 
-function effectiveReviewCriticKinds(pipeline: HandoffPipelineRecord): string[] {
+/** Reviewers of the current round. The real change may add some to the route plan; who once reviewed the run stays. */
+export function effectiveReviewCriticKinds(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[] = [],
+): string[] {
   const workType = effectivePipelineWorkType(pipeline);
+  if (pipeline.routePlan !== null && pipeline.routePlan !== undefined) {
+    return reviewersForRoutePlan(
+      pipeline.routePlan, pipeline.reviewChange,
+      stageThreads.filter(record => record.stage === "review_fanout").map(record => record.modelRole),
+    );
+  }
   // Two-Way Door Quick-Loop (ADR-006): low-risk small reversible fixes run a single focused critic
   // instead of a multi-critic fan-out while preserving Stage-0 and Merge Judge safety checks.
   if (pipeline.quickLoopEligible === true && pipeline.routeKind === "fix") {
     return workType === "frontend-design" ? ["visual-critic"] : ["code-critic"];
   }
-  return handoffReviewCriticKindsForRoute(pipeline.routeKind, workType);
+  const kinds = handoffReviewCriticKindsForRoute(pipeline.routeKind, workType);
+  if (!requiresStage0Verification(pipeline) || kinds.includes("code-critic") || kinds.includes("visual-critic")) return kinds;
+  const files = [
+    ...pipeline.waveTasks.flatMap(task => task.ownsPaths),
+    ...(pipeline.reviewChange?.files ?? []).map(file => file.path), ...(pipeline.reviewChange?.otherPaths ?? []),
+  ];
+  return [...kinds, "code-critic", ...(riskTagsOfPaths(files).length > 0 ? ["security-critic"] : [])];
 }
 
 function collectReviewEvidence(
@@ -2393,7 +2860,7 @@ function collectReviewEvidence(
   pipeline: HandoffPipelineRecord,
   acceptedFindingIds?: ReadonlySet<string>,
 ): { records: HandoffStageThreadRecord[]; blockers: string[]; advisories: string[]; suppressed: string[]; clean: boolean } {
-  const criticKinds = effectiveReviewCriticKinds(pipeline);
+  const criticKinds = effectiveReviewCriticKinds(pipeline, stageThreads);
   const records = criticKinds
     .map(criticKind => findStageThread(stageThreads, reviewStageKey(criticKind, pipeline.fixRound, activeClosingRound(pipeline))))
     .filter((record): record is HandoffStageThreadRecord => record !== null);
@@ -2401,8 +2868,12 @@ function collectReviewEvidence(
   const advisories: string[] = [];
   const suppressed: string[] = [];
   let clean = true;
-  for (const record of records) {
-    const filtered = filterAcceptedFindings(record.blockers, acceptedFindingIds);
+  // A missing review is no finding: it is asked for again, and in the end the judge does it.
+  for (const record of records.filter(candidate => !answerIsMissing(candidate))) {
+    // Runs stored before v1.11 may hold the marker beside real findings.
+    const filtered = filterAcceptedFindings(
+      record.blockers.filter(item => item !== MISSING_STATUS_BLOCKER), acceptedFindingIds,
+    );
     suppressed.push(...filtered.suppressed);
     const actionableForRecord: string[] = [];
     for (const item of filtered.remaining) {
@@ -2415,7 +2886,6 @@ function collectReviewEvidence(
     }
     const onlySuppressedFailures =
       record.verdict !== "pass" &&
-      record.blockers.length > 0 &&
       filtered.remaining.length === 0 &&
       filtered.suppressed.length > 0;
     if (!onlySuppressedFailures && (record.verdict !== "pass" || actionableForRecord.length > 0)) {
@@ -2439,7 +2909,7 @@ function progressReviewFanout(
   stageThreads: readonly HandoffStageThreadRecord[],
   acceptedFindingIds?: ReadonlySet<string>,
 ): HandoffPlannerAction[] {
-  const criticKinds = effectiveReviewCriticKinds(pipeline);
+  const criticKinds = effectiveReviewCriticKinds(pipeline, stageThreads);
   if (criticKinds.length === 0) {
     return completePipelineActions(pipeline, "route completed without a review fanout");
   }
@@ -2461,41 +2931,46 @@ function progressReviewFanout(
       promptContext: { criticKind },
     })))];
   }
+  // A reviewer that ended without a verdict is asked again, there is nothing to repair.
+  const missing = records.filter(answerIsMissing);
+  const silent = missing.filter(record => record.status === "completed");
+  const askedAgain = silent.flatMap(record => spawnBoundedStageRetryActions(
+    pipeline, stageThreads, record,
+    NO_VERDICT_RETRY_TEXT,
+  ) ?? []);
+  if (askedAgain.length > 0) {
+    return askedAgain;
+  }
   if (records.some(record => record.status === "running")) {
     return [];
   }
-  const failedRecords = records.filter(record => record.status === "failed" || record.status === "archived");
-  if (failedRecords.length > 0 && failedRecords.length === records.length) {
-    const firstFailed = failedRecords[0]!;
+  // When every reviewer broke off, something else is wrong. Reviewers that only stay silent leave it to the judge.
+  if (missing.length > 0 && missing.length === records.length && silent.length === 0) {
+    const firstFailed = missing[0]!;
     return failPipelineActions(pipeline, "review critic " + firstFailed.modelRole + " ended abnormally: " + recordFailureReason(firstFailed));
   }
-  if (failedRecords.length > 0) {
-    const degradedBlockers = uniqueStrings([
-      ...blockers,
-      ...failedRecords.map(r => r.modelRole + " review unavailable: " + recordFailureReason(r)),
-    ]);
-    return spawnMergeJudgeActions(pipeline, degradedBlockers);
+  // A defect that another reviewer found is repaired first; every reviewer looks again after that.
+  const canRepair = activeClosingRound(pipeline) === 0 && pipeline.routeKind !== "docs" &&
+    pipeline.fixRound < resolveFixTierBudget(pipeline).totalBudget && countLlmStageSpawns(stageThreads) < MAX_TOTAL_STAGE_SPAWNS;
+  const numbered = numberedBlockersOfRound(pipeline, stageThreads, pipeline.fixRound, acceptedFindingIds);
+  if (missing.length > 0 && blockers.length > 0 && canRepair) {
+    return spawnFixerActions(pipeline, pipeline.fixRound + 1, numbered);
+  }
+  if (missing.length > 0) {
+    return spawnMergeJudgeActions(pipeline);
   }
   if (activeClosingRound(pipeline) > 0) {
-    return spawnMergeJudgeActions(
-      pipeline,
-      uniqueStrings([...closingRoundOpenItems(pipeline), ...blockers]),
-    );
+    return spawnMergeJudgeActions(pipeline);
   }
-  if (pipeline.routeKind === "docs") {
-    return spawnMergeJudgeActions(pipeline, blockers);
-  }
-  if (clean) {
+  if (pipeline.routeKind === "docs" || clean) {
     return spawnMergeJudgeActions(pipeline);
   }
   if (canSpawnRecoveryArchitect(pipeline, stageThreads, blockers, pipeline.fixRound)) {
-    return spawnRecoveryArchitectActions(pipeline, blockers);
+    return spawnRecoveryArchitectActions(pipeline, numbered);
   }
-  const fixBudget = resolveFixTierBudget(pipeline).totalBudget;
-  if (pipeline.fixRound < fixBudget && countLlmStageSpawns(stageThreads) < MAX_TOTAL_STAGE_SPAWNS) {
-    return spawnFixerActions(pipeline, pipeline.fixRound + 1, blockers);
-  }
-  return spawnMergeJudgeActions(pipeline, blockers);
+  return canRepair
+    ? spawnFixerActions(pipeline, pipeline.fixRound + 1, numbered)
+    : spawnMergeJudgeActions(pipeline);
 }
 
 function progressStage0Verify(
@@ -2531,7 +3006,11 @@ function progressStage0Verify(
     if (
       activeClosingRound(pipeline) === 0 &&
       directQuickLoopDelivery &&
+      // Once a reviewer looked at the run, its findings need an answer.
+      !stageThreads.some(candidate => candidate.stage === "review_fanout") &&
       !namesUncheckedParts(summary) &&
+      (pipeline.routePlan === null || pipeline.routePlan === undefined ||
+        changeStayedTiny(pipeline.routePlan, pipeline.reviewChange)) &&
       pipeline.quickLoopEligible === true &&
       pipeline.routeKind === "fix" &&
       pipeline.allowGreenAutoAdvance
@@ -2543,6 +3022,7 @@ function progressStage0Verify(
     }
     return spawnReviewFanoutActions(
       pipeline,
+      stageThreads,
       activeClosingRound(pipeline) > 0 ? closingRoundOpenItems(pipeline) : [],
     );
   }
@@ -2580,6 +3060,7 @@ function progressStage0Verify(
   if (activeClosingRound(pipeline) > 0) {
     return spawnReviewFanoutActions(
       pipeline,
+      stageThreads,
       uniqueStrings([...closingRoundOpenItems(pipeline), ...effectiveBlockers]),
     );
   }
@@ -2673,6 +3154,7 @@ function progressFixer(
       }
       return waveClosingRecoveryActions(
         pipeline,
+        stageThreads,
         fixerItems,
         "Closing fixer for wave node " + (closingEntry.originNodeId ?? "unknown") + " did not pass: " +
           recordFailureReason(record),
@@ -2746,6 +3228,7 @@ function progressFixer(
       }
       return spawnClosingFixerActions(
         pipeline,
+        stageThreads,
         blockers,
         recordFailureReason(record),
         { stage: closingEntry.originStage },
@@ -2791,6 +3274,7 @@ function progressFixer(
       }
       return spawnClosingFixerActions(
         pipeline,
+        stageThreads,
         blockers,
         recordFailureReason(record),
       );
@@ -2814,6 +3298,7 @@ function progressFixer(
       // Wave work agents can continue: hand the node to a closing round instead of failing the run.
       return waveClosingRecoveryActions(
         pipeline,
+        stageThreads,
         uniqueStrings([...record.blockers, "fixer for wave node " + record.nodeId + " ended abnormally: " + recordFailureReason(record)]),
         "fixer thread failed at the hard round cap: " + recordFailureReason(record),
         record.nodeId,
@@ -2869,6 +3354,7 @@ function progressFixer(
     // so the repaired node returns to wave execution and dependent tasks still run.
     return waveClosingRecoveryActions(
       pipeline,
+      stageThreads,
       blockers,
       "fixer budget for wave node " + record.nodeId + " exhausted: " + recordFailureReason(record),
       record.nodeId,
@@ -2918,6 +3404,7 @@ function progressRecoveryArchitect(
   if (record.nodeId !== null) {
     return waveClosingRecoveryActions(
       pipeline,
+      stageThreads,
       blockers,
       "recovery architect for wave node " + record.nodeId + " did not pass: " + recordFailureReason(record),
       record.nodeId,
@@ -2942,7 +3429,12 @@ function derivedMergeLane(record: HandoffStageThreadRecord): HandoffMergeLane {
 function requiresStage0Verification(pipeline: HandoffPipelineRecord): boolean {
   return pipeline.routeKind !== "research" &&
     pipeline.routeKind !== "docs" &&
-    WORK_TYPE_PROFILES[effectivePipelineWorkType(pipeline)].requiresStage0Build;
+    (WORK_TYPE_PROFILES[effectivePipelineWorkType(pipeline)].requiresStage0Build || planOwnsCode(pipeline));
+}
+
+/** A plan made under the rules for texts may still change source files; those are checked and reviewed like any code. */
+function planOwnsCode(pipeline: HandoffPipelineRecord): boolean {
+  return pipeline.waveTasks.some(task => task.ownsPaths.some(path => classifyRepoPath(path) === "code"));
 }
 
 function progressMergeJudge(
@@ -2966,6 +3458,10 @@ function progressMergeJudge(
       if (retry !== null) return retry;
     }
     return failPipelineActions(pipeline, "merge judge ended abnormally: " + recordFailureReason(record));
+  }
+  if (answerIsMissing(record)) {
+    return spawnBoundedStageRetryActions(pipeline, stageThreads, record, NO_VERDICT_RETRY_TEXT) ??
+      failPipelineActions(pipeline, "the merge judge ended without a verdict every time");
   }
   const lane = derivedMergeLane(record);
   const currentRoundReview = collectReviewEvidence(stageThreads, pipeline, acceptedFindingIds);
@@ -3051,7 +3547,12 @@ function progressMergeJudge(
 
   const closingRound = activeClosingRound(pipeline);
   const usedClosingRounds = closingRoundsUsed(pipeline);
-  const noProgressStreak = closingRound > 0 ? closingNoProgressStreak(pipeline, openItems) : 0;
+  const fromProgram = new Set([...stage0OpenItems, ...(openItemsFromEvidence.length > 0 ? [] : openItems)]);
+  const isFinding = (item: string): boolean => !fromProgram.has(item);
+  // Compared in the form in which the round before stored them, or the same item said twice would look like a change.
+  const noProgressStreak = closingRound > 0
+    ? closingNoProgressStreak(pipeline, numberClosingItems(pipeline, stageThreads, openItems, isFinding))
+    : 0;
   const capReached = usedClosingRounds >= MAX_CLOSING_ROUNDS;
   if (capReached || noProgressStreak >= 2) {
     const reasonText = capReached
@@ -3068,7 +3569,7 @@ function progressMergeJudge(
     );
   }
 
-  return spawnClosingFixerActions(pipeline, openItems);
+  return spawnClosingFixerActions(pipeline, stageThreads, openItems, undefined, undefined, isFinding);
 }
 
 function contentVoiceReviewStageKey(round: number): string {
@@ -3083,15 +3584,6 @@ function contentAiDetectStageKey(round: number): string {
   return "content_ai_detect:r" + String(round);
 }
 
-function contentDraftTextBeforeStatus(text: string | null): string {
-  if (text === null) {
-    return "";
-  }
-  const statusMatch = text.match(/^HANDOFF_STATUS:\s*(pass|fail|blocked)\s*$/im);
-  const endIndex = statusMatch?.index ?? text.length;
-  return text.slice(0, endIndex).trim();
-}
-
 function latestContentDraftText(
   stageThreads: readonly HandoffStageThreadRecord[],
   event?: HandoffPlannerEvent,
@@ -3102,7 +3594,7 @@ function latestContentDraftText(
       eventRecord !== null &&
       (eventRecord.stage === "content_draft" || eventRecord.stage === "content_revise")
     ) {
-      const eventDraft = contentDraftTextBeforeStatus(event.lastAssistantText);
+      const eventDraft = textBeforeHandoffStatus(event.lastAssistantText);
       if (eventDraft !== "") {
         return eventDraft;
       }
@@ -3659,7 +4151,7 @@ export function planNextHandoffTransition(
       if (lastThread.verdict === "blocked" && nextWaveIndex === undefined) {
         return finish([
           { type: "mark_status", status: "running", error: null },
-          ...progressAfterWaveExecution(resumed),
+          ...progressAfterWaveExecution(resumed, stageThreads),
         ]);
       }
       if (lastThread.verdict === "blocked" && nextWaveIndex !== undefined) {
@@ -3770,7 +4262,7 @@ export function planNextHandoffTransition(
       }
       return finish([
         { type: "mark_status", status: "running", error: null },
-        ...progressAfterWaveExecution(resumed),
+        ...progressAfterWaveExecution(resumed, stageThreads),
       ]);
     }
     return finish(completePipelineActions(pipeline, "human operator advanced the merge decision"));
