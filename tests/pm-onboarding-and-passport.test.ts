@@ -364,19 +364,19 @@ describe("pm onboarding pure models", () => {
     expect(artifacts.inFlightMarkdown).toContain("# In-Flight");
   });
 
-  it("continues milestone numbering from an existing roadmap without duplicating titles", () => {
+  it("leaves an existing roadmap as it is and names each milestone it does not list once", () => {
+    const existing = "# Roadmap\n\nRoll out to pilots first.\n\n## Milestones\n\n- [x] **M7: Existing migration**\n";
     const artifacts = generateOnboardingArtifacts({
       projectId: "proj-renumber",
       primaryGoal: "Continue a roadmap safely.",
       mode: "brownfield",
-      existingRoadmapMarkdown: "# Roadmap\n\n## Milestones\n\n- [x] **M7: Existing migration**\n",
+      existingRoadmapMarkdown: existing,
       initialMilestones: ["Existing migration", "Next migration slice", "Next migration slice"],
       nowMs: TEST_NOW_MS,
     });
-    const milestones = parseRoadmapMilestones(artifacts.roadmapMarkdown);
 
-    expect(milestones.map((milestone) => milestone.id)).toEqual(["M7", "M8"]);
-    expect(milestones[1]?.title).toBe("Next migration slice");
+    expect(artifacts.roadmapMarkdown).toBe(existing);
+    expect(artifacts.unlistedMilestones).toEqual(["Next migration slice"]);
   });
 
   it("generates brownfield Strangler Fig rules and imports .ai-factory excerpts", () => {
@@ -404,10 +404,10 @@ describe("pm onboarding pure models", () => {
     expect(artifacts.architectureMarkdown).toContain("Legacy files migrate opportunistically");
     expect(artifacts.architectureMarkdown).toContain("Every touched legacy route receives a port and adapter.");
     expect(artifacts.architectureMarkdown).toContain("Imported legacy coupling notes.");
-    expect(artifacts.roadmapMarkdown).toContain("Imported legacy milestone");
-    const importedMilestones = parseRoadmapMilestones(artifacts.roadmapMarkdown);
-    expect(importedMilestones.map((milestone) => milestone.id)).toEqual(["M9", "M10"]);
-    expect(importedMilestones.map((milestone) => milestone.title)).toEqual(["Imported legacy milestone", "Audit billing seams"]);
+    expect(artifacts.roadmapMarkdown).toContain("](../../.ai-factory/ROADMAP.md)");
+    expect(artifacts.roadmapMarkdown).not.toContain("Imported legacy milestone");
+    const ownMilestones = parseRoadmapMilestones(artifacts.roadmapMarkdown);
+    expect(ownMilestones.map((milestone) => [milestone.id, milestone.title])).toEqual([["M10", "Audit billing seams"]]);
     expect(artifacts.adrMarkdown).toContain("Structured Modules");
   });
 
@@ -647,6 +647,11 @@ describe("pm onboarding service end-to-end", () => {
         "Isolate first module",
       ]);
       expect(onboarded.passport.roadmapMilestones.map((milestone) => milestone.id)).toEqual(["M7", "M8", "M9"]);
+      const ownRoadmap = readFileSync(workspacePath(workspaceRoot, ONBOARDING_WIKI_PATHS.roadmap), "utf8");
+      expect(ownRoadmap).toContain("](../../.ai-factory/ROADMAP.md)");
+      expect(ownRoadmap).not.toContain("Imported audit");
+      expect(readFileSync(workspacePath(workspaceRoot, ".ai-factory/ROADMAP.md"), "utf8"))
+        .toBe("# Existing Roadmap\n\n- [ ] **M7: Imported audit**\n");
 
       const passport = await env.host.harness.behavior.callRpc("pmGetProjectPassport", {
         projectId: "proj-onboarded",
@@ -692,15 +697,56 @@ describe("pm onboarding service end-to-end", () => {
 
       const corrected = read(ONBOARDING_WIKI_PATHS.productMap) + "\nCorrected by hand.\n";
       writeWorkspaceFile(workspaceRoot, ONBOARDING_WIKI_PATHS.productMap, corrected);
-      const second = await setUp("Another goal.");
+      const roadmap = read(ONBOARDING_WIKI_PATHS.roadmap);
+      const second = await env.pmRoomService.onboardProject({
+        projectId: "proj-twice",
+        threadId: "thr_twice",
+        primaryGoal: "Another goal.",
+        initialMilestones: ["Imported audit", "A later slice"],
+      });
       expect(second.keptFiles).toEqual([
-        ONBOARDING_WIKI_PATHS.productMap, ONBOARDING_WIKI_PATHS.architecture, ONBOARDING_WIKI_PATHS.decisionsDir + "/ADR-0001-architecture.md",
+        ONBOARDING_WIKI_PATHS.productMap, ONBOARDING_WIKI_PATHS.architecture, ONBOARDING_WIKI_PATHS.roadmap, ONBOARDING_WIKI_PATHS.ideas,
+        ONBOARDING_WIKI_PATHS.decisionsDir + "/ADR-0001-architecture.md",
       ]);
-      expect(second.notApplied).toEqual(["primaryGoal: Another goal."]);
+      expect(second.notApplied).toEqual(["primaryGoal: Another goal.", "initialMilestone: A later slice"]);
+      expect(read(ONBOARDING_WIKI_PATHS.roadmap)).toBe(roadmap);
+      expect(second.passport.roadmapMilestones.map((milestone) => milestone.id)).toEqual(["M7", "M8"]);
       expect(second.passport.architectureSummary).toContain("Legacy Express routes");
       expect(read(ONBOARDING_WIKI_PATHS.productMap)).toBe(corrected);
       expect(second.passport.productSummary).toContain("Modernize billing");
       expect(read("AGENTS.md")).toBe("Rules of the owner.\n");
+    } finally {
+      await disposeOnboardingIntegrationEnv(env, [workspaceRoot]);
+    }
+  });
+
+  it("keeps the wiki link and manual edits while AI Factory milestones are temporarily absent", async () => {
+    const env = createOnboardingIntegrationEnv();
+    const workspaceRoot = makeWorkspace();
+    const target = { projectId: "proj-linked", threadId: "thr_linked" };
+    const setup = { ...target, primaryGoal: "Modernize billing." };
+    const read = (relPath: string) => readFileSync(workspacePath(workspaceRoot, relPath), "utf8");
+    try {
+      writeBrownfieldWorkspace(workspaceRoot);
+      stubThreadWorkspace(env, { ...target, workspaceRoot });
+      await env.pmRoomService.onboardProject({ ...setup, initialMilestones: ["Local slice"] });
+      const source = ".ai-factory/ROADMAP.md";
+      const original = read(source);
+      const wiki = ONBOARDING_WIKI_PATHS.roadmap;
+      const edited = read(wiki) + "\nRoll out to pilot customers first.\n";
+      writeWorkspaceFile(workspaceRoot, wiki, edited);
+      writeWorkspaceFile(workspaceRoot, source, "# Roadmap\n\nReorganizing milestones.\n");
+
+      const repeated = await env.pmRoomService.onboardProject({ ...setup, initialMilestones: ["Later slice"] });
+      expect(repeated.keptFiles).toContain(wiki);
+      expect(repeated.writtenFiles).not.toContain(wiki);
+      expect(repeated.notApplied).toEqual(["initialMilestone: Later slice"]);
+      expect(read(wiki)).toBe(edited);
+      expect(repeated.passport.roadmapMilestones.map((m) => m.title)).toEqual(["Local slice"]);
+
+      writeWorkspaceFile(workspaceRoot, source, original);
+      const refreshed = await env.pmRoomService.getProjectPassport(target);
+      expect(refreshed.roadmapMilestones.map((m) => m.title)).toEqual(["Imported audit", "Local slice"]);
     } finally {
       await disposeOnboardingIntegrationEnv(env, [workspaceRoot]);
     }
@@ -780,7 +826,7 @@ describe("pm onboarding service end-to-end", () => {
         ok: true,
         kind: "milestone",
         relPath: ".orchestrator/wiki/ROADMAP.md",
-        totalCount: 3,
+        totalCount: 2,
       });
 
       const ideasMarkdown = readFileSync(workspacePath(workspaceRoot, ".orchestrator/wiki/IDEAS.md"), "utf8");
@@ -788,7 +834,7 @@ describe("pm onboarding service end-to-end", () => {
       expect(ideasMarkdown).toContain("- [backlog] **IDEA-0001:** Interview billing operators");
       expect(ideasMarkdown).not.toContain("_No ideas captured yet._");
       expect(roadmapMarkdown).toContain("- [~] **M9: Isolate invoice writes** — Move the first write path behind a port.");
-      expect(parseRoadmapMilestones(roadmapMarkdown).map((milestone) => milestone.status)).toEqual(["pending", "pending", "in_progress"]);
+      expect(parseRoadmapMilestones(roadmapMarkdown).map((milestone) => milestone.status)).toEqual(["pending", "in_progress"]);
 
       const passport = await env.pmRoomService.getProjectPassport({
         projectId: "proj-planning",

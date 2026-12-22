@@ -8,7 +8,7 @@ import {
   type StageResult,
 } from "@/src/contracts/stage-result-schemas";
 import { z } from "zod";
-import { CHOOSING_STAGES } from "./handoff-prompts";
+import { CHOOSING_STAGES } from "./stage-instructions";
 import { planProblems, validateHandoffWaveTaskGraph, type StructuredHandoffVerdict } from "./handoff-state-machine";
 
 /** After this many refusals a plan that is only too large goes through: a slow run is better than none. */
@@ -36,6 +36,11 @@ function findingsOf(result: StageResult, holding: boolean): ReviewFinding[] {
 /** What a reviewer wrote down that holds nothing. The fixer may take it along, the passport of the run keeps it. */
 export function notedFindings(result: StageResult): string[] {
   return [...new Set(findingsOf(result, false).map(({ number: _number, ...finding }) => textOfFinding(finding)))];
+}
+
+/** The numbers of findings that held the run before and hold nothing now. */
+export function numbersOfNoted(result: StageResult): string[] {
+  return findingsOf(result, false).flatMap(({ number }) => (number === undefined ? [] : [number]));
 }
 
 /** The tasks of every finding that holds the run, by the text under which the finding is stored. */

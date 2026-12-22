@@ -964,6 +964,7 @@ describe("night-reviewer service flow with a fake model executable", () => {
 
       const first = await harness.service.runNight();
 
+      expect(first.night?.skippedRuns.filter((entry) => entry.reason.startsWith("review failed"))).toEqual([]);
       expect(first).toMatchObject({ ok: true, reasonCode: "lesson_cap_reached" });
       expect(first.night?.newLessons).toBe(10);
       expect(harness.lessonsRepo.listLessons({ includeHidden: true })).toHaveLength(10);

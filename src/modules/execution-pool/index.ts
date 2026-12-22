@@ -3,6 +3,8 @@ export * from "./models/watchdog-failover";
 export * from "./models/airlock-taint";
 export * from "./models/handoff-state-machine";
 export * from "./models/handoff-prompts";
+export { CHOOSING_STAGES } from "./models/stage-instructions";
+export * from "./models/work-types";
 export * from "./models/git-delivery";
 export * from "./models/delivery-recovery";
 export * from "./models/stage0-checks";

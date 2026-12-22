@@ -8,6 +8,28 @@ Format: `[version] — YYYY-MM-DD` · Every release MUST update this file and re
 
 ## [Unreleased]
 
+## [1.16.0] — 2026-12-23
+
+### Why this release exists
+In the last measured run the coders were done in 2.9 minutes and the whole run took 16.9. Repairs took the time: each one refined the check that had failed, and the next review found the next case. The card left the run with its fifth finding. See [ADR-018](docs/adr/ADR-018-a-repair-removes-the-condition.md).
+
+### Added
+- **`bb graph-orchestrator noted` lists what reviewers noted in earlier finished runs** without holding them, newest first, with the files of the card.
+- **The answer to a start names the notes earlier runs left on the same files,** so they can be taken along.
+
+### Changed
+- **`AGENTS.md` is a map of this project in the form of AI Factory.** The old one sent every agent to read 54 KB of other documents before an edit, and part of them was out of date. The owner agreed to the new text on 2026-12-23.
+- **A repair sees what the repairs before it closed.** Closed is what a later review by the same reviewer no longer names. What no reviewer has looked at again, for example after a repair that broke off, is listed apart as not confirmed. When a finding has the same cause, the fixer is told to make the outcome independent of the check that failed instead of refining the check.
+- **A project with milestones in `.ai-factory/ROADMAP.md` gets a link to them** instead of a second list. The passport shows both files, and a milestone that stands in both only once.
+- **What a run keeps in the project is written in English.** Only a question to the owner follows the language of the request.
+- **The stage instructions have a file of their own,** `models/stage-instructions.ts`. No instruction changed by the move.
+
+### Fixed
+- **A second project setup no longer rewrites the roadmap.** Everything but the checkbox lines was lost. It now names the milestones that are missing in it. The ideas page is kept in the same way.
+- **A page that somebody changes while it is being written is no longer replaced.** Setup, saving an idea or a milestone, an approved brief and the notes after a run name the text they started from. If the page is different by then, nothing is written and the work is done again with the new text, at most three times. A page that cannot be read is not replaced either.
+- **A repair that broke off no longer hides its findings.** The next one gets them again.
+- **The first milestone saved from chat no longer hides the roadmap of AI Factory,** and milestones without a number are no longer lost beside numbered ones.
+
 ## [1.15.0] — 2026-12-22
 
 ### Why this release exists

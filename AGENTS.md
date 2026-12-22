@@ -1,28 +1,130 @@
-<!-- bb-project-folders:agents:start -->
-# Graph Orchestrator for BB (`bb-plugin-graph-orchestrator`)
+<!-- Verified 2026-12-23 against 52c0575. -->
+# AGENTS.md
 
-Follow the `~/workspace/getbb-service` workspace standards. Keep all system documents (`AGENTS.md`, `README.md`, `.ai-factory/*.md`, code comments) in English and operator chat replies in Russian. Before making edits, read `.ai-factory/DESCRIPTION.md`, `.ai-factory/ARCHITECTURE.md`, `.ai-factory/ROADMAP.md`, and `.ai-factory/rules/base.md`. Drive work through the local `.agents/skills/aif-*` / `.claude/skills/aif-*` AI Factory workflows.
+> Map of this project for AI agents. When it and the code disagree, the code is right: say so in your report. Change this file only with the owner's consent.
 
-- `server.ts`, `host.ts`, and `app.tsx` are thin composition roots wiring BB `0.52.0+` (`@get-bb/plugin-sdk@0.6.255`) to `src/modules/` (**Structured Modules**: `handlers -> services -> repositories -> models`, plus `ui/`).
-- `reference/sma/` and `reference/sma-analysis/` are strictly read-only reference archives. Never import from, modify, or include `reference/**` in `tsconfig.json`, `vitest`, `eslint`, or plugin build artifacts.
-- Feature-detect optional `VKirill/bb` (`vk/experimental`) hooks inside `src/modules/core-bridge/` and preserve working stock-BB `0.52.0` fallbacks so clean-slate `test-bench` passes on Linux (`ovh-ci`), macOS (`mini-ci`), and Windows (`win-ci`).
-- Store credentials only in `bb env-catalog` or BB plugin secrets (reference only secret names). Run `npm run typecheck`, `npm test`, and `npm run build` before pushing. Live BB installs are GitHub-only.
-- **Changelog & ADR Discipline (mandatory):** Every behavioral change, bug fix, or release MUST update `CHANGELOG.md` (recording what changed, why / what incident triggered it, and which talks or sources informed it) and add/update an ADR in `docs/adr/` whenever routing, state-machine, review/verification, storage, or autonomy policy changes.
-- BB owns `.bb/chats`; never edit or commit chat history.
-<!-- bb-project-folders:agents:end -->
+## Project Overview
+
+Graph Orchestrator is a BB plugin that takes an owner's request to delivered code: plan, coders in the run's own copy of the project, checks by program, independent reviewers, delivery. It serves any project on Linux, macOS and Windows.
+
+The owner is not a programmer. Chat replies and new screen texts are in Russian; code, comments, commits and documents are in English.
+
+## Tech Stack
+
+- **Language:** TypeScript, strict
+- **Platform:** BB plugin SDK. Stock BB 0.52.0 must keep working; extras of the VK build are optional
+- **Data checks:** Zod
+- **Database:** SQLite through BB
+- **Screens:** React with BB components
+- **Tests:** Vitest, ESLint. Versions are in `package.json`
 
 ## Project Structure
 
-| Entry / Folder | Responsibility |
+```text
+bb-plugin-graph-orchestrator/
+├── src/
+│   ├── contracts/             # calls between hub, project machine and browser, as Zod schemas
+│   ├── shared/                # the logger, which hides secrets
+│   └── modules/
+│       ├── execution-pool/    # a run from start to delivery: stages, cards, own copy, checks, git
+│       ├── pm-room/           # talk with the owner, project setup, settings, cards in chat
+│       ├── memory-hub/        # project notes, lessons and their search
+│       ├── night-reviewer/    # nightly choice of lessons from finished runs
+│       ├── core-bridge/       # what the VK build of BB can do beyond stock BB
+│       ├── dag-engine/        # earlier manual pipeline; its helpers are still shared
+│       ├── spec-planner/      # earlier manual pipeline: specifications and their critics
+│       ├── review-gate/       # earlier manual pipeline: review and verdict
+│       ├── creative-portfolio/ # variants of creative work and their later results
+│       └── growth-packs/      # missing tools, steps only the owner can do, site and ads checks
+├── tests/                     # Vitest, one flat folder
+├── docs/adr/                  # why it is built this way
+├── reference/                 # other people's code, only for reading: never import it
+└── .orchestrator/             # what the plugin keeps about this project: notes and run records
+```
+
+Inside a module calls only go down: `handlers -> services -> repositories -> models`. `models/` decides and does no input or output of its own; `repositories/` reads and writes; `ui/` runs in the browser. Other modules are imported only through their `index.ts`, on the project machine through `server/host.ts`.
+
+## Key Entry Points
+
+| File | Purpose |
 |---|---|
-| `server.ts` | BB hub server entry (`BbPluginApi`): wires typed RPC, agent tools, schedules, and optional `vk` session/lifecycle hooks. |
-| `host.ts` | BB enrolled host worker (`experimental_defineHostEntry`): isolated filesystem, worktree, scratch-merge, and `Zero-Leak` process runner. |
-| `app.tsx` | BB React UI (`definePluginApp`): `Graph Orchestrator` panel, route status, and 3-lane `Evidence Card` review UI. |
-| `src/contracts/` | Shared Zod RPC and host contracts (`server <-> app`, `server <-> host`). |
-| `src/modules/` | `core-bridge`, `dag-engine`, `memory-hub`, `pm-room`, `spec-planner`, `execution-pool`, `review-gate`. |
-| `docs/` | Target architecture blueprint and 20-talk `@aiDotEngineer` research dossier. |
-| `reference/` | Quarantined read-only `sma-framework/sma` snapshot (`53cc3cb`) and scout analyses. |
+| `server.ts` | On the BB hub: the database and agents; reaches a project only through host clients |
+| `host.ts` | On the machine that holds the project: files, git, processes; never the database |
+| `app.tsx` | In the browser: the BB SDK and the typed calls |
+| `src/contracts/rpc.ts`, `src/contracts/host.ts` | Every call browser → hub and hub → machine |
+| `src/modules/execution-pool/models/handoff-state-machine.ts` | What a run does next |
+| `src/modules/execution-pool/models/route-plan.ts` | Which stages a request needs |
+| `src/modules/execution-pool/models/stage-instructions.ts` | What every stage is told |
+| `src/modules/execution-pool/models/handoff-prompts.ts` | How the task of an agent is put together |
+| `src/contracts/stage-result-schemas.ts` | The form in which agents hand in results |
+| `src/modules/execution-pool/server/services/handoff-driver-service.ts` | Carries the decisions out |
+| `src/modules/execution-pool/server/services/run-workspace-service.ts` | The run's own copy of the project |
+| `src/modules/execution-pool/server/services/git-delivery-service.ts` | Delivery |
 
-## Graph Orchestrator Wiki
+The three files at the top only wire things together; new logic goes into a module.
 
-Read on demand: `.orchestrator/wiki/RULES.md` (standing rules), `PRODUCT-MAP.md` (goal, No-Gos), `ARCHITECTURE.md` (module map), `ROADMAP.md` (milestones), `IN-FLIGHT.md` (active work). Engineering ADRs stay in `docs/adr/`.
+## Commands
+
+```bash
+npx vitest run tests/<file>.test.ts              # while working
+npm run typecheck && npm test && npm run build   # before a commit; npm test also runs the linter
+test-bench .                                     # before a release: the pushed commit on clean Linux, macOS, Windows
+```
+
+## Documentation
+
+| Document | Path | Open it when |
+|---|---|---|
+| Decisions | `docs/adr/README.md` | You ask why it is built this way, or change routes, stages, checks or storage |
+| Changelog | `CHANGELOG.md` | You look for the release or incident behind a change |
+| README | `README.md` | You need the list of features |
+| Screens | `../docs/DESIGN.md` | You change anything the owner sees |
+| Rules of all BB plugins | `../AGENTS.md` | You release, install or add a plugin |
+
+`docs/m1-…` to `docs/m7-…` are the plans of the first modules, not today's state.
+
+## AI Context Files
+
+| File | Purpose |
+|---|---|
+| `.orchestrator/wiki/PRODUCT-MAP.md` | The goal and what the product will not do |
+| `.orchestrator/runs/` | One record per delivered run: the request, the findings, why it was built this way |
+| `.ai-factory/ARCHITECTURE.md` | Borders between modules in detail. Its file tree stops at v1.6.0 |
+
+## Agent Rules
+
+**Where a change goes**
+
+- **A new action on the project's machine:** contract in `src/contracts/host.ts`, code in the module's `*-host-repo.ts`, its handler, its client. Test it through the client too: local tests can skip the real path.
+- **A new database field:** for runs and their stages, the column check in `ensureDb()` of `handoff-sqlite-repo.ts`; elsewhere a new statement at the very end of `ALL_MIGRATION_STATEMENTS` in `server.ts`. Never edit or reorder the old ones.
+- **A new setting:** also the code that reads it.
+- **Something only a newer BB or the VK build has:** detect it, in `core-bridge` for the VK build, and keep the stock path working.
+
+**How code is written here**
+
+- Check data with Zod where it enters: call, database, file, agent's answer. Our own shapes are `z.strictObject`. After that, trust the types.
+- Expected trouble on a machine comes back as a value with a sentence that says what to do, not as an exception.
+- An agent's result comes through the form. Its text is read only when there is no form; do not add patterns to that reading.
+- Cut a long text at a whole sentence, and never cut what the reader must act on.
+
+**Mistakes made here more than once**
+
+- **Wrong folder or machine.** A run works on its own host and in its own copy. If either cannot be found, wait or refuse; never take the shared folder or whichever machine is connected.
+- **Undoing git.** Index, HEAD and tracking refs are shared with the owner and other runs. Check before a git step, never undo one afterwards.
+- **No answer taken for an answer.** A step that timed out, was cut short or said nothing is neither a pass nor a defect in the code. Give it its own result.
+- **A limit that exists only in words.** It counts when BB applies it. Claude Code, Codex and others have different tools, so try a changed limit or prompt on each of them.
+- **A wait nobody ends.** A stored wait, retry or owner stop needs the place that clears it. Test what follows `continue`, `advance` and a restart.
+- **Tests that wait for a time.** Wait for the event. A test that fails only under load may show a real defect: find the cause before raising a limit.
+
+**Never**
+
+- Write keys or passwords anywhere in the repository. Name the entry of `bb env-catalog`.
+- Touch `.bb/chats`, or files another person or agent left uncommitted.
+- Install the live plugin from a local folder. Live BB takes releases from GitHub only.
+
+**Tests, commits and records**
+
+- A fixed bug gets a test that fails without the fix. Tests that need git use real git in a folder from `mkdtempSync(path.join(os.tmpdir(), "go-"))`.
+- Commit as `type(module): what is different now`. One change, one commit; do not squash a release into one.
+- The same commit adds the entry in `CHANGELOG.md` with the reason behind it. A change of routes, stages, checks, storage or independence of agents also needs a record in `docs/adr/`; when a fix makes an existing record wrong, correct the record too.
+- Why a line is as it is: `git blame`, then the run or `ADR-…` the commit names; if it names none, search `docs/adr/` and `CHANGELOG.md`.

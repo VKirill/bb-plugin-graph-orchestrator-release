@@ -2,6 +2,7 @@ import type {
   HandoffPipelineRecord,
   HandoffStageThreadRecord,
 } from "@/src/contracts/handoff-schemas";
+import { PAGES_CHANGED, PAGE_WRITE_ATTEMPTS } from "@/src/contracts/pm-schemas";
 import {
   buildPostmortemPatchArtifact,
   collectResolvedFixEpisodes,
@@ -69,10 +70,10 @@ export interface LearningLoopPmHostPort {
   writePmPlanningArtifacts(
     input: {
       workspaceRoot: string;
-      files: Array<{ relPath: string; content: string }>;
+      files: Array<{ relPath: string; content: string; basedOn?: string | null }>;
     },
     options: { hostId: string; timeoutMs?: number },
-  ): Promise<{ ok: boolean; writtenFiles: Array<{ relPath: string }> }>;
+  ): Promise<{ ok: boolean; reasonCode?: string | null; writtenFiles: Array<{ relPath: string }> }>;
 }
 
 export interface LearningLoopServiceDeps {
@@ -123,7 +124,7 @@ export function createLearningLoopService(deps: LearningLoopServiceDeps): Learni
     let episodesRecorded = 0;
     let rulesUpdated = false;
 
-    const filesToWrite: Array<{ relPath: string; content: string }> = [];
+    const patchFiles: Array<{ relPath: string; content: string }> = [];
     const newPreventionRules: string[] = [];
 
     for (const fix of resolvedFixes) {
@@ -135,7 +136,7 @@ export function createLearningLoopService(deps: LearningLoopServiceDeps): Learni
         stageName: fix.stageName,
         nowMs,
       });
-      filesToWrite.push({ relPath: patch.relPath, content: patch.content });
+      patchFiles.push({ relPath: patch.relPath, content: patch.content });
       patchesWritten.push(patch.relPath);
       newPreventionRules.push(patch.preventionRule);
 
@@ -206,57 +207,63 @@ export function createLearningLoopService(deps: LearningLoopServiceDeps): Learni
       // Best-effort episode capture.
     }
 
-    // Update RULES.md, IN-FLIGHT.md, ROADMAP.md and write patch files inside bound workspace.
-    // Not for a run with its own copy: the copy is delivered or gone by now, and edits in the source
-    // folder would be uncommitted changes in the way of the next run. Lessons stay in the database.
-    if (pipeline.workspaceRoot !== null && pipeline.hostId !== null && pipeline.runWorkspace?.mode !== "own") {
-      try {
-        const grounding = await deps.pmHost.inspectRepoGrounding(
-          {
-            workspaceRoot: pipeline.workspaceRoot,
-            maxFiles: 120,
-            disableAstGrep: true,
-          },
-          { hostId: pipeline.hostId, timeoutMs: 15000 },
-        );
-
-        if (newPreventionRules.length > 0) {
-          const nextRules = mergeDistilledRulesIntoMarkdown(
-            grounding.rulesMarkdown ?? null,
-            newPreventionRules,
-            pipeline.title,
-          );
-          filesToWrite.push({ relPath: ".orchestrator/wiki/RULES.md", content: nextRules });
-          rulesUpdated = true;
-          wikiUpdatedFiles.push(".orchestrator/wiki/RULES.md");
-        }
-
-        if (pipeline.status === "completed") {
-          const nextInFlight = updateInFlightWikiAfterDelivery(grounding.inFlightMarkdown ?? null, {
+    /** Makes the pages from what is on disk now. A page that somebody changes in between is not replaced. */
+    const writeRunPages = async (workspaceRoot: string, hostId: string): Promise<string | null> => {
+      const grounding = await deps.pmHost.inspectRepoGrounding(
+        { workspaceRoot, maxFiles: 120, disableAstGrep: true },
+        { hostId, timeoutMs: 15000 },
+      );
+      const pages: Array<{ relPath: string; content: string; basedOn: string | null }> = [];
+      if (newPreventionRules.length > 0) {
+        const rules = grounding.rulesMarkdown ?? null;
+        pages.push({
+          relPath: ".orchestrator/wiki/RULES.md",
+          content: mergeDistilledRulesIntoMarkdown(rules, newPreventionRules, pipeline.title),
+          basedOn: rules,
+        });
+      }
+      if (pipeline.status === "completed") {
+        const inFlight = grounding.inFlightMarkdown ?? null;
+        pages.push({
+          relPath: ".orchestrator/wiki/IN-FLIGHT.md",
+          content: updateInFlightWikiAfterDelivery(inFlight, {
             runId: pipeline.runId,
             title: pipeline.title,
             branchName: deliveryReceipt?.branchName ?? null,
             commitSha: deliveryReceipt?.commitSha ?? null,
             completedAtMs: nowMs,
-          });
-          filesToWrite.push({ relPath: ".orchestrator/wiki/IN-FLIGHT.md", content: nextInFlight });
-          wikiUpdatedFiles.push(".orchestrator/wiki/IN-FLIGHT.md");
-
-          const roadmapMatch = markRoadmapMilestoneDoneIfMatched(
-            grounding.roadmapMarkdown ?? null,
-            pipeline.title,
-          );
-          if (roadmapMatch.updated && roadmapMatch.content !== null) {
-            filesToWrite.push({ relPath: ".orchestrator/wiki/ROADMAP.md", content: roadmapMatch.content });
-            wikiUpdatedFiles.push(".orchestrator/wiki/ROADMAP.md");
-          }
+          }),
+          basedOn: inFlight,
+        });
+        const roadmap = grounding.roadmapMarkdown ?? null;
+        const roadmapMatch = markRoadmapMilestoneDoneIfMatched(roadmap, pipeline.title);
+        if (roadmapMatch.updated && roadmapMatch.content !== null) {
+          pages.push({ relPath: ".orchestrator/wiki/ROADMAP.md", content: roadmapMatch.content, basedOn: roadmap });
         }
+      }
+      const files = [...patchFiles, ...pages];
+      if (files.length === 0) return null;
+      const result = await deps.pmHost.writePmPlanningArtifacts({ workspaceRoot, files }, { hostId, timeoutMs: 20000 });
+      if (!result.ok) {
+        logger.warn("syncWiki", "Pages of the run were not written", {
+          runId: pipeline.runId,
+          reasonCode: result.reasonCode ?? null,
+        });
+        return result.reasonCode ?? "unknown";
+      }
+      rulesUpdated = newPreventionRules.length > 0;
+      wikiUpdatedFiles.push(...pages.map((page) => page.relPath));
+      return null;
+    };
 
-        if (filesToWrite.length > 0) {
-          await deps.pmHost.writePmPlanningArtifacts(
-            { workspaceRoot: pipeline.workspaceRoot, files: filesToWrite },
-            { hostId: pipeline.hostId, timeoutMs: 20000 },
-          );
+    // Update RULES.md, IN-FLIGHT.md, ROADMAP.md and write patch files inside bound workspace.
+    // Not for a run with its own copy: the copy is delivered or gone by now, and edits in the source
+    // folder would be uncommitted changes in the way of the next run. Lessons stay in the database.
+    if (pipeline.workspaceRoot !== null && pipeline.hostId !== null && pipeline.runWorkspace?.mode !== "own") {
+      try {
+        for (let attempt = 1; attempt <= PAGE_WRITE_ATTEMPTS; attempt += 1) {
+          const problem = await writeRunPages(pipeline.workspaceRoot, pipeline.hostId);
+          if (problem !== PAGES_CHANGED) break;
         }
       } catch (error) {
         logger.warn("syncWiki", "Post-run patch/wiki sync skipped gracefully", {

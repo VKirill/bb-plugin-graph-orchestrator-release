@@ -20,10 +20,12 @@ import type {
   InspectRepoGroundingHostInput,
   InspectRepoGroundingHostOutput,
   RepoGroundingAdrFile,
+  PmPlanningArtifactFileInput,
   WritePmPlanningArtifactsHostInput,
   WritePmPlanningArtifactsHostOutput,
   WrittenPmPlanningArtifact,
 } from "@/src/contracts/pm-schemas";
+import { PAGES_CHANGED } from "@/src/contracts/pm-schemas";
 import { canonicalizeWorkspacePaths } from "@/src/modules/dag-engine/server/host";
 import { computeGitBlobSha1FromBytes } from "@/src/modules/memory-hub";
 import { createLogger } from "@/src/shared/logger";
@@ -934,7 +936,7 @@ function planningScopeViolation(fileCount: number): WritePmPlanningArtifactsHost
 function validatePlanningArtifacts(
   canonicalWorkspaceRoot: string,
   input: WritePmPlanningArtifactsHostInput,
-): Array<{ relPath: string; content: string }> | null {
+): PmPlanningArtifactFileInput[] | null {
   const logger = createLogger("RepoGroundingHostRepo");
   const normalizedPaths: string[] = [];
   for (const file of input.files) {
@@ -949,9 +951,9 @@ function validatePlanningArtifacts(
     { workspaceRoot: canonicalWorkspaceRoot, paths: normalizedPaths },
     { logger },
   );
-  const validated: Array<{ relPath: string; content: string }> = [];
+  const validated: PmPlanningArtifactFileInput[] = [];
   for (let index = 0; index < input.files.length; index += 1) {
-    const inputFile = input.files[index] as { relPath: string; content: string };
+    const inputFile = input.files[index]!;
     const lexicalRelPath = normalizedPaths[index] as string;
     const entry = canonicalized.entries[index];
     if (entry === undefined || !entry.ok || entry.repoRelPosixPath === null) {
@@ -965,9 +967,24 @@ function validatePlanningArtifacts(
     ) {
       return null;
     }
-    validated.push({ relPath: canonicalRelPath, content: inputFile.content });
+    validated.push({ ...inputFile, relPath: canonicalRelPath });
   }
   return validated;
+}
+
+function isStillWhatWasSeen(canonicalRoot: string, file: PmPlanningArtifactFileInput): boolean {
+  if (file.basedOn === undefined) {
+    return true;
+  }
+  let current: string;
+  try {
+    current = readFileSync(path.join(canonicalRoot, ...file.relPath.split("/")), "utf8");
+  } catch (error) {
+    // A page that is there and cannot be read was not seen, so it is not replaced either.
+    return file.basedOn === null && (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
+  const unixLines = (text: string) => text.replace(/\r\n?/g, "\n");
+  return file.basedOn !== null && unixLines(current) === unixLines(file.basedOn);
 }
 
 function ensurePlanningParentDirectory(canonicalRoot: string, relPath: string): boolean {
@@ -1033,6 +1050,15 @@ export function writePmPlanningArtifactsOnHost(
   const validatedFiles = validatePlanningArtifacts(canonicalWorkspaceRoot, input);
   if (validatedFiles === null) {
     return planningScopeViolation(input.files.length);
+  }
+
+  // All pages are compared before the first is written, and nothing else runs in between.
+  const changed = validatedFiles.filter((file) => !isStillWhatWasSeen(canonicalWorkspaceRoot, file));
+  if (changed.length > 0) {
+    logger.info("writePmPlanningArtifacts", "Pages changed since they were read; nothing was written", {
+      relPaths: changed.map((file) => file.relPath),
+    });
+    return { ok: false, reasonCode: PAGES_CHANGED, canonicalWorkspaceRoot, writtenFiles: [] };
   }
 
   const writtenFiles: WrittenPmPlanningArtifact[] = [];

@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { z } from "zod";
 import {
+  PAGES_CHANGED,
+  PAGE_WRITE_ATTEMPTS,
   abcOptionIdSchema,
   approveDiscoveryBriefInputSchema,
   discoveryBriefDraftInputSchema,
@@ -21,6 +23,7 @@ import {
   type InspectRepoGroundingHostOutput,
   type PmGetProjectPassportOutput,
   type PmOnboardProjectOutput,
+  type PmPlanningArtifactFileInput,
   type PmRequestAbcChoiceOutput,
   type PmSaveIdeaOrMilestoneOutput,
   type WorldModelSnapshot,
@@ -43,6 +46,7 @@ import {
   decisionRecordCount,
   evaluateDiscoveryGateG1,
   generateOnboardingArtifacts,
+  isWritten,
   parseAdrSummary,
   parseIdeasList,
   parseInFlightMarkdown,
@@ -60,6 +64,43 @@ import type { CodeIntelRepo } from "../repositories/code-intel-repo";
 import type { PmHostCaller } from "../repositories/pm-host-client-repo";
 import type { PmSqliteRepo } from "../repositories/pm-sqlite-repo";
 import type { SettingsService } from "./settings-service";
+
+const RULES_PAGE = ".orchestrator/wiki/RULES.md";
+
+class PagesChangedError extends Error {}
+
+/** Reads, makes and writes the pages anew when somebody changed one of them in between. */
+async function untilPagesAreWritten<T>(attempt: () => Promise<T>): Promise<T> {
+  for (let left = PAGE_WRITE_ATTEMPTS - 1; ; left -= 1) {
+    try {
+      return await attempt();
+    } catch (error) {
+      if (!(error instanceof PagesChangedError) || left === 0) {
+        throw error;
+      }
+    }
+  }
+}
+
+/** Names for each page the text it was made from, so that the host does not replace a newer one. */
+function madeFrom(
+  inspection: InspectRepoGroundingHostOutput,
+  files: readonly { relPath: string; content: string }[],
+): PmPlanningArtifactFileInput[] {
+  const seen = new Map<string, string | null>([
+    [ONBOARDING_WIKI_PATHS.productMap, inspection.productMapMarkdown ?? null],
+    [ONBOARDING_WIKI_PATHS.architecture, inspection.architectureMarkdown ?? null],
+    [ONBOARDING_WIKI_PATHS.roadmap, inspection.roadmapMarkdown ?? null],
+    [ONBOARDING_WIKI_PATHS.ideas, inspection.ideasMarkdown ?? null],
+    [ONBOARDING_WIKI_PATHS.inFlight, inspection.inFlightMarkdown ?? null],
+    [RULES_PAGE, inspection.rulesMarkdown ?? null],
+  ]);
+  return files.map(({ relPath, content }) => {
+    // Setup writes a decision record only where none is.
+    const basedOn = relPath.startsWith(ONBOARDING_WIKI_PATHS.decisionsDir + "/") ? null : seen.get(relPath);
+    return basedOn === undefined ? { relPath, content } : { relPath, content, basedOn };
+  });
+}
 
 export type PmGetWorldModelServiceInput = z.input<typeof pmGetWorldModelInputSchema> & {
   signal?: AbortSignal;
@@ -460,7 +501,17 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     }
   }
 
-  async function onboardProject(input: PmOnboardProjectServiceInput): Promise<PmOnboardProjectOutput> {
+  function writeProblem(what: string, reasonCode: string | null): Error {
+    return reasonCode === PAGES_CHANGED
+      ? new PagesChangedError("Failed to write " + what + ": a page changed meanwhile or cannot be read. Nothing was replaced; try again.")
+      : new Error("Failed to write " + what + ": " + (reasonCode ?? "unknown"));
+  }
+
+  function onboardProject(input: PmOnboardProjectServiceInput): Promise<PmOnboardProjectOutput> {
+    return untilPagesAreWritten(() => onboardOnce(input));
+  }
+
+  async function onboardOnce(input: PmOnboardProjectServiceInput): Promise<PmOnboardProjectOutput> {
     const { signal, ...schemaPayload } = input;
     const parsed = pmOnboardProjectInputSchema.parse(schemaPayload);
     const target = await resolveWorkspaceTarget({ ...parsed, signal });
@@ -479,7 +530,6 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       hasPackageOrBuildManifest: inspection.hasPackageOrBuildManifest,
       productMapExists: inspection.productMapMarkdown !== null,
     });
-    const present = (text: string | null | undefined) => text !== null && text !== undefined && text.trim() !== "";
     const requestedArchitecture = (parsed.targetArchitecture ?? "keep-existing") === "keep-existing" ? null : parsed.targetArchitecture!;
     const artifacts = generateOnboardingArtifacts({
       projectId: parsed.projectId,
@@ -494,7 +544,7 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       importAiFactory: parsed.importAiFactory,
       ...(parsed.initialMilestones === undefined ? {} : { initialMilestones: parsed.initialMilestones }),
       inspection,
-      structureDescribedByAiFactory: parsed.importAiFactory && present(inspection.aiFactoryArchitectureMarkdown) &&
+      structureDescribedByAiFactory: parsed.importAiFactory && isWritten(inspection.aiFactoryArchitectureMarkdown) &&
         requestedArchitecture === null && parsed.stranglerRules === undefined,
       nowMs: nowFn(),
     });
@@ -507,10 +557,10 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       content: skill.content,
     }));
     const rulesFile =
-      inspection.rulesMarkdown !== null && inspection.rulesMarkdown.trim() !== ""
+      isWritten(inspection.rulesMarkdown)
         ? []
         : [{
-            relPath: ".orchestrator/wiki/RULES.md",
+            relPath: RULES_PAGE,
             content: buildDefaultProjectRulesMarkdown({
               productTitle: parsed.productTitle ?? parsed.projectId,
               detectedStacks: inspection.detectedStacks,
@@ -521,15 +571,17 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     const onboardingAdrRelPath = ONBOARDING_WIKI_PATHS.decisionsDir + "/ADR-0001-architecture.md";
     // A second setup must not undo what people and agents corrected since the first one.
     const kept = new Set([
-      ...(present(inspection.productMapMarkdown) ? [ONBOARDING_WIKI_PATHS.productMap as string] : []),
-      ...(present(inspection.architectureMarkdown) ? [ONBOARDING_WIKI_PATHS.architecture] : []),
+      ...(isWritten(inspection.productMapMarkdown) ? [ONBOARDING_WIKI_PATHS.productMap as string] : []),
+      ...(isWritten(inspection.architectureMarkdown) ? [ONBOARDING_WIKI_PATHS.architecture] : []),
+      ...(artifacts.roadmapKept ? [ONBOARDING_WIKI_PATHS.roadmap] : []),
+      ...(isWritten(inspection.ideasMarkdown) ? [ONBOARDING_WIKI_PATHS.ideas] : []),
       ...(inspection.adrFiles.some((file) => file.relPath === onboardingAdrRelPath) ? [onboardingAdrRelPath] : []),
     ]);
     const keptProductMap = kept.has(ONBOARDING_WIKI_PATHS.productMap) ? inspection.productMapMarkdown : null;
     const keptStructure = [
       kept.has(ONBOARDING_WIKI_PATHS.architecture) ? inspection.architectureMarkdown : null,
       ...inspection.adrFiles.filter((file) => file.relPath === onboardingAdrRelPath).map((file) => file.content),
-    ].filter(present).join("\n");
+    ].filter(isWritten).join("\n");
     const notApplied = [
       ...(keptProductMap === null ? [] : [["primaryGoal", parsed.primaryGoal], ...(parsed.noGos ?? []).map((noGo) => ["noGo", noGo])]
         .filter(([, value]) => !keptProductMap.includes(value!))),
@@ -537,6 +589,7 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
         ...(requestedArchitecture === null ? [] : [["targetArchitecture", requestedArchitecture]]),
         ...(parsed.stranglerRules ?? []).map((rule) => ["stranglerRule", rule]),
       ].filter(([, value]) => !keptStructure.includes(value!))),
+      ...artifacts.unlistedMilestones.map((title) => ["initialMilestone", title]),
     ].map(([name, value]) => name + ": " + value);
     const agentsFile = describeAgentsFile(
       await callHost.inspectProjectRules({ workspaceRoot: target.workspaceRoot }, { hostId, signal }).catch((error: unknown) => {
@@ -548,10 +601,10 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     );
     const writeResult = await callHost.writePmPlanningArtifacts({
       workspaceRoot: target.workspaceRoot,
-      files: [...artifacts.files.filter((file) => !kept.has(file.relPath)), ...rulesFile, ...localSkillFiles],
+      files: madeFrom(inspection, [...artifacts.files.filter((file) => !kept.has(file.relPath)), ...rulesFile, ...localSkillFiles]),
     }, { hostId, signal });
     if (!writeResult.ok) {
-      throw new Error("Failed to write onboarding wiki artifacts: " + (writeResult.reasonCode ?? "unknown"));
+      throw writeProblem("onboarding wiki artifacts", writeResult.reasonCode);
     }
     const canonicalWorkspaceRoot = writeResult.canonicalWorkspaceRoot ?? inspection.canonicalWorkspaceRoot;
     try {
@@ -627,7 +680,11 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     return "pending";
   }
 
-  async function saveIdeaOrMilestone(input: PmSaveIdeaOrMilestoneServiceInput): Promise<PmSaveIdeaOrMilestoneOutput> {
+  function saveIdeaOrMilestone(input: PmSaveIdeaOrMilestoneServiceInput): Promise<PmSaveIdeaOrMilestoneOutput> {
+    return untilPagesAreWritten(() => saveIdeaOrMilestoneOnce(input));
+  }
+
+  async function saveIdeaOrMilestoneOnce(input: PmSaveIdeaOrMilestoneServiceInput): Promise<PmSaveIdeaOrMilestoneOutput> {
     const { signal, ...schemaPayload } = input;
     const parsed = pmSaveIdeaOrMilestoneInputSchema.parse(schemaPayload);
     const target = await resolveWorkspaceTarget({ ...parsed, signal });
@@ -652,6 +709,7 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
         nowMs,
       })
       : appendRoadmapMilestoneMarkdown(inspection.roadmapMarkdown, {
+        aiFactoryRoadmapMarkdown: inspection.aiFactoryRoadmapMarkdown,
         title: parsed.title,
         ...(parsed.summary === undefined ? {} : { summary: parsed.summary }),
         status: milestoneStatusFromInput(parsed.status),
@@ -660,10 +718,10 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       });
     const writeResult = await callHost.writePmPlanningArtifacts({
       workspaceRoot: target.workspaceRoot,
-      files: [{ relPath, content }],
+      files: madeFrom(inspection, [{ relPath, content }]),
     }, { hostId, signal });
     if (!writeResult.ok) {
-      throw new Error("Failed to write " + parsed.kind + " artifact: " + (writeResult.reasonCode ?? "unknown"));
+      throw writeProblem(parsed.kind + " artifact", writeResult.reasonCode);
     }
     const totalCount = parsed.kind === "idea"
       ? parseIdeasList(content).length
@@ -798,12 +856,19 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
         noGos: worldModel.noGos,
         nowMs: nowFn(),
       });
+      // Only the product map is known to be missing here; what a person wrote on the other pages stays.
+      const existing = new Set([
+        ...(isWritten(inspection.architectureMarkdown) ? [ONBOARDING_WIKI_PATHS.architecture as string] : []),
+        ...(isWritten(inspection.inFlightMarkdown) ? [ONBOARDING_WIKI_PATHS.inFlight] : []),
+        ...inspection.adrFiles.map((file) => file.relPath),
+      ]);
+      const seedFiles = seed.files.filter((file) => !existing.has(file.relPath));
       const writeResult = await callHost.writePmPlanningArtifacts({
         workspaceRoot: target.workspaceRoot,
-        files: seed.files.map((file) => ({ relPath: file.relPath, content: file.content })),
+        files: madeFrom(inspection, seedFiles),
       }, { hostId, signal });
       if (!writeResult.ok) {
-        throw new Error("Failed to write greenfield world-model seed: " + (writeResult.reasonCode ?? "unknown"));
+        throw writeProblem("greenfield world-model seed", writeResult.reasonCode);
       }
       await memoryHubService.syncProjectWiki({
         projectId: parsed.projectId,
@@ -1065,14 +1130,20 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     }
   }
 
-  async function writeApprovedArtifacts(params: {
+  interface ApprovedArtifactsParams {
     brief: DiscoveryBriefRecord;
     evaluation: ReturnType<typeof evaluateDiscoveryGateG1>;
     workspaceRoot: string;
     hostId: string;
     runId: string;
     signal?: AbortSignal;
-  }): Promise<void> {
+  }
+
+  function writeApprovedArtifacts(params: ApprovedArtifactsParams): Promise<void> {
+    return untilPagesAreWritten(() => writeApprovedArtifactsOnce(params));
+  }
+
+  async function writeApprovedArtifactsOnce(params: ApprovedArtifactsParams): Promise<void> {
     const inspection = await callHost.inspectRepoGrounding({
       workspaceRoot: params.workspaceRoot,
       maxFiles: 500,
@@ -1106,10 +1177,10 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     }];
     const writeResult = await callHost.writePmPlanningArtifacts({
       workspaceRoot: params.workspaceRoot,
-      files,
+      files: madeFrom(inspection, files),
     }, { hostId: params.hostId, signal: params.signal });
     if (!writeResult.ok) {
-      throw new Error("Failed to write approved discovery artifacts: " + (writeResult.reasonCode ?? "unknown"));
+      throw writeProblem("approved discovery artifacts", writeResult.reasonCode);
     }
   }
 

@@ -189,6 +189,36 @@ export function registerHandoffCli(bb: BbPluginApi, deps: HandoffCliDeps): void 
           },
         }),
 
+        noted: cliCommand({
+          summary: "List what reviewers noted in earlier finished runs without holding them",
+          options: {
+            project: { type: "string", description: "Filter by BB project ID" },
+            limit: { type: "integer", min: 1, max: 200, default: 20, description: "Number of latest finished runs to read (1-200)" },
+            json: { type: "boolean", description: "Output JSON" },
+          },
+          run({ options }) {
+            const endOp = deps.coreBridgeService.beginOperation("cli.graph-orchestrator.noted");
+            try {
+              const notes = deps.handoffDriverService.listRunNotes({
+                ...(options.project === undefined ? {} : { projectId: options.project }),
+                limit: options.limit ?? 20,
+              });
+              if (options.json) {
+                return { exitCode: 0, stdout: JSON.stringify({ notes }, null, 2) + "\n" };
+              }
+              if (notes.length === 0) {
+                return { exitCode: 0, stdout: "No notes from earlier reviews.\n" };
+              }
+              const lines = notes.map((note) =>
+                note.runId + " | " + (note.files.join(", ") || "no files named") + " | " + note.text.replace(/\s+/g, " "),
+              );
+              return { exitCode: 0, stdout: lines.join("\n") + "\n" };
+            } finally {
+              endOp();
+            }
+          },
+        }),
+
         pause: cliCommand({
           summary: "Pause a running handoff pipeline",
           positionals: [{ name: "runId", description: "Handoff run ID", required: true }] as const,

@@ -58,6 +58,7 @@ import {
   stableHandoffThreadKey,
   stageResultAccepted,
   notedFindings,
+  numbersOfNoted,
   stageResultProblems,
   stageResultShapeProblems,
   tasksByFinding,
@@ -88,6 +89,7 @@ import {
   type DeliveryOperation,
 } from "../../models/delivery-recovery";
 import { openWork, stoppedWork, type OpenWork } from "../../models/open-work";
+import { byFinishDesc, collectRunNotes, describeNotesOnFiles, notesOnFiles, type RunNote } from "../../models/run-notes";
 import { hasFilesToTakeOut } from "../../models/set-aside";
 import type { PreparedRunWorkspace, PrepareRunWorkspaceInput, RestoredFiles } from "./run-workspace-service";
 import type { ExecutionPoolService } from "./execution-pool-service";
@@ -178,6 +180,8 @@ export interface HandoffDriverService {
   handleParentThreadDeleted(input: { threadId: string }): Promise<{ cleanedPipelines: number }>;
   getStatus(input: HandoffGetStatusCallInput): HandoffGetStatusOutput;
   listPipelines(input?: HandoffListPipelinesCallInput): HandoffListPipelinesOutput;
+  /** The notes reviewers left in the last `limit` finished runs. */
+  listRunNotes(input: { projectId?: string; limit: number }): RunNote[];
   pauseOrResume(input: HandoffPauseOrResumeCallInput): Promise<HandoffPauseOrResumeOutput>;
   continuePipeline(input: { runId: string }): Promise<HandoffPauseOrResumeOutput>;
   "continue"(input: { runId: string }): Promise<HandoffPauseOrResumeOutput>;
@@ -843,7 +847,7 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
       ? stageThreads.filter(record => record.stage === "spec_architect").at(-1)
       : undefined;
     const reviews = new Map([...formsOf(stageThreads.filter(({ stage }) => stage === "review_fanout"))]
-      .map(([threadId, form]) => [threadId, { tasksByFinding: tasksByFinding(form), noted: notedFindings(form) }] as const));
+      .map(([threadId, form]) => [threadId, { tasksByFinding: tasksByFinding(form), noted: notedFindings(form), notedNumbers: numbersOfNoted(form) }] as const));
     const planCheckedByForm = lastPlan !== undefined && handoffRepo.readStageResult(lastPlan.threadId).result !== null;
     return planNextHandoffTransition(
       pipeline,
@@ -1783,6 +1787,7 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
         ...(pipeline.routePlan === null || pipeline.routePlan === undefined
           ? []
           : [explainRoutePlan(pipeline.routeKind, pipeline.routePlan, pipeline.waveTasks.length)]),
+        ...(fromCards ? earlierNotesOn(pipeline.projectId, startTasks.flatMap(task => task.ownsPaths)) : []),
       ];
       return {
         ok: true,
@@ -2035,6 +2040,31 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
       ...(parsed.status === undefined ? {} : { status: parsed.status }),
       limit: parsed.limit,
     });
+  }
+
+  function listRunNotes({ projectId, limit }: { projectId?: string; limit: number }): RunNote[] {
+    // The repository orders by start, so a limit there would drop a run that started early and finished last.
+    const finished = (["completed", "failed"] as const)
+      .flatMap(status => handoffRepo.listPipelines({
+        ...(projectId === undefined ? {} : { projectId }), status, limit: Number.MAX_SAFE_INTEGER,
+      }))
+      .sort(byFinishDesc)
+      .slice(0, limit);
+    return collectRunNotes(finished.map((pipeline) => ({
+      pipeline,
+      forms: [...formsOf(handoffRepo.listStageThreads(pipeline.pipelineId).filter(({ stage }) => stage === "review_fanout")).values()],
+    })));
+  }
+
+  /** What the last 20 finished runs noted on these files. A start never fails for it. */
+  function earlierNotesOn(projectId: string, ownsPaths: readonly string[]): string[] {
+    try {
+      const text = describeNotesOnFiles(notesOnFiles(listRunNotes({ projectId, limit: 20 }), ownsPaths));
+      return text === null ? [] : [text];
+    } catch (error) {
+      logger.warn("startPipeline", "Notes of earlier reviews were not read", { projectId, error: normalizeError(error) });
+      return [];
+    }
   }
 
   async function pauseOrResume(input: HandoffPauseOrResumeCallInput): Promise<HandoffPauseOrResumeOutput> {
@@ -3113,6 +3143,7 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
     handleParentThreadDeleted,
     getStatus,
     listPipelines,
+    listRunNotes,
     pauseOrResume,
     continuePipeline,
     continue: continuePipeline,

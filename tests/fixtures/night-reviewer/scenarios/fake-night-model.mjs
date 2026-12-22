@@ -107,9 +107,10 @@ const type = promptType(systemPrompt);
 const scenario = readScenario(process.env.NIGHT_REVIEW_SCENARIO_FILE);
 const rules = Array.isArray(scenario.rules) ? scenario.rules : [];
 const logPath = process.env.NIGHT_REVIEW_MODEL_LOG_FILE;
-const priorEntries = logPath && fs.existsSync(logPath)
-  ? fs.readFileSync(logPath, "utf8").split("\n").filter((line) => line.trim().length > 0).map((line) => JSON.parse(line))
-  : [];
+// Several of these run at once: the last line may still be half written by another one.
+const logText = logPath && fs.existsSync(logPath) ? fs.readFileSync(logPath, "utf8") : "";
+const priorEntries = logText.slice(0, logText.lastIndexOf("\n") + 1)
+  .split("\n").filter((line) => line.trim().length > 0).map((line) => JSON.parse(line));
 const entry = rules.find((rule) => rule && typeof rule === "object" && matches(rule, type, stdin, priorEntries)) ?? { mode: "ok" };
 const mode = typeof entry.mode === "string" ? entry.mode : "ok";
 const index = priorEntries.length;

@@ -59,6 +59,10 @@ export interface GeneratedOnboardingArtifacts {
   inFlightMarkdown: string;
   adrMarkdown: string;
   importedFromAiFactory: boolean;
+  /** A roadmap of ours existed, so `roadmapMarkdown` is that page unchanged. */
+  roadmapKept: boolean;
+  /** Asked initialMilestones that neither roadmap holds, when ours is kept. */
+  unlistedMilestones: string[];
 }
 
 export interface BuildProjectPassportParams {
@@ -96,6 +100,8 @@ export interface MilestoneAppendInput {
   status?: RoadmapMilestoneSummary["status"];
   projectId?: string;
   nowMs?: number;
+  /** Its numbers are taken when our roadmap links to it. */
+  aiFactoryRoadmapMarkdown?: string | null;
 }
 
 const DEFAULT_SUMMARY_CHARS = 280;
@@ -234,13 +240,18 @@ export function extractTargetArchitecture(architectureMarkdown: string | null): 
   return normalizeArchitecturePatternLabel(targetSection);
 }
 
+const MILESTONE_ID_PREFIX = /^(?:M|MS|milestone)[\s_-]*\d+\s*[:\-–—]?\s*/i;
+
+function stripMilestoneStatus(text: string): string {
+  return text
+    .replace(/\s+\((?:in progress|in_progress|active|done|complete|completed)\)\s*$/i, "")
+    .replace(/\s+\((?:status|created)(?::|\s).*$/i, "");
+}
+
 function cleanMilestoneTitle(rawText: string): string {
-  let text = stripMarkdownInline(rawText);
-  text = text.replace(/^((?:M|MS|milestone)[\s_-]*\d+)\s*[:\-–—]?\s*/i, "");
+  let text = stripMarkdownInline(rawText).replace(MILESTONE_ID_PREFIX, "");
   text = text.replace(/\s+[—–-]\s+.*$/, "");
-  text = text.replace(/\s+\((?:in progress|in_progress|active|done|complete|completed)\)\s*$/i, "");
-  text = text.replace(/\s+\((?:status|created)(?::|\s).*$/i, "");
-  return text.trim() || "Untitled milestone";
+  return stripMilestoneStatus(text).trim() || "Untitled milestone";
 }
 
 function milestoneStatus(marker: string, text: string): RoadmapMilestoneSummary["status"] {
@@ -260,12 +271,9 @@ function milestoneStatus(marker: string, text: string): RoadmapMilestoneSummary[
   return "pending";
 }
 
-function extractMilestoneId(text: string, fallbackIndex: number): string {
+function writtenMilestoneId(text: string): string | null {
   const match = text.match(/\b(?:M|MS|milestone)[\s_-]*(\d+)\b/i);
-  if (match?.[1] !== undefined) {
-    return "M" + String(Number(match[1]));
-  }
-  return "M" + String(fallbackIndex + 1);
+  return match?.[1] === undefined ? null : "M" + String(Number(match[1]));
 }
 
 function parseRoadmapCheckboxLine(line: string): { marker: string; text: string } | null {
@@ -296,15 +304,22 @@ export function parseRoadmapMilestones(markdown: string | null): RoadmapMileston
   if (markdown === null) {
     return [];
   }
-  const lines = linesInLevelTwoSection(stripLeadingFrontmatter(markdown).split("\n"), "Milestones");
+  const rows = linesInLevelTwoSection(stripLeadingFrontmatter(markdown).split("\n"), "Milestones").flatMap((line) => {
+    const parsedLine = parseRoadmapCheckboxLine(line);
+    return parsedLine === null ? [] : [{ line, parsedLine, writtenId: writtenMilestoneId(parsedLine.text) }];
+  });
   const milestones: RoadmapMilestoneSummary[] = [];
   const seen = new Set<string>();
-  for (const line of lines) {
-    const parsedLine = parseRoadmapCheckboxLine(line);
-    if (parsedLine === null) {
-      continue;
+  const written = new Set(rows.map((row) => row.writtenId));
+  const freeId = (): string => {
+    let number = milestones.length + 1;
+    while (written.has("M" + String(number)) || seen.has("M" + String(number))) {
+      number += 1;
     }
-    const id = extractMilestoneId(parsedLine.text, milestones.length);
+    return "M" + String(number);
+  };
+  for (const { line, parsedLine, writtenId } of rows) {
+    const id = writtenId ?? freeId();
     if (seen.has(id)) {
       continue;
     }
@@ -569,6 +584,12 @@ function extractPackageScriptCommands(packageJsonRaw: string | null | undefined)
 }
 
 const AI_FACTORY_STRUCTURE_LINK = "[.ai-factory/ARCHITECTURE.md](../../.ai-factory/ARCHITECTURE.md)";
+const AI_FACTORY_ROADMAP_TARGET = "](../../.ai-factory/ROADMAP.md";
+
+/** The target decides, not the caption: people reword a link and it still leads there. */
+function linksAiFactoryRoadmap(markdown: string | null): boolean {
+  return markdown?.includes(AI_FACTORY_ROADMAP_TARGET) === true;
+}
 
 function renderArchitecturePointer(productTitle: string, mode: "greenfield" | "brownfield"): string {
   return [
@@ -637,70 +658,64 @@ function renderArchitectureBody(params: {
 }
 
 function milestoneLine(title: string, index: number, status: RoadmapMilestoneSummary["status"] = "pending"): string {
-  const cleanTitle = stripMarkdownInline(title).replace(/^M\s*\d+\s*[:\-–—]?\s*/i, "").trim();
   const marker = status === "done" ? "x" : status === "in_progress" ? "~" : " ";
-  return "- [" + marker + "] **M" + String(index + 1) + ": " + (cleanTitle === "" ? title : cleanTitle) + "**";
+  return "- [" + marker + "] **M" + String(index + 1) + ": " + titleWithoutMilestoneId(title) + "**";
 }
 
-function mergeMilestoneLines(
-  existingMarkdown: string | null,
-  initialMilestones: readonly string[],
-  importedMarkdown: string | null = null,
-): string[] {
-  const existingMilestones = parseRoadmapMilestones(existingMarkdown);
-  const lines = existingMilestones.map((milestone) => milestone.rawLine);
-  const existingTitles = new Set(existingMilestones.map((milestone) => milestone.title.toLowerCase()));
-  const existingIds = existingMilestones.map((milestone) => milestone.id);
-  const usedNumericIds = new Set(
-    existingIds
-      .map((id) => id.match(/^M(\d+)$/i)?.[1])
-      .filter((value): value is string => value !== undefined)
-      .map((value) => Number(value)),
-  );
-  let nextIndex = nextNumericId(existingIds, "M") - 1;
-  const normalizedMilestoneTitle = (title: string): string =>
-    stripMarkdownInline(title).replace(/^M\s*\d+\s*[:\-–—]?\s*/i, "").trim().toLowerCase();
-  const rememberTitle = (normalizedTitle: string): void => {
-    if (normalizedTitle !== "") {
-      existingTitles.add(normalizedTitle);
-    }
-  };
-  const appendCanonicalMilestone = (title: string, status: RoadmapMilestoneSummary["status"], normalizedTitle: string): void => {
-    lines.push(milestoneLine(title, nextIndex, status));
-    usedNumericIds.add(nextIndex + 1);
-    rememberTitle(normalizedTitle);
-    nextIndex += 1;
-  };
-  for (const milestone of parseRoadmapMilestones(importedMarkdown)) {
-    const normalizedTitle = normalizedMilestoneTitle(milestone.title);
-    if (normalizedTitle !== "" && existingTitles.has(normalizedTitle)) {
-      continue;
-    }
-    const numericId = Number(milestone.id.slice(1));
-    if (Number.isInteger(numericId) && numericId > 0 && !usedNumericIds.has(numericId)) {
-      lines.push(milestone.rawLine);
-      usedNumericIds.add(numericId);
-      rememberTitle(normalizedTitle);
-      nextIndex = Math.max(nextIndex, numericId);
-      continue;
-    }
-    appendCanonicalMilestone(milestone.title, milestone.status, normalizedTitle);
-  }
-  for (const title of initialMilestones) {
-    const normalizedTitle = normalizedMilestoneTitle(title);
-    if (normalizedTitle !== "" && existingTitles.has(normalizedTitle)) {
-      continue;
-    }
-    appendCanonicalMilestone(title, "pending", normalizedTitle);
-  }
-  return lines;
+function titleWithoutMilestoneId(title: string): string {
+  const plain = stripMarkdownInline(title);
+  return plain.replace(MILESTONE_ID_PREFIX, "").trim() || plain;
 }
+
+/** Pages written before v1.16 can carry two numbers in a row: ours and the one from the request. */
+const MILESTONE_ID_PREFIXES = new RegExp("^(?:" + MILESTONE_ID_PREFIX.source.slice(1) + ")+", "i");
+
+function normalizedMilestoneTitle(title: string): string {
+  return stripMilestoneStatus(stripMarkdownInline(title).replace(MILESTONE_ID_PREFIXES, "")).trim().toLowerCase();
+}
+
+function milestoneText(milestone: RoadmapMilestoneSummary): string {
+  return parseRoadmapCheckboxLine(milestone.rawLine)?.text ?? milestone.title;
+}
+
+/** The title drops what follows a dash, so a held milestone is known by its whole text and its bold name too. */
+function heldMilestoneNames(milestone: RoadmapMilestoneSummary): string[] {
+  const text = milestoneText(milestone);
+  const bold = text.match(/\*\*(.+?)\*\*/)?.[1];
+  return [milestone.title.toLowerCase(), ...[text, ...(bold === undefined ? [] : [bold])].map(normalizedMilestoneTitle)];
+}
+
+/** The given titles that none of the milestones carries, each once. */
+function unheldMilestoneTitles(held: readonly RoadmapMilestoneSummary[], titles: readonly string[]): string[] {
+  const seen = new Set(held.flatMap(heldMilestoneNames));
+  return titles.filter((title) => {
+    const normalizedTitle = normalizedMilestoneTitle(title);
+    if (normalizedTitle === "") {
+      return true;
+    }
+    if (seen.has(normalizedTitle)) {
+      return false;
+    }
+    seen.add(normalizedTitle);
+    return true;
+  });
+}
+
+/** Lines of a new roadmap. What the linked roadmap holds is not listed again and its numbers are taken. */
+function firstMilestoneLines(titles: readonly string[], linked: readonly RoadmapMilestoneSummary[]): string[] {
+  const firstIndex = nextNumericId(linked.map((milestone) => milestone.id), "M") - 1;
+  return unheldMilestoneTitles(linked, titles).map((title, offset) => milestoneLine(title, firstIndex + offset));
+}
+
+const AI_FACTORY_ROADMAP_NOTE = "The milestones of AI Factory are in [.ai-factory/ROADMAP.md" + AI_FACTORY_ROADMAP_TARGET +
+  "). Change them there; this list holds only what that file does not.";
 
 function renderRoadmapBody(params: {
   productTitle: string;
   mode: "greenfield" | "brownfield";
   milestoneLines: readonly string[];
   aiFactoryRoadmapMarkdown: string | null;
+  linksAiFactory: boolean;
 }): string {
   const modeLine = params.mode === "greenfield"
     ? "Wave 0 must prove a walking skeleton before broad parallel execution."
@@ -710,20 +725,18 @@ function renderRoadmapBody(params: {
     "",
     modeLine,
     "",
+    ...(params.linksAiFactory
+      ? [AI_FACTORY_ROADMAP_NOTE, ""]
+      : []),
     "## Milestones",
     "",
     params.milestoneLines.length === 0 ? "_No milestones recorded yet._" : params.milestoneLines.join("\n"),
     "",
-    renderImportedExcerpt("Imported `.ai-factory` Roadmap Excerpt", params.aiFactoryRoadmapMarkdown),
+    params.linksAiFactory ? "" : renderImportedExcerpt("Imported `.ai-factory` Roadmap Excerpt", params.aiFactoryRoadmapMarkdown),
   ].join("\n").replace(/\n{4,}/g, "\n\n\n");
 }
 
-function renderIdeasBody(productTitle: string, existingIdeasMarkdown: string | null): string {
-  const ideas = parseIdeasList(existingIdeasMarkdown);
-  const lines = ideas.map((idea) => {
-    const createdAt = idea.createdAt === undefined ? "" : " _(created: " + idea.createdAt + ")_";
-    return "- [" + idea.status + "] **" + idea.id + ":** " + idea.title + createdAt;
-  });
+function renderIdeasBody(productTitle: string): string {
   return [
     "# Ideas: " + productTitle,
     "",
@@ -731,7 +744,7 @@ function renderIdeasBody(productTitle: string, existingIdeasMarkdown: string | n
     "",
     "## Ideas",
     "",
-    lines.length === 0 ? "_No ideas captured yet._" : lines.join("\n"),
+    "_No ideas captured yet._",
     "",
   ].join("\n");
 }
@@ -773,6 +786,11 @@ function hasOwnDecisionRecords(inspection: InspectRepoGroundingHostOutput): bool
     inspection.adrFiles.some((file) => !file.relPath.startsWith(ONBOARDING_WIKI_PATHS.decisionsDir + "/"));
 }
 
+/** Whether a page holds text that somebody may have written. */
+export function isWritten(markdown: string | null | undefined): markdown is string {
+  return typeof markdown === "string" && markdown.trim() !== "";
+}
+
 export function generateOnboardingArtifacts(params: GenerateOnboardingArtifactsParams): GeneratedOnboardingArtifacts {
   const nowMs = params.nowMs ?? 0;
   const inspection = params.inspection;
@@ -799,7 +817,13 @@ export function generateOnboardingArtifacts(params: GenerateOnboardingArtifactsP
   const initialMilestones = params.initialMilestones ?? (params.mode === "greenfield"
     ? ["Prove the walking skeleton end to end"]
     : ["Pilot the target architecture on one vertical slice"]);
-  const milestoneLines = mergeMilestoneLines(existingRoadmap, initialMilestones, aiFactoryRoadmap);
+  const aiFactoryMilestones = parseRoadmapMilestones(aiFactoryRoadmap);
+  const linksAiFactory = aiFactoryMilestones.length > 0;
+  // Like the product map: people write into the roadmap, so a second setup leaves the whole page as it is.
+  const roadmapKept = isWritten(existingRoadmap);
+  const unlistedMilestones = roadmapKept
+    ? unheldMilestoneTitles([...aiFactoryMilestones, ...parseRoadmapMilestones(existingRoadmap)], params.initialMilestones ?? [])
+    : [];
   const importedFromAiFactory = [aiFactoryDescription, aiFactoryArchitecture, aiFactoryRoadmap].some((markdown) => markdown !== null);
 
   let productMapMarkdown = renderProductMapMarkdown({
@@ -840,7 +864,7 @@ export function generateOnboardingArtifacts(params: GenerateOnboardingArtifactsP
     nowMs,
     scopePaths: entryPoints,
   });
-  const roadmapMarkdown = serializeOnboardingPage({
+  const roadmapMarkdown = isWritten(existingRoadmap) ? existingRoadmap : serializeOnboardingPage({
     projectId: params.projectId,
     canonicalSuffix: "roadmap",
     title: "Roadmap: " + productTitle,
@@ -849,18 +873,19 @@ export function generateOnboardingArtifacts(params: GenerateOnboardingArtifactsP
     bodyMarkdown: renderRoadmapBody({
       productTitle,
       mode: params.mode,
-      milestoneLines,
+      milestoneLines: firstMilestoneLines(initialMilestones, aiFactoryMilestones),
       aiFactoryRoadmapMarkdown: aiFactoryRoadmap,
+      linksAiFactory,
     }),
     nowMs,
   });
-  const ideasMarkdown = serializeOnboardingPage({
+  const ideasMarkdown = isWritten(existingIdeas) ? existingIdeas : serializeOnboardingPage({
     projectId: params.projectId,
     canonicalSuffix: "ideas",
     title: "Ideas: " + productTitle,
     relPath: ONBOARDING_WIKI_PATHS.ideas,
     entityType: "project",
-    bodyMarkdown: renderIdeasBody(productTitle, existingIdeas),
+    bodyMarkdown: renderIdeasBody(productTitle),
     nowMs,
   });
   const inFlightMarkdown = params.existingInFlightMarkdown ?? inspection?.inFlightMarkdown ?? renderInFlightMarkdown([], {
@@ -903,6 +928,8 @@ export function generateOnboardingArtifacts(params: GenerateOnboardingArtifactsP
     inFlightMarkdown,
     adrMarkdown,
     importedFromAiFactory,
+    roadmapKept,
+    unlistedMilestones,
   };
 }
 
@@ -1000,18 +1027,21 @@ export function appendIdeaMarkdown(existingMarkdown: string | null, entry: IdeaA
 }
 
 export function appendRoadmapMilestoneMarkdown(existingMarkdown: string | null, entry: MilestoneAppendInput): string {
-  const base = existingMarkdown ?? fallbackWikiPage({
+  const linksAiFactory = parseRoadmapMilestones(entry.aiFactoryRoadmapMarkdown ?? null).length > 0;
+  const base = isWritten(existingMarkdown) ? existingMarkdown : fallbackWikiPage({
     projectId: entry.projectId ?? "unknown-project",
     title: "Roadmap",
     relPath: ONBOARDING_WIKI_PATHS.roadmap,
-    bodyMarkdown: "# Roadmap\n\n## Milestones\n\n",
+    // Without the link the new page would hide the milestones of AI Factory.
+    bodyMarkdown: "# Roadmap\n\n" + (linksAiFactory ? AI_FACTORY_ROADMAP_NOTE + "\n\n" : "") + "## Milestones\n\n",
     nowMs: entry.nowMs ?? 0,
   });
-  const existingMilestones = parseRoadmapMilestones(base);
-  const numericId = nextNumericId(existingMilestones.map((milestone) => milestone.id), "M");
+  const linked = linksAiFactoryRoadmap(base) ? entry.aiFactoryRoadmapMarkdown ?? null : null;
+  const taken = [...parseRoadmapMilestones(base), ...parseRoadmapMilestones(linked)];
+  const numericId = nextNumericId(taken.map((milestone) => milestone.id), "M");
   const status = entry.status ?? "pending";
   const marker = status === "done" ? "x" : status === "in_progress" ? "~" : " ";
-  const title = stripMarkdownInline(entry.title).replace(/^M\s*\d+\s*[:\-–—]?\s*/i, "");
+  const title = titleWithoutMilestoneId(entry.title);
   const summary = entry.summary === undefined || entry.summary.trim() === "" ? "" : " — " + stripMarkdownInline(entry.summary);
   const line = "- [" + marker + "] **M" + String(numericId) + ": " + title + "**" + summary;
   return appendSectionEntry(base, line, /^\s*_No milestones recorded yet\._\s*$/, /^##\s+Milestones\s*$/i);
@@ -1036,6 +1066,25 @@ function inferPassportMode(params: BuildProjectPassportParams, connected: boolea
   return "unknown";
 }
 
+function isSameMilestone(one: RoadmapMilestoneSummary, other: RoadmapMilestoneSummary): boolean {
+  return (one.id === other.id && one.title.toLowerCase() === other.title.toLowerCase()) ||
+    normalizedMilestoneTitle(milestoneText(one)) === normalizedMilestoneTitle(milestoneText(other));
+}
+
+/**
+ * The linked roadmap grows on its own. A milestone that both files hold is shown once, as AI Factory has it. Where
+ * another one takes a number of ours, ours moves past both, so an ID names one.
+ */
+function joinMilestones(
+  linked: readonly RoadmapMilestoneSummary[],
+  ownRows: readonly RoadmapMilestoneSummary[],
+): RoadmapMilestoneSummary[] {
+  const taken = new Set(linked.map((milestone) => milestone.id));
+  const own = ownRows.filter((milestone) => !linked.some((other) => isSameMilestone(milestone, other)));
+  let next = nextNumericId([...linked, ...ownRows].map((milestone) => milestone.id), "M");
+  return [...linked, ...own.map((milestone) => taken.has(milestone.id) ? { ...milestone, id: "M" + String(next++) } : milestone)];
+}
+
 export function buildProjectPassport(params: BuildProjectPassportParams): PmGetProjectPassportOutput {
   const inspection = params.inspection;
   const productMapMarkdown = params.productMapMarkdown ?? inspection?.productMapMarkdown ?? null;
@@ -1048,8 +1097,9 @@ export function buildProjectPassport(params: BuildProjectPassportParams): PmGetP
   const architectureMarkdown = aiFactoryArchitecture !== null && architecturePage?.includes(AI_FACTORY_STRUCTURE_LINK) === true
     ? null : architecturePage;
   const parsedProductMap = parseProductMapMarkdown(productMapMarkdown ?? "");
-  const roadmapSource = roadmapMarkdown ?? aiFactoryRoadmap;
-  const roadmapMilestones = parseRoadmapMilestones(roadmapSource);
+  const roadmapMilestones = linksAiFactoryRoadmap(roadmapMarkdown)
+    ? joinMilestones(parseRoadmapMilestones(aiFactoryRoadmap), parseRoadmapMilestones(roadmapMarkdown))
+    : parseRoadmapMilestones(roadmapMarkdown ?? aiFactoryRoadmap);
   const workspaceRoot = params.workspaceRoot ?? inspection?.canonicalWorkspaceRoot ?? null;
   const connected = params.connected ?? workspaceRoot !== null;
   const onboarded = connected ? (params.onboarded ?? productMapMarkdown !== null) : false;

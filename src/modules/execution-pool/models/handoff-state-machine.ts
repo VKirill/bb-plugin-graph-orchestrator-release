@@ -18,15 +18,13 @@ import {
 } from "@/src/contracts/handoff-schemas";
 import {
   RESEARCH_REPORT_STORED_CHARS,
-  WORK_TYPE_PROFILES,
   boundResearchReport,
   buildHierarchicalStagePrompt,
   highestLabel,
   numberFindings,
-  resolveCriticModelRolesForPipeline,
-  resolveWorkerModelRoleForWorkType,
   type HandoffFinding,
 } from "./handoff-prompts";
+import { WORK_TYPE_PROFILES, resolveCriticModelRolesForPipeline, resolveWorkerModelRoleForWorkType } from "./work-types";
 import {
   classifyStage0Failure,
   isMachineFaultBlocker,
@@ -36,6 +34,7 @@ import {
   stripFindingLabel,
 } from "./autonomy-and-feedback";
 import { changeStayedTiny, classifyRepoPath, normalizeRepoPath, handoffOwnsPathsOverlap, reviewersForRoutePlan, riskTagsOfPaths, riskTierOfRun } from "./route-plan";
+import { WHOLE_CHANGE } from "@/src/contracts/stage-result-schemas";
 import { idsOfSetAside, SET_ASIDE_AFTER_REPAIRS, setAsideCheck, setTasksAside, tasksWithOpenFindings } from "./set-aside";
 import { namesUncheckedParts } from "./stage0-checks";
 import { taskSizeProblems } from "./task-cards";
@@ -168,6 +167,8 @@ export interface HandoffPromptContext {
   blockers?: readonly string[];
   previousFindings?: readonly HandoffFinding[];
   notedFindings?: readonly string[];
+  closedFindings?: readonly HandoffFinding[];
+  unconfirmedFindings?: readonly HandoffFinding[];
   error?: string;
   stage0Summary?: string;
   upstreamStageThreads?: readonly HandoffStageThreadRecord[];
@@ -1257,6 +1258,8 @@ export interface HandoffReviewForm {
   tasksByFinding: ReadonlyMap<string, readonly string[]>;
   /** Findings that hold nothing. */
   noted: readonly string[];
+  /** The numbers of those that were found before and held the run then. */
+  notedNumbers?: readonly string[];
 }
 
 export interface HandoffTransitionRuntimeContext {
@@ -1305,6 +1308,9 @@ function enrichSpawnActionsWithUpstreamContext(
           : given.length > 0 || thread.nodeId !== null
             ? given
             : owedBlockers(action.stage, promptPipeline, upstreamStageThreads, accepted, thread.promptContext?.planRevisionRound);
+        const earlier = action.stage === "fixer" || action.stage === "recovery_architect"
+          ? earlierFindingsOf(promptPipeline, upstreamStageThreads, owed, accepted, runtimeContext.reviews)
+          : null;
         const promptContext: HandoffPromptContext = {
           ...(thread.promptContext ?? {}),
           ...(owed.length > 0 ? { blockers: owed } : {}),
@@ -1319,6 +1325,7 @@ function enrichSpawnActionsWithUpstreamContext(
               }
             : {}),
           notedFindings: notedFindingsFor(action.stage, thread.modelRole, promptPipeline, upstreamStageThreads, runtimeContext.reviews),
+          ...(earlier === null ? {} : { closedFindings: earlier.closed, unconfirmedFindings: earlier.unconfirmed }),
           ...(runtimeContext.projectContextSummary === undefined
             ? {}
             : { projectContextSummary: runtimeContext.projectContextSummary }),
@@ -1555,6 +1562,86 @@ function previousFindingsOf(
   return [];
 }
 
+/** What a finding was called through the run, and who named it the last time. */
+interface FindingTrace {
+  id: string;
+  wordings: string[];
+  lastLook: number;
+  reviewers: string[];
+  tasks: string[];
+}
+
+/**
+ * What became of the findings that are not on the list of this repair. Closed is only what a later review by those who
+ * found it no longer names: a repair that broke off, or whose checks failed, closed nothing. Without the closed ones a
+ * repair cannot see that it meets the same cause again; without the unconfirmed ones it believes they are done.
+ */
+function earlierFindingsOf(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  openNow: readonly string[],
+  acceptedFindingIds: ReadonlySet<string> | undefined,
+  reviews: ReadonlyMap<string, HandoffReviewForm> | undefined,
+): { closed: HandoffFinding[]; unconfirmed: HandoffFinding[] } {
+  const history = pipeline.closingHistory ?? [];
+  const lookAt = (at: { fixRound: number; closingRound: number }): HandoffStageThreadRecord[] =>
+    collectReviewEvidence(stageThreads, { ...pipeline, ...at }).records;
+  const regular = Array.from({ length: pipeline.fixRound + 1 }, (_, round) => lookAt({ fixRound: round, closingRound: 0 }));
+  const looks = [...regular, ...Array.from(
+    { length: Math.max(0, ...history.map(({ round }) => round)) },
+    (_, index) => lookAt({ fixRound: pipeline.fixRound, closingRound: index + 1 }),
+  )];
+
+  const traces = new Map<string, FindingTrace>();
+  const name = (look: number, id: string, text: string): void => {
+    const namedBy = (looks[look] ?? []).flatMap(record => record.blockers
+      .filter(item => splitFindingLabel(item.trim()).text === stripFindingLabel(text))
+      .map(item => ({ record, tasks: reviews?.get(record.threadId)?.tasksByFinding.get(item) ?? [WHOLE_CHANGE] })));
+    const before = traces.get(id);
+    traces.set(id, {
+      id,
+      wordings: uniqueStrings([...(before?.wordings ?? []), text]),
+      lastLook: look,
+      reviewers: uniqueStrings(namedBy.map(({ record }) => record.modelRole)),
+      tasks: uniqueStrings([...(before?.tasks ?? []), ...namedBy.flatMap(({ tasks }) => tasks)]),
+    });
+  };
+  regular.forEach((_, round) => {
+    for (const { id, text } of replayFindings(pipeline, stageThreads, round).findings) name(round, id, text);
+  });
+  for (const { round, openItems } of history) {
+    for (const item of openItems) {
+      const { label, text } = splitFindingLabel(item);
+      // A closing round starts with what the review before it left open.
+      if (label?.startsWith("F") === true) name(regular.length + round - 2, label, text);
+    }
+  }
+
+  const confirmedSince = ({ lastLook, reviewers }: FindingTrace): boolean => looks.slice(lastLook + 1).some(records => {
+    const answered = records.filter(record => record.status === "completed" && !answerIsMissing(record) && record.verdict !== "blocked");
+    return reviewers.length > 0
+      ? reviewers.every(reviewer => answered.some(({ modelRole }) => modelRole === reviewer))
+      : records.length > 0 && answered.length === records.length;
+  });
+  const notedSince = ({ id, wordings, lastLook }: FindingTrace): boolean => looks.slice(lastLook).flat().some(({ threadId }) => {
+    const form = reviews?.get(threadId);
+    return form?.notedNumbers?.includes(id) === true || form?.noted.some(text => wordings.includes(text)) === true;
+  });
+  const left = idsOfSetAside(pipeline);
+  const open = openNow.map(splitFindingLabel);
+  const relevant = [...traces.values()].filter(trace =>
+    !open.some(({ label, text }) => label === trace.id || trace.wordings.includes(text)) &&
+    filterAcceptedFindings(trace.wordings, acceptedFindingIds).suppressed.length === 0 &&
+    !notedSince(trace) &&
+    // The code of a task that left the run is back to its start, so nothing of it was closed.
+    (left.length === 0 || (trace.tasks.length > 0 && !trace.tasks.some(task => task === WHOLE_CHANGE || left.includes(task)))));
+  const unconfirmed = relevant.filter(trace => !confirmedSince(trace));
+  const closed = relevant.filter(trace => confirmedSince(trace) &&
+    !unconfirmed.some(({ wordings }) => wordings.some(text => trace.wordings.includes(text))));
+  const asFinding = ({ id, wordings }: FindingTrace): HandoffFinding => ({ id, text: wordings.at(-1)! });
+  return { closed: closed.map(asFinding), unconfirmed: unconfirmed.map(asFinding) };
+}
+
 /**
  * Findings that hold nothing. The fixer gets those of the review it answers to; a reviewer gets all of its own, so
  * that a rare case does not become a blocker only because it is read a second time.
@@ -1766,9 +1853,15 @@ function owedBlockers(
     const findings = numberedBlockersOfRound(pipeline, stageThreads, before.fixRound, acceptedFindingIds);
     if (findings.length > 0) return findings;
     const checks = failedChecksOf(before, stageThreads).filter(item => !isMachineFaultBlocker(item));
-    return checks.length > 0
-      ? checks
-      : findStageThread(stageThreads, singletonStageKey("fixer", before.fixRound))?.blockers ?? [];
+    if (checks.length > 0) return checks;
+    const reported = findStageThread(stageThreads, singletonStageKey("fixer", before.fixRound))?.blockers ?? [];
+    if (reported.length > 0) return reported;
+    // The repair before this one broke off without a word, so what it was started for is still to be done.
+    for (let round = before.fixRound - 1; round >= 0; round -= 1) {
+      const earlier = numberedBlockersOfRound(pipeline, stageThreads, round, acceptedFindingIds);
+      if (earlier.length > 0) return earlier;
+    }
+    return [];
   }
   return [];
 }

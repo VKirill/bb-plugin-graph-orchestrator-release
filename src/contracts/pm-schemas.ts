@@ -584,9 +584,16 @@ export const pmSaveIdeaOrMilestoneOutputSchema = z.strictObject({
 });
 export type PmSaveIdeaOrMilestoneOutput = z.infer<typeof pmSaveIdeaOrMilestoneOutputSchema>;
 
+/** The reason a write is refused when a page is no longer what the caller had seen. */
+export const PAGES_CHANGED = "pages_changed";
+/** How often a caller reads, makes and writes the pages anew before it gives up. */
+export const PAGE_WRITE_ATTEMPTS = 3;
+
 export const pmPlanningArtifactFileInputSchema = z.strictObject({
   relPath: z.string().min(1),
   content: z.string(),
+  /** The text this content was made from, null for no file. A page that is different by now is not replaced. */
+  basedOn: z.string().nullable().optional(),
 });
 export type PmPlanningArtifactFileInput = z.infer<typeof pmPlanningArtifactFileInputSchema>;
 

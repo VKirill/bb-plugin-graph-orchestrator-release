@@ -26,3 +26,4 @@ Every architectural decision in `bb-plugin-graph-orchestrator` is recorded here 
 | [ADR-015](ADR-015-accepted-cards-do-not-wait.md) | Accepted | Accepted Cards Do Not Wait for a Stuck One | Timings of the first three live runs with cards |
 | [ADR-016](ADR-016-the-effect-decides.md) | Accepted | The Effect of a Finding Decides What Holds a Run | 49 repeated review rounds and 15 judge calls on the live hub, first run with four cards |
 | [ADR-017](ADR-017-collisions-from-live-runs.md) | Accepted | Collision Warnings Come From the Runs That Are at Work | Run `live-collisions-and-reports-20261222` |
+| [ADR-018](ADR-018-a-repair-removes-the-condition.md) | Accepted | A Repair Removes the Condition That Failed | Run `notes-roadmap-english-20261222`, 149 findings of later review rounds, a trial with nine fixers |
