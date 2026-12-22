@@ -22,6 +22,7 @@ import {
   extractComposerWorkspaceTarget,
   type ExtractedComposerWorkspaceTarget,
 } from "./composer-target";
+import { PROJECT_AUDIT_PROMPT, PROJECT_CONNECT_PROMPT } from "./project-setup-prompts";
 
 export const PM_COMPOSER_POPUP_ID = "pm-controls-popup";
 
@@ -437,9 +438,7 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
   const startProjectAudit = useCallback(() => {
     setPanelError("");
     const connected = passportState.passport?.connected === true && passportState.passport.onboarded !== false;
-    const auditPrompt = connected
-      ? "Проведи аудит этого проекта через Graph Orchestrator: проверь AGENTS.md, .ai-factory/, package.json и структуру кода, обнови паспорт и .orchestrator/wiki/ строго на лаконичном английском (для экономии токенов, не затирая существующий AGENTS.md), затем ответь мне на русском с главным риском и следующим шагом."
-      : "Подключи этот проект к Graph Orchestrator. Сначала изучи структуру репозитория, команды сборки/тестов, существующий AGENTS.md и .ai-factory/. Всю системную документацию (.orchestrator/wiki/*, primaryGoal, noGos, initialMilestones, RULES.md, локальные навыки в .agents/skills/ и при необходимости компактный AGENTS.md) пиши строго на лаконичном английском для экономии токенов (существующий хороший AGENTS.md не затирай, только бережно дополняй ссылкой на .orchestrator/wiki/). Мне в чат отвечай на русском.";
+    const auditPrompt = connected ? PROJECT_AUDIT_PROMPT : PROJECT_CONNECT_PROMPT;
     const wasEmpty = composer.isEmpty;
     setHostPopupOpen(composer.key, false);
     props.onClose?.();

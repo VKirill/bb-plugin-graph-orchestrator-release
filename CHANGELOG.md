@@ -6,6 +6,26 @@ Format: `[version] — YYYY-MM-DD` · Every release MUST update this file and re
 
 ---
 
+## [1.13.0] — 2026-12-22
+
+### Why this release exists
+The owner asked whether the reason for a function can still be found after half a year, and why AGENTS.md of this project was poor. A commit named its run, but the request and the findings went away with the run's copy. Project setup never looked at AGENTS.md. See [ADR-014](docs/adr/ADR-014-why-a-line-exists.md).
+
+### Added
+- **Every delivered run leaves a passport** in `.orchestrator/runs/`: the request, the cards, why it was built this way and how each finding ended. The commit names it and lists the cards. Passwords, keys, mail addresses and home folders are taken out, also from the pull request.
+- **Project setup looks at AGENTS.md** and tells the agent what to do: draft it when it is missing, offer a list of corrections when it is there. The file changes only after the owner's yes.
+- **A message when a run made AGENTS.md wrong:** it still names a file the run removed, or does not know a top folder the run added.
+
+### Changed
+- **The project rules come first in the context of every stage** and end at a whole line. They stood last and were cut twice.
+- **Every stage is told that the code is right when a document disagrees with it.**
+- **Where AI Factory already describes the structure, setup only leads there** instead of writing a second description. Two of them had drifted apart in this project.
+
+### Fixed
+- **A second project setup no longer overwrites** the product map, the architecture note and the first decision record. It names what was asked for and is missing in them.
+- **An edit made in the second in which git last read the file is no longer lost.** It was missing from the review and from the delivery.
+- **Long findings no longer push the project rules out of the instructions of a repair.**
+
 ## [1.12.0] — 2026-12-22
 
 ### Why this release exists

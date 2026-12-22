@@ -1,6 +1,7 @@
 import { handoffStageSchema, type HandoffPipelineRecord, type HandoffStage } from "@/src/contracts/handoff-schemas";
 import { STAGE_RESULT_TOOL_NAME, stageResultInputSchema, type StageResult } from "@/src/contracts/stage-result-schemas";
 import { z } from "zod";
+import { CHOOSING_STAGES } from "./handoff-prompts";
 import { planProblems, validateHandoffWaveTaskGraph, type StructuredHandoffVerdict } from "./handoff-state-machine";
 
 /** After this many refusals a plan that is only too large goes through: a slow run is better than none. */
@@ -16,11 +17,14 @@ const DRAFT_STAGES: ReadonlySet<HandoffStage> = new Set(["content_draft", "conte
 
 /** Every stage sees only the fields it may fill in. */
 export function stageResultParameters(stage: HandoffStage): Record<string, unknown> {
-  const shape = stage === "merge_judge"
-    ? stageResultInputSchema.omit({ waveTasks: true }).required({ lane: true })
-    : stage === "spec_architect"
-      ? stageResultInputSchema.omit({ lane: true })
-      : stageResultInputSchema.omit({ lane: true, waveTasks: true });
+  const { lane, waveTasks, why, decisionRecord, ...common } = stageResultInputSchema.shape;
+  const shape = z.strictObject({
+    ...common,
+    ...(stage === "merge_judge" ? { lane: lane.unwrap() } : {}),
+    ...(stage === "spec_architect" ? { waveTasks } : {}),
+    ...(CHOOSING_STAGES.has(stage) ? { why } : {}),
+    ...(stage === "review_fanout" ? { decisionRecord } : {}),
+  });
   return z.toJSONSchema(shape, { io: "input" }) as Record<string, unknown>;
 }
 

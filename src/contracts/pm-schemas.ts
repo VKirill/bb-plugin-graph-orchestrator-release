@@ -426,6 +426,30 @@ export const inspectRepoGroundingHostOutputSchema = z.strictObject({
 });
 export type InspectRepoGroundingHostOutput = z.infer<typeof inspectRepoGroundingHostOutputSchema>;
 
+const rulesCommitSchema = z.string().regex(/^[0-9a-f]{7,64}$/i).optional();
+export const inspectProjectRulesHostInputSchema = z.strictObject({
+  workspaceRoot: z.string().min(1),
+  /** Compare from here instead of the commit the text was last compared with. */
+  since: rulesCommitSchema,
+  /** Read the text and the project as of this commit instead of the folder. */
+  commit: rulesCommitSchema,
+});
+export type InspectProjectRulesHostInput = z.infer<typeof inspectProjectRulesHostInputSchema>;
+
+/** How AGENTS.md of a project stands: its size, and what git knows that the text does not. */
+export const inspectProjectRulesHostOutputSchema = z.strictObject({
+  ok: z.boolean(),
+  error: z.string().nullable(),
+  exists: z.boolean(),
+  lineCount: z.number().int().nonnegative(),
+  byteCount: z.number().int().nonnegative(),
+  overLimit: z.boolean(),
+  comparedWith: z.string().nullable(),
+  goneButNamed: z.array(z.string()),
+  newFolders: z.array(z.string()),
+});
+export type InspectProjectRulesHostOutput = z.infer<typeof inspectProjectRulesHostOutputSchema>;
+
 
 export const targetArchitecturePatternSchema = z.enum([
   "structured-modules",
@@ -509,6 +533,17 @@ export const pmOnboardProjectInputSchema = z.strictObject({
 });
 export type PmOnboardProjectInput = z.infer<typeof pmOnboardProjectInputSchema>;
 
+/** What the project setup found about AGENTS.md. The setup itself never writes that file. */
+export const pmAgentsFileStateSchema = z.strictObject({
+  state: z.enum(["missing", "present", "unknown"]),
+  lineCount: z.number().int().nonnegative(),
+  overLimit: z.boolean(),
+  goneButNamed: z.array(z.string()),
+  newFolders: z.array(z.string()),
+  nextStep: z.string(),
+});
+export type PmAgentsFileState = z.infer<typeof pmAgentsFileStateSchema>;
+
 export const pmOnboardProjectOutputSchema = z.strictObject({
   ok: z.boolean(),
   mode: z.enum(["greenfield", "brownfield"]),
@@ -516,6 +551,11 @@ export const pmOnboardProjectOutputSchema = z.strictObject({
   workspaceRoot: z.string(),
   hostId: z.string(),
   writtenFiles: z.array(z.string()),
+  /** Notes that were there before and were left as they are. */
+  keptFiles: z.array(z.string()),
+  /** What was asked for and what a kept note does not say. */
+  notApplied: z.array(z.string()),
+  agentsFile: pmAgentsFileStateSchema,
   passport: pmGetProjectPassportOutputSchema,
 });
 export type PmOnboardProjectOutput = z.infer<typeof pmOnboardProjectOutputSchema>;

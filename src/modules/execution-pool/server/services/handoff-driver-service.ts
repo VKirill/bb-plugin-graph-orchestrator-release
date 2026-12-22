@@ -40,6 +40,9 @@ import {
   formatNotCheckedLine,
   INFRASTRUCTURE_WAIT_TIMEOUT_MS,
   initialHandoffStageForRoute,
+  missingDecisionRecord,
+  renderRunPassport,
+  runPassportPath,
   MAX_CLOSING_ROUNDS,
   MAX_STAGE_PROMPT_CHARS,
   MAX_INFRASTRUCTURE_INTERRUPTIONS_PER_STAGE_KEY,
@@ -65,7 +68,7 @@ import {
   type HandoffPlannerAction,
   type HandoffPlannerEvent,
 } from "@/src/modules/execution-pool";
-import { stageResultInputSchema, type StageResultOutput } from "@/src/contracts/stage-result-schemas";
+import { stageResultInputSchema, type StageResult, type StageResultOutput } from "@/src/contracts/stage-result-schemas";
 import type { ReviewChange } from "@/src/contracts/run-workspace-schemas";
 import type { CoreBridgeService, ThreadCompletionSnapshot } from "@/src/modules/core-bridge/server";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
@@ -125,6 +128,7 @@ export interface HandoffDriverServiceDeps {
   deliverAndCleanup?: (input: {
     pipeline: HandoffPipelineRecord;
     stageThreads: readonly HandoffStageThreadRecord[];
+    passport?: { path: string; text: string } | null;
   }) => Promise<GitDeliveryReceipt>;
   releaseRunWorkspace?: (pipeline: HandoffPipelineRecord) => Promise<unknown>;
   /** Stores the plan where the stages that judge it can read it in full; throws when that did not work. */
@@ -137,6 +141,8 @@ export interface HandoffDriverServiceDeps {
     pipeline: HandoffPipelineRecord;
     deliveryReceipt: GitDeliveryReceipt | null;
   }) => Promise<{ ok: boolean; summary: string }>;
+  /** What a delivered run left wrong in AGENTS.md, as one sentence for the owner's chat. */
+  checkProjectRules?: (pipeline: HandoffPipelineRecord, commit: string) => Promise<string | null>;
   autonomyLedgerRepo?: AutonomyLedgerSqliteRepo;
   isHostConnected?: (input: {
     hostId: string | null;
@@ -1298,6 +1304,29 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
     });
   }
 
+  function formsOf(stageThreads: readonly HandoffStageThreadRecord[]): Map<string, StageResult> {
+    return new Map(stageThreads.flatMap((thread) => {
+      const { result } = handoffRepo.readStageResult(thread.threadId);
+      return result === null ? [] : [[thread.threadId, result] as const];
+    }));
+  }
+
+  function passportOf(
+    pipeline: HandoffPipelineRecord,
+    stageThreads: readonly HandoffStageThreadRecord[],
+  ): { path: string; text: string } | null {
+    if (pipeline.runWorkspace?.mode !== "own") return null;
+    try {
+      const text = renderRunPassport({ pipeline, stageThreads, forms: formsOf(stageThreads), nowMs: nowFn() });
+      return { path: runPassportPath(pipeline.runId), text };
+    } catch (error) {
+      logger.warn("runPassport", "The work is delivered without its passport", {
+        pipelineId: pipeline.pipelineId, error: normalizeError(error),
+      });
+      return null;
+    }
+  }
+
   async function executeGitDeliveryWithRecovery(
     pipeline: HandoffPipelineRecord,
   ): Promise<{ pipeline: HandoffPipelineRecord; receipt: GitDeliveryReceipt | null; canComplete: boolean }> {
@@ -1311,11 +1340,9 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
         return { receipt: null, error: WORKING_COPY_FAULT_MARKER + ": " + normalizeError(error) };
       }
       try {
+        const stageThreads = handoffRepo.listStageThreads(pipeline.pipelineId);
         return {
-          receipt: await deps.deliverAndCleanup!({
-            pipeline,
-            stageThreads: handoffRepo.listStageThreads(pipeline.pipelineId),
-          }),
+          receipt: await deps.deliverAndCleanup!({ pipeline, stageThreads, passport: passportOf(pipeline, stageThreads) }),
           error: null,
         };
       } catch (error) {
@@ -1398,7 +1425,10 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
             return;
           }
           if (delivery.receipt !== null && !delivery.receipt.skipped) {
-            deliverySummarySuffix = " | " + delivery.receipt.summary;
+            const stageThreads = handoffRepo.listStageThreads(pipeline.pipelineId);
+            const missing = missingDecisionRecord(stageThreads, formsOf(stageThreads));
+            deliverySummarySuffix = " | " + delivery.receipt.summary +
+              (missing === null ? "" : " · a decision record is still missing: " + missing);
           }
         }
         if (action.status === "completed" && deps.verifyPostDelivery !== undefined) {
@@ -1467,6 +1497,21 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
           infrastructureWaitStartedAtByKey.get(action.stageKey),
         );
       }
+    }
+    // A merge also holds what others changed since the start; only the run's own commit speaks about the run.
+    const delivered = latestDeliveryReceipt?.runCommitSha ?? latestDeliveryReceipt?.commitSha;
+    if (pipeline.status === "completed" && delivered) await notifyAboutProjectRules(pipeline, delivered);
+  }
+
+  /** A message of its own: behind the delivery summary the length limit of a notice would cut it off. */
+  async function notifyAboutProjectRules(pipeline: HandoffPipelineRecord, commit: string): Promise<void> {
+    try {
+      const body = await deps.checkProjectRules?.(pipeline, commit);
+      if (body) await executeNotifyParent(pipeline, { type: "notify_parent", level: "warn", title: "AGENTS.md no longer fits", body });
+    } catch (error) {
+      logger.warn("projectRules", "AGENTS.md could not be compared with the delivered commit", {
+        pipelineId: pipeline.pipelineId, error: normalizeError(error),
+      });
     }
   }
 

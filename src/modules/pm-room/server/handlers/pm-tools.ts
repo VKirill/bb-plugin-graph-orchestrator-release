@@ -161,7 +161,7 @@ export function registerPmTools(bb: BbPluginApi, options: PmToolsOptions): void 
 
     bb.agents.registerTool({
       name: "graph_orchestrator_pm_onboard",
-      description: "Connect a project in one click and write the .orchestrator/wiki passport, architecture, roadmap, ideas, in-flight, RULES.md, local .agents/skills/, and ADR onboarding package. Pass primaryGoal, noGos, and initialMilestones in concise English (unless docsLanguage=ru) to save tokens, and preserve any existing rich AGENTS.md.",
+      description: "Connect a project in one click and write the .orchestrator/wiki passport, architecture, roadmap, ideas, in-flight, RULES.md, local .agents/skills/, and ADR onboarding package. Pass primaryGoal, noGos, and initialMilestones in concise English (unless docsLanguage=ru) to save tokens. Notes that already exist are kept; offer the owner what notApplied lists as an edit of them. AGENTS.md is never written: do what agentsFile.nextStep in the answer says.",
       parameters: pmOnboardProjectInputSchema,
       async execute(params, ctx) {
         const caller = extractVkCaller(ctx);

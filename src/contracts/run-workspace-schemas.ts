@@ -158,6 +158,29 @@ export const writeRunPlanHostOutputSchema = z.strictObject({
 });
 export type WriteRunPlanHostOutput = z.infer<typeof writeRunPlanHostOutputSchema>;
 
+/** Folder of the project that keeps one short file per delivered run. */
+export const RUN_PASSPORT_DIR = ".orchestrator/runs";
+
+/** Adds the passport of a run to the checked files. Only git's storage changes, neither the folder nor the index. */
+export const addRunPassportHostInputSchema = z.strictObject({
+  workspacePath: absolutePathSchema,
+  tree: commitSchema,
+  /** Relative to the project folder. */
+  passportPath: z.string().max(200).regex(/^\.orchestrator\/runs\/[A-Za-z0-9_][A-Za-z0-9._-]*\.md$/),
+  text: z.string().min(1).max(8000),
+});
+export type AddRunPassportHostInput = z.infer<typeof addRunPassportHostInputSchema>;
+
+export const addRunPassportHostOutputSchema = z.strictObject({
+  ok: z.boolean(),
+  error: z.string().nullable(),
+  /** The checked files plus the passport; null when this project does not keep passports. */
+  tree: commitSchema.nullable(),
+  /** Relative to the project folder. Another name than the asked one when that name was taken. */
+  passportPath: z.string().nullable(),
+});
+export type AddRunPassportHostOutput = z.infer<typeof addRunPassportHostOutputSchema>;
+
 export const restoreReviewedFilesHostInputSchema = z.strictObject({
   workspacePath: absolutePathSchema,
   /** The tree that was checked and reviewed. */

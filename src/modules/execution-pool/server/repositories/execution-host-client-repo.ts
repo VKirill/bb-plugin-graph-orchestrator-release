@@ -21,6 +21,8 @@ import type {
   RestoreReviewedFilesHostOutput,
   WriteReviewChangeHostInput,
   WriteReviewChangeHostOutput,
+  AddRunPassportHostInput,
+  AddRunPassportHostOutput,
   WriteRunPlanHostInput,
   WriteRunPlanHostOutput,
 } from "@/src/contracts/run-workspace-schemas";
@@ -31,6 +33,7 @@ import {
   runZeroLeakWorkerOnHost,
 } from "./execution-host-repo";
 import {
+  addRunPassportOnHost,
   createRunWorkspaceOnHost,
   inspectRunSourceOnHost,
   removeRunWorkspaceOnHost,
@@ -83,6 +86,10 @@ export interface ExecutionHostCaller {
     input: WriteRunPlanHostInput,
     options: ExecutionHostCallOptions,
   ): Promise<WriteRunPlanHostOutput>;
+  addRunPassport(
+    input: AddRunPassportHostInput,
+    options: ExecutionHostCallOptions,
+  ): Promise<AddRunPassportHostOutput>;
 }
 
 export interface ExecutionHostClientRepoOptions {
@@ -419,6 +426,8 @@ export function createExecutionHostClientRepo(
       (input, call) => client.call("writeReviewChange", input, call)),
     writeRunPlan: hostMethod("writeRunPlan", writeRunPlanOnHost,
       (input, call) => client.call("writeRunPlan", input, call)),
+    addRunPassport: hostMethod("addRunPassport", addRunPassportOnHost,
+      (input, call) => client.call("addRunPassport", input, call)),
     probeWorkerProcess(
       input: ProbeWorkerProcessHostCallInput,
       callOptions: ExecutionHostCallOptions,

@@ -1020,6 +1020,17 @@ export function redactSecrets(text: string): string {
   return REDACTED_SECRETS.reduce((result, pattern) => result.replace(pattern, "[redacted]"), text);
 }
 
+/** The value of `DB_PASSWORD=value` or `password: value1`; the name stays, so the text still says what it was about. */
+const NAMED_CREDENTIAL =
+  /((?:password|passwd|passphrase|secret|token(?!s)|api[_-]?key|access[_-]?key|парол[ьяею])[\w-]*["'`]?(?:=|\s*[:=]\s*(?=["'`]?[^\s"'`,;]*\d))["'`]?)[^\s"'`,;]{4,}/gi;
+const HOME_FOLDER = /(?<![\w.~-])(?:[A-Za-z]:)?[\\/](?:Users|home)[\\/][^\\/\s"'`<>|:]+/g;
+const EMAIL_ADDRESS = /(?<![\w.+-])(?!git@)[\w.+-]+@(?:[\w-]+\.)+[a-z]{2,}(?![\w-])/gi;
+
+/** For text that stays in the history of a project, which may be public. Call it before shortening the text. */
+export function redactForProject(text: string): string {
+  return redactSecrets(text).replace(NAMED_CREDENTIAL, "$1[redacted]").replace(EMAIL_ADDRESS, "[email]").replace(HOME_FOLDER, "~");
+}
+
 export function matchSecretLeakRules(text: string): string[] {
   // ASCII credentials in UTF-16LE/BE have interleaved NULs. Keep the original
   // view too, because NULs in binary data may delimit an ordinary ASCII token.

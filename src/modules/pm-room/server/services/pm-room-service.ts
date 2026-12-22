@@ -30,6 +30,7 @@ import type { DagRunService } from "@/src/modules/dag-engine/server";
 import type { MemoryHubService } from "@/src/modules/memory-hub/server";
 import {
   ONBOARDING_WIKI_PATHS,
+  describeAgentsFile,
   analyzeBrownfieldGrounding,
   appendIdeaMarkdown,
   appendRoadmapMilestoneMarkdown,
@@ -475,6 +476,8 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       hasPackageOrBuildManifest: inspection.hasPackageOrBuildManifest,
       productMapExists: inspection.productMapMarkdown !== null,
     });
+    const present = (text: string | null | undefined) => text !== null && text !== undefined && text.trim() !== "";
+    const requestedArchitecture = (parsed.targetArchitecture ?? "keep-existing") === "keep-existing" ? null : parsed.targetArchitecture!;
     const artifacts = generateOnboardingArtifacts({
       projectId: parsed.projectId,
       ...(parsed.productTitle === undefined ? {} : { productTitle: parsed.productTitle }),
@@ -488,6 +491,8 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       importAiFactory: parsed.importAiFactory,
       ...(parsed.initialMilestones === undefined ? {} : { initialMilestones: parsed.initialMilestones }),
       inspection,
+      structureDescribedByAiFactory: parsed.importAiFactory && present(inspection.aiFactoryArchitectureMarkdown) &&
+        requestedArchitecture === null && parsed.stranglerRules === undefined,
       nowMs: nowFn(),
     });
     const localSkillFiles = recommendProjectLocalSkills(
@@ -510,9 +515,37 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
               targetArchitecture: parsed.targetArchitecture ?? null,
             }),
           }];
+    const onboardingAdrRelPath = ONBOARDING_WIKI_PATHS.decisionsDir + "/ADR-0001-architecture.md";
+    // A second setup must not undo what people and agents corrected since the first one.
+    const kept = new Set([
+      ...(present(inspection.productMapMarkdown) ? [ONBOARDING_WIKI_PATHS.productMap as string] : []),
+      ...(present(inspection.architectureMarkdown) ? [ONBOARDING_WIKI_PATHS.architecture] : []),
+      ...(inspection.adrFiles.some((file) => file.relPath === onboardingAdrRelPath) ? [onboardingAdrRelPath] : []),
+    ]);
+    const keptProductMap = kept.has(ONBOARDING_WIKI_PATHS.productMap) ? inspection.productMapMarkdown : null;
+    const keptStructure = [
+      kept.has(ONBOARDING_WIKI_PATHS.architecture) ? inspection.architectureMarkdown : null,
+      ...inspection.adrFiles.filter((file) => file.relPath === onboardingAdrRelPath).map((file) => file.content),
+    ].filter(present).join("\n");
+    const notApplied = [
+      ...(keptProductMap === null ? [] : [["primaryGoal", parsed.primaryGoal], ...(parsed.noGos ?? []).map((noGo) => ["noGo", noGo])]
+        .filter(([, value]) => !keptProductMap.includes(value!))),
+      ...(keptStructure === "" ? [] : [
+        ...(requestedArchitecture === null ? [] : [["targetArchitecture", requestedArchitecture]]),
+        ...(parsed.stranglerRules ?? []).map((rule) => ["stranglerRule", rule]),
+      ].filter(([, value]) => !keptStructure.includes(value!))),
+    ].map(([name, value]) => name + ": " + value);
+    const agentsFile = describeAgentsFile(
+      await callHost.inspectProjectRules({ workspaceRoot: target.workspaceRoot }, { hostId, signal }).catch((error: unknown) => {
+        logger.warn("onboardProject", "AGENTS.md could not be inspected", {
+          projectId: parsed.projectId, error: error instanceof Error ? error.message : String(error),
+        });
+        return null;
+      }),
+    );
     const writeResult = await callHost.writePmPlanningArtifacts({
       workspaceRoot: target.workspaceRoot,
-      files: [...artifacts.files, ...rulesFile, ...localSkillFiles],
+      files: [...artifacts.files.filter((file) => !kept.has(file.relPath)), ...rulesFile, ...localSkillFiles],
     }, { hostId, signal });
     if (!writeResult.ok) {
       throw new Error("Failed to write onboarding wiki artifacts: " + (writeResult.reasonCode ?? "unknown"));
@@ -539,7 +572,6 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       workspaceRoot: canonicalWorkspaceRoot,
       hostId,
     });
-    const onboardingAdrRelPath = ONBOARDING_WIKI_PATHS.decisionsDir + "/ADR-0001-architecture.md";
     const adrCount = inspection.adrFiles.filter((file) => file.relPath !== onboardingAdrRelPath).length + 1;
     const passport = buildProjectPassport({
       projectId: parsed.projectId,
@@ -549,8 +581,8 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       hostId,
       detectedStacks: inspection.detectedStacks,
       entryPoints: inspection.entryPoints,
-      productMapMarkdown: artifacts.productMapMarkdown,
-      architectureMarkdown: artifacts.architectureMarkdown,
+      productMapMarkdown: kept.has(ONBOARDING_WIKI_PATHS.productMap) ? inspection.productMapMarkdown : artifacts.productMapMarkdown,
+      architectureMarkdown: kept.has(ONBOARDING_WIKI_PATHS.architecture) ? inspection.architectureMarkdown : artifacts.architectureMarkdown,
       roadmapMarkdown: artifacts.roadmapMarkdown,
       ideasMarkdown: artifacts.ideasMarkdown,
       aiFactoryDescriptionMarkdown: inspection.aiFactoryDescriptionMarkdown,
@@ -571,6 +603,9 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       workspaceRoot: canonicalWorkspaceRoot,
       hostId,
       writtenFiles: writeResult.writtenFiles.map((file) => file.relPath),
+      keptFiles: [...kept],
+      notApplied,
+      agentsFile,
       passport,
     };
   }

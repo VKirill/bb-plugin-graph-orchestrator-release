@@ -169,7 +169,7 @@ export const handoffStartPipelineInputSchema = z.strictObject({
   workType: handoffWorkTypeSchema.default("backend"),
   title: z.string().min(1).max(240),
   goal: z.string().min(1).max(12000).describe(
-    "The whole request: result, done-when points, known source files with paths, limits. Without cards it is one task and fits 2500 characters; with cards it keeps every point of the request and may be longer",
+    "The whole request: result, done-when points, known source files with paths, limits. Without cards it is one task and fits 2500 characters; with cards it keeps every point of the request and may be longer. It stays in the history of the project: no passwords, no personal data",
   ),
   /** Several results in one request: one card each. Coders start at once, without an architect. */
   cards: z.array(handoffTaskCardSchema).min(1).max(60).optional().describe(

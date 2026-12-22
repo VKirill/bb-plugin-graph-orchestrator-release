@@ -29,6 +29,8 @@ import {
   writeWikiPageHostOutputSchema,
 } from "./memory-schemas";
 import {
+  inspectProjectRulesHostInputSchema,
+  inspectProjectRulesHostOutputSchema,
   inspectRepoGroundingHostInputSchema,
   inspectRepoGroundingHostOutputSchema,
   writePmPlanningArtifactsHostInputSchema,
@@ -45,6 +47,8 @@ import {
   restoreReviewedFilesHostOutputSchema,
   writeReviewChangeHostInputSchema,
   writeReviewChangeHostOutputSchema,
+  addRunPassportHostInputSchema,
+  addRunPassportHostOutputSchema,
   writeRunPlanHostInputSchema,
   writeRunPlanHostOutputSchema,
 } from "./run-workspace-schemas";
@@ -190,6 +194,10 @@ export const execHostEndpoints = {
     input: writeRunPlanHostInputSchema,
     output: writeRunPlanHostOutputSchema,
   },
+  addRunPassport: {
+    input: addRunPassportHostInputSchema,
+    output: addRunPassportHostOutputSchema,
+  },
 } as const;
 
 export const execHostContract = defineRpcContract(execHostEndpoints);
@@ -258,6 +266,10 @@ const m4HostEndpoints = {
   inspectRepoGrounding: {
     input: inspectRepoGroundingHostInputSchema,
     output: inspectRepoGroundingHostOutputSchema,
+  },
+  inspectProjectRules: {
+    input: inspectProjectRulesHostInputSchema,
+    output: inspectProjectRulesHostOutputSchema,
   },
   writePmPlanningArtifacts: {
     input: writePmPlanningArtifactsHostInputSchema,

@@ -29,6 +29,7 @@ import {
   registerDagTools,
 } from "@/src/modules/dag-engine/server";
 import {
+  composeProjectContext,
   resolveStage0EnvironmentWorkspace,
   reviewRoundOf,
   runStage0DeterministicChecks,
@@ -88,7 +89,7 @@ import {
   registerMemoryTools,
   registerPlaybookDreamerTools,
 } from "@/src/modules/memory-hub/server";
-import { buildDialogModeInstructions } from "@/src/modules/pm-room";
+import { buildDialogModeInstructions, projectRulesNotice } from "@/src/modules/pm-room";
 import {
   PM_ONBOARDING_TOOL_NAMES,
   PM_ROOM_MIGRATION_STATEMENTS,
@@ -739,16 +740,18 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
       } catch {
         // M8 gene bank lookup is best-effort.
       }
+      let rulesMarkdown: string | null = null;
       try {
-        const warmup = await learningLoopService.buildProjectWarmupContext(pipeline);
-        if (warmup !== null) {
-          sections.push(warmup);
+        const warmup = await learningLoopService.readProjectWarmup(pipeline);
+        rulesMarkdown = warmup.rulesMarkdown;
+        // Ahead of the passport: what did not work before must not be what the limit drops.
+        if (warmup.deadEnds !== null) {
+          sections.unshift(warmup.deadEnds);
         }
       } catch {
         // Warmup context is best-effort.
       }
-      const joined = sections.join("\n\n").trim();
-      return joined === "" ? null : joined.slice(0, 2400);
+      return composeProjectContext({ rulesMarkdown, sections });
     },
     prepareRunWorkspace: (input) => runWorkspaceService.prepare(input),
     deliverAndCleanup: (input) => gitDeliveryService.deliverAndCleanup(input),
@@ -756,6 +759,12 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     writePlan: (pipeline) => runWorkspaceService.writePlan(pipeline),
     restoreReviewedFiles: (pipeline, tree) => runWorkspaceService.restoreReviewedFiles(pipeline, tree),
     findUncheckedFiles: (pipeline, tree) => runWorkspaceService.findUncheckedFiles(pipeline, tree),
+    checkProjectRules: async (pipeline, commit) => {
+      const { mode, sourcePath, baseCommit } = pipeline.runWorkspace ?? { mode: "shared", sourcePath: null, baseCommit: null };
+      if (mode !== "own" || sourcePath === null || baseCommit === null || pipeline.hostId === null) return null;
+      return projectRulesNotice(await pmHostClientRepo.inspectProjectRules(
+        { workspaceRoot: sourcePath, since: baseCommit, commit }, { hostId: pipeline.hostId, timeoutMs: 40_000 }));
+    },
     autonomyLedgerRepo,
     onPipelineSettled: (input) => learningLoopService.recordRunLearningAndSyncWiki(input),
     nowFn,

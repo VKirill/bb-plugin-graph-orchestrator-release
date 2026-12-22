@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
 import {
-  copyFile, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, unlink, writeFile,
+  copyFile, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, unlink, utimes, writeFile,
 } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -14,6 +14,7 @@ import {
   removeRunWorkspaceHostInputSchema,
   restoreReviewedFilesHostInputSchema,
   writeReviewChangeHostInputSchema,
+  addRunPassportHostInputSchema,
   writeRunPlanHostInputSchema,
   type CreateRunWorkspaceHostInput,
   type CreateRunWorkspaceHostOutput,
@@ -26,6 +27,8 @@ import {
   type ReviewChangeFile,
   type WriteReviewChangeHostInput,
   type WriteReviewChangeHostOutput,
+  type AddRunPassportHostInput,
+  type AddRunPassportHostOutput,
   type WriteRunPlanHostInput,
   type WriteRunPlanHostOutput,
   RUN_FILES_DIR,
@@ -257,6 +260,16 @@ export async function inspectRunSourceOnHost(
 }
 
 /**
+ * Git reads a file again when it is not older than the index: an edit of the same size within the same second
+ * changes nothing else that git compares. A copy with a new date would switch that off and lose the edit.
+ */
+async function copyIndex(from: string, to: string): Promise<void> {
+  const written = Math.floor((await stat(from)).mtimeMs / 1000);
+  await copyFile(from, to);
+  await utimes(to, written, written);
+}
+
+/**
  * Lets `work` use a throwaway index that holds the whole content of a working folder: committed,
  * changed and new files, minus what .gitignore excludes and `leaveOut` names. The real index is untouched.
  */
@@ -270,7 +283,7 @@ async function withFolderIndex<T>(
   const indexFile = path.join(gitDir, "graph-orchestrator-index-" + randomBytes(6).toString("hex"));
   const call = { signal, env: { GIT_INDEX_FILE: indexFile } };
   try {
-    const copied = await copyFile(path.join(gitDir, "index"), indexFile).then(() => true, () => false);
+    const copied = await copyIndex(path.join(gitDir, "index"), indexFile).then(() => true, () => false);
     if (!copied) await git(repoRoot, ["read-tree", "HEAD"], call);
     await git(repoRoot, ["add", "-A", "--", ".", ...leaveOut.map((file) => ":(top,exclude,literal)" + file)], call);
     return await work(call);
@@ -959,6 +972,56 @@ export async function writeRunPlanOnHost(
     return { ok: true, error: null };
   } catch (error) {
     return { ok: false, error: errorText(error) };
+  }
+}
+
+/**
+ * Adds the passport to the checked files as a new tree and leaves the folder as it is. A project without
+ * the folder `.orchestrator`, or one whose git ignores the passports, does not keep them.
+ */
+export async function addRunPassportOnHost(
+  input: AddRunPassportHostInput,
+  options: RunWorkspaceHostOptions = {},
+): Promise<AddRunPassportHostOutput> {
+  const { workspacePath, passportPath, text, ...parsed } = addRunPassportHostInputSchema.parse(input);
+  const call = { signal: options.signal };
+  try {
+    const copyRoot = (await git(workspacePath, ["rev-parse", "--show-toplevel"], call)).replace(/\r?\n$/, "");
+    if (await readRunMeta(copyRoot, call) === null) throw new GitError("the folder was not created by the orchestrator");
+    const prefix = (await git(workspacePath, ["rev-parse", "--show-prefix"], call)).replace(/\r?\n$/, "");
+    const kept = await git(copyRoot, ["ls-tree", "-z", parsed.tree, "--", prefix + ".orchestrator"], call);
+    const ignored = await runGit(copyRoot, ["check-ignore", "--quiet", "--no-index", "--", prefix + passportPath], call);
+    if (kept === "" || ignored.code === 0) return { ok: true, error: null, tree: null, passportPath: null };
+
+    // A file of that name stays, unless it is the passport of this very run.
+    const runLine = /^- Run: `[^`]+`/m.exec(text)?.[0] ?? null;
+    const isFree = async (name: string): Promise<boolean> => {
+      if ((await git(copyRoot, ["ls-tree", "-z", parsed.tree, "--", prefix + name], call)) === "") return true;
+      const present = await runGit(copyRoot, ["cat-file", "blob", parsed.tree + ":" + prefix + name], call);
+      return present.code === 0 && runLine !== null && present.stdout.includes(runLine);
+    };
+    let freePath: string | null = null;
+    for (let number = 1; number <= 9 && freePath === null; number += 1) {
+      const name = number === 1 ? passportPath : passportPath.replace(/\.md$/, "-" + String(number) + ".md");
+      if (await isFree(name)) freePath = name;
+    }
+    if (freePath === null) throw new GitError("the name " + passportPath + " is taken");
+
+    const file = path.join(await ensureRunFilesDir(workspacePath), "passport.md");
+    await replaceFile(file, text);
+    const blob = (await git(copyRoot, ["hash-object", "-w", "--no-filters", "--", file], call)).trim();
+    const indexFile = path.join(await gitDirOf(copyRoot, call), "graph-orchestrator-index-" + randomBytes(6).toString("hex"));
+    const own = { ...call, env: { GIT_INDEX_FILE: indexFile } };
+    try {
+      await git(copyRoot, ["read-tree", parsed.tree], own);
+      await git(copyRoot, ["update-index", "--add", "--cacheinfo", "100644," + blob + "," + prefix + freePath], own);
+      return { ok: true, error: null, tree: await writeTree(copyRoot, own), passportPath: freePath };
+    } finally {
+      await unlink(indexFile).catch(() => undefined);
+      await unlink(indexFile + ".lock").catch(() => undefined);
+    }
+  } catch (error) {
+    return { ok: false, error: errorText(error), tree: null, passportPath: null };
   }
 }
 

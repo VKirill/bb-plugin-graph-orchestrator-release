@@ -5,7 +5,7 @@ import type {
   HandoffWorkType,
 } from "@/src/contracts/handoff-schemas";
 import type { GitDeliverySettings } from "@/src/contracts/pm-schemas";
-import { redactSecrets } from "./stage0-checks";
+import { redactForProject } from "./stage0-checks";
 
 export interface GitDeliveryReceipt {
   ok: boolean;
@@ -13,6 +13,8 @@ export interface GitDeliveryReceipt {
   branchName: string | null;
   baseBranch: string | null;
   commitSha: string | null;
+  /** The run's own commit when `commitSha` is the merge that took it into another branch. */
+  runCommitSha?: string | null;
   pushed: boolean;
   prUrl: string | null;
   prCommented: boolean;
@@ -68,10 +70,18 @@ export function buildConventionalCommitMessage(
   routeKind: HandoffRouteKind,
   title: string,
   runId: string,
+  details: { cards?: ReadonlyArray<{ nodeId: string; title: string }>; passportPath?: string | null } = {},
 ): string {
   const type = routeKind === "fix" ? "fix" : routeKind === "docs" ? "docs" : "feat";
-  const singleLineTitle = title.replace(/\s+/g, " ").trim().slice(0, 72) || "autonomous orchestrator update";
-  return `${type}(orchestrator): ${singleLineTitle}\n\nGraph-Orchestrator-Run: ${runId}`;
+  const singleLineTitle = redactForProject(title).replace(/\s+/g, " ").trim().slice(0, 72) || "autonomous orchestrator update";
+  // One card says what the title says already.
+  const cards = (details.cards ?? []).length < 2 ? [] : details.cards!.slice(0, 30)
+    .map((card) => redactForProject(`- ${card.nodeId}: ${card.title.replace(/\s+/g, " ").trim()}`));
+  return [
+    `${type}(orchestrator): ${singleLineTitle}`,
+    ...(cards.length === 0 ? [] : [cards.join("\n")]),
+    `Graph-Orchestrator-Run: ${runId}` + (details.passportPath ? `\nRun-Passport: ${details.passportPath}` : ""),
+  ].join("\n\n");
 }
 
 export function shouldIsolateWorktree(
@@ -116,7 +126,7 @@ export function buildPrBody(input: {
     `- **Branch:** \`${input.branchName}\` → \`${input.baseBranch}\``,
     ``,
     `### Goal`,
-    redactSecrets(input.pipeline.goal).slice(0, 1200),
+    redactForProject(input.pipeline.goal).slice(0, 1200),
     ``,
     `### Verification Ledger`,
   ];
@@ -125,7 +135,7 @@ export function buildPrBody(input: {
     const verdict = stage.verdict ?? stage.status;
     lines.push(`- **${stage.stage}** (\`${modelLabel}\`): \`${verdict}\``);
   }
-  return redactSecrets(lines.join("\n"));
+  return redactForProject(lines.join("\n"));
 }
 
 export function buildPrReviewComment(input: {
@@ -141,8 +151,8 @@ export function buildPrReviewComment(input: {
   for (const stage of input.stageThreads) {
     const actor = stage.model ?? stage.providerId ?? stage.role;
     const verdict = stage.verdict ?? stage.status;
-    const note = redactSecrets(stage.summary ?? "").replace(/\s+/g, " ").trim().slice(0, 140).replace(/\|/g, "\\|") || "—";
+    const note = redactForProject(stage.summary ?? "").replace(/\s+/g, " ").trim().slice(0, 140).replace(/\|/g, "\\|") || "—";
     lines.push(`| \`${stage.stage}\` | \`${actor}\` | **${verdict}** | ${note} |`);
   }
-  return redactSecrets(lines.join("\n"));
+  return redactForProject(lines.join("\n"));
 }

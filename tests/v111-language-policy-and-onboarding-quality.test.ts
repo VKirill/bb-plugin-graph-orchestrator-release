@@ -23,7 +23,7 @@ describe("v1.1.1 language policy (English system docs / Russian chat) and AIF-gr
       { docsLanguage: "en", chatLanguage: "ru" },
     );
     expect(instructions).toContain("strictly in concise English");
-    expect(instructions).toContain("Never overwrite or degrade an existing rich English AGENTS.md");
+    expect(instructions).toContain("Never create or change AGENTS.md without the owner's yes");
     expect(instructions).toContain("plain Russian");
   });
 

@@ -363,6 +363,8 @@ function createHarness(results: HandoffStage0CheckResult[], options: {
   restoreFails?: () => boolean;
   restored?: Array<{ files: string[]; savedAs: string | null }>;
   uncheckedFiles?: () => string[];
+  deliveredCommit?: string;
+  checkProjectRules?: (commit: string) => Promise<string | null>;
 } = {}) {
   const db = new Database(":memory:");
   let now = 1_700_000_000_000;
@@ -411,9 +413,11 @@ function createHarness(results: HandoffStage0CheckResult[], options: {
     findUncheckedFiles: async () => options.uncheckedFiles?.() ?? [],
     deliverAndCleanup: async () => {
       order.push("deliver");
-      return { ok: true, skipped: false, branchName: "feat/run-1100", baseBranch: "main", commitSha: null, pushed: true,
+      return { ok: true, skipped: false, branchName: "feat/run-1100", baseBranch: "main", commitSha: options.deliveredCommit ?? null, pushed: true,
         prUrl: null, cleanedUpWorktree: false, summary: "delivered", error: null } as never;
     },
+    ...(options.checkProjectRules === undefined ? {}
+      : { checkProjectRules: (_pipeline: unknown, commit: string) => options.checkProjectRules!(commit) }),
     nowFn: () => now,
   });
   const { reviewChange: _change, runWorkspace: _workspace, ...input } = makePipeline();
@@ -480,6 +484,26 @@ describe("the driver", () => {
       await harness.driver.handleThreadIdle({ threadId: harness.spawns.at(-1)!.threadId, lastAssistantText: PASS });
       expect(harness.order).toEqual(["restore b", "restore b", "deliver"]);
       expect(harness.pipeline().status).toBe("completed");
+    } finally {
+      harness.close();
+    }
+  });
+
+  it.each([
+    ["tells the owner's chat that the delivered change made AGENTS.md wrong", async (commit: string) => "Correct it after " + commit, "Correct it after abc1234"],
+    ["stays completed and silent when AGENTS.md cannot be compared", async () => { throw new Error("machine went away"); }, null],
+  ])("%s", async (_name, checkProjectRules, expected) => {
+    const harness = createHarness([], { ownCopy: true, deliveredCommit: "abc1234", checkProjectRules });
+    try {
+      await harness.driver.reconcileRunningPipelines();
+      for (const reviewer of [...harness.spawns]) {
+        await harness.driver.handleThreadIdle({ threadId: reviewer.threadId, lastAssistantText: PASS });
+      }
+      await harness.driver.handleThreadIdle({ threadId: harness.spawns.at(-1)!.threadId, lastAssistantText: PASS });
+      expect(harness.pipeline().status).toBe("completed");
+      const about = harness.notices.filter((notice) => notice.startsWith("AGENTS.md no longer fits: "));
+      expect(about).toEqual(expected === null ? [] : ["AGENTS.md no longer fits: " + expected]);
+      if (expected !== null) expect(harness.notices.at(-1)).toBe(about[0]);
     } finally {
       harness.close();
     }

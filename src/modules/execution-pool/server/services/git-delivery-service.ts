@@ -7,7 +7,7 @@ import {
   buildFeatureBranchName,
   buildPrBody,
   buildPrReviewComment,
-  redactSecrets,
+  redactForProject,
   reviewedTreeToKeep,
   shouldAutoCleanupWorktreeAfterDelivery,
   TRANSIENT_GIT_STEP_MARKER,
@@ -19,11 +19,13 @@ import type { ExecutionHostCaller } from "../repositories/execution-host-client-
 export interface DeliverPipelineInput {
   pipeline: HandoffPipelineRecord;
   stageThreads: readonly HandoffStageThreadRecord[];
+  /** Goes into the commit of a run with its own copy, when the project keeps passports. */
+  passport?: { path: string; text: string } | null;
 }
 
 export interface GitDeliveryServiceDeps {
   coreBridgeService: Partial<Pick<CoreBridgeService, "resolveEnvironmentWorkspace">>;
-  hostCaller: Pick<ExecutionHostCaller, "runZeroLeakWorker"> & Partial<Pick<ExecutionHostCaller, "scanAddedSecrets">>;
+  hostCaller: Pick<ExecutionHostCaller, "runZeroLeakWorker"> & Partial<Pick<ExecutionHostCaller, "scanAddedSecrets" | "addRunPassport">>;
   getGitDeliverySettings: () => Promise<GitDeliverySettings> | GitDeliverySettings;
   /** Removes the run's own working copy after its work was delivered. */
   releaseRunWorkspace?: (pipeline: HandoffPipelineRecord) => Promise<{ released: boolean; reason: string | null }>;
@@ -159,8 +161,14 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
   }
 
   type GitStepResult = Awaited<ReturnType<typeof runCmd>>;
+  /** The checked files with the passport among them, and its place in the project. */
+  interface AddedPassport {
+    tree: string;
+    path: string;
+  }
+
   type StageAndCommitOutcome =
-    | { kind: "committed"; changedByHooks: string[] }
+    | { kind: "committed"; changedByHooks: string[]; passportMissing: boolean }
     | { kind: "nothing-to-commit" }
     | { kind: "refused"; reason: string }
     | { kind: "commit-failed"; stderr: string; stdout: string };
@@ -195,8 +203,9 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
    * Stages the work in the repository's own index and records it with a plain `git commit`, so the
    * index lock, the hooks and a concurrent commit behave as git defines. The scan reads the exact
    * tree that was staged. With `reviewedTree` exactly the checked files are staged, whatever lies in
-   * the folder by now. Nothing is taken back after a refusal: undoing a shared index or HEAD can
-   * destroy another process's work. Content that a hook or another process adds after the scan is
+   * the folder by now; `passport` is the same with the passport of the run, whose file lies in the folder
+   * before the project's hooks look at the staged files. Nothing else is taken back after a refusal:
+   * undoing a shared index or HEAD can destroy another process's work. Content that a hook or another process adds after the scan is
    * caught by `pushScannedBranch`, the only way out of the machine.
    */
   async function stageScanAndCommit(
@@ -204,13 +213,15 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
     hostId: string,
     commitMsg: string,
     reviewedTree: string | null,
+    passport: AddedPassport | null = null,
   ): Promise<StageAndCommitOutcome> {
+    const commitTree = passport?.tree ?? reviewedTree;
     const oldHead = await resolveOid(workspaceRoot, hostId, "HEAD");
     const fileGate = await scanBeforeStaging(workspaceRoot, hostId, oldHead !== null);
     if (fileGate !== null) {
       return { kind: "refused", reason: fileGate + "; nothing was staged or committed" };
     }
-    const stage = reviewedTree === null ? ["git", "add", "-A"] : ["git", "read-tree", reviewedTree];
+    const stage = commitTree === null ? ["git", "add", "-A"] : ["git", "read-tree", commitTree];
     const stageRes = await runCmd(workspaceRoot, hostId, stage, 15000);
     if (stageRes.exitCode !== 0) {
       throw new Error(gitStepFailure(stage.join(" "), stageRes));
@@ -231,19 +242,33 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
       return { kind: "refused", reason: treeGate + "; nothing was committed and the changes stay staged" };
     }
 
+    const asStaged = async (file: string): Promise<boolean> =>
+      (await runCmd(workspaceRoot, hostId, ["git", "diff-files", "--quiet", "--", file], 10000)).exitCode === 0;
+    if (passport !== null) {
+      await runCmd(workspaceRoot, hostId, ["git", "checkout-index", "-q", "-u", "--", passport.path], 10000);
+    }
     const commitRes = await runCmd(workspaceRoot, hostId, ["git", "commit", "-m", commitMsg], 30000);
     if (commitRes.exitCode !== 0) {
+      // Nobody checked this file, so it does not wait in the folder for the next attempt.
+      if (passport !== null && await asStaged(passport.path)) {
+        await runCmd(workspaceRoot, hostId, ["git", "rm", "-q", "-f", "--", passport.path], 10000);
+      }
       if (commitRes.timedOut || /index\.lock/i.test(commitRes.stderr)) {
         throw new Error(gitStepFailure("git commit", commitRes));
       }
       return { kind: "commit-failed", stderr: commitRes.stderr, stdout: commitRes.stdout };
     }
-    if (reviewedTree === null) return { kind: "committed", changedByHooks: [] };
+    if (reviewedTree === null) return { kind: "committed", changedByHooks: [], passportMissing: false };
     // A second attempt after a failed push must find this commit instead of making another one.
     await runCmd(workspaceRoot, hostId, ["git", "update-ref", deliveredCommitRef(reviewedTree), "HEAD"], 10000);
     // The project's own commit hooks may format files or add some. That is their right, but it is said.
-    const hooks = await runCmd(workspaceRoot, hostId, ["git", "diff", "--name-only", reviewedTree, "HEAD"], 15000);
-    return { kind: "committed", changedByHooks: hooks.exitCode === 0 ? hooks.stdout.split(/\r?\n/).filter(Boolean) : [] };
+    const hooks = await runCmd(workspaceRoot, hostId, ["git", "diff", "--name-only", stagedTree, "HEAD"], 15000);
+    const passportMissing = passport !== null &&
+      (await runCmd(workspaceRoot, hostId, ["git", "cat-file", "-e", "HEAD:./" + passport.path], 10000)).exitCode !== 0;
+    return {
+      kind: "committed", passportMissing,
+      changedByHooks: hooks.exitCode === 0 ? hooks.stdout.split(/\r?\n/).filter(Boolean) : [],
+    };
   }
 
   /**
@@ -513,6 +538,25 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
       ((joined.stderr || joined.stdout).split("\n")[0] || "git did not finish").slice(0, 200) + ")";
   }
 
+  /** A passport is worth a note, never a failed delivery. */
+  async function addPassport(
+    root: string,
+    hostId: string,
+    reviewedTree: string,
+    passport: DeliverPipelineInput["passport"],
+    notes: string[],
+  ): Promise<AddedPassport | null> {
+    if (!passport || deps.hostCaller.addRunPassport === undefined) return null;
+    const { ok, error, tree, passportPath } = await deps.hostCaller.addRunPassport(
+      { workspacePath: root, tree: reviewedTree, passportPath: passport.path, text: passport.text },
+      { hostId, timeoutMs: 60000 },
+    ).catch((fault: unknown) => ({
+      ok: false, error: fault instanceof Error ? fault.message : String(fault), tree: null, passportPath: null,
+    }));
+    if (!ok) notes.push("no run passport was written (" + String(error).slice(0, 160) + ")");
+    return tree === null || passportPath === null ? null : { tree, path: passportPath };
+  }
+
   async function releaseWorkspace(
     pipeline: HandoffPipelineRecord,
     policy: GitDeliverySettings,
@@ -536,7 +580,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
   }
 
   async function deliverAndCleanup(input: DeliverPipelineInput): Promise<GitDeliveryReceipt> {
-    const { pipeline, stageThreads } = input;
+    const { pipeline, stageThreads, passport = null } = input;
     const policy = await deps.getGitDeliverySettings();
     const own = pipeline.runWorkspace?.mode === "own" ? pipeline.runWorkspace : null;
     const reviewedTree = reviewedTreeToKeep(pipeline, stageThreads);
@@ -690,9 +734,13 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
       // Check for uncommitted work and auto-commit when enabled.
       let commitSha: string | null = null;
       let hasUncommittedWork: boolean;
+      // An agent may have committed the work itself. The passport then follows in a commit of its own.
+      let onlyPassport = false;
       if (reviewedTree !== null) {
-        hasUncommittedWork = deliveredCommit === null &&
-          await resolveOid(workspaceRoot, hostId, "HEAD^{tree}") !== reviewedTree;
+        const allCommitted = await resolveOid(workspaceRoot, hostId, "HEAD^{tree}") === reviewedTree;
+        onlyPassport = allCommitted && deliveredCommit === null && policy.autoCommit && own !== null && passport !== null &&
+          await resolveOid(workspaceRoot, hostId, "HEAD^{commit}") !== own.baseCommit;
+        hasUncommittedWork = deliveredCommit === null && (!allCommitted || onlyPassport);
       } else {
         const statusRes = await runCmd(
           workspaceRoot,
@@ -743,7 +791,12 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
           summary: "Auto-commit refused on " + activeBranch + ": " + reason,
           error: reason,
         });
-        const commitMsg = buildConventionalCommitMessage(pipeline.routeKind, pipeline.title, pipeline.runId);
+        const added = own === null || reviewedTree === null
+          ? null
+          : await addPassport(workspaceRoot, hostId, reviewedTree, passport, notes);
+        const commitMsg = buildConventionalCommitMessage(onlyPassport ? "docs" : pipeline.routeKind, pipeline.title, pipeline.runId, {
+          cards: pipeline.waveTasks, passportPath: added?.path,
+        });
         const failCommit = (stderr: string, stdout: string): GitDeliveryReceipt => ({
           ok: false,
           skipped: false,
@@ -769,13 +822,21 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
           if (commitRes.exitCode !== 0) {
             return failCommit(commitRes.stderr, commitRes.stdout);
           }
-        } else {
-          const committed = await stageScanAndCommit(workspaceRoot, hostId, commitMsg, reviewedTree);
-          if (committed.kind === "refused") {
+        } else if (!onlyPassport || added !== null) {
+          const committed = await stageScanAndCommit(workspaceRoot, hostId, commitMsg, reviewedTree, added);
+          const fault = committed.kind === "refused" ? committed.reason
+            : committed.kind === "commit-failed" ? committed.stderr || committed.stdout || "git commit failed" : null;
+          if (onlyPassport && fault !== null) {
+            // The work itself is committed, so a missing passport does not hold it up.
+            await runCmd(workspaceRoot, hostId, ["git", "reset", "-q"], 30000);
+            notes.push("no run passport was written (" + fault.slice(0, 160) + ")");
+          } else if (committed.kind === "refused") {
             return refuseCommit(committed.reason);
-          }
-          if (committed.kind === "commit-failed") {
+          } else if (committed.kind === "commit-failed") {
             return failCommit(committed.stderr, committed.stdout);
+          }
+          if (committed.kind === "committed" && committed.passportMissing) {
+            notes.push("the project's commit hooks took the run passport out, although the commit names it");
           }
           if (committed.kind === "committed" && committed.changedByHooks.length > 0) {
             notes.push("the project's commit hooks changed " + committed.changedByHooks.slice(0, 5).join(", ") +
@@ -795,6 +856,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
       if (headShaRes.exitCode === 0 && headShaRes.stdout !== "") {
         commitSha = headShaRes.stdout;
       }
+      const runCommitSha = commitSha;
 
       const remoteRes = await runCmd(
         workspaceRoot,
@@ -936,7 +998,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
             "--head",
             activeBranch,
             "--title",
-            redactSecrets(pipeline.title).slice(0, 120),
+            redactForProject(pipeline.title).slice(0, 120),
             "--body",
             buildPrBody({ pipeline, stageThreads, branchName: activeBranch, baseBranch: policy.baseBranch }),
             ...(policy.prDraft ? ["--draft"] : []),
@@ -1100,6 +1162,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
         branchName: activeBranch,
         baseBranch: policy.baseBranch,
         commitSha,
+        runCommitSha,
         pushed,
         prUrl,
         prCommented,

@@ -11,6 +11,17 @@ const CROSS_MODULE_DEEP_IMPORT_PATTERN = {
   message: "Cross-module imports must use module barrels (@/src/modules/<mod>, /server, /server/host, or /ui).",
 };
 
+/** Inside a module calls go one way: handlers -> services -> repositories -> models. */
+const upward = (...layers) => ({
+  regex: `(^|/)(${layers.join("|")})(/|$)`,
+  message: "Calls inside a module go one way: handlers -> services -> repositories -> models.",
+});
+
+const REFERENCE_PATTERN = {
+  group: ["**/reference/**", "@/reference/**"],
+  message: "reference/ is a quarantined read-only archive and must never be imported.",
+};
+
 export default [
   {
     ignores: [
@@ -71,6 +82,7 @@ export default [
               ],
               message: "Domain models must remain pure (zero I/O and zero BB SDK runtime imports).",
             },
+            upward("server", "handlers", "services", "repositories", "ui"),
             CROSS_MODULE_DEEP_IMPORT_PATTERN,
           ],
         },
@@ -98,7 +110,34 @@ export default [
               ],
               message: "Move filesystem and process access into a repository.",
             },
+            upward("handlers", "ui"),
             CROSS_MODULE_DEEP_IMPORT_PATTERN,
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["src/modules/*/server/repositories/**/*.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        { patterns: [upward("handlers", "services", "ui"), REFERENCE_PATTERN, CROSS_MODULE_DEEP_IMPORT_PATTERN] },
+      ],
+    },
+  },
+  {
+    files: ["host.ts", "src/modules/*/server/host.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              regex: "(/server(/index)?|better-sqlite3|sqlite-repo)$",
+              message: "The host bundle has no database library. Import the module's server/host barrel.",
+            },
+            REFERENCE_PATTERN,
           ],
         },
       ],

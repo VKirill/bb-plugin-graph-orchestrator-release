@@ -15,6 +15,8 @@ import type {
   RestoreReviewedFilesHostOutput,
   WriteReviewChangeHostInput,
   WriteReviewChangeHostOutput,
+  AddRunPassportHostInput,
+  AddRunPassportHostOutput,
   WriteRunPlanHostInput,
   WriteRunPlanHostOutput,
 } from "@/src/contracts/run-workspace-schemas";
@@ -29,6 +31,7 @@ import {
   removeRunWorkspaceOnHost,
   restoreReviewedFilesOnHost,
   writeReviewChangeOnHost,
+  addRunPassportOnHost,
   writeRunPlanOnHost,
 } from "../repositories/run-workspace-host-repo";
 
@@ -72,6 +75,10 @@ export interface ExecutionHostHandlers {
     input: WriteRunPlanHostInput,
     context?: ExecutionHostHandlerContext,
   ): Promise<WriteRunPlanHostOutput>;
+  addRunPassport(
+    input: AddRunPassportHostInput,
+    context?: ExecutionHostHandlerContext,
+  ): Promise<AddRunPassportHostOutput>;
 }
 
 export function createExecutionHostHandlers(
@@ -104,6 +111,9 @@ export function createExecutionHostHandlers(
     },
     async writeRunPlan(input, context) {
       return writeRunPlanOnHost(input, { logger: options?.logger, signal: context?.signal });
+    },
+    async addRunPassport(input, context) {
+      return addRunPassportOnHost(input, { logger: options?.logger, signal: context?.signal });
     },
   };
 }

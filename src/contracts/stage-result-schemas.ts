@@ -27,6 +27,15 @@ export const stageResultInputSchema = z.strictObject({
   ),
   ownerNeed: z.string().trim().max(1000).optional().describe("With owner_input or no_go: one plain sentence naming exactly what is needed"),
   waveTasks: z.array(handoffWaveTaskSchema).max(200).optional().describe("Only the architect: the tasks of the plan"),
+  why: z.string().trim().max(600).optional().describe(
+    "Only when you had a real choice: what you chose, what you decided against and the reason, in one or two sentences. It is kept with the code for later readers",
+  ),
+  decisionRecord: z.strictObject({
+    state: z.enum(["not_needed", "recorded", "missing"]),
+    reason: z.string().trim().min(1).max(300),
+  }).optional().describe(
+    "Only the reviewer who checks the goal: whether this change needs a record in the project's decision folder, with the reason or the path of the record",
+  ),
   friction: z.array(z.string().trim().min(1).max(300)).max(10).optional().describe("Repeated trouble with tools or checks that is worth automating"),
 });
 export type StageResult = z.infer<typeof stageResultInputSchema>;

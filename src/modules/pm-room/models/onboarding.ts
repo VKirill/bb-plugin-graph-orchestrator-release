@@ -45,6 +45,8 @@ export interface GenerateOnboardingArtifactsParams {
   aiFactoryArchitectureMarkdown?: string | null;
   aiFactoryRoadmapMarkdown?: string | null;
   inspection?: InspectRepoGroundingHostOutput;
+  /** AI Factory describes the structure: the page only names the mode and leads there. */
+  structureDescribedByAiFactory?: boolean;
   nowMs?: number;
 }
 
@@ -566,6 +568,19 @@ function extractPackageScriptCommands(packageJsonRaw: string | null | undefined)
   }
 }
 
+const AI_FACTORY_STRUCTURE_LINK = "[.ai-factory/ARCHITECTURE.md](../../.ai-factory/ARCHITECTURE.md)";
+
+function renderArchitecturePointer(productTitle: string, mode: "greenfield" | "brownfield"): string {
+  return [
+    "# Architecture: " + productTitle,
+    "",
+    "- Mode: " + mode,
+    "",
+    "The structure is described in " + AI_FACTORY_STRUCTURE_LINK + ". Correct it there: a second description here would grow old beside it.",
+    "",
+  ].join("\n");
+}
+
 function renderArchitectureBody(params: {
   productTitle: string;
   primaryGoal: string;
@@ -801,7 +816,7 @@ export function generateOnboardingArtifacts(params: GenerateOnboardingArtifactsP
     title: "Architecture: " + productTitle,
     relPath: ONBOARDING_WIKI_PATHS.architecture,
     entityType: "project",
-    bodyMarkdown: renderArchitectureBody({
+    bodyMarkdown: params.structureDescribedByAiFactory === true ? renderArchitecturePointer(productTitle, params.mode) : renderArchitectureBody({
       productTitle,
       primaryGoal: params.primaryGoal,
       mode: params.mode,
@@ -1014,12 +1029,14 @@ function inferPassportMode(params: BuildProjectPassportParams, connected: boolea
 export function buildProjectPassport(params: BuildProjectPassportParams): PmGetProjectPassportOutput {
   const inspection = params.inspection;
   const productMapMarkdown = params.productMapMarkdown ?? inspection?.productMapMarkdown ?? null;
-  const architectureMarkdown = params.architectureMarkdown ?? inspection?.architectureMarkdown ?? null;
+  const architecturePage = params.architectureMarkdown ?? inspection?.architectureMarkdown ?? null;
   const roadmapMarkdown = params.roadmapMarkdown ?? inspection?.roadmapMarkdown ?? null;
   const ideasMarkdown = params.ideasMarkdown ?? inspection?.ideasMarkdown ?? null;
   const aiFactoryDescription = params.aiFactoryDescriptionMarkdown ?? inspection?.aiFactoryDescriptionMarkdown ?? null;
   const aiFactoryArchitecture = params.aiFactoryArchitectureMarkdown ?? inspection?.aiFactoryArchitectureMarkdown ?? null;
   const aiFactoryRoadmap = params.aiFactoryRoadmapMarkdown ?? inspection?.aiFactoryRoadmapMarkdown ?? null;
+  const architectureMarkdown = aiFactoryArchitecture !== null && architecturePage?.includes(AI_FACTORY_STRUCTURE_LINK) === true
+    ? null : architecturePage;
   const parsedProductMap = parseProductMapMarkdown(productMapMarkdown ?? "");
   const roadmapSource = roadmapMarkdown ?? aiFactoryRoadmap;
   const roadmapMilestones = parseRoadmapMilestones(roadmapSource);
@@ -1064,7 +1081,7 @@ export function buildLanguagePolicyInstruction(options: LanguagePolicyOptions = 
   const chatLanguage = options.chatLanguage ?? "ru";
   const docsClause =
     docsLanguage === "en"
-      ? "Write ALL repository and system artifacts (AGENTS.md, .orchestrator/wiki/*.md, .orchestrator/patches/*.md, .agents/skills/*/SKILL.md, specs, ADRs, commit messages, code comments, and tool arguments like primaryGoal/noGos/initialMilestones) strictly in concise English (~2x fewer tokens than Cyrillic). Never overwrite or degrade an existing rich English AGENTS.md — preserve it and keep only a lean progressive-disclosure pointer to .orchestrator/wiki/."
+      ? "Write ALL repository and system artifacts (AGENTS.md, .orchestrator/wiki/*.md, .orchestrator/patches/*.md, .agents/skills/*/SKILL.md, specs, ADRs, commit messages, code comments, and tool arguments like primaryGoal/noGos/initialMilestones) strictly in concise English (~2x fewer tokens than Cyrillic). Never create or change AGENTS.md without the owner's yes: show a draft or a list of corrections first."
       : docsLanguage === "ru"
         ? "Write repository and system docs (AGENTS.md, .orchestrator/wiki/*.md, specs, ADRs) in concise Russian."
         : "Match repository and system docs to the repository's existing language (defaulting to concise English when unspecified to save tokens).";

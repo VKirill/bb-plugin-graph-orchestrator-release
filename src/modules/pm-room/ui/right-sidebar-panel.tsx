@@ -43,6 +43,7 @@ import type { M9OverviewOutput } from "@/src/contracts/m9-growth-packs-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
 import { extractComposerWorkspaceTarget, type ExtractedComposerWorkspaceTarget } from "./composer-target";
 import { ModelDisplayChip, ModelProviderLogo, resolveModelDisplay } from "./model-display";
+import { PROJECT_AUDIT_PROMPT, PROJECT_CONNECT_PROMPT } from "./project-setup-prompts";
 
 export const GRAPH_ORCHESTRATOR_SIDEBAR_TAB_ID = "graph-orchestrator-panel";
 export const GRAPH_ORCHESTRATOR_NEW_THREAD_ACTION_ID = "graph-orchestrator-new-thread";
@@ -784,9 +785,7 @@ function ProjectTab(props: {
 }): React.JSX.Element {
   const passport = props.passport;
   const connected = passport?.connected === true && passport.onboarded !== false;
-  const connectPrompt = connected
-    ? "Проведи аудит этого проекта через Graph Orchestrator: проверь AGENTS.md, .ai-factory/, package.json и структуру кода, обнови паспорт и .orchestrator/wiki/ строго на лаконичном английском (для экономии токенов, не затирая существующий AGENTS.md), затем ответь мне на русском с главным риском и следующим шагом."
-    : "Подключи этот проект к Graph Orchestrator. Сначала изучи структуру репозитория, команды сборки/тестов, существующий AGENTS.md и .ai-factory/. Всю системную документацию (.orchestrator/wiki/*, primaryGoal, noGos, initialMilestones, RULES.md, локальные навыки в .agents/skills/ и при необходимости компактный AGENTS.md) пиши строго на лаконичном английском для экономии токенов (существующий хороший AGENTS.md не затирай, только бережно дополняй ссылкой на .orchestrator/wiki/). Мне в чат отвечай на русском.";
+  const connectPrompt = connected ? PROJECT_AUDIT_PROMPT : PROJECT_CONNECT_PROMPT;
   const grillPrompt = "Прожарь мою идею до старта работы: задавай только 1–2 важных вопроса за раз, предлагай варианты ответа и не начинай реализацию, пока цель, ограничения и критерий успеха не станут ясны.";
   const roadmapPrompt = "Прочитай .orchestrator/wiki/ROADMAP.md и предложи следующий шаг по плану: зависимость, примерный размер и самый маленький безопасный срез работы.";
 

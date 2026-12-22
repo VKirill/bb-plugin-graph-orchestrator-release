@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import {
   existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync,
-  symlinkSync, truncateSync, unlinkSync, writeFileSync,
+  symlinkSync, truncateSync, unlinkSync, utimesSync, writeFileSync,
 } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -642,6 +642,25 @@ describe("change handed to reviewers", () => {
       workspacePath: copy.workspacePath!, baseCommit: copy.baseCommit!, round: "r1",
     });
     expect(same.change!.tree).toBe(change!.tree);
+  });
+
+  it("holds an edit of the same size made in the second in which git last looked at the file", async () => {
+    const { create } = makeRepo();
+    const { workspacePath, baseCommit } = await create();
+    const git = gitIn(workspacePath!);
+    const file = join(workspacePath!, "src/a.txt");
+    // Only the date of the index can tell git to read the file again: everything else it compares is equal.
+    git("config", "core.trustctime", "false");
+    const second = Math.floor(Date.now() / 1000) - 60;
+    utimesSync(file, second, second);
+    git("update-index", "--refresh");
+    utimesSync(join(git("rev-parse", "--absolute-git-dir").trim(), "index"), second, second);
+    writeFileSync(file, "six\n");
+    utimesSync(file, second, second);
+
+    const { change } = await writeReviewChangeOnHost({ workspacePath: workspacePath!, baseCommit: baseCommit!, round: "r0" });
+
+    expect(change!.files.map((entry) => entry.path)).toEqual(["src/a.txt"]);
   });
 
   it("keeps whole files when the change is too large and names the rest", async () => {

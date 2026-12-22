@@ -120,6 +120,9 @@ function createPmServiceFixture(params: {
     inspectRepoGrounding: vi.fn(async (input) =>
       makeInspection(input.workspaceRoot, onboardedRoots.has(input.workspaceRoot)),
     ),
+    inspectProjectRules: vi.fn(async () => {
+      throw new Error("not part of this test");
+    }),
     writePmPlanningArtifacts: vi.fn(async (input) => {
       onboardedRoots.add(input.workspaceRoot);
       return {

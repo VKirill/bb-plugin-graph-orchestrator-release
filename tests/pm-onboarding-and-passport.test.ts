@@ -59,6 +59,7 @@ import {
   type PmRoomService,
 } from "@/src/modules/pm-room/server";
 import {
+  inspectProjectRulesOnHost,
   inspectRepoGroundingOnHost,
   writePmPlanningArtifactsOnHost,
 } from "@/src/modules/pm-room/server/host";
@@ -93,6 +94,7 @@ const onboardingRpcContract = defineRpcContract({
 
 const onboardingHostContract = defineRpcContract({
   inspectRepoGrounding: hostContract.inspectRepoGrounding,
+  inspectProjectRules: hostContract.inspectProjectRules,
   writePmPlanningArtifacts: hostContract.writePmPlanningArtifacts,
   readWikiDirectory: hostContract.readWikiDirectory,
   computeGitBlobShas: hostContract.computeGitBlobShas,
@@ -116,6 +118,7 @@ function createOnboardingHostWorker() {
       async inspectRepoGrounding(input) {
         return inspectRepoGroundingOnHost(input, { spawnFn: unavailableAstGrepSpawn });
       },
+      inspectProjectRules: (input) => inspectProjectRulesOnHost(input),
       writePmPlanningArtifacts: writePmPlanningArtifactsOnHost,
       readWikiDirectory: memoryHostHandlers.readWikiDirectory,
       computeGitBlobShas: memoryHostHandlers.computeGitBlobShas,
@@ -623,6 +626,9 @@ describe("pm onboarding service end-to-end", () => {
       for (const relPath of onboarded.writtenFiles) {
         expect(existsSync(workspacePath(workspaceRoot, relPath))).toBe(true);
       }
+      expect(onboarded.keptFiles).toEqual([]);
+      expect(onboarded.agentsFile.state).toBe("missing");
+      expect(existsSync(workspacePath(workspaceRoot, "AGENTS.md"))).toBe(false);
       const architecture = readFileSync(workspacePath(workspaceRoot, ONBOARDING_WIKI_PATHS.architecture), "utf8");
       expect(architecture).toContain("## Target Architecture & Strangler Fig Migration Rules");
       expect(architecture).toContain("Legacy files migrate opportunistically");
@@ -660,6 +666,41 @@ describe("pm onboarding service end-to-end", () => {
       })) as unknown as PmGetProjectPassportOutput;
       expect(toolPassport.connected).toBe(true);
       expect(toolPassport.targetArchitecture).toBe("structured-modules");
+    } finally {
+      await disposeOnboardingIntegrationEnv(env, [workspaceRoot]);
+    }
+  });
+
+  it("uses the structure AI Factory describes, and a second setup keeps what was corrected by hand", async () => {
+    const env = createOnboardingIntegrationEnv();
+    const workspaceRoot = makeWorkspace();
+    const read = (relPath: string) => readFileSync(workspacePath(workspaceRoot, relPath), "utf8");
+    try {
+      writeBrownfieldWorkspace(workspaceRoot);
+      writeWorkspaceFile(workspaceRoot, "AGENTS.md", "Rules of the owner.\n");
+      stubThreadWorkspace(env, { threadId: "thr_twice", projectId: "proj-twice", workspaceRoot });
+      const setUp = (primaryGoal: string) =>
+        env.pmRoomService.onboardProject({ projectId: "proj-twice", threadId: "thr_twice", primaryGoal });
+
+      const first = await setUp("Modernize billing.");
+      // The page names the mode and leads to the one description there is.
+      expect(read(ONBOARDING_WIKI_PATHS.architecture)).toContain("[.ai-factory/ARCHITECTURE.md](../../.ai-factory/ARCHITECTURE.md)");
+      expect(read(ONBOARDING_WIKI_PATHS.architecture)).not.toContain("Legacy Express routes");
+      expect(first.notApplied).toEqual([]);
+      expect(first.passport.architectureSummary).toContain("Legacy Express routes");
+      expect(first.agentsFile.state).toBe("present");
+
+      const corrected = read(ONBOARDING_WIKI_PATHS.productMap) + "\nCorrected by hand.\n";
+      writeWorkspaceFile(workspaceRoot, ONBOARDING_WIKI_PATHS.productMap, corrected);
+      const second = await setUp("Another goal.");
+      expect(second.keptFiles).toEqual([
+        ONBOARDING_WIKI_PATHS.productMap, ONBOARDING_WIKI_PATHS.architecture, ONBOARDING_WIKI_PATHS.decisionsDir + "/ADR-0001-architecture.md",
+      ]);
+      expect(second.notApplied).toEqual(["primaryGoal: Another goal."]);
+      expect(second.passport.architectureSummary).toContain("Legacy Express routes");
+      expect(read(ONBOARDING_WIKI_PATHS.productMap)).toBe(corrected);
+      expect(second.passport.productSummary).toContain("Modernize billing");
+      expect(read("AGENTS.md")).toBe("Rules of the owner.\n");
     } finally {
       await disposeOnboardingIntegrationEnv(env, [workspaceRoot]);
     }

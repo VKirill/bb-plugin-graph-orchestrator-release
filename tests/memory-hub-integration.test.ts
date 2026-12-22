@@ -97,6 +97,9 @@ const memoryIntegrationHostWorker = experimental_defineHostEntry({
     async inspectRepoGrounding() {
       return notImplemented();
     },
+    async inspectProjectRules() {
+      return notImplemented();
+    },
     async writePmPlanningArtifacts() {
       return notImplemented();
     },

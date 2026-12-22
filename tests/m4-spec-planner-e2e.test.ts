@@ -696,7 +696,7 @@ function readWikiTombstoneRow(env: ComposedEnv, canonicalId: string): WikiTombst
 }
 
 describe("m4 spec-planner composed server host and UI end-to-end", () => {
-  it("boots migrations 0..63, all 14 tools, 50 RPCs, 25 host methods, and stock-BB role policy preservation", async () => {
+  it("boots migrations 0..63, all 14 tools, 50 RPCs, 26 host methods, and stock-BB role policy preservation", async () => {
     const env = createComposedEnv();
     const workspaceRoot = makeWorkspace();
     try {
@@ -720,7 +720,7 @@ describe("m4 spec-planner composed server host and UI end-to-end", () => {
         "specGetRunArtifacts",
         "memoryListDeadEnds",
       ]));
-      expect(Object.keys(hostContract)).toHaveLength(25);
+      expect(Object.keys(hostContract)).toHaveLength(27);
       expect(Object.keys(hostContract)).toEqual(expect.arrayContaining([
         "writeSpecArtifacts",
         "runTddFailFirst",

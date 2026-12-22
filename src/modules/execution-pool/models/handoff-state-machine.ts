@@ -1511,6 +1511,20 @@ function findingsOfRound(
     .filter(finding => filterAcceptedFindings([finding.text], acceptedFindingIds).remaining.length > 0);
 }
 
+/** Every finding of the run once, with its number, as it was first written down and the last round that names it. */
+export function findingsOfRun(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+): Array<RunFinding & { lastRound: number }> {
+  const all = new Map<string, RunFinding & { lastRound: number }>();
+  for (let round = 0; round <= pipeline.fixRound; round += 1) {
+    for (const finding of replayFindings(pipeline, stageThreads, round).findings) {
+      all.set(finding.id, { ...(all.get(finding.id) ?? finding), lastRound: round });
+    }
+  }
+  return [...all.values()];
+}
+
 /** The findings of a round as the fixer gets them. */
 function numberedBlockersOfRound(...args: Parameters<typeof findingsOfRound>): string[] {
   return findingsOfRound(...args).map(finding => finding.id + " " + finding.text);

@@ -1,6 +1,8 @@
 import type { BbPluginApi, ExperimentalHostClient } from "@get-bb/plugin-sdk";
 import { hostContract } from "@/src/contracts/host";
 import type {
+  InspectProjectRulesHostInput,
+  InspectProjectRulesHostOutput,
   InspectRepoGroundingHostInput,
   InspectRepoGroundingHostOutput,
   WritePmPlanningArtifactsHostInput,
@@ -8,6 +10,7 @@ import type {
 } from "@/src/contracts/pm-schemas";
 import { computeGitBlobShasOnHost } from "@/src/modules/memory-hub/server/host";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import { inspectProjectRulesOnHost } from "./project-rules-host-repo";
 import {
   inspectRepoGroundingOnHost,
   writePmPlanningArtifactsOnHost,
@@ -29,6 +32,10 @@ export interface PmHostCaller {
     input: InspectRepoGroundingHostInput,
     options: PmHostCallOptions,
   ): Promise<InspectRepoGroundingHostOutput>;
+  inspectProjectRules(
+    input: InspectProjectRulesHostInput,
+    options: PmHostCallOptions,
+  ): Promise<InspectProjectRulesHostOutput>;
   writePmPlanningArtifacts(
     input: WritePmPlanningArtifactsHostInput,
     options: PmHostCallOptions,
@@ -140,6 +147,27 @@ export function createPmHostClientRepo(
       const timeoutMs = resolveTimeoutMs(callOptions);
       return withCallLogging("inspectRepoGrounding", callOptions.hostId, () =>
         client.call("inspectRepoGrounding", input, {
+          hostId: callOptions.hostId,
+          signal: callOptions.signal,
+          timeoutMs,
+        }),
+      );
+    },
+
+    inspectProjectRules(
+      input: InspectProjectRulesHostInput,
+      callOptions: PmHostCallOptions,
+    ): Promise<InspectProjectRulesHostOutput> {
+      if (callOptions.hostId === "local") {
+        const denied = ensureLocalHostAllowed("inspectProjectRules");
+        if (denied !== null) {
+          return Promise.reject(denied);
+        }
+        return inspectProjectRulesOnHost(input, { signal: callOptions.signal });
+      }
+      const timeoutMs = resolveTimeoutMs(callOptions);
+      return withCallLogging("inspectProjectRules", callOptions.hostId, () =>
+        client.call("inspectProjectRules", input, {
           hostId: callOptions.hostId,
           signal: callOptions.signal,
           timeoutMs,

@@ -74,7 +74,7 @@ function plan(pipeline: HandoffPipelineRecord, records: HandoffStageThreadRecord
 describe("the form of a stage", () => {
   it("shows each stage only its own fields", () => {
     const fields = (stage: HandoffStage) => Object.keys(stageResultParameters(stage)["properties"] as object);
-    expect(fields("wave_exec")).toEqual(["status", "summary", "blockers", "stopReason", "ownerNeed", "friction"]);
+    expect(fields("wave_exec")).toEqual(["status", "summary", "blockers", "stopReason", "ownerNeed", "friction", "why"]);
     expect(fields("spec_architect")).toContain("waveTasks");
     expect(fields("spec_architect")).not.toContain("lane");
     expect(fields("merge_judge")).toContain("lane");

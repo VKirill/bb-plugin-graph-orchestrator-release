@@ -5,6 +5,7 @@ import type {
 import {
   buildPostmortemPatchArtifact,
   collectResolvedFixEpisodes,
+  composeProjectContext,
   markRoadmapMilestoneDoneIfMatched,
   mergeDistilledRulesIntoMarkdown,
   updateInFlightWikiAfterDelivery,
@@ -95,7 +96,14 @@ export interface RecordRunLearningResult {
   wikiUpdatedFiles: string[];
 }
 
+export interface ProjectWarmup {
+  /** RULES.md as it is on disk; composeProjectContext decides how much of it fits. */
+  rulesMarkdown: string | null;
+  deadEnds: string | null;
+}
+
 export interface LearningLoopService {
+  readProjectWarmup(pipeline: HandoffPipelineRecord): Promise<ProjectWarmup>;
   recordRunLearningAndSyncWiki(input: RecordRunLearningInput): Promise<RecordRunLearningResult>;
   buildProjectWarmupContext(pipeline: HandoffPipelineRecord): Promise<string | null>;
 }
@@ -266,19 +274,18 @@ export function createLearningLoopService(deps: LearningLoopServiceDeps): Learni
     };
   }
 
-  async function buildProjectWarmupContext(pipeline: HandoffPipelineRecord): Promise<string | null> {
-    const sections: string[] = [];
+  async function readProjectWarmup(pipeline: HandoffPipelineRecord): Promise<ProjectWarmup> {
+    const warmup: ProjectWarmup = { rulesMarkdown: null, deadEnds: null };
 
     // 1. Recent Dead-Ends from episodic memory-hub
     try {
       const deadEnds = deps.memoryHub.listDeadEnds({ projectId: pipeline.projectId, limit: 5 });
       if (deadEnds.length > 0) {
-        sections.push(
+        warmup.deadEnds =
           "Known Project Dead-Ends (DO NOT REPEAT):\n" +
-            deadEnds
-              .map((de) => `- Symptom: ${de.symptom.slice(0, 120)} -> Rule: ${de.avoidanceRule.slice(0, 180)}`)
-              .join("\n"),
-        );
+          deadEnds
+            .map((de) => `- Symptom: ${de.symptom.slice(0, 120)} -> Rule: ${de.avoidanceRule.slice(0, 180)}`)
+            .join("\n");
       }
     } catch {
       // Best-effort dead-end recall.
@@ -295,20 +302,22 @@ export function createLearningLoopService(deps: LearningLoopServiceDeps): Learni
           },
           { hostId: pipeline.hostId, timeoutMs: 12000 },
         );
-        const rules = grounding.rulesMarkdown?.trim() ?? "";
-        if (rules !== "") {
-          sections.push("Project Standing Rules (.orchestrator/wiki/RULES.md):\n" + rules.slice(0, 900));
-        }
+        warmup.rulesMarkdown = grounding.rulesMarkdown ?? null;
       } catch {
         // Best-effort workspace warmup.
       }
     }
 
-    const joined = sections.join("\n\n").trim();
-    return joined === "" ? null : joined;
+    return warmup;
+  }
+
+  async function buildProjectWarmupContext(pipeline: HandoffPipelineRecord): Promise<string | null> {
+    const { rulesMarkdown, deadEnds } = await readProjectWarmup(pipeline);
+    return composeProjectContext({ rulesMarkdown, sections: [deadEnds] }, Number.POSITIVE_INFINITY);
   }
 
   return {
+    readProjectWarmup,
     recordRunLearningAndSyncWiki,
     buildProjectWarmupContext,
   };

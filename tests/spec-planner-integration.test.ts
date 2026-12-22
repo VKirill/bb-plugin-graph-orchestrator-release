@@ -125,6 +125,7 @@ function createSpecIntegrationHostWorker() {
       async inspectRepoGrounding(input) {
         return inspectRepoGroundingOnHost(input);
       },
+      inspectProjectRules: pmHostHandlers.inspectProjectRules,
       writePmPlanningArtifacts: pmHostHandlers.writePmPlanningArtifacts,
       async writeSpecArtifacts(input) {
         const output = await specHostHandlers.writeSpecArtifacts(input);
