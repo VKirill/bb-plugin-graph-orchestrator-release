@@ -999,7 +999,7 @@ describe("v1.9.0 closing rounds", () => {
     expect(markActions(actions).some(action => action.status === "awaiting_human")).toBe(false);
     const spawn = spawnActions(actions).find(action => action.stage === "spec_architect");
     expect(spawn?.threads[0]?.stageKey).toBe("spec_architect:r1");
-    expect(spawn?.threads[0]?.prompt).toContain("omitted the required structured HANDOFF_STATUS footer");
+    expect(spawn?.threads[0]?.prompt).toContain("ended without handing in a result");
   });
 
   it("does not complete a green closing judge while the current-round Stage-0 record failed", () => {

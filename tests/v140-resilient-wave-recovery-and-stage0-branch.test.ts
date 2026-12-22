@@ -259,7 +259,7 @@ describe("v1.4.0 resilient wave recovery, partial critic fault-tolerance, and St
     const workerPrompt = buildHierarchicalStagePrompt("wave_exec", pipeline, {
       task: pipeline.waveTasks[1],
     });
-    expect(workerPrompt).toContain("Verdict contract (CRITICAL): return HANDOFF_STATUS: pass");
-    expect(workerPrompt).toContain("Use HANDOFF_STATUS: blocked ONLY");
+    expect(workerPrompt).toContain("Verdict contract (CRITICAL): return status pass");
+    expect(workerPrompt).toContain("Use status blocked ONLY");
   });
 });

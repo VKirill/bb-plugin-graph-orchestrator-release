@@ -87,7 +87,7 @@ import {
   execReportArtifactConsumptionOutputSchema,
   execResolveSpecDeltaInputSchema,
   execResolveSpecDeltaOutputSchema,
-  execSpawnRoleThreadInputSchema,
+  execSpawnRoleThreadRequestSchema,
   execSpawnRoleThreadOutputSchema,
   execSubmitSpecDeltaInputSchema,
   execSubmitSpecDeltaOutputSchema,
@@ -336,7 +336,7 @@ export const execRpcEndpoints = {
     output: execGetPoolStatusOutputSchema,
   },
   execSpawnRoleThread: {
-    input: execSpawnRoleThreadInputSchema,
+    input: execSpawnRoleThreadRequestSchema,
     output: execSpawnRoleThreadOutputSchema,
   },
 } as const;

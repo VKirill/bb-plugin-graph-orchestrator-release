@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { STAGE_RESULT_TOOL_NAME } from "@/src/contracts/stage-result-schemas";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -706,9 +707,9 @@ describe("m4 spec-planner composed server host and UI end-to-end", () => {
       expect(migrationRows.map(row => row.id)).toEqual(Array.from({ length: 108 }, (_unused, index) => index));
 
       expect(ALL_PLUGIN_TOOL_NAMES).toHaveLength(26);
-      expect(env.host.harness.inspection.registrations.agentTools.map(tool => tool.name)).toEqual([
-        ...ALL_PLUGIN_TOOL_NAMES,
-      ]);
+      expect(env.host.harness.inspection.registrations.agentTools.map(tool => tool.name).sort()).toEqual([
+        ...ALL_PLUGIN_TOOL_NAMES, STAGE_RESULT_TOOL_NAME,
+      ].sort());
       expect(Object.keys(rpcContract)).toHaveLength(85);
       expect(Object.keys(rpcContract)).toEqual(expect.arrayContaining([
         "specRunCouncil",

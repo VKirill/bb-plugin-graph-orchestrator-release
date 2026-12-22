@@ -1,7 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   execDispatchNodeToolInputSchema,
-  execSpawnRoleThreadInputSchema,
+  execSpawnRoleThreadRequestSchema,
   execWatchdogTickToolInputSchema,
 } from "@/src/contracts/execution-schemas";
 import { extractVkCaller } from "@/src/modules/core-bridge";
@@ -89,7 +89,7 @@ export function registerExecutionTools(bb: BbPluginApi, deps: ExecutionToolsDeps
   bb.agents.registerTool({
     name: "graph_orchestrator_spawn_role",
     description: "Spawn or reuse an isolated role-scoped BB worker thread (pm-readonly, research-readonly, docs-writer, code-worker, or critic) bound to a project and optional run/node.",
-    parameters: execSpawnRoleThreadInputSchema,
+    parameters: execSpawnRoleThreadRequestSchema,
     async execute(params, ctx) {
       const caller = extractVkCaller(ctx);
       const endOp = coreBridgeService.beginOperation("tool:graph_orchestrator_spawn_role");

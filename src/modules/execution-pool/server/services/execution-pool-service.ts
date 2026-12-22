@@ -514,6 +514,7 @@ export function createExecutionPoolService(deps: ExecutionPoolServiceDeps): Exec
       modelRole,
       ...(parsed.runId !== undefined ? { runId: parsed.runId } : {}),
       ...(parsed.nodeId !== undefined ? { nodeId: parsed.nodeId } : {}),
+      ...(parsed.stage !== undefined ? { stage: parsed.stage } : {}),
       ...(parsed.parentThreadId !== undefined ? { parentThreadId: parsed.parentThreadId } : {}),
       ...(providerId !== undefined ? { providerId } : {}),
       ...(model !== undefined ? { model } : {}),

@@ -19,9 +19,11 @@ import {
   type HandoffStageThreadRecord,
   type HandoffStageThreadStatus,
   type HandoffVerdictStatus,
+  type HandoffOwnerStop,
   type HandoffWaveTask,
   type HandoffWorkType,
 } from "@/src/contracts/handoff-schemas";
+import { stageResultInputSchema, type StageResult } from "@/src/contracts/stage-result-schemas";
 import { CORE_BRIDGE_MIGRATION_STATEMENTS } from "@/src/modules/core-bridge/server";
 import { DAG_SQLITE_MIGRATION_STATEMENTS } from "@/src/modules/dag-engine/server";
 import {
@@ -67,6 +69,16 @@ export const HANDOFF_NOTICE_OUTBOX_STOPPED_PREFIX = "notice_outbox_retry_stopped
 export const HANDOFF_PENDING_SPAWN_MIGRATION_STATEMENTS: readonly string[] = [
   "CREATE TABLE IF NOT EXISTS handoff_pending_spawns (pipeline_id TEXT NOT NULL REFERENCES handoff_pipelines(pipeline_id) ON DELETE CASCADE, stage_key TEXT NOT NULL, stage TEXT NOT NULL, spec_json TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (pipeline_id, stage_key))",
 ];
+
+/** The form an agent handed in, kept until its chat ends. A refused form leaves only the count. */
+export const HANDOFF_STAGE_RESULT_MIGRATION_STATEMENTS: readonly string[] = [
+  "CREATE TABLE IF NOT EXISTS handoff_stage_results (thread_id TEXT PRIMARY KEY, pipeline_id TEXT NOT NULL REFERENCES handoff_pipelines(pipeline_id) ON DELETE CASCADE, result_json TEXT, refusals INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)",
+];
+
+export interface StoredStageResult {
+  result: StageResult | null;
+  refusals: number;
+}
 
 export interface HandoffPendingSpawnRecord {
   pipelineId: string;
@@ -148,6 +160,7 @@ export interface CompleteHandoffStageThreadInput {
   summary?: string | null;
   blockers?: string[];
   waveTasks?: HandoffWaveTask[];
+  ownerStop?: HandoffOwnerStop | null;
   error?: string | null;
 }
 
@@ -229,6 +242,16 @@ export interface HandoffSqliteRepo {
   recordPendingSpawn(input: { pipelineId: string; stage: HandoffStage; stageKey: string; spec: unknown }): void;
   clearPendingSpawn(pipelineId: string, stageKey?: string): void;
   listPendingSpawns(pipelineId: string): HandoffPendingSpawnRecord[];
+  /** The owner has answered: what the ended agents of this run asked for must not stop it again. */
+  settleOwnerStops(pipelineId: string): void;
+  /** Whether the answer of this chat would still be used. */
+  takesStageResult(threadId: string): boolean;
+  /**
+   * `result: null` notes a refused form; an earlier accepted one no longer counts then. Only a refusal of the
+   * content counts towards letting a large plan through, a misshapen form does not.
+   */
+  saveStageResult(input: { threadId: string; pipelineId: string; result: StageResult | null; misshapen?: boolean }): void;
+  readStageResult(threadId: string): StoredStageResult;
   upsertNoticeOutbox(input: UpsertHandoffNoticeOutboxInput): HandoffNoticeOutboxRecord;
   listUndeliveredNoticeOutbox(input?: { limit?: number; offset?: number }): HandoffNoticeOutboxRecord[];
   recordNoticeOutboxAttempt(input: RecordHandoffNoticeOutboxAttemptInput): HandoffNoticeOutboxRecord | null;
@@ -303,6 +326,7 @@ interface HandoffStageThreadRow {
   summary: string | null;
   blockers_json: string;
   wave_tasks_json: string;
+  owner_stop_json: string | null;
   error: string | null;
   created_at: number;
   updated_at: number;
@@ -424,6 +448,13 @@ function runMovedOnFromReview(database: Database.Database, existing: HandoffStag
     .get(existing.pipeline_id, existing.created_at) !== undefined;
 }
 
+/** A chat that was given up may still answer, unless a newer one took its place. */
+function takesLateResult(database: Database.Database, existing: HandoffStageThreadRow): boolean {
+  return existing.status === "failed" &&
+    !hasLaterRetryStageThread(database, existing) &&
+    !runMovedOnFromReview(database, existing);
+}
+
 function toPipelineRecord(row: HandoffPipelineRow): HandoffPipelineRecord {
   return handoffPipelineRecordSchema.parse({
     pipelineId: row.pipeline_id,
@@ -497,6 +528,7 @@ function toStageThreadRecord(row: HandoffStageThreadRow): HandoffStageThreadReco
     summary: row.summary,
     blockers: parseJsonArray(row.blockers_json),
     waveTasks: parseJsonArray(row.wave_tasks_json),
+    ownerStop: row.owner_stop_json === null ? null : JSON.parse(row.owner_stop_json) as unknown,
     error: row.error,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -535,7 +567,7 @@ function pipelineSelectColumns(): string {
 
 function stageThreadSelectColumns(): string {
   return "stage_thread_id, pipeline_id, stage, stage_key, thread_id, role, model_role, provider_id, model, " +
-    "wave_index, node_id, status, verdict, merge_lane, summary, blockers_json, wave_tasks_json, error, " +
+    "wave_index, node_id, status, verdict, merge_lane, summary, blockers_json, wave_tasks_json, owner_stop_json, error, " +
     "created_at, updated_at, completed_at";
 }
 
@@ -601,6 +633,7 @@ export function createHandoffSqliteRepo(
       db.exec(HANDOFF_NOTICE_OUTBOX_MIGRATION_STATEMENTS[0]!);
       try {
         db.exec(HANDOFF_PENDING_SPAWN_MIGRATION_STATEMENTS[0]!);
+        db.exec(HANDOFF_STAGE_RESULT_MIGRATION_STATEMENTS[0]!);
       } catch {
         // handoff_pipelines may not exist before migrate(); migrate() creates the table then.
       }
@@ -664,6 +697,10 @@ export function createHandoffSqliteRepo(
           if (!names.has("route_plan_json")) {
             db.exec("ALTER TABLE handoff_pipelines ADD COLUMN route_plan_json TEXT");
           }
+          const stageColumns = db.prepare("PRAGMA table_info(handoff_stage_threads)").all() as Array<{ name: string }>;
+          if (stageColumns.length > 0 && !stageColumns.some((column) => column.name === "owner_stop_json")) {
+            db.exec("ALTER TABLE handoff_stage_threads ADD COLUMN owner_stop_json TEXT");
+          }
           pipelineColumnsEnsured = true;
         }
       } catch {
@@ -692,6 +729,7 @@ export function createHandoffSqliteRepo(
       ...HANDOFF_V160_MIGRATION_STATEMENTS,
       ...HANDOFF_NOTICE_OUTBOX_MIGRATION_STATEMENTS,
       ...HANDOFF_PENDING_SPAWN_MIGRATION_STATEMENTS,
+      ...HANDOFF_STAGE_RESULT_MIGRATION_STATEMENTS,
     ];
     bb.storage.migrate(target, statements);
     logger.info("migrate", "Handoff SQLite migrations applied", {
@@ -909,10 +947,12 @@ export function createHandoffSqliteRepo(
       throw new Error("handoff_stage_thread_restart_while_running");
     }
     const now = nowFn();
+    // BB may hand out the same chat again; the form of its earlier attempt is no answer to the new one.
+    database.prepare("DELETE FROM handoff_stage_results WHERE thread_id = ?").run(input.threadId);
     database.prepare(
       "UPDATE handoff_stage_threads SET thread_id = ?, role = ?, model_role = ?, provider_id = ?, model = ?, " +
         "wave_index = ?, node_id = ?, status = 'running', verdict = NULL, merge_lane = NULL, summary = NULL, " +
-        "blockers_json = '[]', wave_tasks_json = '[]', error = NULL, created_at = ?, updated_at = ?, completed_at = NULL " +
+        "blockers_json = '[]', wave_tasks_json = '[]', owner_stop_json = NULL, error = NULL, created_at = ?, updated_at = ?, completed_at = NULL " +
         "WHERE stage_thread_id = ?",
     ).run(
       input.threadId,
@@ -956,17 +996,13 @@ export function createHandoffSqliteRepo(
       if (existing === null) {
         return;
       }
-      const acceptsLateResult =
-        existing.status === "failed" &&
-        input.status === "completed" &&
-        !hasLaterRetryStageThread(database, existing) &&
-        !runMovedOnFromReview(database, existing);
+      const acceptsLateResult = input.status === "completed" && takesLateResult(database, existing);
       if (existing.status !== "running" && !acceptsLateResult) {
         return;
       }
       database.prepare(
         "UPDATE handoff_stage_threads SET status = ?, verdict = ?, merge_lane = ?, summary = ?, blockers_json = ?, " +
-          "wave_tasks_json = ?, error = ?, updated_at = ?, completed_at = ? WHERE thread_id = ? " +
+          "wave_tasks_json = ?, owner_stop_json = ?, error = ?, updated_at = ?, completed_at = ? WHERE thread_id = ? " +
           "AND (status = 'running' OR (status = 'failed' AND ? = 1))",
       ).run(
         input.status,
@@ -975,6 +1011,7 @@ export function createHandoffSqliteRepo(
         input.summary ?? null,
         stringifyJsonArray(input.blockers ?? []),
         stringifyJsonArray(input.waveTasks ?? []),
+        (input.ownerStop ?? null) === null ? null : JSON.stringify(input.ownerStop),
         input.error ?? null,
         now,
         now,
@@ -1212,6 +1249,42 @@ export function createHandoffSqliteRepo(
     return records;
   }
 
+  function settleOwnerStops(pipelineId: string): void {
+    ensureDb().prepare(
+      "UPDATE handoff_stage_threads SET owner_stop_json = ? WHERE pipeline_id = ? AND status <> 'running' AND COALESCE(verdict, '') <> 'pass'",
+    ).run(JSON.stringify({ reason: "none", need: null }), pipelineId);
+  }
+
+  function takesStageResult(threadId: string): boolean {
+    const database = ensureDb();
+    const row = readStageThreadRow(database, threadId);
+    return row !== null && (row.status === "running" || takesLateResult(database, row));
+  }
+
+  function saveStageResult(input: { threadId: string; pipelineId: string; result: StageResult | null; misshapen?: boolean }): void {
+    const refused = input.result === null && input.misshapen !== true ? 1 : 0;
+    ensureDb().prepare(
+      "INSERT INTO handoff_stage_results (thread_id, pipeline_id, result_json, refusals, updated_at) VALUES (?, ?, ?, ?, ?) " +
+        "ON CONFLICT(thread_id) DO UPDATE SET result_json = excluded.result_json, " +
+        "refusals = handoff_stage_results.refusals + excluded.refusals, updated_at = excluded.updated_at",
+    ).run(input.threadId, input.pipelineId, input.result === null ? null : JSON.stringify(input.result), refused, nowFn());
+  }
+
+  function readStageResult(threadId: string): StoredStageResult {
+    const row = ensureDb()
+      .prepare("SELECT result_json, refusals FROM handoff_stage_results WHERE thread_id = ?")
+      .get(threadId) as { result_json: string | null; refusals: number } | undefined;
+    if (row === undefined) return { result: null, refusals: 0 };
+    let raw: unknown = null;
+    try {
+      raw = row.result_json === null ? null : JSON.parse(row.result_json);
+    } catch {
+      raw = null;
+    }
+    const parsed = stageResultInputSchema.safeParse(raw);
+    return { result: parsed.success ? parsed.data : null, refusals: row.refusals };
+  }
+
   function upsertNoticeOutbox(input: UpsertHandoffNoticeOutboxInput): HandoffNoticeOutboxRecord {
     const database = ensureDb();
     const now = nowFn();
@@ -1351,6 +1424,10 @@ export function createHandoffSqliteRepo(
     recordPendingSpawn,
     clearPendingSpawn,
     listPendingSpawns,
+    settleOwnerStops,
+    takesStageResult,
+    saveStageResult,
+    readStageResult,
     upsertNoticeOutbox,
     listUndeliveredNoticeOutbox,
     recordNoticeOutboxAttempt,

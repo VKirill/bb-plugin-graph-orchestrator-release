@@ -377,7 +377,7 @@ describe("core-bridge vk-fork-0.52 runtime", () => {
 
   describe("limits of a run's agents", () => {
     async function launch(
-      params: { access?: "review" | "change" | "explore"; providerId: string },
+      { stage = "review_fanout", ...params }: { access?: "review" | "change" | "explore"; providerId: string; stage?: string | null },
       refuse: (payload: Record<string, unknown>) => string | null = () => null,
     ) {
       const { logger } = captureServiceLogs();
@@ -399,6 +399,7 @@ describe("core-bridge vk-fork-0.52 runtime", () => {
         });
         const spawned = await createCoreBridgeService(host.bb, { logger }).spawnRoleThread({
           projectId: "proj_test", threadKey: "limits", role: "critic", title: "Review", prompt: "Review it.", ...params,
+          ...(stage === null ? {} : { extraMetadata: { stage } }),
         });
         return {
           spawned, payloads,
@@ -412,10 +413,11 @@ describe("core-bridge vk-fork-0.52 runtime", () => {
     }
 
     const nothing = { mode: "allow", names: [] };
+    const onlyTheForm = { mode: "allow", names: ["graph-orchestrator"] };
 
     it("starts a Claude reviewer that can only read, signed the way BB checks it", async () => {
       const { agents, policies, spawned } = await launch({ access: "review", providerId: "claude-code" });
-      expect(policies).toEqual([{ bbPlugins: nothing, mcpServers: nothing }]);
+      expect(policies).toEqual([{ bbPlugins: onlyTheForm, mcpServers: nothing }]);
       const { sourceHash, ...source } = agents[0]!;
       expect(source).toMatchObject({ tools: ["Glob", "Grep", "Read"], mcpServers: [] });
       expect(source["disallowedTools"]).toEqual(expect.arrayContaining(["Bash", "Edit", "Write"]));
@@ -428,23 +430,30 @@ describe("core-bridge vk-fork-0.52 runtime", () => {
     it("keeps code maps and other servers away from reviewers of other providers without a prepared agent", async () => {
       const { agents, policies } = await launch({ access: "review", providerId: "codex" });
       expect(agents).toEqual([undefined]);
-      expect(policies).toEqual([{ bbPlugins: nothing, mcpServers: nothing }]);
+      expect(policies).toEqual([{ bbPlugins: onlyTheForm, mcpServers: nothing }]);
     });
 
     it("takes the code maps from those who edit and leaves them to those who explore", async () => {
       const change = await launch({ access: "change", providerId: "claude-code" });
       const explore = await launch({ access: "explore", providerId: "claude-code" });
-      const plugins = { mode: "allow", names: ["bb-guide", "env-catalog", "git"] };
+      const plugins = { mode: "allow", names: ["graph-orchestrator", "bb-guide", "env-catalog", "git"] };
       expect(change.policies).toEqual([{ bbPlugins: plugins, mcpServers: { mode: "deny", names: ["gitnexus", "repowise"] } }]);
       expect(explore.policies).toEqual([{ bbPlugins: plugins }]);
       expect([...change.agents, ...explore.agents]).toEqual([undefined, undefined]);
+    });
+
+    it("gives a limited agent outside a run none of the orchestrator's tools", async () => {
+      const reviewer = await launch({ access: "review", providerId: "codex", stage: null });
+      expect(reviewer.policies).toEqual([{ bbPlugins: nothing, mcpServers: nothing }]);
+      const explorer = await launch({ access: "explore", providerId: "codex", stage: null });
+      expect(explorer.policies).toEqual([{ bbPlugins: { mode: "allow", names: ["bb-guide", "env-catalog", "git"] } }]);
     });
 
     it("gives up one limit at a time when BB does not know it", async () => {
       const noAgent = await launch({ access: "review", providerId: "claude-code" }, (payload) =>
         "experimental_vkCompiledMainAgent" in payload ? "vk_compiled_main_agent_source_hash_mismatch" : null);
       expect(noAgent.agents.map((agent) => agent !== undefined)).toEqual([true, false]);
-      expect(noAgent.policies[1]).toEqual({ bbPlugins: nothing, mcpServers: nothing });
+      expect(noAgent.policies[1]).toEqual({ bbPlugins: onlyTheForm, mcpServers: nothing });
       expect(noAgent.spawned.policyEnforcement).toBe("vk-enforced");
 
       const noPolicy = await launch({ access: "review", providerId: "invented-provider" }, (payload) =>

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { STAGE_RESULT_TOOL_NAME } from "@/src/contracts/stage-result-schemas";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -264,7 +265,9 @@ describe("m2-m3 composed server host and UI end-to-end", () => {
       expect(migrationIds).toEqual(Array.from({ length: 108 }, (_unused, index) => index));
       expect(migrationIds.slice(0, 25)).toEqual(Array.from({ length: 25 }, (_unused, index) => index));
 
-      const registeredNames = env.host.harness.inspection.registrations.agentTools.map((tool) => tool.name);
+      const allNames = env.host.harness.inspection.registrations.agentTools.map((tool) => tool.name);
+      expect(allNames).toContain(STAGE_RESULT_TOOL_NAME);
+      const registeredNames = allNames.filter((name) => name !== STAGE_RESULT_TOOL_NAME);
       expect(registeredNames).toEqual([...ALL_PLUGIN_TOOL_NAMES]);
       expect(registeredNames).toEqual([
         "graph_orchestrator_dag_status",

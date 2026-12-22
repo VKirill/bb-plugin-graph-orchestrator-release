@@ -6,6 +6,23 @@ Format: `[version] — YYYY-MM-DD` · Every release MUST update this file and re
 
 ---
 
+## [1.12.0] — 2026-12-22
+
+### Why this release exists
+Results of agents were searched in their text. An empty list in bold counted as a finding, and a finding that mentioned a login stopped the run for the owner. More patterns did not help, so agents now hand in a form. See [ADR-013](docs/adr/ADR-013-stage-results-as-a-form.md).
+
+### Added
+- **Agents of a run hand in their result with a tool.** The plugin answers at once and names what contradicts itself, so the agent corrects it instead of a new agent being started.
+
+### Changed
+- **A run waits for the owner only when an agent says so in the field for it.** Words such as "login" or "data loss" in a finding are no longer a reason to stop.
+- **Agents of a run see one tool of the orchestrator, the form.** They cannot start other runs.
+- **The search for keys skips only the invented key itself,** no longer its whole line, where a real key could hide.
+
+### Fixed
+- **One "continue" is enough when two agents wait for the same thing.** The run repaired one task and then stopped again for the other one, without end. "Advance" returned to the old question in the same way.
+- **A repeated task starts a new chat.** The ended one came back with its old answer.
+
 ## [1.11.1] — 2026-12-22
 
 ### Why this release exists

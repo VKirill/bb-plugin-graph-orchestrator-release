@@ -33,6 +33,7 @@ import {
   reviewRoundOf,
   runStage0DeterministicChecks,
   type Stage0WorkspaceSource,
+  stageToolsFor,
 } from "@/src/modules/execution-pool";
 import {
   EXECUTION_POOL_MIGRATION_STATEMENTS,
@@ -770,6 +771,8 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
   activeLifecycleHandler = coreBridgeService.createLifecycleHandler();
   coreBridgeService.registerRolePolicies({
     pluginToolNames: ALL_PLUGIN_TOOL_NAMES,
+    stageToolsFor: ({ threadId, metadata }) =>
+      stageToolsFor(threadId === "" ? null : handoffSqliteRepo.findStageThreadByThreadId(threadId)?.stage ?? null, metadata),
     resolveComposerConfig: (threadId, ctx) => {
       const cached = threadId !== "" ? settingsService.getCachedThreadComposerPrefs(threadId) : null;
       const fromMetadata =

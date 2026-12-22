@@ -17,8 +17,8 @@ paths = [
 # Exact text only: gitleaks skips a whole file when a path is named here, also for real keys.
 [[allowlists]]
 description = "Invented keys of the masking tests, and a variable whose name ends in Token"
-regexTarget = "line"
+regexTarget = "match"
 regexes = [
   '''(?:sk-|sk-live|sk-secret|ghp_|abc|AKIA|")0?123456789[0-9a-zA-Z]*''',
-  '''const stage0RoundToken = singletonRoundIdentity\(''',
+  '''^latestStage0\.stageKey''',
 ]

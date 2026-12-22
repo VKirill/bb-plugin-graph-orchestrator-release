@@ -6,7 +6,9 @@
  * - `change`: edits the project. No code maps: they show the main checkout, not the run's own copy.
  * - `explore`: looks around before the plan exists. Code maps stay.
  *
- * None of them gets the tools of the orchestrator itself: a stage agent must not start other runs.
+ * Of the orchestrator's own tools an agent of a run gets only the form for its result: BB asks the plugin
+ * per chat which tools to show (`stageToolsFor`), because a stage agent must not start other runs. A limited
+ * agent outside a run hands in no form, so it gets none of them.
  */
 export const AGENT_ACCESS_KINDS = ["review", "change", "explore"] as const;
 export type AgentAccess = (typeof AGENT_ACCESS_KINDS)[number];
@@ -22,15 +24,17 @@ export interface AgentAccessPolicy {
 }
 
 const CODE_MAP_SERVERS = ["gitnexus", "repowise"];
+const RESULT_FORM_PLUGIN = "graph-orchestrator";
 const PROJECT_PLUGINS = ["bb-guide", "env-catalog", "git"];
 const READING_TOOLS = ["Glob", "Grep", "Read"];
 const CHANGING_TOOLS = ["Agent", "Bash", "Edit", "MultiEdit", "NotebookEdit", "Task", "Write"];
 
-export function agentAccessPolicy(access: AgentAccess): AgentAccessPolicy {
+export function agentAccessPolicy(access: AgentAccess, worksOnRunStage: boolean): AgentAccessPolicy {
+  const form = worksOnRunStage ? [RESULT_FORM_PLUGIN] : [];
   if (access === "review") {
-    return { bbPlugins: { mode: "allow", names: [] }, mcpServers: { mode: "allow", names: [] } };
+    return { bbPlugins: { mode: "allow", names: form }, mcpServers: { mode: "allow", names: [] } };
   }
-  const bbPlugins: AccessFilter = { mode: "allow", names: [...PROJECT_PLUGINS] };
+  const bbPlugins: AccessFilter = { mode: "allow", names: [...form, ...PROJECT_PLUGINS] };
   return access === "change" ? { bbPlugins, mcpServers: { mode: "deny", names: [...CODE_MAP_SERVERS] } } : { bbPlugins };
 }
 

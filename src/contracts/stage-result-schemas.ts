@@ -1,0 +1,40 @@
+import { z } from "zod";
+import {
+  handoffMergeLaneSchema,
+  handoffStageSchema,
+  handoffVerdictStatusSchema,
+  handoffWaveTaskSchema,
+} from "./handoff-schemas";
+
+/** The only tool of the orchestrator an agent of a run gets. */
+export const STAGE_RESULT_TOOL_NAME = "graph_orchestrator_submit_result";
+
+/**
+ * What an agent of a run hands in at the end. Fields instead of lines in its text: a wrong form comes
+ * back to the agent with the reason while it still works, and nothing has to be guessed from wording.
+ */
+export const stageResultInputSchema = z.strictObject({
+  status: handoffVerdictStatusSchema.describe(
+    "pass: your task is done, or you found nothing that holds the run. fail: something must be repaired. blocked: you cannot finish without something from outside",
+  ),
+  summary: z.string().trim().min(1).max(4000).describe("One or two sentences with the evidence"),
+  blockers: z.array(z.string().trim().min(1).max(4000)).max(60).default([]).describe(
+    "One entry per problem that holds the run, with its number when it has one and file:line. Empty when status is pass; remarks that hold nothing belong into your text",
+  ),
+  lane: handoffMergeLaneSchema.optional().describe("Only the merge judge: green, yellow or red"),
+  stopReason: z.enum(["none", "no_progress", "owner_input", "no_go"]).optional().describe(
+    "owner_input: only the owner can supply something. no_go: going on would break a limit of the goal. no_progress: repairs no longer help. Otherwise none",
+  ),
+  ownerNeed: z.string().trim().max(1000).optional().describe("With owner_input or no_go: one plain sentence naming exactly what is needed"),
+  waveTasks: z.array(handoffWaveTaskSchema).max(200).optional().describe("Only the architect: the tasks of the plan"),
+  friction: z.array(z.string().trim().min(1).max(300)).max(10).optional().describe("Repeated trouble with tools or checks that is worth automating"),
+});
+export type StageResult = z.infer<typeof stageResultInputSchema>;
+export type StageResultInput = z.input<typeof stageResultInputSchema>;
+
+export const stageResultOutputSchema = z.strictObject({
+  ok: z.boolean(),
+  stage: handoffStageSchema.optional(),
+  message: z.string().min(1),
+});
+export type StageResultOutput = z.infer<typeof stageResultOutputSchema>;

@@ -1,8 +1,10 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { z } from "zod";
 import {
   handoffGetStatusInputSchema,
   handoffStartPipelineInputSchema,
 } from "@/src/contracts/handoff-schemas";
+import { STAGE_RESULT_TOOL_NAME, stageResultInputSchema } from "@/src/contracts/stage-result-schemas";
 import { extractVkCaller } from "@/src/modules/core-bridge";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
@@ -92,6 +94,25 @@ export function registerHandoffTools(bb: BbPluginApi, deps: HandoffToolsDeps): v
           code: errorCode(error),
         });
         throw error;
+      } finally {
+        endOp();
+      }
+    },
+  });
+
+  // Not part of HANDOFF_TOOL_NAMES: BB shows it only to the agents of a run.
+  bb.agents.registerTool({
+    name: STAGE_RESULT_TOOL_NAME,
+    description: "Hand in the result of your stage of the run. Answers at once: taken, or what to correct. The last form counts.",
+    // Not the zod schema: BB would refuse a misshapen form on its own, and an earlier form would stay valid.
+    parameters: z.toJSONSchema(stageResultInputSchema, { io: "input" }) as Record<string, unknown>,
+    execute(params: unknown, ctx) {
+      const endOp = coreBridgeService.beginOperation("tool:" + STAGE_RESULT_TOOL_NAME);
+      try {
+        const threadId = typeof ctx?.threadId === "string" ? ctx.threadId.trim() : "";
+        const answer = handoffDriverService.submitStageResult(threadId, params);
+        logger.debug("tool", "Stage result handed in", { threadId, ok: answer.ok, stage: answer.stage });
+        return JSON.stringify(answer);
       } finally {
         endOp();
       }

@@ -311,8 +311,7 @@ describe("v1.9.0 loop breakers: spec architect and failed workers", () => {
     const pipeline = makePipeline({ stage: "spec_architect", waveTasks: [] });
     const architect = makeStageThread({
       stage: "spec_architect", stageKey: "spec_architect", threadId: "thr-architect-owner", role: "pm-readonly",
-      modelRole: "spec-architect", verdict: "blocked",
-      blockers: ["The goal leaves open which of two invented pricing tiers ships first"],
+      modelRole: "spec-architect", status: "running", verdict: null,
     });
     const actions = planNextHandoffTransition(pipeline, [architect], {
       type: "thread.idle",

@@ -168,7 +168,7 @@ describe("v1.7.0 three-tier routing, coder diet, code-intelligence prompts, and 
       task: { ...pipeline.waveTasks[0]!, workType: "frontend-design" },
     });
     expect(uiFeaturePrompt).toContain("ONE batched ego-browser (ego-lite) verification pass");
-    expect(uiFeaturePrompt).toContain("HANDOFF_FRICTION:");
+    expect(uiFeaturePrompt).toContain("hand in the result with the tool graph_orchestrator_submit_result");
     expect(uiFeaturePrompt).toContain("do NOT run git push");
 
     expect(architectPrompt).toContain("one task is one result that one coder finishes and one reviewer checks in one go");

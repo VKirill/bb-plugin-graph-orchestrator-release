@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { handoffStageSchema } from "./handoff-schemas";
 
 export const attemptStatusSchema = z.enum([
   "queued",
@@ -427,9 +428,13 @@ export const execSpawnRoleThreadInputSchema = z.strictObject({
   prompt: z.string().min(1).max(32000),
   /** Limits BB applies to an agent of a run; other callers keep the usual tools of the role. */
   access: z.enum(["review", "change", "explore"]).optional(),
+  /** The stage of a run this agent works on; it then gets only the form for that stage's result. */
+  stage: handoffStageSchema.optional(),
   runId: z.string().min(1).optional(),
   nodeId: z.string().min(1).optional(),
 });
+/** What an agent or the page may ask for. Only a run itself names a stage. */
+export const execSpawnRoleThreadRequestSchema = execSpawnRoleThreadInputSchema.omit({ stage: true });
 export type ExecSpawnRoleThreadInput = z.infer<typeof execSpawnRoleThreadInputSchema>;
 export type ExecSpawnRoleThreadCallInput = z.input<typeof execSpawnRoleThreadInputSchema>;
 

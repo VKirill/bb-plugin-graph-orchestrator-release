@@ -244,6 +244,13 @@ export const handoffPipelineRecordSchema = z.strictObject({
 export type HandoffPipelineRecord = z.input<typeof handoffPipelineRecordSchema>;
 export type HandoffPipelineRecordInput = z.input<typeof handoffPipelineRecordSchema>;
 
+/** What an agent itself said about stopping for the owner. */
+export const handoffOwnerStopSchema = z.strictObject({
+  reason: handoffHumanStopReasonSchema,
+  need: z.string().nullable(),
+});
+export type HandoffOwnerStop = z.infer<typeof handoffOwnerStopSchema>;
+
 export const handoffStageThreadRecordSchema = z.strictObject({
   stageThreadId: z.string().min(1),
   pipelineId: z.string().min(1),
@@ -262,6 +269,8 @@ export const handoffStageThreadRecordSchema = z.strictObject({
   summary: z.string().nullable(),
   blockers: z.array(z.string()),
   waveTasks: z.array(handoffWaveTaskSchema),
+  /** Null when the agent said nothing about it; its wording is then looked at. */
+  ownerStop: handoffOwnerStopSchema.nullable().optional(),
   error: z.string().nullable(),
   createdAt: z.number().int().nonnegative(),
   updatedAt: z.number().int().nonnegative(),

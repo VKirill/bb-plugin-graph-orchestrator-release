@@ -5,6 +5,7 @@ import {
   type HandoffInfrastructureInterruptionKind,
   type HandoffInfrastructureWait,
   type HandoffMergeLane,
+  type HandoffOwnerStop,
   type HandoffPipelineRecord,
   type HandoffPipelineStatus,
   type HandoffRouteKind,
@@ -56,7 +57,8 @@ export interface SelectNextWaveTasksToDispatchParams {
 
 export type HandoffPlannerEvent =
   | { type: "pipeline.started" }
-  | { type: "thread.idle"; threadId: string; lastAssistantText: string | null }
+  /** `verdict` comes from the form the agent handed in; without one its text is read. */
+  | { type: "thread.idle"; threadId: string; lastAssistantText: string | null; verdict?: StructuredHandoffVerdict | null }
   | { type: "thread.failed"; threadId: string; error: string | null }
   | { type: "thread.archived"; threadId: string }
   | {
@@ -1175,6 +1177,10 @@ function evidencePreservingReportSummary(reportText: string, verdictSummary: str
     : evidence + "\nStructured summary: " + verdictSummary;
 }
 
+export function ownerStopOfVerdict(verdict: StructuredHandoffVerdict): HandoffOwnerStop | null {
+  return verdict.stopReason === null ? null : { reason: verdict.stopReason, need: verdict.ownerNeed };
+}
+
 function overlayEventOutcome(
   stageThreads: readonly HandoffStageThreadRecord[],
   event: HandoffPlannerEvent,
@@ -1192,7 +1198,7 @@ function overlayEventOutcome(
       return record;
     }
     if (event.type === "thread.idle") {
-      const verdict = extractStructuredHandoffVerdict(event.lastAssistantText, record.stage);
+      const verdict = event.verdict ?? extractStructuredHandoffVerdict(event.lastAssistantText, record.stage);
       const draftText =
         record.stage === "content_draft" ||
         record.stage === "content_revise" ||
@@ -1219,6 +1225,7 @@ function overlayEventOutcome(
         summary: boundedSummary,
         blockers: verdict.blockers,
         waveTasks: verdict.waveTasks,
+        ownerStop: ownerStopOfVerdict(verdict),
         error: null,
       };
     }
@@ -1258,6 +1265,8 @@ export interface HandoffTransitionRuntimeContext {
   projectContextSummary?: string;
   acceptedFindingIds?: ReadonlySet<string>;
   directQuickLoopDelivery?: boolean;
+  /** The architect handed in this plan as a form, so its size was already dealt with while the agent worked. */
+  planCheckedByForm?: boolean;
 }
 
 function stripInternalPromptMetadata(
@@ -1663,7 +1672,7 @@ function lastDeliveredPlan(stageThreads: readonly HandoffStageThreadRecord[], be
   return null;
 }
 
-function planProblems(pipeline: HandoffPipelineRecord, tasks: readonly HandoffWaveTask[]): string[] {
+export function planProblems(pipeline: HandoffPipelineRecord, tasks: readonly HandoffWaveTask[]): string[] {
   return [...validateHandoffWaveTaskGraph(tasks), ...(isCodeRun(pipeline) ? tasks.flatMap(taskSizeProblems) : [])].slice(0, 40);
 }
 
@@ -2101,22 +2110,26 @@ function inferStopReasonFromItems(items: readonly string[]): HandoffHumanStopRea
 /**
  * Returns the immediate human stop for owner-only input or a No-Go item, or null when agents can continue.
  * Checked before any retry or fixer so a CAPTCHA/login/No-Go item never burns an agent round.
+ *
+ * The agent decides by its own field. A finding that merely mentions a login or data loss is a defect to
+ * repair, so words are searched only in the items of an agent that left the field out.
  */
 function ownerOnlyStopActions(
   pipeline: HandoffPipelineRecord,
-  items: readonly string[],
+  records: readonly HandoffStageThreadRecord[],
   stage: HandoffStage,
   subject: string,
-  explicitReason: HandoffHumanStopReason | null = null,
-  explicitOwnerNeed: string | null = null,
+  itemsOf: (record: HandoffStageThreadRecord) => readonly string[] = record => record.blockers,
 ): HandoffPlannerAction[] | null {
-  const reason = explicitReason === "owner_input" || explicitReason === "no_go"
-    ? explicitReason
-    : inferStopReasonFromItems(items);
+  const said = (["no_go", "owner_input"] as const)
+    .map(reason => records.find(record => record.ownerStop?.reason === reason)?.ownerStop)
+    .find(stop => stop !== undefined);
+  const unsaid = records.filter(record => (record.ownerStop ?? null) === null).flatMap(itemsOf);
+  const reason = said?.reason ?? inferStopReasonFromItems(unsaid);
   if (reason !== "owner_input" && reason !== "no_go") {
     return null;
   }
-  const ownerNeed = explicitOwnerNeed ?? firstOwnerNeed(items, null) ?? items.slice(0, 3).join("; ");
+  const ownerNeed = said?.need ?? firstOwnerNeed(unsaid, null) ?? records.flatMap(itemsOf).slice(0, 3).join("; ");
   return humanStopActions(
     pipeline,
     reason,
@@ -2291,7 +2304,7 @@ function progressResearchFanout(
     .filter((record): record is HandoffStageThreadRecord => record !== null);
   const researchOwnerStop = ownerOnlyStopActions(
     pipeline,
-    records.flatMap((record) => record.blockers),
+    records,
     "research_fanout",
     "Research",
   );
@@ -2357,6 +2370,7 @@ function progressSpecArchitect(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
   event: HandoffPlannerEvent = { type: "manual.resume" },
+  planCheckedByForm = false,
 ): HandoffPlannerAction[] {
   const round = latestPlanRevisionRound(stageThreads);
   const record = findStageThread(stageThreads, singletonStageKey("spec_architect", round));
@@ -2390,22 +2404,11 @@ function progressSpecArchitect(
         nextRound,
         {
           planRevisionRound: nextRound,
-          error: "Previous spec architect response omitted the required structured HANDOFF_STATUS footer; regenerate the plan with the exact footer.",
+          error: "The previous architect ended without handing in a result; write the plan again and hand it in as your instructions say.",
         },
       );
     }
-    const eventVerdict =
-      event.type === "thread.idle" && event.threadId === record.threadId
-        ? extractStructuredHandoffVerdict(event.lastAssistantText)
-        : null;
-    const specOwnerStop = ownerOnlyStopActions(
-      pipeline,
-      blockers,
-      "spec_architect",
-      "Spec",
-      eventVerdict?.stopReason ?? null,
-      eventVerdict?.ownerNeed ?? null,
-    );
+    const specOwnerStop = ownerOnlyStopActions(pipeline, [record], "spec_architect", "Spec", () => blockers);
     if (specOwnerStop !== null) {
       // Remaining human stop: the architect reported input only the owner can supply, or a No-Go boundary.
       return specOwnerStop;
@@ -2429,7 +2432,7 @@ function progressSpecArchitect(
           planRevisionRound: nextRound,
           blockers,
           error: "Previous spec architect round ended blocked on items agents can resolve; resolve them and emit a valid plan. " +
-            "Use HANDOFF_STOP_REASON: owner_input only for input that only the owner can supply.",
+            "Use stopReason owner_input only for input that only the owner can supply.",
         },
       );
     }
@@ -2461,8 +2464,8 @@ function progressSpecArchitect(
     if (answersWithoutPlan <= MAX_TRANSIENT_RETRIES_PER_STAGE) {
       return spawnSingletonActions(pipeline, "spec_architect", "pm-readonly", "spec-architect", round + 1, {
         planRevisionRound: round + 1,
-        error: "The previous answer held no plan that can be read: HANDOFF_WAVE_TASKS was missing, or a task in it lacked a required field. " +
-          "Emit the whole plan as one valid JSON array, unchanged tasks included.",
+        error: "The previous answer held no plan that can be read: the tasks were missing, or one of them lacked a required field. " +
+          "Hand in the whole plan, unchanged tasks included.",
       });
     }
   }
@@ -2474,7 +2477,7 @@ function progressSpecArchitect(
   // Only once: a plan that is still large afterwards goes on, because a slow run is better than none.
   // An earlier answer without a plan was no plan, so it does not use up this chance.
   const firstPlan = earlierPlan === null;
-  const problems = firstPlan ? planProblems(pipeline, tasks) : [];
+  const problems = !firstPlan ? [] : planCheckedByForm ? validationErrors : planProblems(pipeline, tasks);
   if (problems.length > 0 && mayAskAgain) {
     return [
       // The next architect is a new agent: without the stored plan it could not keep the good tasks.
@@ -2538,19 +2541,9 @@ function progressPlanCritic(
   }
   const currentBlockers =
     record.blockers.length > 0 ? record.blockers : [recordFailureReason(record)];
-  const ownerStopReason = inferStopReasonFromItems(currentBlockers);
-  if (ownerStopReason === "owner_input" || ownerStopReason === "no_go") {
-    const ownerNeed = firstOwnerNeed(currentBlockers, null) ?? currentBlockers[0]!;
-    // Remaining human stop: planning requires owner-only input or crosses a No-Go boundary.
-    return humanStopActions(
-      pipeline,
-      ownerStopReason,
-      ownerNeed,
-      ownerStopReason === "no_go" ? "Plan crosses a No-Go boundary" : "Plan needs owner input",
-      ownerNeed,
-      ownerStopReason === "no_go" ? "error" : "warn",
-    );
-  }
+  // Remaining human stop: planning requires owner-only input or crosses a No-Go boundary.
+  const planOwnerStop = ownerOnlyStopActions(pipeline, [record], "plan_critic", "Plan", () => currentBlockers);
+  if (planOwnerStop !== null) return planOwnerStop;
   const noProgressStreak = planRevisionNoProgressStreak(stageThreads, currentBlockers, round);
   const hardRevisionCap = MAX_PLAN_REVISION_ROUNDS + MAX_CLOSING_ROUNDS;
   if (round < hardRevisionCap && noProgressStreak < 2) {
@@ -2602,7 +2595,7 @@ function latestWaveRecordsByNode(
   return [...latestWaveRecordByNode.values()];
 }
 
-function repairedWaveNodeIds(
+export function repairedWaveNodeIds(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
 ): string[] {
@@ -2702,7 +2695,7 @@ function progressWaveExecution(
     pipeline,
     latestWaveRecords.filter(record =>
       !wasClosingFixed(record) && record.status !== "running" && record.verdict !== "pass"
-    ).flatMap(record => record.blockers),
+    ),
     "wave_exec",
     "Wave work",
   );
@@ -2729,7 +2722,7 @@ function progressWaveExecution(
       return spawnFixerActions(
         pipeline,
         pipeline.fixRound + 1,
-        ["Worker " + (blockedRecord.nodeId ?? blockedRecord.stageKey) + " completed without emitting the required HANDOFF_STATUS footer; verify its workspace diff and report structured verification evidence."],
+        ["Worker " + (blockedRecord.nodeId ?? blockedRecord.stageKey) + " ended without handing in a result; verify its workspace diff and report the evidence."],
         MISSING_STATUS_BLOCKER,
         false,
         { nodeId: blockedRecord.nodeId, waveIndex: blockedRecord.waveIndex },
@@ -2758,7 +2751,7 @@ function progressWaveExecution(
         ? ["wave worker " + (failedWaveRecord.nodeId ?? failedWaveRecord.stageKey) + " failed: " + recordFailureReason(failedWaveRecord)]
         : []),
     ]);
-    const failedOwnerStop = ownerOnlyStopActions(pipeline, blockers, "wave_exec", "Wave work");
+    const failedOwnerStop = ownerOnlyStopActions(pipeline, [failedWaveRecord], "wave_exec", "Wave work", () => blockers);
     if (failedOwnerStop !== null) {
       // Remaining human stop: the failed wave needs owner-only input or hit a No-Go boundary.
       return failedOwnerStop;
@@ -2913,8 +2906,22 @@ function progressReviewFanout(
   if (criticKinds.length === 0) {
     return completePipelineActions(pipeline, "route completed without a review fanout");
   }
-  const { records, blockers, clean } = collectReviewEvidence(stageThreads, pipeline, acceptedFindingIds);
-  const reviewOwnerStop = ownerOnlyStopActions(pipeline, blockers, "review_fanout", "Review");
+  const { records, blockers, suppressed, clean } = collectReviewEvidence(stageThreads, pipeline, acceptedFindingIds);
+  const openItemsOf = (record: HandoffStageThreadRecord): string[] =>
+    record.blockers.filter(item => blockers.includes(item));
+  const reviewOwnerStop = ownerOnlyStopActions(
+    pipeline,
+    // Findings the owner accepted earlier stop nothing.
+    records
+      .filter(record => record.blockers.length === 0 || openItemsOf(record).length > 0)
+      // The field belongs to the whole answer. With an accepted finding in it nobody can tell what it was about.
+      .map(record => (record.ownerStop ?? null) !== null && record.blockers.some(item => suppressed.includes(item))
+        ? { ...record, ownerStop: { reason: "none" as const, need: null } }
+        : record),
+    "review_fanout",
+    "Review",
+    openItemsOf,
+  );
   if (reviewOwnerStop !== null) {
     return reviewOwnerStop;
   }
@@ -3147,7 +3154,7 @@ function progressFixer(
       // The closing fixer's own report is the newest evidence for this node: its new items or owner-only
       // needs must drive the next step instead of the original worker's stale blockers.
       const fixerItems = closingFixerOpenItems(record);
-      const waveOwnerStop = ownerOnlyStopActions(pipeline, fixerItems, "wave_exec", "Wave work");
+      const waveOwnerStop = ownerOnlyStopActions(pipeline, [record], "wave_exec", "Wave work", () => fixerItems);
       if (waveOwnerStop !== null) {
         // Remaining human stop: the wave closing fixer needs owner-only input or hit a No-Go boundary.
         return waveOwnerStop;
@@ -3190,20 +3197,8 @@ function progressFixer(
         ];
       }
       const blockers = closingFixerOpenItems(record);
-      const ownerStopReason = inferStopReasonFromItems(blockers);
-      if (ownerStopReason === "owner_input" || ownerStopReason === "no_go") {
-        const ownerNeed = firstOwnerNeed(blockers, null) ?? blockers.slice(0, 3).join("; ");
-        return humanStopActions(
-          pipeline,
-          ownerStopReason,
-          ownerNeed,
-          ownerStopReason === "no_go" ? "Plan crosses a No-Go boundary" : "Plan needs owner input",
-          ownerNeed,
-          ownerStopReason === "no_go" ? "error" : "warn",
-        ).map((action) =>
-          action.type === "mark_status" ? { ...action, stage: closingEntry.originStage! } : action
-        );
-      }
+      const planOwnerStop = ownerOnlyStopActions(pipeline, [record], closingEntry.originStage, "Plan", () => blockers);
+      if (planOwnerStop !== null) return planOwnerStop;
       const stopReason = closingRoundsUsed(pipeline) >= MAX_CLOSING_ROUNDS
         ? "cap_reached" as const
         : closingNoProgressStreak(pipeline, blockers) >= 2
@@ -3246,7 +3241,7 @@ function progressFixer(
     }
     if (record.status === "completed" && !closingPassed) {
       const blockers = closingFixerOpenItems(record);
-      const ownerStop = ownerOnlyStopActions(pipeline, blockers, "merge_judge", "Closing work");
+      const ownerStop = ownerOnlyStopActions(pipeline, [record], "merge_judge", "Closing work", () => blockers);
       if (ownerStop !== null) {
         return ownerStop;
       }
@@ -3328,9 +3323,10 @@ function progressFixer(
   ]);
   const fixerOwnerStop = ownerOnlyStopActions(
     pipeline,
-    blockers,
+    [record],
     record.nodeId === null ? "fixer" : "wave_exec",
     record.nodeId === null ? "Fix" : "Wave work",
+    () => blockers,
   );
   if (fixerOwnerStop !== null) {
     // Remaining human stop: the fixer reported owner-only input or a No-Go boundary.
@@ -3393,9 +3389,10 @@ function progressRecoveryArchitect(
   ]);
   const recoveryOwnerStop = ownerOnlyStopActions(
     pipeline,
-    blockers,
+    [record],
     record.nodeId === null ? "recovery_architect" : "wave_exec",
     record.nodeId === null ? "Recovery" : "Wave work",
+    () => blockers,
   );
   if (recoveryOwnerStop !== null) {
     // Remaining human stop: recovery needs owner-only input or hit a No-Go boundary.
@@ -3497,12 +3494,8 @@ function progressMergeJudge(
             ? record.summary.replace(/\s+/g, " ").trim()
             : "rerun the missing verification checks and record their evidence"),
       ];
-  const eventVerdict =
-    event.type === "thread.idle" && event.threadId === record.threadId
-      ? extractStructuredHandoffVerdict(event.lastAssistantText)
-      : null;
-  const stopReason = eventVerdict?.stopReason ?? pipeline.humanStopReason ?? inferStopReasonFromItems(openItems);
-  const ownerNeed = eventVerdict?.ownerNeed ?? pipeline.ownerNeed ?? firstOwnerNeed(openItems, null) ?? laneSummary;
+  const stopReason = record.ownerStop?.reason ?? pipeline.humanStopReason ?? inferStopReasonFromItems(openItems);
+  const ownerNeed = record.ownerStop?.need ?? pipeline.ownerNeed ?? firstOwnerNeed(openItems, null) ?? laneSummary;
 
   if (stopReason === "owner_input" || stopReason === "no_go") {
     // Remaining human stop: the judge identified owner-only input or a No-Go boundary.
@@ -3697,7 +3690,7 @@ function progressContentDraft(
     return spawnContentVoiceReviewActions(pipeline);
   }
   const items = record.blockers.length > 0 ? record.blockers : [recordFailureReason(record)];
-  const draftOwnerStop = ownerOnlyStopActions(pipeline, items, "content_draft", "Content draft");
+  const draftOwnerStop = ownerOnlyStopActions(pipeline, [record], "content_draft", "Content draft", () => items);
   if (draftOwnerStop !== null) {
     return draftOwnerStop;
   }
@@ -3713,7 +3706,6 @@ function progressContentDraft(
   }
   return contentHumanStopActions(
     pipeline,
-    items,
     "Content draft could not produce a passing publishable draft after bounded retries: " + items.slice(0, 3).join("; "),
   );
 }
@@ -3744,14 +3736,14 @@ function progressContentVoiceReview(
   }
   const blockers = contentVoiceBlockers(record);
   if (blockers.length > 0) {
-    const voiceOwnerStop = ownerOnlyStopActions(pipeline, blockers, "content_voice_review", "Content review");
+    const voiceOwnerStop = ownerOnlyStopActions(pipeline, [record], "content_voice_review", "Content review", () => blockers);
     if (voiceOwnerStop !== null) {
       return voiceOwnerStop;
     }
     if (canContinueContentRevision(pipeline, stageThreads, blockers)) {
       return spawnContentReviseActions(pipeline, pipeline.fixRound + 1, blockers);
     }
-    return contentHumanStopActions(pipeline, blockers, "Remaining editorial items: " + blockers.slice(0, 3).join("; "));
+    return contentHumanStopActions(pipeline, "Remaining editorial items: " + blockers.slice(0, 3).join("; "));
   }
   return runContentAiDetectActions(pipeline, stageThreads);
 }
@@ -3810,24 +3802,7 @@ function canContinueContentRevision(
     contentRevisionNoProgressStreak(stageThreads, currentItems, pipeline.fixRound) < 2;
 }
 
-function contentHumanStopActions(
-  pipeline: HandoffPipelineRecord,
-  items: readonly string[],
-  fallback: string,
-): HandoffPlannerAction[] {
-  const ownerStopReason = inferStopReasonFromItems(items);
-  if (ownerStopReason === "owner_input" || ownerStopReason === "no_go") {
-    const ownerNeed = firstOwnerNeed(items, null) ?? fallback;
-    // Remaining human stop: content work needs owner-only input or hit a No-Go boundary.
-    return humanStopActions(
-      pipeline,
-      ownerStopReason,
-      ownerNeed,
-      ownerStopReason === "no_go" ? "Content work crosses a No-Go boundary" : "Content work needs owner input",
-      ownerNeed,
-      ownerStopReason === "no_go" ? "error" : "warn",
-    );
-  }
+function contentHumanStopActions(pipeline: HandoffPipelineRecord, fallback: string): HandoffPlannerAction[] {
   // Remaining human stop: measured content revision progress really stopped after extended closing rounds.
   return humanStopActions(
     pipeline,
@@ -3862,7 +3837,7 @@ function progressContentRevise(
     return spawnContentVoiceReviewActions(pipeline);
   }
   const items = record.blockers.length > 0 ? record.blockers : [recordFailureReason(record)];
-  const reviseOwnerStop = ownerOnlyStopActions(pipeline, items, "content_revise", "Content revision");
+  const reviseOwnerStop = ownerOnlyStopActions(pipeline, [record], "content_revise", "Content revision", () => items);
   if (reviseOwnerStop !== null) {
     return reviseOwnerStop;
   }
@@ -3871,7 +3846,6 @@ function progressContentRevise(
   }
   return contentHumanStopActions(
     pipeline,
-    items,
     "Content revision did not produce a passing draft: " + items.slice(0, 3).join("; "),
   );
 }
@@ -3954,7 +3928,6 @@ function progressContentAiDetect(
       }
       return contentHumanStopActions(
         pipeline,
-        unresolvedVoiceBlockers,
         scoreText + "; remaining voice-review items: " + unresolvedVoiceBlockers.join("; "),
       );
     }
@@ -3974,7 +3947,6 @@ function progressContentAiDetect(
   const flagText = outcome.flags.length > 0 ? outcome.flags.join("; ") : "risk score exceeded the configured threshold";
   return contentHumanStopActions(
     pipeline,
-    revisionItems,
     scoreText + "; AI-detection flags: " + flagText,
   );
 }
@@ -3990,7 +3962,7 @@ function progressPipeline(
     case "research_fanout":
       return progressResearchFanout(pipeline, stageThreads);
     case "spec_architect":
-      return progressSpecArchitect(pipeline, stageThreads, event);
+      return progressSpecArchitect(pipeline, stageThreads, event, runtimeContext.planCheckedByForm === true);
     case "plan_critic":
       return progressPlanCritic(pipeline, stageThreads);
     case "wave_exec":
@@ -4159,7 +4131,7 @@ export function planNextHandoffTransition(
           tasks,
           waveIndex: nextWaveIndex,
           completedNodeIds: acceptedIds,
-          runningNodeIds: [],
+          runningNodeIds: runningWaveNodeIds(stageThreads, nextWaveIndex),
           maxParallelWorkers: resumed.maxParallelWorkers,
           pilotFirstRequired: resumed.pilotFirstRequired,
         });
@@ -4249,7 +4221,7 @@ export function planNextHandoffTransition(
           tasks,
           waveIndex: nextWaveIndex,
           completedNodeIds: acceptedIds,
-          runningNodeIds: [],
+          runningNodeIds: runningWaveNodeIds(stageThreads, nextWaveIndex),
           maxParallelWorkers: resumed.maxParallelWorkers,
           pilotFirstRequired: resumed.pilotFirstRequired,
         });
@@ -4258,6 +4230,10 @@ export function planNextHandoffTransition(
             { type: "mark_status", stage: "wave_exec", status: "running", currentWaveIndex: nextWaveIndex, error: null },
             spawnWaveTasksAction({ ...resumed, currentWaveIndex: nextWaveIndex }, selectedNext),
           ]);
+        }
+        // The others are still at work; their results take the run on.
+        if (runningWaveNodeIds(stageThreads, nextWaveIndex).length > 0) {
+          return finish([{ type: "mark_status", status: "running", currentWaveIndex: nextWaveIndex, error: null }]);
         }
       }
       return finish([
@@ -4291,7 +4267,7 @@ export function planNextHandoffTransition(
     if (event.type === "thread.idle") {
       const peer = overlaidThreads.find(record => record.threadId === event.threadId && record.stage === pipeline.stage);
       if (peer !== undefined && peer.verdict !== "pass") {
-        return ownerOnlyStopActions(pipeline, peer.blockers, pipeline.stage, "Parallel work") ?? [];
+        return ownerOnlyStopActions(pipeline, [peer], pipeline.stage, "Parallel work") ?? [];
       }
     }
     return [];

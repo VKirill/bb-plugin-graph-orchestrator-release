@@ -49,7 +49,14 @@ import {
   reviewedTreeToKeep,
   riskTierOfRun,
   stageAgentAccess,
+  repairedWaveNodeIds,
+  stableHandoffThreadKey,
+  stageResultAccepted,
+  stageResultProblems,
+  stageResultShapeProblems,
+  verdictOfStageResult,
   numberClosingItems,
+  ownerStopOfVerdict,
   readsPlanFile,
   startClosingRound,
   validateHandoffWaveTaskGraph,
@@ -58,6 +65,7 @@ import {
   type HandoffPlannerAction,
   type HandoffPlannerEvent,
 } from "@/src/modules/execution-pool";
+import { stageResultInputSchema, type StageResultOutput } from "@/src/contracts/stage-result-schemas";
 import type { ReviewChange } from "@/src/contracts/run-workspace-schemas";
 import type { CoreBridgeService, ThreadCompletionSnapshot } from "@/src/modules/core-bridge/server";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
@@ -149,6 +157,8 @@ export interface HandoffDriverServiceDeps {
 export interface HandoffDriverService {
   startPipeline(input: HandoffStartPipelineCallInput): Promise<HandoffStartPipelineOutput>;
   handleThreadIdle(input: { threadId: string; lastAssistantText: string | null }): Promise<void>;
+  /** Takes the form of a stage agent, or says what to correct while the agent still works. */
+  submitStageResult(threadId: string, form: unknown): StageResultOutput;
   handleThreadFailed(input: { threadId: string; error: string | null }): Promise<void>;
   handleThreadArchived(input: { threadId: string }): Promise<void>;
   handleParentThreadDeleted(input: { threadId: string }): Promise<{ cleanedPipelines: number }>;
@@ -577,8 +587,20 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
 
   async function executeSpawnThreads(
     pipeline: HandoffPipelineRecord,
-    action: Extract<HandoffPlannerAction, { type: "spawn_threads" }>,
+    planned: Extract<HandoffPlannerAction, { type: "spawn_threads" }>,
   ): Promise<void> {
+    // The same key would bring back the ended chat, whose old answer is then read as the new one.
+    const endedChats = new Map(handoffRepo.listStageThreads(pipeline.pipelineId)
+      .filter(record => record.status !== "running").map(record => [record.stageKey, record.threadId]));
+    const action = {
+      ...planned,
+      threads: planned.threads.map(thread => {
+        const ended = endedChats.get(thread.stageKey);
+        return ended !== undefined && thread.threadKey === stableHandoffThreadKey(pipeline.pipelineId, thread.stageKey)
+          ? { ...thread, threadKey: stableHandoffThreadKey(pipeline.pipelineId, thread.stageKey + ":after:" + ended) }
+          : thread;
+      }),
+    };
     // Journal every intent first: if a spawn throws, the not-yet-recorded threads of this
     // action are replayed exactly (same threadKey, same prompt) by the next sweep.
     for (const thread of action.threads) {
@@ -613,6 +635,7 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
         title: boundedTitle(thread.title),
         prompt: boundedPrompt(thread.prompt),
         access: stageAgentAccess(action.stage, thread.modelRole, pipeline),
+        stage: action.stage,
         runId: pipeline.runId,
         ...(thread.nodeId === null ? {} : { nodeId: thread.nodeId }),
       });
@@ -778,11 +801,17 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
         totalReverts: track.totalReverts,
       }).directStage0DeliveryEligible;
     })();
+    const stageThreads = handoffRepo.listStageThreads(pipeline.pipelineId);
+    const lastPlan = pipeline.stage === "spec_architect"
+      ? stageThreads.filter(record => record.stage === "spec_architect").at(-1)
+      : undefined;
+    const planCheckedByForm = lastPlan !== undefined && handoffRepo.readStageResult(lastPlan.threadId).result !== null;
     return planNextHandoffTransition(
       pipeline,
-      handoffRepo.listStageThreads(pipeline.pipelineId),
+      stageThreads,
       event,
       {
+        ...(planCheckedByForm ? { planCheckedByForm } : {}),
         ...(projectContextSummary === null ? {} : { projectContextSummary }),
         ...(acceptedFindingIds !== undefined && acceptedFindingIds.size > 0 ? { acceptedFindingIds } : {}),
         ...(directQuickLoopDelivery ? { directQuickLoopDelivery: true } : {}),
@@ -1025,8 +1054,15 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
     return handoffRepo.getPipelineById(pipeline.pipelineId) ?? refreshed;
   }
 
-  function collectContinueOpenItems(pipeline: HandoffPipelineRecord): string[] {
+  /** The stage chats of a run without the coding tasks that a fixer has put right since. */
+  function unrepairedStageThreads(pipeline: HandoffPipelineRecord): HandoffStageThreadRecord[] {
     const stageThreads = handoffRepo.listStageThreads(pipeline.pipelineId);
+    const repaired = new Set(repairedWaveNodeIds(pipeline, stageThreads));
+    return stageThreads.filter(record => record.stage !== "wave_exec" || record.nodeId === null || !repaired.has(record.nodeId));
+  }
+
+  function collectContinueOpenItems(pipeline: HandoffPipelineRecord): string[] {
+    const stageThreads = unrepairedStageThreads(pipeline);
     const currentStageRecords = stageThreads
       .filter((record) => record.stage === pipeline.stage)
       .sort((a, b) => b.createdAt - a.createdAt);
@@ -1077,7 +1113,7 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
     if (pipeline.stage !== "wave_exec") {
       return undefined;
     }
-    const waveRecord = [...handoffRepo.listStageThreads(pipeline.pipelineId)]
+    const waveRecord = unrepairedStageThreads(pipeline)
       .reverse()
       .find((record) =>
         record.stage === "wave_exec" &&
@@ -1696,6 +1732,34 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
     });
   }
 
+  function submitStageResult(threadId: string, form: unknown): StageResultOutput {
+    const record = handoffRepo.findStageThreadByThreadId(threadId);
+    const pipeline = record === null ? null : handoffRepo.getPipelineById(record.pipelineId);
+    if (record === null || pipeline === null) {
+      return {
+        ok: false,
+        message: "This chat is not known as a stage yet. Call again once; if this answer stays, end your message with the lines your instructions name for that case.",
+      };
+    }
+    if (!handoffRepo.takesStageResult(threadId)) {
+      return { ok: false, stage: record.stage, message: "This stage is already closed or was given to another agent. Nothing more to do: end here." };
+    }
+    const parsed = stageResultInputSchema.safeParse(form);
+    const problems = parsed.success
+      ? stageResultProblems(record.stage, parsed.data, pipeline, handoffRepo.readStageResult(threadId).refusals)
+      : stageResultShapeProblems(parsed.error);
+    if (!parsed.success || problems.length > 0) {
+      handoffRepo.saveStageResult({ threadId, pipelineId: record.pipelineId, result: null, misshapen: !parsed.success });
+      return {
+        ok: false,
+        stage: record.stage,
+        message: "Not taken. Correct this and call again:\n" + problems.map((problem) => "- " + problem).join("\n"),
+      };
+    }
+    handoffRepo.saveStageResult({ threadId, pipelineId: record.pipelineId, result: parsed.data });
+    return { ok: true, stage: record.stage, message: stageResultAccepted(record.stage) };
+  }
+
   async function handleThreadIdle(input: { threadId: string; lastAssistantText: string | null }): Promise<void> {
     const existing = handoffRepo.findStageThreadByThreadId(input.threadId);
     if (existing === null || (existing.status !== "running" && existing.status !== "failed")) {
@@ -1717,7 +1781,10 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
       ) {
         return;
       }
-      const verdict = extractStructuredHandoffVerdict(input.lastAssistantText, current.stage);
+      const submitted = handoffRepo.readStageResult(input.threadId).result;
+      const verdict = submitted === null
+        ? extractStructuredHandoffVerdict(input.lastAssistantText, current.stage)
+        : verdictOfStageResult(current.stage, submitted);
       const reportText = textBeforeHandoffStatus(input.lastAssistantText);
       const draftText =
         current.stage === "content_draft" ||
@@ -1745,6 +1812,7 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
         summary: summaryText,
         blockers: verdict.blockers,
         waveTasks: verdict.waveTasks,
+        ownerStop: ownerStopOfVerdict(verdict),
         error: null,
       });
       // The run has moved on without this answer.
@@ -1757,7 +1825,9 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
         });
       }
       if (deps.autonomyLedgerRepo !== undefined) {
-        const frictionEntries = extractHandoffFrictionEntries(input.lastAssistantText);
+        const frictionEntries = submitted === null
+          ? extractHandoffFrictionEntries(input.lastAssistantText)
+          : submitted.friction ?? [];
         if (frictionEntries.length > 0) {
           const owningPipeline = handoffRepo.getPipelineById(existing.pipelineId);
           if (owningPipeline !== null) {
@@ -1783,6 +1853,7 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
         type: "thread.idle",
         threadId: input.threadId,
         lastAssistantText: input.lastAssistantText,
+        ...(submitted === null ? {} : { verdict }),
       });
       } finally {
         pendingLateResultThreadIds.delete(input.threadId);
@@ -1979,6 +2050,7 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
       if (await goOnWithoutStoppedChecks(pipeline)) {
         return { ok: true, reasonCode: "advanced", pipeline: handoffRepo.getPipelineById(pipeline.pipelineId) };
       }
+      if (pipeline.humanStopReason !== "infrastructure_offline") handoffRepo.settleOwnerStops(pipeline.pipelineId);
       const work = await planOwedWork(pipeline.pipelineId, { type: "manual.advance" });
       if (work === null || work.actions.length === 0) {
         return {
@@ -2092,6 +2164,7 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
         return { ok: true, reasonCode: "continued", pipeline: repeated ?? pipeline };
       }
       const openItems = collectContinueOpenItems(pipeline);
+      handoffRepo.settleOwnerStops(pipeline.pipelineId);
       const continued = await startClosingRoundAndSpawnFixer(
         pipeline,
         openItems,
@@ -2969,6 +3042,7 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
 
   return {
     startPipeline,
+    submitStageResult,
     handleThreadIdle,
     handleThreadFailed,
     handleThreadArchived,

@@ -73,8 +73,13 @@ export interface ResolveComposerConfigContext {
   workspacePath?: string | null;
 }
 
+/** A tool of this plugin, with the parameters one chat may use when they are fewer than the tool takes. */
+export type ShownTool = string | { name: string; parameters: Record<string, unknown> };
+
 export interface RegisterSessionPoliciesOptions {
   pluginToolNames?: readonly string[];
+  /** The only tools an agent of a run gets; null for every other chat. */
+  stageToolsFor?: (chat: { threadId: string; metadata: Readonly<Record<string, unknown>> }) => readonly ShownTool[] | null;
   resolveComposerConfig?: (
     threadId: string,
     context?: ResolveComposerConfigContext,
@@ -681,15 +686,17 @@ export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOpti
       try {
         configure((ctx: unknown) => {
           const role = resolveRoleFromConfigureContext(ctx, instructionsByRole);
-          if (role !== null) {
-            const instructions = instructionsByRole.get(role);
+          const metadata = asRecord(asRecord(ctx)?.["pluginMetadata"]) ?? {};
+          const stageTools = options?.stageToolsFor?.({ threadId: extractConfigureThreadId(ctx), metadata }) ?? null;
+          if (role !== null || stageTools !== null) {
+            const instructions = role === null ? undefined : instructionsByRole.get(role);
             logger.debug("registerSessionPolicies", "Resolved role-scoped agent configuration", {
               role,
               hasInstructions: instructions !== undefined,
+              stageAgent: stageTools !== null,
             });
-            return instructions !== undefined
-              ? { tools: [...pluginToolNames], skills: [], instructions }
-              : { tools: [...pluginToolNames], skills: [] };
+            const tools = [...(stageTools ?? pluginToolNames)];
+            return instructions !== undefined ? { tools, skills: [], instructions } : { tools, skills: [] };
           }
           const threadId = extractConfigureThreadId(ctx);
           const isChildThread = extractConfigureParentThreadId(ctx) !== null;
@@ -786,12 +793,16 @@ interface VkWireRequiredSessionPolicy {
   policy: Partial<AgentAccessPolicy>;
 }
 
-function toVkWireRequiredSessionPolicy(raw: unknown, access?: AgentAccess): VkWireRequiredSessionPolicy | undefined {
+function toVkWireRequiredSessionPolicy(
+  raw: unknown,
+  access: AgentAccess | undefined,
+  worksOnRunStage: boolean,
+): VkWireRequiredSessionPolicy | undefined {
   if (raw === undefined || raw === null || typeof raw !== "object") {
     return undefined;
   }
   if (access !== undefined) {
-    return { version: 1, policy: agentAccessPolicy(access) };
+    return { version: 1, policy: agentAccessPolicy(access, worksOnRunStage) };
   }
   const rec = raw as Record<string, unknown>;
   if (rec["version"] === 1 && typeof rec["policy"] === "object" && rec["policy"] !== null) {
@@ -916,6 +927,7 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
       const vkWirePolicy = toVkWireRequiredSessionPolicy(
         spawnOptions["experimental_vkRequiredSessionPolicy"],
         params.access,
+        metadata["stage"] !== undefined,
       );
       // Only Claude Code takes a prepared agent, and only there can a shell be withheld.
       const readingAgent =
