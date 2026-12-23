@@ -14,6 +14,7 @@ import {
   pmGetWorldModelInputSchema,
   pmGroundProjectInputSchema,
   pmOnboardProjectInputSchema,
+  pmNoteOnProjectCardInputSchema,
   pmPutSetupStepAsideInputSchema,
   pmRequestAbcChoiceInputSchema,
   pmSaveIdeaOrMilestoneInputSchema,
@@ -31,6 +32,10 @@ import {
   type PmOnboardProjectInput,
   type PmOnboardProjectOutput,
   type PmPlanningArtifactFileInput,
+  type ForOwner,
+  type PmChangeProjectCardInput,
+  type PmChangeProjectCardOutput,
+  type PmNoteOnProjectCardOutput,
   type PmPutSetupStepAsideOutput,
   type PmRequestAbcChoiceOutput,
   type PmSaveIdeaOrMilestoneOutput,
@@ -69,6 +74,8 @@ import {
   renderDiscoveryBriefMarkdown,
   renderHtmlScreenSketch,
   compareWithKeptPage,
+  noGosAsWritten,
+  secretIn,
   resolveProjectMode,
   slipsIn,
   stripBriefAuthorityFields,
@@ -82,10 +89,14 @@ import {
 } from "@/src/modules/pm-room";
 import { redactForProject } from "@/src/shared/redaction";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
-import { comparableFolder, keyOfSection, sectionFrom, topAbove } from "@/src/shared/sections";
+import { comparableWords } from "@/src/shared/comparable-words";
+import { wordingsOfRule } from "@/src/shared/owner-rules";
+import { comparableFolder, keyOfSection, sectionFrom, sectionsAround, topAbove } from "@/src/shared/sections";
 import type { CodeIntelRepo } from "../repositories/code-intel-repo";
 import type { PmHostCaller } from "../repositories/pm-host-client-repo";
 import type { PmSqliteRepo } from "../repositories/pm-sqlite-repo";
+import type { ProjectCard } from "@/src/contracts/project-card-schemas";
+import type { CardPlace, FromChats, ProjectCardService } from "./project-card-service";
 import { resolveProjectPlace, type FoundPlace, type NamedPlace, type ProjectPlace } from "./project-place";
 import type { SettingsService } from "./settings-service";
 
@@ -167,6 +178,7 @@ export interface PmRoomServiceOptions {
   codeIntelRepo: CodeIntelRepo;
   memoryHubService: MemoryHubService;
   coreBridgeService: CoreBridgeService;
+  projectCardService: ProjectCardService;
   callHost: PmHostCaller;
   /** Compares the code of a project with the rules of its architecture, on its machine. */
   checkArchitecture: (input: CheckArchitectureHostInput, options: { hostId: string; timeoutMs: number }) => Promise<CheckArchitectureHostOutput>;
@@ -196,6 +208,17 @@ export interface PmRoomService {
   getProjectPassport(input: PmGetProjectPassportServiceInput): Promise<PmGetProjectPassportOutput>;
   onboardProject(input: PmOnboardProjectServiceInput): Promise<PmOnboardProjectOutput>;
   saveIdeaOrMilestone(input: PmSaveIdeaOrMilestoneServiceInput): Promise<PmSaveIdeaOrMilestoneOutput>;
+  /** The owner corrects the card of the project on the screen. */
+  changeProjectCard(input: PmChangeProjectCardInput & { signal?: AbortSignal }): Promise<PmChangeProjectCardOutput>;
+  /**
+   * An agent brings what it found or heard. What holds of it is decided by the words of the owner, which the program looks
+   * up in `saidIn`, the chat of the agent itself, whichever place the call names.
+   */
+  noteOnProjectCard(input: z.input<typeof pmNoteOnProjectCardInputSchema> & { saidIn: string | undefined; signal?: AbortSignal }): Promise<PmNoteOnProjectCardOutput>;
+  /** The card for what was said in a chat, and what names it among all cards. Null when nobody can say which project the chat is about. */
+  cardOfChat(chat: { projectId: string; threadId: string; signal?: AbortSignal | undefined }): Promise<{ key: string; workspaceRoot: string; hostId: string; card: ProjectCard } | null>;
+  /** What was read out of the chats of a project afterwards. Answers how much of it is new. */
+  proposeForCard(input: { projectId: string; workspaceRoot: string; hostId: string; found: FromChats; signal?: AbortSignal }): Promise<number>;
   /** Notes that the owner does without a step of the setup in this project, or wants it again. */
   putSetupStepAside(input: PmPutSetupStepAsideServiceInput): Promise<PmPutSetupStepAsideOutput>;
   groundProject(input: PmGroundProjectServiceInput): Promise<GroundingReport>;
@@ -315,7 +338,7 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
   const codeIntelRepo = options.codeIntelRepo;
   const memoryHubService = options.memoryHubService;
   const coreBridgeService = options.coreBridgeService;
-  const { callHost, checkArchitecture, inspectCarefulPaths } = options;
+  const { callHost, checkArchitecture, inspectCarefulPaths, projectCardService } = options;
   const placeOf = (named: NamedPlace) => resolveProjectPlace(coreBridgeService, named);
 
   /** Looks at the project where it lives. A folder that cannot be read is no empty project. */
@@ -404,6 +427,71 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       slopFreeZonePatterns: settings.slopFreeZones,
       nowMs: nowFn(),
     });
+  }
+
+  /**
+   * New lines go where the goal of the project is written: for a folder inside a repository that may be the top of it. What
+   * the folder itself has is read too, also after the repository around it was set up.
+   */
+  function cardPlaceOf(section: SectionOrProject, inspection: HeldInspection): CardPlace {
+    const { productSummary, noGos, wikiPaths } = buildProjectPassport({ projectId: section.projectId, inspection });
+    const kept = sectionsAround(section);
+    return {
+      keptAt: inspection.origin.goal === "" ? kept : [...kept].reverse(),
+      notes: { forOwner: inspection.forOwnerBesideGoal, productSummary, noGos, file: wikiPaths.productMap },
+    };
+  }
+
+  async function cardToChange(named: NamedPlace & { projectId: string }): Promise<{ ok: true; place: CardPlace } | { ok: false; message: string }> {
+    const { threadId, workspaceRoot, environmentId, sectionFolderId, signal } = named;
+    if (threadId && !workspaceRoot && !environmentId && !sectionFolderId) {
+      const chat = await coreBridgeService.resolveThreadWorkspace({ threadId, ...(signal === undefined ? {} : { signal }) });
+      // Elsewhere the folder that was set up last is taken then. What an owner said about one project must not land in another.
+      if (chat.environmentId === null && chat.isUnanswered !== true) return { ok: false, message: "This chat works in no folder, so nobody can say which project is meant. Name workspaceRoot and hostId." };
+    }
+    const target = await inspectToWrite(await placeOf(named), named.signal);
+    if (!target.found) return { ok: false, message: target.problem };
+    const place = cardPlaceOf(sectionOf(named.projectId, target), notesThatHold(target.inspection));
+    return place.keptAt.length > 0 ? { ok: true, place }
+      : { ok: false, message: "The machine does not say which section this folder belongs to, so there is no card to write on." };
+  }
+
+  const cardChanged = (projectId: string): void => coreBridgeService.publishRealtime("graph-orchestrator", { kind: "project-card-changed", projectId });
+
+  async function changeProjectCard({ change, ...named }: PmChangeProjectCardInput & { signal?: AbortSignal }): Promise<PmChangeProjectCardOutput> {
+    const target = await cardToChange(named);
+    if (!target.ok) return { ok: false, reasonCode: "no_folder", message: target.message };
+    const result = projectCardService.change(target.place, change);
+    if (result.ok) cardChanged(named.projectId);
+    return result;
+  }
+
+  async function noteOnProjectCard({ signal, saidIn, ...input }: Parameters<PmRoomService["noteOnProjectCard"]>[0]): Promise<PmNoteOnProjectCardOutput> {
+    const { about, links, rules, takeBack, ...named } = pmNoteOnProjectCardInputSchema.parse(input);
+    const target = await cardToChange({ ...named, signal });
+    if (!target.ok) return { noted: [], proposed: [], notNoted: [{ what: "everything", reasonCode: "no_folder", message: target.message }], card: null };
+    const result = await projectCardService.note(target.place, { about, links, rules, takeBack }, { threadId: saidIn, signal });
+    if (result.noted.length + result.proposed.length > 0) cardChanged(named.projectId);
+    return result;
+  }
+
+  async function proposeForCard({ found, ...named }: Parameters<PmRoomService["proposeForCard"]>[0]): Promise<number> {
+    const target = await cardToChange(named);
+    const count = target.ok ? projectCardService.proposeFromChats(target.place, found) : 0;
+    if (count > 0) cardChanged(named.projectId);
+    return count;
+  }
+
+  async function cardOfChat({ projectId, threadId, signal }: Parameters<PmRoomService["cardOfChat"]>[0]): Promise<Awaited<ReturnType<PmRoomService["cardOfChat"]>>> {
+    // Only the folder of the chat itself. The one that was set up last would be a guess, and nobody is there to notice it.
+    const { workspacePath, hostId } = await coreBridgeService.resolveThreadWorkspace({ threadId, ...(signal === undefined ? {} : { signal }) });
+    if (workspacePath === null || hostId === null) return null;
+    const target = await inspectPlace({ found: true, workspaceRoot: workspacePath, hostId }, signal);
+    if (!target.found || isShelfOfProjects(target.inspection.repositoriesInside)) return null;
+    const inspection = notesThatHold(target.inspection);
+    const place = cardPlaceOf(sectionOf(projectId, target), inspection);
+    const [first] = place.keptAt;
+    return first === undefined || inspection.productMapMarkdown === null ? null : { key: keyOfSection(first), workspaceRoot: workspacePath, hostId, card: projectCardService.read(place) };
   }
 
   const asideKey = (section: Section): string => "setup-aside:section:v1:" + keyOfSection(section);
@@ -502,6 +590,7 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       readiness: await readinessAt(place.workspaceRoot, place.hostId, signal),
       ...await settingsForPassport(sectionOf(projectId, place), place.workspaceRoot, place.hostId),
       setupAside: await setupAsideOf(sectionOf(projectId, place)),
+      card: isShelfOfProjects(inspection.repositoriesInside) ? null : projectCardService.read(cardPlaceOf(sectionOf(projectId, place), inspection)),
     });
   }
 
@@ -551,6 +640,11 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
         "Work on those notes with that folder as workspaceRoot, and name the paths of carefulPlaces from there: they count in this folder too. Only when the owner wants this folder to have a goal, rules and a layout of its own, call again with ownNotes: true.");
     }
     const mode = resolveProjectMode(inspection);
+    const ownSection = sectionFrom(parsed.projectId, hostId, inspection.section);
+    // An agent carries the No-Gos of the notes over with every step of a setup. Only the owner brings back what they took off.
+    const nothingKnown = { forOwner: null, productSummary: "", noGos: [], file: ONBOARDING_WIKI_PATHS.productMap };
+    const takenOff = projectCardService.takenOffBefore({ keptAt: sectionsAround(ownSection), notes: nothingKnown }, parsed.noGos ?? []);
+    const noGos = parsed.noGos?.filter((noGo) => !takenOff.includes(noGo));
     const artifacts = generateOnboardingArtifacts({
       projectId: parsed.projectId,
       ...(parsed.productTitle === undefined ? {} : { productTitle: parsed.productTitle }),
@@ -560,7 +654,7 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       entryPoints: inspection.entryPoints,
       // Only a preview may lack it, and it has to name the files the decision will bring.
       ...(parsed.architecture === undefined ? {} : { architectureDecision: parsed.architecture.decision ?? NOT_DECIDED_YET }),
-      ...(parsed.noGos === undefined ? {} : { noGos: parsed.noGos }),
+      ...(noGos === undefined ? {} : { noGos: noGosAsWritten(noGos, inspection.productMapMarkdown) }),
       importAiFactory: parsed.importAiFactory,
       ...(parsed.initialMilestones === undefined ? {} : { initialMilestones: parsed.initialMilestones }),
       inspection,
@@ -574,7 +668,6 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
             content: buildDefaultProjectRulesMarkdown({
               productTitle: parsed.productTitle ?? parsed.projectId,
               detectedStacks: inspection.detectedStacks,
-              noGos: parsed.noGos ?? [],
             }),
           }];
     // A second setup must not undo what people and agents corrected since the first one.
@@ -590,10 +683,22 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       throw new Error(ARCHITECTURE_RULES_FILE + " changed during the setup, and nothing was written. Read it, put both together and call again.");
     }
     // The words for the owner are shown instead of the page agents read, so they may neither promise nor hide anything.
-    const { notOnPage, noGosNotInRequest } = compareWithKeptPage(parsed, kept.has(ONBOARDING_WIKI_PATHS.productMap) ? inspection.productMapMarkdown : null);
+    const { notOnPage, noGosNotInRequest: othersOnPage } = compareWithKeptPage(
+      { primaryGoal: parsed.primaryGoal, noGos: noGosAsWritten(noGos ?? [], inspection.productMapMarkdown) }, kept.has(ONBOARDING_WIKI_PATHS.productMap) ? inspection.productMapMarkdown : null);
+    const offTheCard = new Set([...takenOff.map(({ text, forAgents }) => ({ text, detail: forAgents })), ...projectCardService.rulesKept(sectionsAround(ownSection)).takenBack].flatMap(wordingsOfRule));
+    const noGosNotInRequest = othersOnPage.filter((noGo) => !offTheCard.has(comparableWords(noGo)));
     const isPageAsAsked = notOnPage.length === 0 && noGosNotInRequest.length === 0;
-    const forOwner = isPageAsAsked ? parsed.forOwner : undefined;
+    const forOwner: ForOwner | undefined = isPageAsAsked && parsed.forOwner !== undefined ? { ...parsed.forOwner, noGos: noGos ?? [] } : undefined;
+    const slip = secretIn([parsed.primaryGoal, ...(parsed.noGos ?? []).flatMap(({ text, forAgents }) => [text, forAgents]), ...Object.values(parsed.forOwner ?? {})]);
+    if (slip !== null) throw new Error("Nothing was written: this text holds a password or a key. Name it instead of writing it: " + slip);
     const places = inspection.aiFactoryConfig?.paths ?? USUAL_PLACES;
+    const notesForCard = {
+      forOwner: forOwner ?? inspection.forOwner, productSummary: parsed.primaryGoal, file: ONBOARDING_WIKI_PATHS.productMap,
+      noGos: parseProductMapMarkdown(kept.has(ONBOARDING_WIKI_PATHS.productMap) ? inspection.productMapMarkdown ?? "" : artifacts.productMapMarkdown).noGos,
+    };
+    if (ownSection.folder !== null && !projectCardService.hasRoomFor({ keptAt: [ownSection], notes: notesForCard }, noGos ?? [])) {
+      throw new Error("Nothing was written: beside the rules the owner has made these noGos are more than every agent can be given. Say them shorter, or join those that belong together.");
+    }
     const agentsFileIn = (workspaceRoot: string) => callHost.inspectProjectRules({ workspaceRoot }, { hostId, signal }).catch((error: unknown) => {
       logger.warn("onboardProject", "AGENTS.md could not be inspected", {
         projectId: parsed.projectId, error: error instanceof Error ? error.message : String(error),
@@ -607,7 +712,7 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       ? describeAgentsFile(agentsFileAbove, inspection.above!.folder) : describeAgentsFile(ownAgentsFile);
     const architecture = parsed.architecture === undefined ? null
       : await checkArchitecture({ workspacePath: target.workspaceRoot, rules: parsed.architecture.rules }, { hostId, timeoutMs: 70_000 });
-    const section = sectionFrom(parsed.projectId, hostId, inspection.section);
+    const section = ownSection;
     const careful = await prepareCarefulPlaces(parsed.carefulPlaces, section, target.workspaceRoot, hostId);
     const files = [
       ...artifacts.files.filter((file) => !kept.has(file.relPath)), ...rulesFile,
@@ -628,6 +733,7 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     const canonicalWorkspaceRoot = writeResult.canonicalWorkspaceRoot ?? inspection.canonicalWorkspaceRoot;
     if (!parsed.preview) {
       await careful.keep();
+      if (forOwner !== undefined && section.folder !== null) projectCardService.agreeAtSetup({ keptAt: [section], notes: notesForCard }, noGos ?? []);
       try {
         await coreBridgeService.kvSet("pm_onboarded_workspace:" + parsed.projectId, {
           workspaceRoot: canonicalWorkspaceRoot,
@@ -671,10 +777,12 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       forOwner: forOwner ?? inspection.forOwner,
       ...await settingsForPassport(section, target.workspaceRoot, hostId),
       setupAside: await setupAsideOf(section),
+      card: projectCardService.read({ keptAt: sectionsAround(section), notes: notesForCard }),
       ...(parsed.architecture === undefined ? {} : { hasLayoutRules: true }),
     });
     const notApplied = [
       ...notOnPage,
+      ...takenOff.map(({ text }) => "noGo: " + text + " — the owner took it off the card, so it stays off. Only they bring it back, on the tab «Проект» or in words of their own"),
       ...careful.notKept,
       ...(parsed.forOwner === undefined || isPageAsAsked ? [] : [
         "forOwner: not written, because " + ONBOARDING_WIKI_PATHS.productMap + " says something else than this call" +
@@ -1428,6 +1536,10 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     getProjectPassport,
     onboardProject,
     saveIdeaOrMilestone,
+    changeProjectCard,
+    noteOnProjectCard,
+    proposeForCard,
+    cardOfChat,
     putSetupStepAside,
     groundProject,
     saveDiscoveryDraft,

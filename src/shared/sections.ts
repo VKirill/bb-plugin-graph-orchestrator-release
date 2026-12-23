@@ -20,6 +20,12 @@ export function topAbove(section: SectionOrProject): { top: Section; way: string
   };
 }
 
+/** The section and the one at the top of the repository around it, whose rules hold here too. None for a whole project of BB. */
+export function sectionsAround(section: SectionOrProject): Section[] {
+  const above = topAbove(section);
+  return section.folder === null ? [] : [section, ...(above === null ? [] : [above.top])];
+}
+
 /** The same folder on the same machine, whichever project of BB it was opened from. */
 export const keyOfSection = ({ hostId, folder }: Pick<Section, "hostId" | "folder">): string => hostId + ":" + comparableFolder(folder);
 

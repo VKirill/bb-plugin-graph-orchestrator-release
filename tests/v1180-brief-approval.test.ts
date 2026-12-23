@@ -14,6 +14,7 @@ import {
   createSettingsKvRepo,
   createSettingsService,
 } from "@/src/modules/pm-room/server";
+import { cardInMemory } from "./support/project-card";
 
 const IN_FLIGHT = ".orchestrator/wiki/IN-FLIGHT.md";
 let root: string;
@@ -38,7 +39,7 @@ function pmRoom(more: { places?: Record<string, unknown>; started?: ReadonlySet<
   repo.migrate();
   const client = createPmHostClientRepo(host.bb, { allowLocalHostFallback: true });
   const machine = { down: false };
-  const service = createPmRoomService({
+  const service = createPmRoomService({ projectCardService: cardInMemory(),
     checkArchitecture: () => Promise.reject(new Error("nobody asked for the architecture")),
     inspectCarefulPaths: () => Promise.reject(new Error("nobody named a careful path")),
     pmSqliteRepo: repo,

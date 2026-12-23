@@ -1,3 +1,4 @@
+import { cardFrom } from "@/src/modules/pm-room/server";
 import { type ComponentType, createElement, useEffect } from "react";
 import { act, fireEvent, screen } from "@testing-library/react";
 import { vi } from "vitest";
@@ -130,6 +131,7 @@ export const appSdk = {
   },
   experimental_Icon: nothing,
   experimental_ProviderIcon: nothing,
+  UrlLink: (props: Record<string, unknown>) => createElement("a", props),
   experimental_FileLink: ({ target }: { target: { path: string } }) => { bb.fileLinks.push(target.path); return null; },
   Markdown: nothing,
 };
@@ -138,7 +140,9 @@ export function passport(projectId: string, extra: Partial<PmGetProjectPassportO
   return {
     projectId, connected: true, onboarded: true, mode: "brownfield", workspaceRoot: "/work/" + projectId, hostId: "host-" + projectId,
     detectedStacks: [], entryPoints: [], productSummary: "", architectureSummary: "", noGos: [], adrCount: 0,
-    roadmapMilestones: [], ideasCount: 0, ideas: [], readiness: null, structure: null, forOwner: null, inheritedFrom: null, carefulPaths: [], carefulAbove: null, languages: null, hasLayoutRules: false, hasAgentsFile: false, setupAside: [], projectsInside: [], hasAiFactory: false, wikiPaths: { productMap: "a", architecture: "b", roadmap: "c", ideas: "d", inFlight: "e" }, ...extra,
+    roadmapMilestones: [], ideasCount: 0, ideas: [], readiness: null, structure: null, forOwner: null, inheritedFrom: null, carefulPaths: [], carefulAbove: null, languages: null, hasLayoutRules: false, hasAgentsFile: false, setupAside: [], projectsInside: [],
+    // As the hub puts it together while nothing was written on it.
+    card: cardFrom([], { forOwner: extra.forOwner ?? null, productSummary: extra.productSummary ?? "", noGos: extra.noGos ?? [], file: "a" }), hasAiFactory: false, wikiPaths: { productMap: "a", architecture: "b", roadmap: "c", ideas: "d", inFlight: "e" }, ...extra,
   };
 }
 

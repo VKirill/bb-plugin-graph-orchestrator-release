@@ -1,5 +1,6 @@
 /** What the setup buttons write into the chat. The way itself is in skills/graph-project-setup. */
 import type { SetupStepId } from "@/src/contracts/pm-schemas";
+import type { CardRule } from "@/src/contracts/project-card-schemas";
 
 const SKILL = "по навыку graph-project-setup";
 
@@ -37,3 +38,14 @@ export const SETUP_STEP_PROMPTS: Record<SetupStepId, string> = {
   map: oneStep("составь короткую памятку для агентов, файл AGENTS.md: что где лежит и чего нельзя делать."),
   server: oneStep("сохрани основную версию проекта на GitHub, в закрытом хранилище, которое видно только мне. Сначала проверь, что в истории изменений нет паролей и ключей."),
 };
+
+export const CARD_SEARCH_PROMPT =
+  "Поищи в этом проекте его публичные адреса (сайт, боты, каналы, админка) и правила для агентов: в заметках, документах и AGENTS.md. " +
+  "Найденное занеси на карточку проекта инструментом graph_orchestrator_pm_card. Дату правила возьми из истории git: день, когда оно появилось в файле. " +
+  "Пароли и ключи не заноси, файлы не меняй. Потом скажи простыми словами, что нашлось.";
+
+/** A rule that was taken back binds nobody, but the next agent may read it in a file and write it down again. */
+export const cleanupPrompt = ({ text, detail, origin: { file } }: Pick<CardRule, "text" | "detail" | "origin">): string =>
+  `Правило «${text}» больше не действует. Найди его в заметках и документах этого проекта, в том числе сказанное другими словами, и убери оттуда. ` +
+  (detail === null ? "" : `Для агентов оно записано так: «${detail}». `) + (file === null ? "" : `Одно из мест: ${file}. `) +
+  "Код не меняй. Потом покажи, что изменилось.";

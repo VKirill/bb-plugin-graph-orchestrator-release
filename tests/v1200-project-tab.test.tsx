@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import {
   PmComposerControls, PmWorldModelTab, PROJECT_ALIGN_PROMPT, PROJECT_AUDIT_PROMPT, PROJECT_CONNECT_PROMPT, ThreadRightSidebarPanel,
 } from "@/src/modules/pm-room/ui";
-import { bb, brief, callsOf, composerOf, passport, resetBb, slot } from "./fixtures/app-sdk";
+import { bb, brief, callsOf, composerOf, passport, resetBb, slot, unfold } from "./fixtures/app-sdk";
 
 vi.mock("@get-bb/plugin-sdk/app", async () => (await import("./fixtures/app-sdk")).appSdk);
 
@@ -25,6 +25,13 @@ function openSidePanel(): void {
   bb.composer = composerOf("A", "P");
   render(slot(ThreadRightSidebarPanel, { threadId: "A" }));
   fireEvent.click(screen.getByRole("tab", { name: "Проект" }));
+}
+
+/** Beside its card the panel keeps the other facts about a project folded away. */
+async function openFactsInPanel(): Promise<void> {
+  openSidePanel();
+  await screen.findByText("Подробнее");
+  unfold("Подробнее");
 }
 
 async function askFor(name: string): Promise<void> {
@@ -73,7 +80,7 @@ it.each([
   open();
   await screen.findByText(/В этой папке лежат отдельные проекты: site-1, site-2, site-3, site-4, site-5, site-6 и ещё 2\./);
   expect(screen.queryByRole("button", { name: /Подключить проект|Проверить настройку/, hidden: true })).toBeNull();
-  expect(screen.queryByText("Пока неизвестно.")).toBeNull();
+  expect(screen.queryByText(/^Пока не написано, что это за проект/)).toBeNull();
 });
 
 it.each([
@@ -120,15 +127,15 @@ it("shows the words the owner agreed to instead of the notes for agents", async 
   expect(textContent).not.toMatch(/Sell tickets|Never delete|Vertical Slices/);
 });
 
-it.each([["project page", () => { render(<PmWorldModelTab />); }], ["side panel", openSidePanel]])(
+it.each([["project page", async () => { render(<PmWorldModelTab />); }], ["side panel", openFactsInPanel]])(
   "the %s says when goal and rules are those of the program around the folder", async (_name, open) => {
     bb.answers["pmGetProjectPassport"] = passport("P", { inheritedFrom: "/work", productSummary: "Sell tickets" });
-    open();
+    await open();
     await screen.findByText(/Общие для всей программы, частью которой является эта папка/);
     expect(document.body.textContent).toContain("Они записаны в папке /work.");
     cleanup();
     bb.answers["pmGetProjectPassport"] = passport("P");
-    open();
+    await open();
     await screen.findByText("/work/P");
     expect(document.body.textContent).not.toContain("Общие для всей программы");
   });
@@ -173,7 +180,7 @@ it("the side panel opens the notes where they lie, also above the folder", async
     workspaceRoot: "/work/shop/apps/bot", inheritedFrom: "/work/shop",
     wikiPaths: { productMap: "../../.orchestrator/wiki/PRODUCT-MAP.md", architecture: ".orchestrator/wiki/ARCHITECTURE.md", roadmap: "../../.orchestrator/wiki/ROADMAP.md", ideas: "../../.orchestrator/wiki/IDEAS.md", inFlight: "x" },
   });
-  openSidePanel();
+  await openFactsInPanel();
   await waitFor(() => expect(bb.fileLinks).toContain("/work/shop/.orchestrator/wiki/PRODUCT-MAP.md"));
   expect(bb.fileLinks).toContain("/work/shop/apps/bot/.orchestrator/wiki/ARCHITECTURE.md");
   expect(bb.fileLinks).toContain("/work/shop/.orchestrator/wiki/IDEAS.md");
@@ -189,7 +196,7 @@ it("says what is missing, and nothing about what nobody has looked at", async ()
   view.unmount();
   bb.answers["pmGetProjectPassport"] = passport("P");
   render(<PmWorldModelTab />);
-  await screen.findByText("Пока неизвестно.");
+  await screen.findByText(/^Пока не написано, что это за проект/);
   expect((await card()).textContent).not.toMatch(/контролем версий|проверок/);
 });
 
@@ -233,13 +240,13 @@ it("a ready text that nobody touched makes room for the next one, but not in a c
   expect((await fieldWith(PROJECT_ALIGN_PROMPT + IN_P)).replace.mock.calls).toEqual([[{ text: PROJECT_AUDIT_PROMPT + IN_P, mentions: [] }]]);
 });
 
-it.each([["project page", () => { render(<PmWorldModelTab />); }], ["side panel", openSidePanel]])(
+it.each([["project page", async () => { render(<PmWorldModelTab />); }], ["side panel", openFactsInPanel]])(
   "the %s tells the owner what the owner agreed to, not what agents read", async (_name, open) => {
     bb.answers["pmGetProjectPassport"] = passport("P", {
       productSummary: "Sell tickets", noGos: ["Never delete orders"], structure: { name: "Vertical Slices", file: "A.md" },
       forOwner: { goal: "Продавать билеты", noGos: ["Не удалять заказы"], architecture: "Каждая часть магазина лежит отдельно." },
     });
-    open();
+    await open();
     await screen.findByText("Продавать билеты");
     expect(document.body.textContent).toContain("Не удалять заказы");
     expect(document.body.textContent).toContain("Каждая часть магазина лежит отдельно.");

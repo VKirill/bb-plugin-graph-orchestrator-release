@@ -65,3 +65,6 @@ export {
 } from "./handlers/pm-tools";
 export { createProviderCatalogRepo, type ProviderCatalogRepo } from "./repositories/provider-catalog-repo";
 export { createModelChoiceService, type ModelChoiceService } from "./services/model-choice-service";
+export { createProjectCardSqliteRepo, PROJECT_CARD_MIGRATION_STATEMENTS, type ProjectCardSqliteRepo } from "./repositories/project-card-sqlite-repo";
+export { cardFrom, type CardLines, findWords, type FoundWords, type NotesForCard, readAddress, type StoredCardItem } from "../models/project-card";
+export { createProjectCardService, type FromChats, type ProjectCardService } from "./services/project-card-service";

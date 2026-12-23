@@ -37,6 +37,7 @@ import {
   type ContinueThreadParams,
   type UpdateThreadPluginMetadataParams,
 } from "../repositories/bb-runtime-repo";
+import { type OwnerWords, readOwnerWords } from "../repositories/owner-words-repo";
 
 export const ORCHESTRATOR_ROLES: readonly OrchestratorRole[] = [
   "pm-readonly",
@@ -121,6 +122,8 @@ export interface CoreBridgeService {
     options?: RequestUserInputOptions,
   ): Promise<RequestUserInputResult<TValue>>;
   resolveThreadWorkspace(params: ResolveThreadWorkspaceParams): Promise<ResolvedThreadWorkspace>;
+  /** What the owner wrote and pressed in a chat, the latest first. Null when this BB cannot say it. */
+  readOwnerWords(params: { threadId: string; signal?: AbortSignal | undefined }): Promise<OwnerWords[] | null>;
   inspectThreadCompletion(params: InspectThreadCompletionParams): Promise<ThreadCompletionSnapshot>;
   resolveEnvironmentWorkspace(params: ResolveEnvironmentWorkspaceParams): Promise<ResolvedEnvironmentWorkspace>;
   resolveProjectWorkspace(params: ResolveProjectWorkspaceParams): Promise<ResolvedProjectWorkspace>;
@@ -356,6 +359,10 @@ export function createCoreBridgeService(
         ...(options ?? {}),
         signal: AbortSignal.any(signals),
       });
+    },
+
+    readOwnerWords(params) {
+      return runTrackedOperation("readOwnerWords", () => readOwnerWords(bb, params));
     },
 
     resolveThreadWorkspace(params: ResolveThreadWorkspaceParams): Promise<ResolvedThreadWorkspace> {

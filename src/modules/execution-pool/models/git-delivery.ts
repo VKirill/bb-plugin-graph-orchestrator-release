@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   HandoffPipelineRecord,
   HandoffRouteKind,
@@ -30,6 +31,7 @@ export interface GitDeliveryReceipt {
 }
 
 const MAX_BRANCH_SLUG_CHARS = 42;
+const MAX_RUN_NAME_CHARS = 80;
 
 export function sanitizeGitBranchSegment(raw: string): string {
   const ascii = raw
@@ -58,6 +60,15 @@ export function normalizeBranchPrefix(prefix: string, routeKind: HandoffRouteKin
   return "feat/";
 }
 
+const IS_LETTER_BEYOND_ASCII = /(?![a-zA-Z])\p{L}/u;
+
+/** A name an agent gave in Russian letters is told by its hash, for git takes no empty one. */
+function branchNameOfRun(runId: string): string {
+  const name = runId.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(-MAX_RUN_NAME_CHARS).replace(/^-+|-+$/g, "");
+  if (name !== "" && !IS_LETTER_BEYOND_ASCII.test(runId)) return name;
+  return (name === "" ? "run" : name) + "-" + createHash("sha256").update(runId).digest("hex").slice(0, 8);
+}
+
 export function buildFeatureBranchName(
   prefix: string,
   routeKind: HandoffRouteKind,
@@ -65,6 +76,8 @@ export function buildFeatureBranchName(
   runId: string,
 ): string {
   const normalizedPrefix = normalizeBranchPrefix(prefix, routeKind);
+  // Of a Russian title only stray digits would be left, the same for two parts of one plan. The run has a name of its own.
+  if (IS_LETTER_BEYOND_ASCII.test(title)) return normalizedPrefix + branchNameOfRun(runId);
   const slug = sanitizeGitBranchSegment(title);
   const suffix = sanitizeGitBranchSegment(runId).slice(-6) || "run";
   return normalizedPrefix + slug + "-" + suffix;

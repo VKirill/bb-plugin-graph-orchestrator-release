@@ -1,12 +1,15 @@
 import type { HandoffPipelineRecord } from "@/src/contracts/handoff-schemas";
 import type { PmGetProjectPassportOutput } from "@/src/contracts/pm-schemas";
-import { composeProjectContext, projectAim } from "../../models/project-context";
+import type { ProjectCard } from "@/src/contracts/project-card-schemas";
+import { composeProjectContext, noGosBesideCard, ownerRulesText, projectAim } from "../../models/project-context";
 import { structureForAgents } from "../../models/project-structure";
 import type { ProjectWarmup } from "./learning-loop-service";
 import { notesFolderOf } from "../../models/project-notes";
 
 /** What the agents of a run are told about the project itself. */
 export interface ProjectContext {
+  /** The rules of the owner, and those they took back. */
+  ownerRules: string | null;
   /** Rules, dead ends, goal and No-Gos in short. */
   summary: string | null;
   /** How the code is laid out. */
@@ -20,6 +23,8 @@ interface TasteExemplar {
 }
 
 export interface ProjectContextServiceDeps {
+  /** From the hub itself: a machine that does not answer must not leave an agent without them. */
+  readOwnerRules(pipeline: HandoffPipelineRecord): Pick<ProjectCard, "rules" | "takenBack">;
   readPassport(place: { projectId: string; threadId?: string; workspaceRoot?: string; hostId?: string }): Promise<PmGetProjectPassportOutput>;
   readWarmup(pipeline: HandoffPipelineRecord): Promise<ProjectWarmup>;
   /** The language of what is written beside the code. */
@@ -85,11 +90,13 @@ export function createProjectContextService(deps: ProjectContextServiceDeps): { 
     // A voice belongs to the person, whatever the project.
     const isPersonalVoice = domain === "organic-social" || domain === "paid-ads";
     const taste = await attempt(() => deps.listTaste({ domain, ...(isPersonalVoice ? {} : { projectId: pipeline.projectId }) }));
+    const kept = deps.readOwnerRules(pipeline);
     return {
+      ownerRules: ownerRulesText(kept),
       summary: composeProjectContext({
         rules: warmup?.rules ?? [],
         wholeRules: warmup?.wholeRules ?? null,
-        aim: passport?.connected ? projectAim(passport.productSummary.slice(0, 220), passport.noGos, passport.wikiPaths.productMap) : null,
+        aim: passport?.connected ? projectAim(passport.productSummary.slice(0, 220), noGosBesideCard(kept, passport.noGos), passport.wikiPaths.productMap) : null,
         // What did not work before comes early: it must not be what the limit drops. The language is one line.
         sections: [
           { title: "language", text: language },

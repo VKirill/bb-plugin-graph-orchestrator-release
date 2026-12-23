@@ -19,6 +19,7 @@ import {
   inspectRepoGroundingOnHost,
   writePmPlanningArtifactsOnHost,
 } from "@/src/modules/pm-room/server/host";
+import { cardInMemory } from "./support/project-card";
 
 const STARTER_ADR = ".orchestrator/wiki/DECISIONS/ADR-0001-architecture.md";
 
@@ -125,7 +126,7 @@ async function setUpProject() {
   const coreBridgeService = createCoreBridgeService(host.bb);
   const pmSqliteRepo = createPmSqliteRepo(host.bb);
   pmSqliteRepo.migrate();
-  const service = createPmRoomService({
+  const service = createPmRoomService({ projectCardService: cardInMemory(),
     checkArchitecture: () => Promise.reject(new Error("nobody asked for the architecture")),
     inspectCarefulPaths: () => Promise.reject(new Error("nobody named a careful path")),
     pmSqliteRepo,

@@ -33,6 +33,7 @@ type ExistingPmRpcHandlers = Pick<
   | "pmSetComposerPrefs"
   | "settingsGet"
   | "settingsUpdate"
+  | "pmChangeProjectCard"
   | "pmPutSetupStepAside"
   | "modelsInUse"
   | "projectSettingsGet"
@@ -335,6 +336,11 @@ export function createPmRpcHandlers(options: PmRpcHandlerOptions): PmRpcHandlers
       }
     },
 
+    async pmChangeProjectCard(input, ctx) {
+      requireOperator(ctx);
+      return pmRoomService.changeProjectCard({ ...input, signal: operationSignal(ctx) });
+    },
+
     async pmPutSetupStepAside(input, ctx) {
       requireOperator(ctx);
       return pmRoomService.putSetupStepAside({ ...input, signal: operationSignal(ctx) });
@@ -375,7 +381,7 @@ export function createPmRpcHandlers(options: PmRpcHandlerOptions): PmRpcHandlers
   };
 
   if (options.includeOnboardingHandlers !== true) {
-    for (const methodName of ["pmGetProjectPassport", "pmOnboardProject", "pmPutSetupStepAside", "pmSaveIdeaOrMilestone"] as const) {
+    for (const methodName of ["pmGetProjectPassport", "pmOnboardProject", "pmChangeProjectCard", "pmPutSetupStepAside", "pmSaveIdeaOrMilestone"] as const) {
       const descriptor = Object.getOwnPropertyDescriptor(handlers, methodName);
       if (descriptor !== undefined) {
         Object.defineProperty(handlers, methodName, { ...descriptor, enumerable: false });

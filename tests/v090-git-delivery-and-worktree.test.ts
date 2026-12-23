@@ -77,8 +77,14 @@ describe("v0.9.0 Git/GitHub delivery policy, native BB worktree isolation, and a
   });
 
   it("builds safe ASCII branch names, conventional commits, and protects unpushed local worktrees", () => {
-    const branch = buildFeatureBranchName("feat/", "feature", "Добавить скидку 20% + купоны!", "run_abc123456");
-    expect(branch).toMatch(/^feat\/[a-z0-9-]+-[a-z0-9]+$/);
+    expect(buildFeatureBranchName("feat/", "feature", "Add a 20% discount", "run_abc123456")).toBe("feat/add-a-20-discount-123456");
+    // Two parts of one plan: of their titles nothing is left in ASCII, and their names end alike.
+    const [timer, rating] = ["Страничка с таймером: 25 минут", "Оценка — 25 звёзд"].map((title, index) =>
+      buildFeatureBranchName("feat/", "feature", title, ["shop-20261223-p1-landing-1", "shop-20261223-p2-rating-1"][index]!));
+    expect([timer, rating]).toEqual(["feat/shop-20261223-p1-landing-1", "feat/shop-20261223-p2-rating-1"]);
+    expect(buildFeatureBranchName("fix/", "fix", "Починить корзину", "корзина")).toMatch(/^fix\/run-[0-9a-f]{8}$/);
+    expect(buildFeatureBranchName("fix/", "fix", "Починить корзину", "корзина-2")).toMatch(/^fix\/2-[0-9a-f]{8}$/);
+    expect(buildFeatureBranchName("feat/", "feature", "Ж", "Run ".repeat(40))).toMatch(/^feat\/[a-z0-9]+(?:-[a-z0-9]+)+$/);
     expect(buildConventionalCommitMessage("fix", "Fix rounding bug", "run_1")).toContain("fix(orchestrator): Fix rounding bug");
 
     expect(shouldIsolateWorktree("feature", "backend", DEFAULT_GIT_DELIVERY_SETTINGS)).toBe(true);

@@ -112,7 +112,7 @@ export function createPlannerActions(run: DriverParts): PlannerActionsPart {
     pipeline: HandoffPipelineRecord,
     event: HandoffPlannerEvent,
   ): Promise<HandoffPlannerAction[]> {
-    let project: ProjectContext = { summary: null, structure: null };
+    let project: ProjectContext = { ownerRules: null, summary: null, structure: null };
     if (deps.resolveProjectContext !== undefined) {
       try {
         project = await deps.resolveProjectContext(pipeline);
@@ -159,6 +159,7 @@ export function createPlannerActions(run: DriverParts): PlannerActionsPart {
       {
         ...(planCheckedByForm ? { planCheckedByForm } : {}),
         reviews,
+        ...(project.ownerRules === null ? {} : { ownerRules: project.ownerRules }),
         ...(project.summary === null ? {} : { projectContextSummary: project.summary }),
         ...(project.structure === null ? {} : { projectStructure: project.structure }),
         ...(acceptedFindings.length === 0 ? {} : {

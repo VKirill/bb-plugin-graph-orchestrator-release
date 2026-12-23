@@ -43,7 +43,7 @@ describe("another project in the PM room", () => {
     const saving = later();
     bb.answers["pmSaveIdeaOrMilestone"] = () => saving.promise;
     render(<PmWorldModelTab />);
-    await screen.findByText("Пока неизвестно.");
+    await screen.findByText(/^Пока не написано, что это за проект/);
     type("Название", "Idea for the shop");
     type("Суть", "It sells more");
     fireEvent.click(screen.getByRole("button", { name: "Сохранить идею" }));
@@ -72,7 +72,7 @@ describe("another project in the PM room", () => {
   it("keeps an idea with its folder, where a project of BB holds several repositories", async () => {
     bb.answers["pmGetProjectPassport"] = passport("P", { workspaceRoot: "/work/shop-api" });
     render(<PmWorldModelTab />);
-    await screen.findByText("Пока неизвестно.");
+    await screen.findByText(/^Пока не написано, что это за проект/);
     type("Название", "API only");
     bb.answers["pmGetProjectPassport"] = passport("P", { workspaceRoot: "/work/shop" });
     await announce({ kind: "wiki-synced" });
@@ -87,7 +87,7 @@ describe("another project in the PM room", () => {
     bb.answers["pmSaveIdeaOrMilestone"] = () => saving.promise;
     const open = async (): Promise<HTMLButtonElement> => {
       render(<PmWorldModelTab />);
-      await screen.findByText("Пока неизвестно.");
+      await screen.findByText(/^Пока не написано, что это за проект/);
       return screen.getByRole<HTMLButtonElement>("button", { name: /Сохранить идею|Сохраняем/ });
     };
     const save = await open();
@@ -136,7 +136,7 @@ describe("another project in the PM room", () => {
     type("Название", "Планы на завтра");
     bb.answers["pmGetProjectPassport"] = passport("P", { workspaceRoot: "/top/apps/bot", hostId: "host-P" });
     await announce({ kind: "wiki-synced" });
-    await screen.findByText("Пока неизвестно.");
+    await screen.findByText(/^Пока не написано, что это за проект/);
     expect(field("Название").value).toBe("Планы на завтра");
     fireEvent.click(screen.getByRole("button", { name: "Сохранить идею" }));
     await screen.findByText(/Идея сохранена/);
@@ -145,11 +145,11 @@ describe("another project in the PM room", () => {
 
   it("says why a project could not be read, and claims nothing about it", async () => {
     render(<PmWorldModelTab />);
-    await screen.findByText("Пока неизвестно.");
+    await screen.findByText(/^Пока не написано, что это за проект/);
     bb.answers["pmGetProjectPassport"] = passport("P", { connected: false, workspaceRoot: null, hostId: null, problem: "The machine sleeps." });
     await announce({ kind: "wiki-synced" });
     expect(await screen.findByText(/The machine sleeps/)).toBeTruthy();
-    expect(screen.queryByText("Пока неизвестно.")).toBeNull();
+    expect(screen.queryByText(/^Пока не написано, что это за проект/)).toBeNull();
   });
 
   it("can be asked for again when nobody could tell where it lies", async () => {

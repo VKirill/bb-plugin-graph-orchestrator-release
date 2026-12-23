@@ -3,6 +3,8 @@ import { useRef } from "react";
 export interface Tab<Id extends string> {
   id: Id;
   label: string;
+  /** A small number beside the name, and the name in words for whoever does not see it. */
+  count?: { value: number; says: string } | undefined;
 }
 
 /** A row of tabs. Arrows, Home and End choose the neighbour and take the focus along. */
@@ -32,7 +34,7 @@ export function TabBar<Id extends string>(props: {
   };
   return (
     <div className={props.className} role="tablist" aria-label={props.label}>
-      {tabs.map(({ id, label }, index) => (
+      {tabs.map(({ id, label, count }, index) => (
         <button
           key={id}
           ref={(element) => { buttons.current[index] = element; }}
@@ -41,12 +43,13 @@ export function TabBar<Id extends string>(props: {
           id={idBase + "-tab-" + id}
           aria-selected={id === active}
           aria-controls={props.panelId}
+          aria-label={count?.says}
           tabIndex={id === active ? 0 : -1}
           className={props.tabClass + (id === active ? " " + props.activeTabClass : "")}
           onClick={() => props.onSelect(id)}
           onKeyDown={(event) => move(event, index)}
         >
-          {label}
+          {label}{count === undefined ? null : <span className="go-tab-count">{count.value}</span>}
         </button>
       ))}
     </div>

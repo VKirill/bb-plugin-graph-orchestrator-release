@@ -12,6 +12,7 @@ import {
   createSettingsKvRepo,
   createSettingsService,
 } from "@/src/modules/pm-room/server";
+import { cardInMemory } from "./support/project-card";
 
 interface Env { id: string; projectId: string; hostId: string; path: string }
 
@@ -57,7 +58,7 @@ function pmRoom(environments: Env[], threads: Record<string, { projectId: string
   }));
   const write = vi.fn(async (input: { workspaceRoot: string }, _options: { hostId: string }) =>
     ({ ok: true, reasonCode: null, canonicalWorkspaceRoot: input.workspaceRoot, writtenFiles: [] }));
-  const make = (callHost: unknown) => createPmRoomService({
+  const make = (callHost: unknown) => createPmRoomService({ projectCardService: cardInMemory(),
     checkArchitecture: () => Promise.reject(new Error("nobody asked for the architecture")),
     inspectCarefulPaths: () => Promise.reject(new Error("nobody named a careful path")),
     pmSqliteRepo,

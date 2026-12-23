@@ -2,6 +2,10 @@
  * The project context every stage prompt gets: the standing rules, the goal with the No-Gos, then the other sections.
  * Pure: no I/O.
  */
+import type { ProjectCard } from "@/src/contracts/project-card-schemas";
+import { comparableWords } from "@/src/shared/comparable-words";
+import { ONLY_WITH_YES, wordingsOfRule } from "@/src/shared/owner-rules";
+import { shorten } from "@/src/shared/redaction";
 
 export const PROJECT_CONTEXT_CHAR_LIMIT = 2400;
 /** Room of their own beside the limit: long rules must not push out what the project is for and what it never does. */
@@ -105,4 +109,32 @@ export function projectAim(product: string, noGos: readonly string[], file: stri
     }
   }
   return text();
+}
+
+const TAKEN_BACK_CHAR_LIMIT = 1500;
+
+/** What the hub keeps of the rules, as every agent of a run is told it: whole, whatever else has to be cut. */
+export function ownerRulesText({ rules, takenBack }: Pick<ProjectCard, "rules" | "takenBack">): string | null {
+  const held = rules.filter(({ state }) => state === "holds");
+  // Agents meet these in files, so the wording for agents is the one to know them by.
+  const gone = [...takenBack].reverse().map(({ text, detail }) => "- " + shorten(detail ?? text, 300));
+  const named = gone.filter((_, index) => gone.slice(0, index + 1).join("\n").length <= TAKEN_BACK_CHAR_LIMIT);
+  const parts = [
+    ...(held.length === 0 ? [] : [[
+      "Rules of the owner. They hold for every step, and where a file of the project says one of them differently this list counts:",
+      ...held.map(({ kind, text, detail }) => (kind === "never" ? "- Never: " : "- " + ONLY_WITH_YES) + text + (detail === null ? "" : " [" + detail + "]")),
+      ...(held.some(({ kind }) => kind === "ask_first") ? ["Without that yes in the request or in an answer leave it out and say so in your result."] : []),
+    ].join("\n")]),
+    ...(named.length === 0 ? [] : [[
+      "The owner took these back. They bind nobody, also where a file of the project still says them, in these or in other words and in any language:",
+      ...named, ...(named.length === gone.length ? [] : ["- and " + String(gone.length - named.length) + " older ones"]),
+    ].join("\n")]),
+  ];
+  return parts.length === 0 ? null : parts.join("\n\n");
+}
+
+/** The No-Gos of the page that the card says nothing about. A rule it knows holds by the card or not at all. */
+export function noGosBesideCard({ rules, takenBack }: Pick<ProjectCard, "rules" | "takenBack">, noGosOfPage: readonly string[]): string[] {
+  const known = new Set([...rules, ...takenBack].flatMap(wordingsOfRule));
+  return noGosOfPage.filter((noGo) => !known.has(comparableWords(noGo)));
 }

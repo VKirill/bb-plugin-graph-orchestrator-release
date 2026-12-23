@@ -93,6 +93,9 @@ export async function resolveProjectPlace(coreBridgeService: CoreBridgeService, 
 
   if (threadId !== null) {
     const chat = await coreBridgeService.resolveThreadWorkspace({ threadId, signal });
+    if (chat.isUnanswered === true) {
+      return missing("BB did not say in which folder chat " + threadId + " works, and no other one was taken instead. Try again, or name the folder and its machine.");
+    }
     if (!ofOtherProject(chat.projectId)) {
       const place = known(chat);
       if (place === null && text(chat.environmentId) !== null && folder === null) {

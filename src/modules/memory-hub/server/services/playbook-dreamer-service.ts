@@ -23,7 +23,7 @@ import {
   type PlaybookSetStatusCallInput,
   type PlaybookUpsertCallInput,
 } from "@/src/contracts/playbook-dreamer-schemas";
-import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
+import { type CoreBridgeService, listRecentChats } from "@/src/modules/core-bridge/server";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
 import {
   analyzeThreadTranscriptForDream,
@@ -158,74 +158,9 @@ async function scanLiveBbThreads(
     return { samples: [], unreadable: 0, wholeList: false };
   }
 
-  const cutoffMs = options.nowMs - options.lookbackHours * 60 * 60 * 1000;
-  // Paginate across BB's project-ordered thread list so recent threads from every project are discovered.
-  const pageSize = 100;
-  const maxPages = 6;
-  const rawThreads: Record<string, unknown>[] = [];
-  const seenIds = new Set<string>();
-  let wholeList = true;
-
-  for (let pageIdx = 0; pageIdx < maxPages; pageIdx += 1) {
-    let listedRaw: unknown;
-    try {
-      listedRaw = await sdkThreads.list({
-        limit: pageSize,
-        offset: pageIdx * pageSize,
-        archived: false,
-        ...(options.projectId === undefined ? {} : { projectId: options.projectId }),
-      });
-    } catch {
-      wholeList = false;
-      break;
-    }
-    const pageRows = Array.isArray(listedRaw)
-      ? listedRaw
-      : Array.isArray((listedRaw as Record<string, unknown> | null)?.threads)
-        ? ((listedRaw as Record<string, unknown>).threads as unknown[])
-        : Array.isArray((listedRaw as Record<string, unknown> | null)?.items)
-          ? ((listedRaw as Record<string, unknown>).items as unknown[])
-          : [];
-    let addedOnPage = 0;
-    for (const row of pageRows) {
-      if (typeof row !== "object" || row === null) {
-        continue;
-      }
-      const rec = row as Record<string, unknown>;
-      const id = typeof rec.id === "string" ? rec.id : "";
-      if (id !== "" && !seenIds.has(id)) {
-        seenIds.add(id);
-        rawThreads.push(rec);
-        addedOnPage += 1;
-      }
-    }
-    if (pageRows.length < pageSize || addedOnPage === 0) {
-      break;
-    }
-  }
-
-  // Filter to recent threads within lookbackHours, prioritize root owner threads, and sort newest-first.
-  const recentCandidates = rawThreads
-    .map((rec) => {
-      const threadId = typeof rec.id === "string" ? rec.id : "";
-      const projectId = typeof rec.projectId === "string" && rec.projectId !== "" ? rec.projectId : "global";
-      const title = typeof rec.title === "string" && rec.title !== ""
-        ? rec.title
-        : typeof rec.titleFallback === "string" && rec.titleFallback !== ""
-          ? rec.titleFallback
-          : "Untitled thread";
-      const updatedAt = typeof rec.updatedAt === "number" ? rec.updatedAt : options.nowMs;
-      const isRootOwnerThread = rec.parentThreadId === null || rec.parentThreadId === undefined;
-      return { threadId, projectId, title, updatedAt, isRootOwnerThread };
-    })
-    .filter((entry) => entry.threadId !== "" && entry.updatedAt >= cutoffMs)
-    .sort((a, b) => {
-      if (a.isRootOwnerThread !== b.isRootOwnerThread) {
-        return a.isRootOwnerThread ? -1 : 1;
-      }
-      return b.updatedAt - a.updatedAt;
-    })
-    .slice(0, options.maxThreads);
+  const { chats: recentCandidates, isWhole: wholeList } = await listRecentChats(bb, {
+    projectId: options.projectId, sinceMs: options.nowMs - options.lookbackHours * 60 * 60 * 1000, most: options.maxThreads, nowMs: options.nowMs,
+  });
 
   const samples: DreamerThreadSample[] = [];
   let unreadable = 0;

@@ -69,6 +69,7 @@ import {
   writePmPlanningArtifactsOnHost,
 } from "@/src/modules/pm-room/server/host";
 import { createExecutionHostHandlers } from "@/src/modules/execution-pool/server/host";
+import { cardInMemory } from "./support/project-card";
 
 type FakeHost = ReturnType<typeof createFakePluginHost>;
 type HostHarness = ReturnType<typeof experimental_createHostEntryHarness>;
@@ -190,7 +191,7 @@ function createPmIntegrationEnv(options?: PmIntegrationEnvOptions): PmIntegratio
     timeoutMs: 100,
   });
   const pmHostCaller = createPmHostClientRepo(host.bb);
-  const pmRoomService = createPmRoomService({
+  const pmRoomService = createPmRoomService({ projectCardService: cardInMemory(),
     checkArchitecture: () => Promise.reject(new Error("nobody asked for the architecture")),
     inspectCarefulPaths: () => Promise.reject(new Error("nobody named a careful path")),
     pmSqliteRepo,

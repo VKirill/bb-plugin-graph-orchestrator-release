@@ -7,6 +7,7 @@ import { createCoreBridgeService } from "@/src/modules/core-bridge/server";
 import {
   createCodeIntelRepo, createPmHostClientRepo, createPmRoomService, createPmSqliteRepo, createSettingsKvRepo, createSettingsService,
 } from "@/src/modules/pm-room/server";
+import { cardInMemory } from "./support/project-card";
 
 it("a look at an empty project writes nothing, so the goal of the real setup stands", async () => {
   const [root, dataDir] = [mkdtempSync(path.join(os.tmpdir(), "go-")), mkdtempSync(path.join(os.tmpdir(), "go-"))];
@@ -15,7 +16,7 @@ it("a look at an empty project writes nothing, so the goal of the real setup sta
     const coreBridgeService = createCoreBridgeService(host.bb);
     const pmSqliteRepo = createPmSqliteRepo(host.bb);
     pmSqliteRepo.migrate();
-    const service = createPmRoomService({
+    const service = createPmRoomService({ projectCardService: cardInMemory(),
       pmSqliteRepo, coreBridgeService,
       settingsService: createSettingsService({ settingsKvRepo: createSettingsKvRepo({ coreBridgeService }), coreBridgeService }),
       codeIntelRepo: createCodeIntelRepo({ timeoutMs: 100 }),

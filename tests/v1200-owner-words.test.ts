@@ -13,6 +13,7 @@ import {
   createCodeIntelRepo, createPmHostClientRepo, createPmRoomService, createPmSqliteRepo, createSettingsKvRepo, createSettingsService,
 } from "@/src/modules/pm-room/server";
 import { driverWithAgents } from "./fixtures/driver";
+import { cardInMemory } from "./support/project-card";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
@@ -83,7 +84,7 @@ describe("a proposal", () => {
     pmSqliteRepo.migrate();
     return {
       root: dataDir,
-      service: createPmRoomService({
+      service: createPmRoomService({ projectCardService: cardInMemory(),
         pmSqliteRepo, coreBridgeService,
         settingsService: createSettingsService({ settingsKvRepo: createSettingsKvRepo({ coreBridgeService }), coreBridgeService }),
         codeIntelRepo: createCodeIntelRepo({ timeoutMs: 100 }), memoryHubService: { syncProjectWiki: async () => undefined } as never,

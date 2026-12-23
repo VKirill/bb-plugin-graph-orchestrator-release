@@ -188,6 +188,8 @@ export interface ResolvedThreadWorkspace {
   hostId: string | null;
   isGitRepo: boolean;
   branchName: string | null;
+  /** BB did not answer. That is not a chat without a folder, for which another one may be taken. */
+  isUnanswered?: true;
 }
 
 export interface InspectThreadCompletionParams {
@@ -1526,7 +1528,7 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
         threadId: params.threadId,
         error: error instanceof Error ? error.message : String(error),
       });
-      return empty;
+      return { ...empty, isUnanswered: true };
     }
 
     const projectId = typeof thread.projectId === "string" ? thread.projectId : null;

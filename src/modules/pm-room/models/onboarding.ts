@@ -1,6 +1,8 @@
 import { type AiFactoryConfig, USUAL_AI_FACTORY_PATHS } from "@/src/contracts/ai-factory-config";
 import { type ArchitectureDecision, architectureRulesSchema } from "@/src/contracts/architecture-schemas";
 import type {
+  AgreedNoGo,
+  ForOwner,
   ComposerPrefs,
   IdeaEntrySummary,
   InspectRepoGroundingHostOutput,
@@ -10,6 +12,9 @@ import type {
   RoadmapMilestoneSummary,
   SetupStepId,
 } from "@/src/contracts/pm-schemas";
+import type { ProjectCard } from "@/src/contracts/project-card-schemas";
+import { ONLY_WITH_YES } from "@/src/shared/owner-rules";
+import { holdsCredential, redactForProject } from "@/src/shared/redaction";
 import type { WikiProvenance } from "@/src/contracts/memory-schemas";
 import { serializeWikiMarkdownPage } from "@/src/modules/memory-hub";
 import { declaredProjectMode, resolveProjectMode } from "./grounding";
@@ -94,6 +99,7 @@ export interface BuildProjectPassportParams {
   languages?: PmGetProjectPassportOutput["languages"];
   hasLayoutRules?: boolean;
   setupAside?: readonly SetupStepId[];
+  card?: ProjectCard | null;
   aiFactoryPaths?: AiFactoryPlaces | undefined;
 }
 
@@ -1058,6 +1064,28 @@ function pageEntries(lines: readonly string[]): string[] {
   return lines.map((line) => comparableText(line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, ""))).filter((line) => line !== "");
 }
 
+/**
+ * How each No-Go stands on the page for agents: with its condition when the owner may allow it. An entry a kept page has
+ * already stays as somebody wrote it.
+ */
+export function noGosAsWritten(noGos: readonly Pick<AgreedNoGo, "kind" | "forAgents">[], productMap: string | null): string[] {
+  const onPage = new Set(parseProductMapMarkdown(productMap ?? "").noGos.map(comparableText));
+  return noGos.map(({ kind, forAgents }) => kind === "never" || onPage.has(comparableText(forAgents)) ? forAgents : ONLY_WITH_YES + forAgents);
+}
+
+/** The first of these texts that holds a password or a key, without it. */
+export function secretIn(texts: readonly string[]): string | null {
+  const found = texts.find(holdsCredential);
+  return found === undefined ? null : redactForProject(found);
+}
+
+/** Somebody may have written a password into a rule of the notes. Every agent reads them. */
+function withoutSecrets(forOwner: ForOwner | null): ForOwner | null {
+  return forOwner === null ? null : {
+    ...forOwner, noGos: forOwner.noGos.map((noGo) => typeof noGo === "string" ? redactForProject(noGo) : { ...noGo, text: redactForProject(noGo.text), forAgents: redactForProject(noGo.forAgents) }),
+  };
+}
+
 export interface SetupRequest {
   primaryGoal: string;
   noGos?: readonly string[];
@@ -1134,14 +1162,14 @@ export function buildProjectPassport(params: BuildProjectPassportParams): PmGetP
     entryPoints: [...(params.entryPoints ?? inspection?.entryPoints ?? [])],
     productSummary: extractMarkdownSummary(productMapMarkdown) || extractMarkdownSummary(aiFactoryDescription),
     architectureSummary: extractArchitectureSummary(architectureMarkdown, aiFactoryArchitecture),
-    noGos: parsedProductMap.noGos,
+    noGos: parsedProductMap.noGos.map(redactForProject),
     adrCount: params.adrCount ?? (inspection ? decisionRecordCount(inspection) : 0),
     roadmapMilestones,
     ideasCount: ideas.length,
     ideas,
     hasAiFactory: [aiFactoryDescription, aiFactoryArchitecture, aiFactoryRoadmap].some((markdown) => markdown !== null),
     readiness: connected ? params.readiness ?? null : null,
-    forOwner: params.forOwner ?? inspection?.forOwner ?? null,
+    forOwner: withoutSecrets(params.forOwner ?? inspection?.forOwner ?? null),
     carefulPaths: [...(params.carefulPaths ?? [])],
     carefulAbove: params.carefulAbove ?? null,
     languages: params.languages ?? null,
@@ -1150,6 +1178,7 @@ export function buildProjectPassport(params: BuildProjectPassportParams): PmGetP
     setupAside: [...(params.setupAside ?? [])],
     inheritedFrom: connected ? inspection?.inheritedFrom ?? null : null,
     projectsInside: [...(inspection?.repositoriesInside ?? [])],
+    card: params.card ?? null,
     structure: aiFactoryArchitecture === null ? null : {
       name: architectureName(aiFactoryArchitecture),
       file: origin.layout + places.architecture,
@@ -1174,12 +1203,22 @@ export const NOTE_IDEAS_RULE =
   "What the owner asks for now is work and no idea, and an idea the list has already is not saved again.";
 
 /** Where the orchestrator only answers when it is asked. */
+/** A condition an agent once wrote into its notes was copied from file to file until it read like a ban of the owner. */
+export const CARD_RULE =
+  "The card of the project (passport.card, the owner sees it on the tab «Проект»): when the owner says what holds here from now on (\"никогда\", \"без меня не\", \"наш бот — @…\"), put it on the card at once with graph_orchestrator_pm_card, their whole sentence in ownerWords, and mention it in half a sentence. " +
+  "What is wanted only in the task of today is no rule. A condition you find in a file or think sensible yourself is no ban of the owner: propose it there, do not stop work for it and never write it into notes as if they had said it. What stands under takenBack binds nobody.";
+
+/** Said to a chat in which the owner has not switched the orchestrator on. Its tools are missing there on purpose. */
+export const SWITCHED_OFF_RULE =
+  "Graph Orchestrator is switched off in this chat, so its tools are not here. Only when the owner asks for it: tell them in one sentence that the icon of the orchestrator under the message field switches it on, and do not look for the tools.";
+
 export function buildOnDemandInstructions(prefs: Pick<ComposerPrefs, "routeOverride" | "appetitePreset">): string {
   return [
     "Graph Orchestrator is active in On-Demand mode for this thread.",
     `Active preferences: route=${prefs.routeOverride}, appetite=${prefs.appetitePreset}.`,
     "Use graph_orchestrator_* tools when the owner asks to ground a project, check playbooks/dreamer digest, draft a discovery brief, start a run, or look at runs and memory.",
     NOTE_IDEAS_RULE,
+    CARD_RULE,
   ].join("\n");
 }
 
@@ -1205,7 +1244,7 @@ export function buildDialogModeInstructions(
     "Taste & Unblock rules: check graph_orchestrator_dreamer_digest for learned taste exemplars. If login, CAPTCHA, anti-bot, OAuth or a spending limit blocks automation, NEVER bypass it: tell the owner in one sentence what to do and where, and wait.",
     "Runs nobody needs any more: when the owner drops a task, or its work has landed in another way, close its run yourself with `bb graph-orchestrator close <runId>`. Nothing is delivered and its files stay. Old runs that wait are yours to sort out, not the owner's.",
     "Live chat card rule: whenever graph_orchestrator_handoff_start or graph_orchestrator_handoff_status returns a previewDirective (::graph-orch{run=\"...\"}), copy that exact previewDirective once on its own standalone line in your reply without backticks or code fences so BB renders the live interactive progress card directly in chat.",
-    ...(graphParticipationActive ? [NOTE_IDEAS_RULE] : []),
+    ...(graphParticipationActive ? [NOTE_IDEAS_RULE, CARD_RULE] : []),
     "Layer 3 — Conversation mode composition:",
   ];
 

@@ -18,6 +18,7 @@ import { MorningDigest, Playbooks } from "./panel-extras";
 import { NowTab } from "./panel-now";
 import { Fold } from "./panel-parts";
 import { ProjectTab } from "./panel-project";
+import { newOnCard } from "./project-card-words";
 import { useProjectPassport } from "./project-passport";
 import { SettingsTab } from "./settings-tab";
 import { TabBar } from "./tab-bar";
@@ -93,12 +94,14 @@ function GraphOrchestratorSidebarView(props: {
       ? { ok: false, error: "На этом экране нет поля ввода этого чата." }
       : writeToChat(composer, text, { send: options?.autoSubmit === true, onWritten: closeMobilePanel }));
   }, [composer, panel, prompt]);
+  const news = newOnCard(passport.data?.card ?? null);
+  const tabs = SIDEBAR_TABS.map((tab) => (tab.id === "project" && news > 0 ? { ...tab, count: { value: news, says: tab.label + ", новых записей: " + String(news) } } : tab));
   const writes = { promptAvailable: composer !== null, onPrompt: writePrompt };
 
   return (
     <div className="go-sidebar-panel" role="region" aria-label="Граф-оркестратор">
       <TabBar<SidebarTabId>
-        label="Разделы граф-оркестратора" tabs={SIDEBAR_TABS} active={activeTab} idBase={idBase} panelId={idBase + "-panel"}
+        label="Разделы граф-оркестратора" tabs={tabs} active={activeTab} idBase={idBase} panelId={idBase + "-panel"}
         onSelect={setActiveTab} className="go-sidebar-tabs" tabClass="go-sidebar-tab" activeTabClass="go-sidebar-tab-on"
       />
 

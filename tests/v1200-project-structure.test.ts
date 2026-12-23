@@ -140,6 +140,7 @@ describe("a project that keeps the description out of git", () => {
       pmHost: { inspectRepoGrounding: (input: { workspaceRoot: string }) => inspectRepoGroundingOnHost({ maxFiles: 50, astGrepCandidates: [], disableAstGrep: true, workspaceRoot: input.workspaceRoot }) },
     } as unknown as Parameters<typeof createLearningLoopService>[0]);
     const { structure } = await createProjectContextService({
+      readOwnerRules: () => ({ rules: [], takenBack: [] }),
       readPassport: () => Promise.reject(new Error("offline")), readWarmup: learningLoop.readProjectWarmup, readDocsLanguage: () => Promise.reject(new Error("offline")), matchPlaybook: () => null, listTaste: () => [],
     }).read(run);
     expect(structure).toContain("❌ `models` importing `services`");

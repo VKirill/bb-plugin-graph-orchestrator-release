@@ -60,15 +60,13 @@ function CostlyPlacesAbove({ folder, paths }: NonNullable<PmGetProjectPassportOu
   );
 }
 
-/** What is known about a project that was read. Whatever nobody has looked at is left out instead of being called missing. */
+/** What the program sees in a project that was read. Whatever nobody has looked at is left out instead of being called missing. */
 export function ProjectFacts({ passport, structureAction }: {
   passport: PmGetProjectPassportOutput;
   /** Stands beside a layout that is described. */
   structureAction: React.ReactNode;
 }): React.JSX.Element {
   const { readiness, structure, forOwner } = passport;
-  const goal = forOwner?.goal ?? passport.productSummary;
-  const noGos = forOwner?.noGos ?? passport.noGos;
   return (
     <dl className="go-facts">
       {passport.workspaceRoot === null ? null : (
@@ -83,10 +81,6 @@ export function ProjectFacts({ passport, structureAction }: {
           <dd>Общие для всей программы, частью которой является эта папка. Они записаны в папке <code className="go-mono">{passport.inheritedFrom}</code>.</dd>
         </>
       )}
-      <dt>Что это за программа</dt>
-      <dd>{goal === "" ? "Пока неизвестно." : goal}</dd>
-      <dt>Где агенты осторожны</dt>
-      <dd>{noGos.length === 0 ? "Особых мест пока нет." : <ul>{noGos.map((noGo) => <li key={noGo}>{noGo}</li>)}</ul>}</dd>
       {passport.carefulAbove === null ? null : (
         <>
           <dt>Дорогие места</dt>

@@ -63,6 +63,7 @@ import {
   inspectRepoGroundingOnHost,
   writePmPlanningArtifactsOnHost,
 } from "@/src/modules/pm-room/server/host";
+import { cardInMemory } from "./support/project-card";
 
 const ENROLLED_HOST_ID = "host_pm_onboarding_test";
 const TEST_NOW_MS = 1770000000000;
@@ -74,6 +75,7 @@ const onboardingRpcContract = defineRpcContract({
   pmRequestAbcChoice: rpcContract.pmRequestAbcChoice,
   pmApproveDiscoveryBrief: rpcContract.pmApproveDiscoveryBrief,
   pmListConnectedSections: rpcContract.pmListConnectedSections,
+  pmChangeProjectCard: rpcContract.pmChangeProjectCard,
   pmListDiscoveryBriefs: rpcContract.pmListDiscoveryBriefs,
   pmGetComposerPrefs: rpcContract.pmGetComposerPrefs,
   pmSetComposerPrefs: rpcContract.pmSetComposerPrefs,
@@ -170,7 +172,7 @@ function createOnboardingIntegrationEnv(): OnboardingIntegrationEnv {
     settingsKvRepo: createSettingsKvRepo({ coreBridgeService }),
     coreBridgeService,
   });
-  const pmRoomService = createPmRoomService({
+  const pmRoomService = createPmRoomService({ projectCardService: cardInMemory(),
     checkArchitecture: () => Promise.reject(new Error("nobody asked for the architecture")),
     inspectCarefulPaths: () => Promise.reject(new Error("nobody named a careful path")),
     pmSqliteRepo,
@@ -598,7 +600,7 @@ describe("pm onboarding service end-to-end", () => {
         threadId: "thr_onboarding",
         productTitle: "Billing Portal",
         primaryGoal: "Modernize billing while product work continues.",
-        noGos: ["No big-bang rewrite."],
+        noGos: [{ text: "Не переписывать всё разом", kind: "never", forAgents: "No big-bang rewrite." }],
         initialMilestones: ["Audit billing seams", "Isolate first module"],
       }) as PmOnboardProjectOutput;
 

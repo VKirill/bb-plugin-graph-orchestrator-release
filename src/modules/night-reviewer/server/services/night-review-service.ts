@@ -544,8 +544,9 @@ export function createNightReviewerService(deps: NightReviewerServiceDeps): Nigh
             break;
           }
         }
-        offset += page.length;
-        if (page.length < pipelineScanPageSize) {
+        offset += pipelineScanPageSize;
+        // A shorter page may only lack a run that cannot be read.
+        if (page.length === 0) {
           break;
         }
       }

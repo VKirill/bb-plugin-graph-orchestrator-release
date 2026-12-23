@@ -218,7 +218,7 @@ describe("the page of the project", () => {
   it("says nothing about them where there are none", async () => {
     bb.answers["pmGetProjectPassport"] = passport("P");
     render(<PmWorldModelTab />);
-    await screen.findByText("Что это за программа");
+    await screen.findByText("Как разложен код");
     expect(screen.queryByText("Дорогие места")).toBeNull();
   });
 });

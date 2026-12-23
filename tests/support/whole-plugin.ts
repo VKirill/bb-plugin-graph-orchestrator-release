@@ -14,7 +14,8 @@ import { createRunWorkspaceOnHost } from "@/src/modules/execution-pool/server/ho
 export function wholePlugin(chats: Record<string, { projectId: string; folder: string }> = {}, sections: Record<string, unknown>[] = []) {
   const dataDir = mkdtempSync(join(tmpdir(), "go-"));
   const machine = experimental_createHostEntryHarness(hostEntry, { experimental_paths: { dataDir, tempDir: dataDir } });
-  const state = { isAway: false };
+  /** `isMute`: BB says nothing about its chats. `said` is what BB keeps of the owner's messages, by chat. */
+  const state = { isAway: false, isMute: false, said: {} as Record<string, string[]> };
   const host = createFakePluginHost({
     dataDir, pluginId: "graph-orchestrator",
     experimental_callHostRpc: async ({ method, input }) => {
@@ -26,8 +27,10 @@ export function wholePlugin(chats: Record<string, { projectId: string; folder: s
       return (machine as unknown as { experimental_call(name: string, given: unknown): Promise<unknown> }).experimental_call(method, input);
     },
   });
-  host.harness.sdk.stub("threads.get", async ({ threadId }: { threadId: string }) =>
-    ({ id: threadId, projectId: chats[threadId]?.projectId ?? null, environmentId: chats[threadId] === undefined ? null : "env:" + threadId }) as never);
+  host.harness.sdk.stub("threads.get", async ({ threadId }: { threadId: string }) => {
+    if (state.isMute) throw new Error("BB is starting");
+    return { id: threadId, projectId: chats[threadId]?.projectId ?? null, environmentId: chats[threadId] === undefined ? null : "env:" + threadId } as never;
+  });
   host.harness.sdk.stub("environments.get", async ({ environmentId }: { environmentId: string }) => {
     const chat = chats[environmentId.slice("env:".length)]!;
     return { id: environmentId, projectId: chat.projectId, path: chat.folder, hostId: "host", isGitRepo: true, branchName: null } as never;
@@ -44,7 +47,9 @@ export function wholePlugin(chats: Record<string, { projectId: string; folder: s
   });
   // The plugin looks at what BB offers before it calls it, and the fake answers any call without offering one.
   const { sdk } = host.bb;
-  const threads = { spawn: (args: never) => sdk.threads.spawn(args), get: (args: never) => sdk.threads.get(args), output: (args: never) => sdk.threads.output(args) };
+  const threads = { spawn: (args: never) => sdk.threads.spawn(args), get: (args: never) => sdk.threads.get(args), output: (args: never) => sdk.threads.output(args),
+    events: { list: async ({ threadId }: { threadId: string }) => (state.said[threadId] ?? []).map((text, index) => (
+      { seq: index + 1, createdAt: 1000 + index, type: "client/turn/requested", data: { initiator: "user", senderThreadId: null, input: [{ type: "text", text }] } })) } };
   registerPluginServer({
     ...host.bb, events: { on() { /* no chat ends in these tests */ } },
     sdk: { threads, environments: { get: (args: never) => sdk.environments.get(args) }, plugins: { callRpc: (args: never) => sdk.plugins.callRpc(args) } },

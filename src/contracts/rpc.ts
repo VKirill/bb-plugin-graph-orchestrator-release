@@ -82,6 +82,8 @@ import {
   pmListDiscoveryBriefsOutputSchema,
   pmOnboardProjectInputSchema,
   pmOnboardProjectOutputSchema,
+  pmChangeProjectCardInputSchema,
+  pmChangeProjectCardOutputSchema,
   pmPutSetupStepAsideInputSchema,
   pmPutSetupStepAsideOutputSchema,
   pmRequestAbcChoiceInputSchema,
@@ -256,6 +258,10 @@ const memoryAndPmRpcEndpoints = {
   pmOnboardProject: {
     input: pmOnboardProjectInputSchema,
     output: pmOnboardProjectOutputSchema,
+  },
+  pmChangeProjectCard: {
+    input: pmChangeProjectCardInputSchema,
+    output: pmChangeProjectCardOutputSchema,
   },
   pmPutSetupStepAside: {
     input: pmPutSetupStepAsideInputSchema,

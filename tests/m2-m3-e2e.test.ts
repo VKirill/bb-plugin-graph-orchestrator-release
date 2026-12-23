@@ -276,6 +276,7 @@ describe("m2-m3 composed server host and UI end-to-end", () => {
         "graph_orchestrator_pm_passport",
         "graph_orchestrator_pm_onboard",
         "graph_orchestrator_pm_save_idea",
+        "graph_orchestrator_pm_card",
         "graph_orchestrator_handoff_start",
         "graph_orchestrator_handoff_status",
         "graph_orchestrator_plan_start",

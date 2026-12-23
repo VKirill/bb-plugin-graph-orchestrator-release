@@ -56,7 +56,7 @@ export function useProjectPassport(target: ScreenTarget | null): ProjectPassport
   const { refresh } = reading;
   useRealtime("graph-orchestrator", useCallback((payload: unknown) => {
     const kind = (payload as { kind?: unknown } | null)?.kind;
-    if (kind === "project-onboarded" || kind === "wiki-synced" || kind === "setup-step-changed") void refresh();
+    if (kind === "project-onboarded" || kind === "wiki-synced" || kind === "setup-step-changed" || kind === "project-card-changed") void refresh();
   }, [refresh]));
   return { ...reading, connection: connectionOf(target, reading), problem: unreadProject(reading.data?.problem) };
 }

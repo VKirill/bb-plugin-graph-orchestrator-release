@@ -15,6 +15,7 @@ import {
   createSettingsService,
 } from "@/src/modules/pm-room/server";
 import { writePmPlanningArtifactsOnHost } from "@/src/modules/pm-room/server/host";
+import { cardInMemory } from "./support/project-card";
 
 vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
@@ -55,7 +56,7 @@ function pmRoom() {
   const coreBridgeService = createCoreBridgeService(host.bb);
   const pmSqliteRepo = createPmSqliteRepo(host.bb);
   pmSqliteRepo.migrate();
-  return createPmRoomService({
+  return createPmRoomService({ projectCardService: cardInMemory(),
     checkArchitecture: () => Promise.reject(new Error("nobody asked for the architecture")),
     inspectCarefulPaths: () => Promise.reject(new Error("nobody named a careful path")),
     pmSqliteRepo,

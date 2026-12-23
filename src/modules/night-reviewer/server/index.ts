@@ -27,3 +27,4 @@ export {
   type NightReviewerServiceDeps,
 } from "./services/night-review-service";
 export { runNightJob } from "./services/night-job";
+export { createCardFromChatsService, type CardFromChatsDeps } from "./services/card-from-chats-service";

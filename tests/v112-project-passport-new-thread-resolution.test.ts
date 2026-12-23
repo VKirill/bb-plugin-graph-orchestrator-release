@@ -13,6 +13,7 @@ import {
 } from "@/src/modules/pm-room/server";
 import type { InspectRepoGroundingHostOutput } from "@/src/contracts/pm-schemas";
 import { extractComposerWorkspaceTarget } from "@/src/modules/pm-room/ui";
+import { cardInMemory } from "./support/project-card";
 
 function makeInspection(workspaceRoot: string, onboarded: boolean): InspectRepoGroundingHostOutput {
   return {
@@ -147,7 +148,7 @@ function createPmServiceFixture(params: {
     checkArtifactExistsOnHost: vi.fn(async () => false),
   };
 
-  const pmRoomService = createPmRoomService({
+  const pmRoomService = createPmRoomService({ projectCardService: cardInMemory(),
     checkArchitecture: () => Promise.reject(new Error("nobody asked for the architecture")),
     inspectCarefulPaths: () => Promise.reject(new Error("nobody named a careful path")),
     pmSqliteRepo,

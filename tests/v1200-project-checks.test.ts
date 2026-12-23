@@ -9,6 +9,7 @@ import {
 } from "@/src/modules/execution-pool";
 import { inspectProjectChecksOnHost } from "@/src/modules/execution-pool/server/host";
 import { createPmRoomService } from "@/src/modules/pm-room/server";
+import { cardInMemory } from "./support/project-card";
 import { inspectRepoGroundingOnHost } from "@/src/modules/pm-room/server/host";
 import { checksOf } from "@/tests/fixtures/project-checks";
 
@@ -206,6 +207,7 @@ describe("what the passport says about the checks", () => {
     const { root } = repository({ "package.json": scripts({ test: "jest --watch" }), ".orchestrator/checks.json": own("luau") });
     const passport = async (folder: string) => {
       const service = createPmRoomService({
+        projectCardService: cardInMemory(),
         settingsService: { getSettings: async () => ({ slopFreeZones: [] }), getCommonSettings: async () => ({ slopFreeZones: [] }), getProjectSettings: async () => ({ isOwn: false, changes: {}, carefulPaths: [] }) }, coreBridgeService: { kvGet: async () => null },
         callHost: { inspectRepoGrounding: inspectRepoGroundingOnHost },
         readReadiness: async ({ workspaceRoot }: { workspaceRoot: string }) => readinessOf(await inspectProjectChecksOnHost({ workspacePath: workspaceRoot })),

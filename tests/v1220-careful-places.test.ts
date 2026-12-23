@@ -16,6 +16,7 @@ import { driverWithAgents } from "./fixtures/driver";
 import { sectionAt } from "./fixtures/sections";
 import { repositoryWith } from "./support/projects";
 import { copyReady } from "./support/ready-copy";
+import { cardInMemory } from "./support/project-card";
 
 const COMMON = DEFAULT_ORCHESTRATOR_SETTINGS.slopFreeZones;
 
@@ -46,7 +47,7 @@ function setUp(whileFilesAreWritten: () => Promise<unknown> = async () => undefi
     kvGet: async (key: string) => kept.get(key), kvSet: async (key: string, value: unknown) => { kept.set(key, value); }, publishRealtime: () => undefined,
   } as unknown as CoreBridgeService;
   const settingsService = createSettingsService({ settingsKvRepo: createSettingsKvRepo({ coreBridgeService: bridge }), coreBridgeService: bridge });
-  const service = createPmRoomService({
+  const service = createPmRoomService({ projectCardService: cardInMemory(),
     pmSqliteRepo: {} as never, codeIntelRepo: {} as never, nowFn: () => 1_700_000_000_000, settingsService, coreBridgeService: bridge,
     memoryHubService: { syncProjectWiki: async () => ({}) } as never,
     callHost: { inspectRepoGrounding: inspectRepoGroundingOnHost, inspectProjectRules: inspectProjectRulesOnHost, writePmPlanningArtifacts: async (input: Parameters<typeof writePmPlanningArtifactsOnHost>[0]) => { await whileFilesAreWritten(); return writePmPlanningArtifactsOnHost(input); } } as unknown as PmHostCaller,

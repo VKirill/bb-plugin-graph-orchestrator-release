@@ -1709,6 +1709,7 @@
   }
 }
 
+.go-project-card,
 .go-night-lessons,
 .go-approvals,
 .go-sidebar-panel,
@@ -4218,6 +4219,134 @@ button.go-panel-line {
   }
 }
 /* panel: end */
+
+/* card of a project: start */
+.go-tab-count {
+  display: inline-block;
+  min-inline-size: 16px;
+  margin-inline-start: 5px;
+  padding-inline: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--go-side-ink) 12%, transparent);
+  font-size: 0.68rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+}
+
+.go-panel-group-head h4 {
+  margin: 0;
+  font: inherit;
+}
+
+.go-panel-group-head button:disabled,
+.go-setup-quiet:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.go-about-part,
+.go-about-rules {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-inline-size: 0;
+}
+
+.go-about-part {
+  padding-block-start: 9px;
+  border-block-start: 1px solid color-mix(in srgb, var(--go-side-border) 60%, transparent);
+}
+
+.go-about-part > .go-panel-group-head {
+  padding-inline: 0;
+}
+
+.go-about-part > .go-setup-rest {
+  padding-block-start: 0;
+  font-size: 0.78rem;
+}
+
+.go-about-rules {
+  gap: 2px;
+}
+
+.go-about-rules > strong {
+  font-size: 0.78rem;
+  font-weight: 650;
+}
+
+/* It waits for the owner without calling them: a line at its side, no colour of a warning. */
+.go-about-proposed {
+  padding: 9px 11px;
+  border-inline-start: 3px solid color-mix(in srgb, var(--go-side-ink) 22%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--go-side-ink) 4%, transparent);
+}
+
+.go-about-rules > p,
+.go-about-rows small {
+  color: var(--go-side-muted);
+  font-size: 0.76rem;
+}
+
+.go-about-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.go-about-rows > li {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 7px;
+}
+
+.go-about-rows > li + li {
+  border-block-start: 1px solid color-mix(in srgb, var(--go-side-border) 60%, transparent);
+}
+
+.go-about-rows > li > div {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-inline-size: 0;
+}
+
+.go-about-rows > li > div > * {
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+
+.go-about-rows > li > .go-setup-quiet {
+  flex: 0 0 auto;
+}
+
+.go-about-rows a {
+  color: var(--go-side-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.go-about-rows .go-plan-buttons {
+  margin-block-start: 6px;
+}
+
+.go-panel-card > .go-facts {
+  padding-block-start: 10px;
+  border-block-start: 1px solid color-mix(in srgb, var(--go-side-border) 60%, transparent);
+  font-size: 0.78rem;
+}
+
+.go-about-new {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+/* card of a project: end */
 
 /* settings: start */
 .go-set-card {

@@ -169,6 +169,8 @@ export interface HandoffPromptContext {
   stage0Summary?: string;
   upstreamStageThreads?: readonly HandoffStageThreadRecord[];
   projectContextSummary?: string;
+  /** The rules of the owner, whole. */
+  ownerRules?: string;
   /** How the code of the project is laid out, already cut to its room. */
   projectStructure?: string;
   infrastructureRetry?: HandoffInfrastructureRetryContext;
@@ -200,6 +202,8 @@ export interface HandoffReviewForm {
 
 export interface HandoffTransitionRuntimeContext {
   projectContextSummary?: string;
+  /** The rules of the owner, whole. */
+  ownerRules?: string;
   /** How the code of the project is laid out, already cut to its room. */
   projectStructure?: string;
   acceptedFindingIds?: ReadonlySet<string>;

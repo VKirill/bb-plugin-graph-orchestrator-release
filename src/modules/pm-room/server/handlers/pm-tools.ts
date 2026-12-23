@@ -4,6 +4,7 @@ import {
   discoveryBriefDraftInputSchema,
   pmGetProjectPassportInputSchema,
   pmGroundProjectInputSchema,
+  pmNoteOnProjectCardInputSchema,
   pmOnboardProjectInputSchema,
   pmSaveIdeaOrMilestoneInputSchema,
 } from "@/src/contracts/pm-schemas";
@@ -21,6 +22,7 @@ export const PM_ONBOARDING_TOOL_NAMES = [
   "graph_orchestrator_pm_passport",
   "graph_orchestrator_pm_onboard",
   "graph_orchestrator_pm_save_idea",
+  "graph_orchestrator_pm_card",
 ] as const;
 
 const allPmToolNames = [...BASE_PM_TOOL_NAMES, ...PM_ONBOARDING_TOOL_NAMES];
@@ -36,6 +38,7 @@ export const PM_TOOL_NAMES = allPmToolNames as unknown as readonly [
   "graph_orchestrator_pm_passport",
   "graph_orchestrator_pm_onboard",
   "graph_orchestrator_pm_save_idea",
+  "graph_orchestrator_pm_card",
 ];
 
 export type PmToolName = (typeof PM_TOOL_NAMES)[number];
@@ -219,6 +222,24 @@ export function registerPmTools(bb: BbPluginApi, options: PmToolsOptions): void 
             kind: params.kind,
             code: errorCode(error),
           });
+          throw error;
+        } finally {
+          endOp();
+        }
+      },
+    });
+
+    bb.agents.registerTool({
+      name: "graph_orchestrator_pm_card",
+      description: "Write on the card of the project, which the owner sees on the tab «Проект» and every agent of a run is given: public addresses of this project (site, bot, channel) and rules (never, ask_first). A link you found goes onto it at once. A rule holds only when the owner said it: copy their whole sentence into ownerWords and the program looks it up in this chat; any other rule, also one you found in a file, waits there as a proposal until the owner keeps it. passport.card shows what the card says already. No passwords, no keys, nothing that is only a task of today.",
+      parameters: pmNoteOnProjectCardInputSchema,
+      async execute(params, ctx) {
+        const caller = extractVkCaller(ctx);
+        const endOp = coreBridgeService.beginOperation("tool:graph_orchestrator_pm_card");
+        try {
+          return JSON.stringify(await pmRoomService.noteOnProjectCard({ ...inOwnChat(params, ctx), saidIn: ownThreadId(ctx), signal: ctx.signal }));
+        } catch (error) {
+          logger.error("tool", "Tool graph_orchestrator_pm_card failed", { caller, projectId: params.projectId, code: errorCode(error) });
           throw error;
         } finally {
           endOp();

@@ -42,3 +42,4 @@ Every architectural decision in `bb-plugin-graph-orchestrator` is recorded here 
 | [ADR-031](ADR-031-the-word-of-the-owner-is-carried-out-by-the-program.md) | Accepted | The Word of the Owner Is Carried Out by the Program | Wish of the owner, answers of GitHub's command line, workflows of the owner's projects, 2026-12-23 |
 | [ADR-032](ADR-032-a-big-plan-is-carried-out-in-parts.md) | Accepted | A Big Plan Is Carried Out in Parts, Without a Person in Between | What the owner wants the plugin to be, 2026-12-23 |
 | [ADR-033](ADR-033-models-nobody-chose.md) | Accepted | Models Nobody Chose Are Picked by the Program | Wish of the owner, a clean BB 0.52.0 without a signed-in provider, 2026-12-23 |
+| [ADR-034](ADR-034-the-card-says-who-a-rule-comes-from.md) | Accepted | The Card of a Project Says Who a Rule Comes From | A ban nobody had asked for in six files of SelfyStudio, wish of the owner, 2026-12-23 |

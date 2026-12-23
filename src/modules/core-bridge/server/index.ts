@@ -33,6 +33,8 @@ export {
   type ThreadKeyRecord,
   type UpdateThreadPluginMetadataParams,
 } from "./repositories/bb-runtime-repo";
+export { listRecentChats, type RecentChat } from "./repositories/recent-chats-repo";
+export { type OwnerWords, readOwnerWords } from "./repositories/owner-words-repo";
 
 export {
   createCoreBridgeService,

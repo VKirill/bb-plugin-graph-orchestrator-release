@@ -42,3 +42,4 @@ export {
   type CheckPromptLesson,
   type PromptLessonShape,
 } from "./models/prompts";
+export { CARD_FROM_CHATS_PROMPT, type CardFromChats, cardFromChatsInput, cardFromChatsSchema } from "./models/card-from-chats";

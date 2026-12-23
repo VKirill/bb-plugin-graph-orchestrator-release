@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { loadPluginApp } from "@get-bb/plugin-sdk/testing/app";
+import type { ProjectCard } from "@/src/contracts/project-card-schemas";
 import { PART_NOTES } from "@/src/modules/big-plan";
 import { GraphPlanDirectiveCard } from "@/src/modules/big-plan/ui";
 import { HandoffPipelinePanel } from "@/src/modules/execution-pool/ui";
@@ -52,6 +53,19 @@ const PLAN = bigPlan({ parts: [
   planPart("whole", { status: "stuck", waitsFor: "owner", runId: "shop-whole-1", note: PART_NOTES.needs_yes }),
 ] });
 
+/** A card with a line of every kind. The rule for agents is English and must not be shown. */
+const from = { by: "agent" as const, at: 1, file: "NOTES.md", threadId: null, words: null };
+const CARD: ProjectCard = {
+  about: "Магазин открыток",
+  links: [{ id: "link:0000000000000001", kind: "telegram_bot", url: "https://t.me/shop_bot", label: null, origin: from, isNew: true }],
+  rules: [
+    { id: "rule:0000000000000001", kind: "never", text: "Не менять цены", detail: "Never edit the price list", state: "holds", origin: { ...from, by: "setup" } },
+    { id: "rule:0000000000000002", kind: "ask_first", text: "Удалять клиентов", detail: null, state: "proposed", origin: from },
+  ],
+  takenBack: [{ id: "rule:0000000000000003", text: "Только после юриста", detail: "Only after a lawyer" }],
+  removedLinks: [{ id: "link:0000000000000002", url: "https://shop.ru" }],
+};
+
 beforeEach(() => {
   resetBb();
   bb.page = { projectId: "P", threadId: null };
@@ -63,7 +77,7 @@ beforeEach(() => {
     pmGetComposerPrefs: { participationMode: "pm-and-graph" },
     handoffListPipelines: ({ status }: { status: string }) => (status === "awaiting_human" ? [pipeline()] : []),
     handoffGetStatus: ({ runId }: { runId: string }) => (runId === "shop-whole-1" ? { pipeline: pipeline({ runId, ...inPlan("shop", "whole") }), stageThreads: [] } : { pipeline: pipeline({ setAside: [] }), stageThreads: [stageThread("review_fanout", "code-critic"), stageThread("merge_judge", "code-critic")] }),
-    pmGetProjectPassport: passport("P"), memoryListWiki: [note()], distillerGetOverview: overview(),
+    pmGetProjectPassport: passport("P", { card: CARD }), memoryListWiki: [note()], distillerGetOverview: overview(),
     nightReviewerListLessons: { lessons: [], variants: [], latestNight: null },
     pmGetWorldModel: { initialized: true, syncedAt: 0, productMapMarkdown: "", architectureMarkdown: "", inFlightMarkdown: "", featureIds: [], noGos: [], slopFreeZonePatterns: [], adrSummaries: [] },
   });

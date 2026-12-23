@@ -8,6 +8,7 @@ import {
   buildOrchestratorStatus,
   CORE_BRIDGE_MIGRATION_STATEMENTS,
   createCoreBridgeService,
+  listRecentChats,
   type LifecycleDrainOptions,
   type LifecycleHandler,
 } from "@/src/modules/core-bridge/server";
@@ -57,6 +58,7 @@ import {
   NIGHT_REVIEWER_MIGRATION_STATEMENTS,
   createNightLessonsSqliteRepo,
   createNightModelClientRepo,
+  createCardFromChatsService,
   createNightReviewerService,
   runNightJob,
 } from "@/src/modules/night-reviewer/server";
@@ -86,11 +88,12 @@ import {
   registerMemoryTools,
   registerPlaybookDreamerTools,
 } from "@/src/modules/memory-hub/server";
-import { buildDialogModeInstructions, buildOnDemandInstructions, DEFAULT_GIT_DELIVERY, docsLanguageOfRun, isShelfOfProjects, modelOfRole, projectRulesNotice } from "@/src/modules/pm-room";
+import { SWITCHED_OFF_RULE, buildDialogModeInstructions, buildOnDemandInstructions, DEFAULT_GIT_DELIVERY, docsLanguageOfRun, isShelfOfProjects, modelOfRole, projectRulesNotice } from "@/src/modules/pm-room";
 import {
   PM_ONBOARDING_TOOL_NAMES,
   PM_ROOM_MIGRATION_STATEMENTS,
   PM_TOOL_NAMES,
+  PROJECT_CARD_MIGRATION_STATEMENTS,
   createCodeIntelRepo,
   createPmHostClientRepo,
   createPmRoomService,
@@ -98,12 +101,14 @@ import {
   createPmSqliteRepo,
   createSettingsKvRepo,
   createModelChoiceService,
+  createProjectCardService,
+  createProjectCardSqliteRepo,
   createProviderCatalogRepo,
   createSettingsService,
   registerPmTools,
 } from "@/src/modules/pm-room/server";
 import { createLogger } from "@/src/shared/logger";
-import { sectionFrom } from "@/src/shared/sections";
+import { sectionFrom, sectionsAround } from "@/src/shared/sections";
 import type { RoleModel } from "@/src/shared/model-maker";
 import {
   DAG_SQLITE_MIGRATION_STATEMENTS,
@@ -215,6 +220,7 @@ export const ALL_MIGRATION_STATEMENTS = [
   ...PLAYBOOK_DREAMER_AUTHOR_MIGRATION_STATEMENTS,
   ...BIG_PLAN_MIGRATION_STATEMENTS,
   ...LEDGER_BY_SECTION_MIGRATION_STATEMENTS,
+  ...PROJECT_CARD_MIGRATION_STATEMENTS,
 ] as const;
 const logger = createLogger("GraphOrchestratorServer");
 let activeLifecycleHandler: LifecycleHandler | null = null;
@@ -295,23 +301,24 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
   const handoffSqliteRepo = createHandoffSqliteRepo(bb, { nowFn });
   const nightLessonsRepo = createNightLessonsSqliteRepo(bb, { nowFn });
   const nightModelClientRepo = createNightModelClientRepo(bb);
+  const listModelHostIds = async (signal: AbortSignal | undefined): Promise<string[]> => {
+    try {
+      const hosts = await bb.sdk.hosts.list({ type: "persistent", ...(signal === undefined ? {} : { signal }) });
+      return hosts
+        .filter((host) => host.status === "connected")
+        .map((host) => host.id);
+    } catch (error) {
+      logger.warn("night-reviewer", "Could not list enrolled BB hosts for the Claude CLI probe", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return [];
+    }
+  };
   const nightReviewerService = createNightReviewerService({
     nightLessonsRepo,
     handoffRepo: handoffSqliteRepo,
     modelCaller: nightModelClientRepo,
-    listModelHostIds: async (signal) => {
-      try {
-        const hosts = await bb.sdk.hosts.list({ type: "persistent", signal });
-        return hosts
-          .filter((host) => host.status === "connected")
-          .map((host) => host.id);
-      } catch (error) {
-        logger.warn("night-reviewer", "Could not list enrolled BB hosts for the Claude CLI probe", {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return [];
-      }
-    },
+    listModelHostIds,
     getModelName: async () => {
       const settings = await settingsService.getCommonSettings();
       return settings.nightReviewerModel;
@@ -367,12 +374,16 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
   const pmSqliteRepo = createPmSqliteRepo(bb);
   const codeIntelRepo = createCodeIntelRepo();
   const pmHostClientRepo = createPmHostClientRepo(bb);
+  const projectCardService = createProjectCardService({
+    repo: createProjectCardSqliteRepo(bb), readOwnerWords: (threadId, signal) => coreBridgeService.readOwnerWords({ threadId, signal }), nowFn,
+  });
   const pmRoomService = createPmRoomService({
     pmSqliteRepo,
     settingsService,
     codeIntelRepo,
     memoryHubService,
     coreBridgeService,
+    projectCardService,
     callHost: pmHostClientRepo,
     checkArchitecture: (input, options) => executionHostClientRepo.checkArchitecture(input, options),
     inspectCarefulPaths: (input, options) => executionHostClientRepo.inspectCarefulPaths(input, options),
@@ -443,6 +454,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     nowFn,
   });
   const projectContextService = createProjectContextService({
+    readOwnerRules: (pipeline) => projectCardService.rulesKept(sectionsAround(sectionOfRun(pipeline))),
     readPassport: (place) => pmRoomService.getProjectPassport(place),
     readWarmup: (pipeline) => learningLoopService.readProjectWarmup(pipeline),
     readDocsLanguage: async (pipeline) => docsLanguageOfRun(await settingsService.getSettings(sectionOfRun(pipeline))),
@@ -710,7 +722,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
         return null;
       }
       if (prefs.participationMode === "plain-chat") {
-        return { tools: [] };
+        return { tools: [], instructions: SWITCHED_OFF_RULE };
       }
       if (prefs.participationMode === "on-demand") {
         return {
@@ -729,7 +741,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
         tools: [...ALL_PLUGIN_TOOL_NAMES],
         instructions: [
           buildDialogModeInstructions(prefs, languages, isCertain),
-          ...(contextBits.length > 0 ? [`Active thread context (pass to graph_orchestrator_* tools): ${contextBits.join(", ")}.`] : []),
+          ...(contextBits.length > 0 ? [`Active thread context for the graph_orchestrator_* tools (each takes only the fields it has; parentThreadId is for starting a run or a plan): ${contextBits.join(", ")}.`] : []),
           "Core workflow: (1) inspect passport/grounding via graph_orchestrator_pm_passport or graph_orchestrator_pm_ground and check memory via graph_orchestrator_memory_search; (2) if the project is not onboarded yet, offer the owner to connect it and then follow the skill graph-project-setup; (3) check graph_orchestrator_playbook_list for a matching domain playbook and graph_orchestrator_dreamer_digest for learned taste rules; (4) for feature work, propose 3 concrete A/B/C options with appetite and No-Gos via graph_orchestrator_pm_propose_brief (never self-approve G1); (5) after G1 approval or for standalone content/fix/research/marketing work, launch graph_orchestrator_handoff_start with matching routeKind and workType; copy the sentences in which the owner asked for it unchanged into ownerWords, here and in a brief; (6) emit ::graph-orch{run=\"<runId>\" brief=\"<briefId>\"} on milestones and record lessons via graph_orchestrator_distiller_record_event.",
         ].join("\n"),
       };
@@ -984,6 +996,25 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     run: (signal) => runNightJob({
       service: nightReviewerService, logger, isEnabled: async () => (await settingsService.getCommonSettings()).nightlyDistillerEnabled,
     }, signal),
+  });
+  const cardFromChatsService = createCardFromChatsService({
+    listChats: async () => (await listRecentChats(bb, { sinceMs: nowFn() - 24 * 60 * 60_000, most: 60, nowMs: nowFn() })).chats,
+    readOwnerWords: (threadId, signal) => coreBridgeService.readOwnerWords({ threadId, signal }),
+    cardOfChat: (chat) => pmRoomService.cardOfChat(chat),
+    propose: (input) => pmRoomService.proposeForCard(input),
+    modelCaller: nightModelClientRepo,
+    modelName: async () => (await settingsService.getCommonSettings()).nightReviewerModel,
+    listModelHostIds,
+    nowFn,
+    logger: createLogger("CardFromChats"),
+  });
+  coreBridgeService.scheduleIsolatedJob({
+    name: "project-cards-nightly",
+    cron: "45 3 * * *",
+    timeoutMs: 600000,
+    run: async (signal) => {
+      if ((await settingsService.getCommonSettings()).nightlyDistillerEnabled) await cardFromChatsService.runNight(signal);
+    },
   });
   logger.info("startup", "Graph Orchestrator server composition registered", {
     migrationCount: ALL_MIGRATION_STATEMENTS.length,

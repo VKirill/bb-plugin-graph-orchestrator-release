@@ -7,10 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { architectureRulesSchema } from "@/src/contracts/architecture-schemas";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import { checkArchitectureOnHost } from "@/src/modules/execution-pool/server/host";
+import { sectionSchema } from "@/src/contracts/section-schemas";
 import { createPmRoomService, DEFAULT_ORCHESTRATOR_SETTINGS, type PmHostCaller } from "@/src/modules/pm-room/server";
 import { inspectProjectRulesOnHost, inspectRepoGroundingOnHost, writePmPlanningArtifactsOnHost } from "@/src/modules/pm-room/server/host";
 import { repositoryWith } from "./support/projects";
 import { copyReady } from "./support/ready-copy";
+import { cardInMemory } from "./support/project-card";
 
 let root: string;
 const write = (file: string, text: string): void => {
@@ -35,7 +37,8 @@ afterEach(() => { checkMeanwhile = () => undefined; });
 
 function setup() {
   const kvSet = vi.fn(async () => undefined);
-  const service = createPmRoomService({
+  const card = cardInMemory();
+  const service = createPmRoomService({ projectCardService: card,
     pmSqliteRepo: {} as never, codeIntelRepo: {} as never, nowFn: () => 1_700_000_000_000,
     memoryHubService: { syncProjectWiki: async () => ({}) } as never,
     settingsService: { getSettings: async () => DEFAULT_ORCHESTRATOR_SETTINGS, getCommonSettings: async () => DEFAULT_ORCHESTRATOR_SETTINGS, getProjectSettings: async () => ({ isOwn: false, changes: {}, carefulPaths: [] }) } as never,
@@ -45,7 +48,7 @@ function setup() {
     inspectCarefulPaths: () => Promise.reject(new Error("nobody named a careful path")),
   });
   const ask = (extra: object) => service.onboardProject({ projectId: "P", workspaceRoot: root, hostId: "h", primaryGoal: "Sell tickets", ...extra } as Parameters<typeof service.onboardProject>[0]);
-  return { ask, kvSet };
+  return { ask, kvSet, card };
 }
 
 describe("the architecture a project strives for", () => {
@@ -130,18 +133,56 @@ describe("the architecture a project strives for", () => {
 
   it("keeps the words the owner agreed to, and a second setup replaces them", async () => {
     const { ask } = setup();
-    const forOwner = (goal: string) => ({ goal, noGos: ["Не удалять заказы."], architecture: "У каждого дела своя папка." });
-    expect((await ask({ preview: true, forOwner: forOwner("Продавать билеты.") })).writtenFiles).toContain(".orchestrator/for-owner.json");
-    expect((await ask({ forOwner: forOwner("Продавать билеты.") })).passport.forOwner).toEqual(forOwner("Продавать билеты."));
-    expect((await ask({ forOwner: forOwner("Продавать билеты и мерч.") })).passport.forOwner?.goal).toBe("Продавать билеты и мерч.");
+    const agreed = (goal: string, forAgents = "Never delete orders") => ({
+      noGos: [{ text: "Не удалять заказы.", kind: "never", forAgents }], forOwner: { goal, architecture: "У каждого дела своя папка." },
+    });
+    expect((await ask({ preview: true, ...agreed("Продавать билеты.") })).writtenFiles).toContain(".orchestrator/for-owner.json");
+    const { passport } = await ask(agreed("Продавать билеты."));
+    expect(passport.forOwner).toEqual({ ...agreed("").forOwner, goal: "Продавать билеты.", noGos: agreed("").noGos });
+    expect(passport.card).toMatchObject({ about: "Продавать билеты.", rules: [{ text: "Не удалять заказы.", detail: "Never delete orders", state: "holds", origin: { by: "setup", at: 1_700_000_000_000 } }] });
+    expect((await ask(agreed("Продавать билеты и мерч."))).passport.forOwner?.goal).toBe("Продавать билеты и мерч.");
     expect((await ask({})).passport.forOwner?.goal).toBe("Продавать билеты и мерч.");
     // The product map is kept, so the owner must not read what it does not say.
-    const refused = await ask({ noGos: ["Never delete orders"], forOwner: forOwner("Не терять заказы.") });
+    const refused = await ask(agreed("Не терять заказы.", "Never delete customers"));
     expect(refused.passport.forOwner?.goal).toBe("Продавать билеты и мерч.");
+    expect(refused.passport.card?.rules.map(({ detail }) => detail)).toEqual(["Never delete orders"]);
     expect(refused.writtenFiles).not.toContain(".orchestrator/for-owner.json");
-    expect(refused.notApplied).toEqual([expect.stringContaining("noGo: Never delete orders"), expect.stringContaining("forOwner: not written")]);
+    expect(refused.notApplied).toEqual([expect.stringContaining("noGo: Never delete customers"), expect.stringContaining("forOwner: not written")]);
     write(".orchestrator/for-owner.json", "{ broken");
     expect((await ask({})).passport.forOwner).toBeNull();
+  });
+
+  it("writes the condition of a No-Go beside it, and no second copy into the rules", async () => {
+    const { ask } = setup();
+    const noGos = [{ text: "Менять цены", kind: "ask_first", forAgents: "Change src/prices.ts" }];
+    const { passport } = await ask({ noGos, forOwner: { goal: "Продавать билеты.", architecture: "По темам." } });
+    expect(passport.noGos).toEqual(["Only with the owner's yes: Change src/prices.ts"]);
+    expect(passport.card!.rules).toHaveLength(1);
+    expect(read(".orchestrator/wiki/RULES.md")).not.toContain("prices");
+    // The kept page says the same to a second setup.
+    expect((await ask({ noGos, forOwner: { goal: "Продавать билеты.", architecture: "По темам." } })).notApplied).toEqual(["primaryGoal: Sell tickets"].slice(1));
+  });
+
+  it("brings no rule back that the owner took off, also when only the layout was asked about", async () => {
+    const { ask, card } = setup();
+    const noGos = [{ text: "Не удалять заказы", kind: "never", forAgents: "Never delete orders" }];
+    const { passport } = await ask({ noGos, forOwner: { goal: "Продавать билеты.", architecture: "По темам." } });
+    card.change({ keptAt: [sectionSchema.parse({ projectId: "P", hostId: "h", folder: passport.workspaceRoot, top: null })], notes: { forOwner: null, productSummary: "", noGos: [], file: "M" } }, { do: "remove", id: passport.card!.rules[0]!.id });
+    for (const preview of [true, false]) {
+      const again = await ask({ preview, noGos, forOwner: { goal: "Продавать билеты.", architecture: "По видам работы." } });
+      expect(again.notApplied).toEqual([expect.stringContaining("the owner took it off the card")]);
+      expect(again.passport.card).toMatchObject({ rules: [], takenBack: [{ text: "Не удалять заказы" }] });
+    }
+    // Leaving it out is no contradiction to the page that still says it.
+    expect((await ask({ noGos: [], forOwner: { goal: "Продавать билеты.", architecture: "По темам." } })).notApplied).toEqual([]);
+  });
+
+  it("writes nothing that holds a password, and no more rules than every agent can be given", async () => {
+    const { ask } = setup();
+    await expect(ask({ noGos: [{ text: "Не менять цены", kind: "never", forAgents: "admin password: hunter22xyz" }] })).rejects.toThrow(/holds a password/);
+    const long = Array.from({ length: 15 }, (_, index) => ({ text: String(index) + "т".repeat(99), kind: "never", forAgents: String(index) + "a".repeat(99) }));
+    await expect(ask({ noGos: long, preview: true })).rejects.toThrow(/too long together/);
+    expect(existsSync(join(root, ".orchestrator"))).toBe(false);
   });
 
   it("is recorded only when somebody decided it", async () => {

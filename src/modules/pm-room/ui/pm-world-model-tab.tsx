@@ -5,6 +5,7 @@ import { BriefApprovalCard, placeOfProposals, useBriefApprovals } from "./brief-
 import { keyOfTarget, type ScreenTarget } from "./composer-target";
 import { useOptionalNavigate } from "./optional-bb";
 import { usePlanItem } from "./plan-item";
+import { AboutProject } from "./project-card";
 import { ProjectChoice, SectionChoice, useChosenProject, useChosenSection } from "./project-choice";
 import { ProjectFacts, SetupSteps, SeveralProjects } from "./project-facts";
 import { CONNECTION_WORDS, type ProjectPassport, setupOf, useProjectPassport } from "./project-passport";
@@ -169,14 +170,19 @@ export function PmWorldModelTab(): React.JSX.Element {
           />
         )}
         {target === null || passport?.connected !== true || connection === "several-projects" ? null : (
-          <ProjectFacts
-            passport={passport}
-            structureAction={navigate === null ? null : (
-              <button type="button" className="go-btn go-btn-small" onClick={() => openChatWith(navigate, passport, PROJECT_ALIGN_PROMPT)}>
-                Привести код к этой схеме
-              </button>
-            )}
-          />
+          <AboutProject
+            passport={passport} reading={passportReading} buttonClass="go-btn go-btn-small" mainButtonClass="go-btn go-btn-small go-btn-primary"
+            onAsk={navigate === null ? null : (prompt) => openChatWith(navigate, passport, prompt)}
+          >
+            <ProjectFacts
+              passport={passport}
+              structureAction={navigate === null ? null : (
+                <button type="button" className="go-btn go-btn-small" onClick={() => openChatWith(navigate, passport, PROJECT_ALIGN_PROMPT)}>
+                  Привести код к этой схеме
+                </button>
+              )}
+            />
+          </AboutProject>
         )}
         {target === null || navigate === null || connection === "unknown" || connection === "several-projects" ? null : (
           <>

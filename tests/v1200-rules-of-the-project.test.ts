@@ -8,6 +8,7 @@ import { buildStagePrompt, composeProjectContext, PROJECT_AIM_CHAR_LIMIT, PROJEC
 import { createLearningLoopService, createProjectContextService } from "@/src/modules/execution-pool/server";
 import { createRunWorkspaceOnHost } from "@/src/modules/execution-pool/server/host";
 import { createPmRoomService } from "@/src/modules/pm-room/server";
+import { cardInMemory } from "./support/project-card";
 import { pipeline } from "./fixtures/app-sdk";
 import { inspectProjectRulesOnHost, inspectRepoGroundingOnHost, writePmPlanningArtifactsOnHost } from "@/src/modules/pm-room/server/host";
 
@@ -25,7 +26,7 @@ function folderWith(files: Record<string, string>): string {
 const OWN_PAGE = ".orchestrator/wiki/RULES.md";
 const WRITTEN = { ".ai-factory/RULES.md": "- Prices are in cents.\n", ".ai-factory/rules/base.md": "- Errors carry a code.\n" };
 
-const pmRoom = () => createPmRoomService({
+const pmRoom = () => createPmRoomService({ projectCardService: cardInMemory(),
   settingsService: { getSettings: async () => ({ slopFreeZones: [] }), getCommonSettings: async () => ({ slopFreeZones: [] }), getProjectSettings: async () => ({ isOwn: false, changes: {}, carefulPaths: [] }) }, memoryHubService: { syncProjectWiki: async () => undefined },
   coreBridgeService: { kvGet: async () => null, kvSet: async () => undefined, publishRealtime: () => undefined },
   callHost: {
@@ -76,7 +77,8 @@ async function toldInACopy(notes: Record<string, string>, noGos: string[] = []) 
   } as never);
   const run = { projectId: "p", hostId: "h", goal: "g", parentThreadId: null, workspaceRoot: copy.workspacePath, runWorkspace: { mode: "own", sourcePath: root } } as unknown as HandoffPipelineRecord;
   const { summary } = await createProjectContextService({
-    readPassport: async () => ({ connected: true, mode: "brownfield", detectedStacks: [], productSummary: "Sells tickets.", noGos, wikiPaths: { productMap: ".orchestrator/wiki/PRODUCT-MAP.md" } }) as never,
+    readOwnerRules: () => ({ rules: [], takenBack: [] }),
+    readPassport: async () => ({ connected: true, mode: "brownfield", detectedStacks: [], productSummary: "Sells tickets.", noGos, card: null, wikiPaths: { productMap: ".orchestrator/wiki/PRODUCT-MAP.md" } }) as never,
     readWarmup: learningLoop.readProjectWarmup, readDocsLanguage: async () => "Write documents in Russian.", matchPlaybook: () => null, listTaste: () => [],
   }).read(run);
   return { summary: summary!, workspace: copy.workspacePath! };

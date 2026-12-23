@@ -27,6 +27,7 @@ The program chooses by the files a request names and by the risk, and measures t
 ## What it knows and learns
 
 - **Project setup** is the skill `graph-project-setup`: the agent studies the project with the steps of AI Factory, asks on cards anybody can answer, recommends one architecture in plain words and writes after one consent. The owner answers by pressing on cards. Pages of people are never written over.
+- **The card of a project** says what it is, where it is found and what is allowed, each rule with who said it. What an agent made up holds nobody ([ADR-034](docs/adr/ADR-034-the-card-says-who-a-rule-comes-from.md)).
 - **Settings** are common to all projects or those of one section, which is a folder on a machine ([ADR-030](docs/adr/ADR-030-a-section-stands-on-its-own.md)). Models nobody chose are picked from the providers somebody is signed in to ([ADR-033](docs/adr/ADR-033-models-nobody-chose.md)).
 - **Proposals:** for larger work the agent shows up to three variants with a time limit; the owner approves one, and the run gets exactly that.
 - **Memory** keeps project notes, episodes and dead ends across projects and gives an agent a small part of them, marked as data, without passwords.
@@ -37,7 +38,7 @@ The program chooses by the files a request names and by the risk, and measures t
 | Place | What it shows |
 |---|---|
 | Main page | Big plans above «Работы», «Проект и предложения», «Память», «Ночной разбор» |
-| Side panel of a chat | «Сейчас»: what is needed, what is going on and how much is ahead. «Проект»: how far it is set up and what is still to be done. «Настройки» |
+| Side panel of a chat | «Сейчас»: what is needed, what is going on and how much is ahead. «Проект»: its card, how far it is set up and what is still to be done. «Настройки» |
 | Card in the chat | `::graph-orch{run="…"}`: stages, agents and buttons of one run. `::graph-plan{id="…"}`: a big plan |
 | Message field | On or off for this chat, questions before the work, ideas |
 | Settings | Models by role, quality, delivery, memory, BB |
@@ -50,6 +51,7 @@ The program chooses by the files a request names and by the risk, and measures t
 | `graph_orchestrator_handoff_status` | A run, its agents and its rounds |
 | `graph_orchestrator_plan_start`, `…_plan_change` | Carry out a big plan; look at it, report or repeat a part, add, pause, close |
 | `graph_orchestrator_pm_passport`, `…_pm_ground`, `…_pm_onboard` | What is known about a project, a look at it, its setup |
+| `graph_orchestrator_pm_card` | Write a link or a rule on the card of the project. A rule holds only with the owner's words, which the program looks up |
 | `graph_orchestrator_pm_propose_brief`, `…_pm_save_idea` | A proposal with variants; an idea or a milestone for later |
 | `graph_orchestrator_memory_context`, `…_memory_search` | Project notes and earlier runs |
 | `graph_orchestrator_playbook_list`, `…_dreamer_digest` | Repeatable workflows; what the owner has corrected in chats |

@@ -105,7 +105,6 @@ describe("v1.1.1 language policy (English system docs / Russian chat) and AIF-gr
     const rules = buildDefaultProjectRulesMarkdown({
       productTitle: "FeedGen",
       detectedStacks: ["next", "typescript"],
-      noGos: ["No manual production deploys over SSH"],
     });
     expect(rules).toContain("concise English to minimize token spend");
   });

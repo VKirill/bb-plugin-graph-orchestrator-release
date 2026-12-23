@@ -6,6 +6,28 @@ Format: `[version] — YYYY-MM-DD` · Every release MUST update this file and re
 
 ---
 
+## [1.23.0] — 2026-12-23
+
+### Why this release exists
+The owner found a rule in his notes that he had never made: "a trial photo only after a lawyer". An agent had written it in August, others had copied it into six files, and the setup of this plugin had carried it over as his own ban. He asked for one place where he can read what a project is, where it is found and what is allowed in it.
+
+### Added
+- **The card of a project,** on the tab «Проект» and on the page of the project: what it is, its site, bot and channels, and the rules, each with who said it and when. Everything can be changed there, and what was taken off can be brought back. A small number on the tab says how many links and proposals nobody has looked at yet. See [ADR-034](docs/adr/ADR-034-the-card-says-who-a-rule-comes-from.md).
+- **A rule holds only when the owner is behind it.** An agent quotes the owner's sentence, and the program looks it up among what they wrote and pressed in that chat. What it does not find waits as a proposal with "Оставить" and "Убрать" and stops nobody. The latest decision counts: words from before a press do not bring a rule back.
+- **"Убрать" counts at once,** no agent can bring the rule back, and one press asks an agent to clear it out of the files that still say it.
+- **At night the chats of the day are read for new addresses and rules,** once for each project. Only what stands in a message word for word gets onto the card, as a proposal. Tried on real chats of three projects.
+
+### Changed
+- **Agents of a run get every rule of the owner whole,** also beside a very long task and while the machine of the project is silent, and are told which ones were taken back.
+- **The setup hands in each No-Go once, in both wordings,** for the owner and for agents, and says whether a yes of the owner allows it. No agent is held by a rule the owner has not read, and a rule taken off in one wording does not go on in the other.
+- **The setup no longer carries a condition of some document over as a ban of the owner.** It goes onto the card as a proposal, with its file and its day.
+- **A chat in which the orchestrator is switched off knows where it is switched on.** An agent asked for it there searched for its tools and called them broken.
+
+### Fixed
+- **One stored run that cannot be read no longer hides all others** on the screens and from the sweep that keeps runs going.
+- **A chat BB does not answer about is not taken for the last project that was set up.**
+- **The branch of a run with a Russian title has a name.** Only stray digits were left of the title, such as `feat/25-5-imer-1`, and two parts of one plan could have got the same.
+
 ## [1.22.0] — 2026-12-23
 
 ### Why this release exists

@@ -12,6 +12,7 @@ import {
   createSettingsKvRepo,
   createSettingsService,
 } from "@/src/modules/pm-room/server";
+import { cardInMemory } from "./support/project-card";
 
 let root: string;
 let dataDir: string;
@@ -40,7 +41,7 @@ function pmRoom() {
   const coreBridgeService = createCoreBridgeService(host.bb);
   const pmSqliteRepo = createPmSqliteRepo(host.bb);
   pmSqliteRepo.migrate();
-  const service = createPmRoomService({
+  const service = createPmRoomService({ projectCardService: cardInMemory(),
     checkArchitecture: () => Promise.reject(new Error("nobody asked for the architecture")),
     inspectCarefulPaths: () => Promise.reject(new Error("nobody named a careful path")),
     pmSqliteRepo,
@@ -69,7 +70,7 @@ const IDEAS = ".orchestrator/wiki/IDEAS.md";
 describe("what a second setup says it did not apply", () => {
   it("names a restriction that stands only in another sentence", async () => {
     write(PRODUCT_MAP, "# Product\n\n## Product Goal\n\nNever delete orders or invoices, says the law.\n\n## No-Gos\n\n_None._\n");
-    const result = await pmRoom().setUp({ noGos: ["Never delete orders"] });
+    const result = await pmRoom().setUp({ noGos: [{ text: "Не удалять заказы", kind: "never", forAgents: "Never delete orders" }] });
     expect(result.passport.noGos).toEqual([]);
     expect(result.notApplied).toContain("noGo: Never delete orders");
   });
@@ -77,7 +78,7 @@ describe("what a second setup says it did not apply", () => {
   it("names a goal that is only mentioned, and none that is there in another spelling", async () => {
     write(PRODUCT_MAP, "# Product\n\n## Product Goal\n\nSell  tickets\n\n## No-Gos\n\n- **never delete orders.**\n- We do not sell tickets by phone.\n");
     const room = pmRoom();
-    expect((await room.setUp({ noGos: ["Never delete orders"] })).notApplied).toEqual([]);
+    expect((await room.setUp({ noGos: [{ text: "Не удалять заказы", kind: "never", forAgents: "Never delete orders" }] })).notApplied).toEqual([]);
     expect((await room.setUp({ primaryGoal: "sell tickets by phone" })).notApplied).toEqual(["primaryGoal: sell tickets by phone"]);
   });
 

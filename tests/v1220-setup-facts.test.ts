@@ -12,6 +12,7 @@ import { inspectRepoGroundingOnHost } from "@/src/modules/pm-room/server/host";
 import { gitIn } from "./support/delivery-run";
 import { repositoryWith } from "./support/projects";
 import { copyReady } from "./support/ready-copy";
+import { cardInMemory } from "./support/project-card";
 
 let folder: string;
 let root: string;
@@ -30,7 +31,7 @@ function setUp() {
     kvGet: async (key: string) => kept.get(key), kvSet: async (key: string, value: unknown) => { kept.set(key, value); },
     publishRealtime: (_channel: string, event: unknown) => { events.push(event); },
   } as unknown as CoreBridgeService;
-  const service = createPmRoomService({
+  const service = createPmRoomService({ projectCardService: cardInMemory(),
     pmSqliteRepo: {} as never, codeIntelRepo: {} as never, memoryHubService: {} as never, coreBridgeService: bridge,
     settingsService: { getSettings: async () => DEFAULT_ORCHESTRATOR_SETTINGS, getCommonSettings: async () => DEFAULT_ORCHESTRATOR_SETTINGS, getProjectSettings: async () => ({ isOwn: false, changes: {}, carefulPaths: [] }) } as never,
     callHost: { inspectRepoGrounding: inspectRepoGroundingOnHost } as unknown as PmHostCaller,

@@ -5,6 +5,9 @@ import { z } from "zod";
 import { ownerWordsSchema, parallelWorkersSchema } from "./limits";
 import { projectModeSchema, routeKindSchema } from "./common-schemas";
 import { projectCheckKindSchema } from "./project-checks-schemas";
+import {
+  cardChangeSchema, cardFindingsSchema, cardRefusalSchema, cardRuleDetailSchema, cardRuleKindSchema, cardRuleTextSchema, MOST_CHARS_OF_RULES, projectCardSchema,
+} from "./project-card-schemas";
 import { sectionPlaceSchema, sectionSchema } from "./section-schemas";
 
 const sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/);
@@ -477,11 +480,22 @@ export type RepoGroundingAdrFile = z.infer<typeof repoGroundingAdrFileSchema>;
 
 export const FOR_OWNER_FILE = ".orchestrator/for-owner.json";
 
+/** One No-Go in both wordings, so that no agent is held by a rule the owner has not read. */
+export const agreedNoGoSchema = z.strictObject({
+  text: cardRuleTextSchema.describe("As the owner reads it: their language, everyday words"),
+  kind: cardRuleKindSchema.describe("never: agents do not do it. ask_first: only after a yes of the owner"),
+  forAgents: cardRuleDetailSchema.describe("The same in the words of the code: files, settings, commands. For an entry of the product map its text as it stands there"),
+});
+export type AgreedNoGo = z.infer<typeof agreedNoGoSchema>;
+const forOwnerShape = {
+  goal: z.string().trim().min(1).max(400),
+  architecture: z.string().trim().min(1).max(500),
+};
 /** What the owner agreed to, in the words they read. The notes for agents say it in English and in more detail. */
 export const forOwnerSchema = z.strictObject({
-  goal: z.string().trim().min(1).max(400),
-  noGos: z.array(z.string().trim().min(1).max(300)).max(15),
-  architecture: z.string().trim().min(1).max(500),
+  ...forOwnerShape,
+  /** Before v1.23.0 only the text for the owner was kept. */
+  noGos: z.array(z.union([agreedNoGoSchema, cardRuleTextSchema])).max(15),
 });
 export type ForOwner = z.infer<typeof forOwnerSchema>;
 
@@ -682,6 +696,8 @@ export const pmGetProjectPassportOutputSchema = z.strictObject({
   inheritedFrom: z.string().min(1).nullable().default(null),
   /** Repositories below a folder that is none itself. With several of them it is a shelf and no project. */
   projectsInside: z.array(z.string().min(1)).default([]),
+  /** Null when the project was not read. In a folder that takes its notes from above it is the card of that program. */
+  card: projectCardSchema.nullable().default(null),
   /** Why the project is not connected. */
   problem: z.string().min(1).optional(),
 });
@@ -695,6 +711,27 @@ export const pmPutSetupStepAsideInputSchema = z.strictObject({
   isAside: z.boolean(),
 });
 export type PmPutSetupStepAsideInput = z.infer<typeof pmPutSetupStepAsideInputSchema>;
+export const pmChangeProjectCardInputSchema = z.strictObject({ ...pmWorkspaceTargetSchema.shape, change: cardChangeSchema });
+export type PmChangeProjectCardInput = z.infer<typeof pmChangeProjectCardInputSchema>;
+export const pmChangeProjectCardOutputSchema = z.discriminatedUnion("ok", [
+  z.strictObject({ ok: z.literal(true), card: projectCardSchema }),
+  z.strictObject({ ok: z.literal(false), ...cardRefusalSchema.shape }),
+]);
+export type PmChangeProjectCardOutput = z.infer<typeof pmChangeProjectCardOutputSchema>;
+
+/** For agents. What it brings holds only as far as the program finds the owner's words for it. */
+export const pmNoteOnProjectCardInputSchema = z.strictObject({ ...pmWorkspaceTargetSchema.shape, ...cardFindingsSchema.shape });
+export type PmNoteOnProjectCardInput = z.infer<typeof pmNoteOnProjectCardInputSchema>;
+export const pmNoteOnProjectCardOutputSchema = z.strictObject({
+  /** What came onto the card or changed there, in the words of the card. */
+  noted: z.array(z.string().min(1)),
+  /** Rules that wait for the owner on the tab «Проект». */
+  proposed: z.array(z.string().min(1)),
+  notNoted: z.array(z.strictObject({ what: z.string().min(1), ...cardRefusalSchema.shape })),
+  card: projectCardSchema.nullable(),
+});
+export type PmNoteOnProjectCardOutput = z.infer<typeof pmNoteOnProjectCardOutputSchema>;
+
 export const pmPutSetupStepAsideOutputSchema = z.strictObject({ setupAside: z.array(setupStepIdSchema) });
 export type PmPutSetupStepAsideOutput = z.infer<typeof pmPutSetupStepAsideOutputSchema>;
 
@@ -707,7 +744,10 @@ export const pmOnboardProjectInputSchema = z.strictObject({
   hostId: z.string().min(1).optional(),
   productTitle: z.string().min(1).optional(),
   primaryGoal: z.string().min(1),
-  noGos: z.array(z.string().min(1)).optional(),
+  noGos: z.array(agreedNoGoSchema).max(15).refine(
+    (noGos) => noGos.reduce((sum, { text, forAgents }) => sum + text.length + forAgents.length, 0) <= MOST_CHARS_OF_RULES,
+    "are too long together: every agent gets all of them whole. At most " + String(MOST_CHARS_OF_RULES) + " characters, so say them shorter or join some",
+  ).optional().describe("What agents do not do here, as the summary shows it. With the owner's consent these become the rules on the card of the project"),
   importAiFactory: z.boolean().default(true),
   initialMilestones: z.array(z.string().min(1)).optional(),
   /** Only after the owner's yes: the rules the program holds from now on, and why this architecture. */
@@ -716,8 +756,8 @@ export const pmOnboardProjectInputSchema = z.strictObject({
     "Where a mistake costs most, as the owner chose it, with the files it means. A change there counts as risky and gets a security reviewer. " +
       "The preview says which files each path covers; a path without a file is refused. Leave it out while the folder has no code",
   ),
-  forOwner: forOwnerSchema.optional().describe(
-    "Goal, No-Gos and the architecture as the owner read them in the summary: their language, everyday words. The project page shows this instead of the notes for agents",
+  forOwner: z.strictObject(forOwnerShape).optional().describe(
+    "Only after the owner's yes: goal and architecture as they read them in the summary, in their language and everyday words. The project page shows this instead of the notes for agents, and from then on noGos are rules of the owner",
   ),
   /** Writes nothing and says what would be written, which checks the project has and how many places break the rules today. */
   preview: z.boolean().default(false),

@@ -10,6 +10,8 @@ export interface HeldInspection extends InspectRepoGroundingHostOutput {
   origin: NotesOrigin;
   /** The top of the repository when goal, rules or layout come from there. */
   inheritedFrom: string | null;
+  /** What was agreed with the owner beside the goal that holds here, also where the layout is another one. */
+  forOwnerBesideGoal: ProjectNotes["forOwner"];
 }
 
 interface Places { goal: NotesInFolder<ProjectNotes>; layout: NotesInFolder<ProjectNotes>; plan: NotesInFolder<ProjectNotes>; ideas: NotesInFolder<ProjectNotes> }
@@ -49,6 +51,7 @@ export function notesThatHold(inspection: InspectRepoGroundingHostOutput): HeldI
     productMapMarkdown: goal.notes.productMapMarkdown,
     aiFactoryDescriptionMarkdown: goal.notes.aiFactoryDescriptionMarkdown,
     // It speaks of goal and layout in one breath, so it holds only where both come from the folder it lies in.
+    forOwnerBesideGoal: goal.notes.forOwner,
     forOwner: goal.way === "" || goal.way === layout.way ? goal.notes.forOwner : null,
     architectureMarkdown: layout.notes.architectureMarkdown,
     aiFactoryArchitectureMarkdown: layout.notes.aiFactoryArchitectureMarkdown,

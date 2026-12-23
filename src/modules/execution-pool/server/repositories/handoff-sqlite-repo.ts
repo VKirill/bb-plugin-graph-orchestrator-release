@@ -943,7 +943,7 @@ export function createHandoffSqliteRepo(
           " ORDER BY " + age + " DESC, pipeline_id DESC LIMIT ? OFFSET ?",
       )
       .all(...values, limit, offset) as HandoffPipelineRow[];
-    return rows.map(toPipelineRecord);
+    return readable(rows);
   }
 
   function updatePipelineState(input: UpdateHandoffPipelineStateInput): HandoffPipelineRecord | null {
@@ -1071,10 +1071,26 @@ export function createHandoffSqliteRepo(
     ensureDb().prepare("UPDATE handoff_pipelines SET owner_answers_json = ? WHERE pipeline_id = ?").run(JSON.stringify(answers), pipelineId);
   }
 
+  const namedUnreadable = new Set<string>();
+
+  /** One run that cannot be read hides no other: every screen and every sweep reads a list of them. */
+  function readable(rows: readonly HandoffPipelineRow[]): HandoffPipelineRecord[] {
+    return rows.flatMap((row) => {
+      try {
+        return [toPipelineRecord(row)];
+      } catch (error) {
+        // The sweep comes by every minute.
+        if (!namedUnreadable.has(row.run_id)) logger.warn("list", "A stored run cannot be read", { runId: row.run_id, error: error instanceof Error ? error.message.slice(0, 500) : String(error) });
+        namedUnreadable.add(row.run_id);
+        return [];
+      }
+    });
+  }
+
   function pipelinesWhere(condition: string, values: ReadonlyArray<string | number>, order = "created_at ASC, pipeline_id ASC"): HandoffPipelineRecord[] {
     const rows = ensureDb().prepare("SELECT " + pipelineSelectColumns() + " FROM handoff_pipelines WHERE " + condition + " ORDER BY " + order)
       .all(...values) as HandoffPipelineRow[];
-    return rows.map(toPipelineRecord);
+    return readable(rows);
   }
 
   function listUnfinishedRuns({ parentThreadId, projectId }: { parentThreadId?: string; projectId?: string } = {}): HandoffPipelineRecord[] {
@@ -1139,7 +1155,7 @@ export function createHandoffSqliteRepo(
           "AND live_checks_json LIKE '%\"state\":\"waiting\"%' ORDER BY completed_at",
       )
       .all() as HandoffPipelineRow[];
-    return rows.map(toPipelineRecord);
+    return readable(rows);
   }
 
   function insertStageThreadSync(input: InsertHandoffStageThreadInput): HandoffStageThreadRecord {

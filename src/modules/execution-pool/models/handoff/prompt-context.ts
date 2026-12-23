@@ -93,6 +93,7 @@ export function enrichSpawnActionsWithUpstreamContext(
           ...(runtimeContext.projectContextSummary === undefined
             ? {}
             : { projectContextSummary: runtimeContext.projectContextSummary }),
+          ...(runtimeContext.ownerRules === undefined ? {} : { ownerRules: runtimeContext.ownerRules }),
           ...(runtimeContext.projectStructure === undefined ? {} : { projectStructure: runtimeContext.projectStructure }),
         };
         return {

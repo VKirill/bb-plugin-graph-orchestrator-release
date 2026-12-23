@@ -3,8 +3,9 @@ import { experimental_FileLink as FileLink } from "@get-bb/plugin-sdk/app";
 import type { PmGetProjectPassportOutput } from "@/src/contracts/pm-schemas";
 import { inFolder } from "@/src/shared/sections";
 import type { ScreenTarget } from "./composer-target";
-import { PanelGroup } from "./panel-parts";
+import { Fold, PanelGroup } from "./panel-parts";
 import { usePlanItem } from "./plan-item";
+import { AboutProject } from "./project-card";
 import { ProjectFacts, SetupSteps, SeveralProjects } from "./project-facts";
 import { CONNECTION_WORDS, type ProjectPassport, setupOf } from "./project-passport";
 import { NEXT_STEP_PROMPT } from "./project-setup-prompts";
@@ -39,6 +40,10 @@ function ProjectFiles({ connected, hostId, workspaceRoot, wikiPaths }: PmGetProj
     </div>
   );
 }
+
+const OtherFacts = ({ passport }: { passport: PmGetProjectPassportOutput }): React.JSX.Element => (
+  <><ProjectFacts passport={passport} structureAction={null} /><ProjectFiles {...passport} /></>
+);
 
 function NewToDo({ target, passport, refresh }: { target: ScreenTarget; passport: PmGetProjectPassportOutput | null; refresh(): Promise<void> }): React.JSX.Element {
   const id = useId();
@@ -128,9 +133,14 @@ export function ProjectTab({ target, reading, promptAvailable, onPrompt }: Write
               onAsk={promptAvailable ? (prompt) => onPrompt(inFolder(prompt, passport.workspaceRoot)) : null}
             />
           )}
-          <PanelGroup title="О проекте">
-            <div className="go-panel-card"><ProjectFacts passport={passport} structureAction={null} /><ProjectFiles {...passport} /></div>
-          </PanelGroup>
+          <AboutProject
+            passport={passport} reading={reading} buttonClass="go-sidebar-small-btn" mainButtonClass="go-sidebar-small-btn go-panel-main-btn"
+            onAsk={promptAvailable ? (prompt, options) => onPrompt(inFolder(prompt, passport.workspaceRoot), options) : null}
+          >
+            {connection === "connected" ? <Fold title="Подробнее">{() => <OtherFacts passport={passport} />}</Fold>
+              // Before the setup the folder has to be in sight: the button above is about it.
+              : <OtherFacts passport={passport} />}
+          </AboutProject>
         </>
       )}
       {connection === "several-projects" ? null : <ToDoGroup target={target} reading={reading} promptAvailable={promptAvailable} onPrompt={onPrompt} />}
