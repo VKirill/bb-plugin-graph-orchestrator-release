@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { checksOf } from "@/tests/fixtures/project-checks";
 import registerPluginServer, { ALL_PLUGIN_TOOL_NAMES } from "@/server";
-import { SWITCHED_OFF_RULE } from "@/src/modules/pm-room";
+import { switchedOffRule } from "@/src/modules/pm-room";
 
 describe("v0.7.2 full seam integration (Stage-0, cold-start AI-PM prompt, taste/playbook/gene injection)", () => {
   it("gives fresh threads full v0.7 AI-PM instructions, honors restart metadata composerPrefs, injects playbook/taste/genes, and runs fix handoff through wired Stage-0", async () => {
@@ -159,6 +159,7 @@ describe("v0.7.2 full seam integration (Stage-0, cold-start AI-PM prompt, taste/
       const turn1Cfg = configureCallback!({
         thread: { id: "thr_turn1_fresh", parentThreadId: null },
         project: { id: "proj_feedgen" },
+        provider: { id: "claude-code" },
         environment: { id: "env_feedgen", path: "/tmp/feed-gen" },
       }) as {
         tools: string[];
@@ -206,7 +207,7 @@ describe("v0.7.2 full seam integration (Stage-0, cold-start AI-PM prompt, taste/
         instructions?: string;
       };
       expect(turn1PlainCfg.tools).toEqual([]);
-      expect(turn1PlainCfg.instructions).toBe(SWITCHED_OFF_RULE);
+      expect(turn1PlainCfg.instructions).toBe(switchedOffRule("tools"));
       // Restore default pm-and-graph for remaining checks
       await callRpc("pmSetComposerPrefs", {
         threadId: null,
@@ -230,7 +231,7 @@ describe("v0.7.2 full seam integration (Stage-0, cold-start AI-PM prompt, taste/
         },
       }) as { tools: string[]; instructions?: string };
       expect(plainCfg.tools).toEqual([]);
-      expect(plainCfg.instructions).toBe(SWITCHED_OFF_RULE);
+      expect(plainCfg.instructions).toBe(switchedOffRule("tools"));
 
       const grillCfg = configureCallback!({
         thread: {

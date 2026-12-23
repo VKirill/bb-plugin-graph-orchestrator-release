@@ -173,7 +173,8 @@ describe("the switches of all chats", () => {
     const settings = service("pm-and-graph", {}, undefined, publishRealtime);
     await settings.setComposerPrefs("thr-1", switched("plain-chat") as never);
     settings.switchOn("thr-1");
-    expect(publishRealtime.mock.calls).toEqual([1, 2].map(() => ["graph-orchestrator", { type: "composer-prefs.updated", threadId: "thr-1" }]));
+    await settings.setComposerPrefs(null, switched("plain-chat") as never);
+    expect(publishRealtime.mock.calls).toEqual(["thr-1", "thr-1", null].map((threadId) => ["graph-orchestrator", { type: "composer-prefs.updated", threadId }]));
   });
 
   it("are known right after a restart, before anybody opens a chat", async () => {
@@ -191,7 +192,7 @@ describe("the renewal of a session", () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
-  const message = { threadId: "thr-1", hostId: "host", isFirst: false, isChatFree: true, isHeldHere: false };
+  const message = { threadId: "thr-1", hostId: "host", providerId: "claude-code", isFirst: false, isChatFree: true, isHeldHere: false };
   const held = { ...message, isHeldHere: true };
   const renewalOn = (kept: Set<string>, release: () => Promise<"released" | "kept">, askAgain = vi.fn(async () => undefined)) => createSessionRenewal({
     release, askAgain, nowFn: () => Date.now(), logger: { warn: vi.fn() },

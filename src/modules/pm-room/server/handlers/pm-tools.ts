@@ -48,6 +48,8 @@ export interface PmToolsOptions {
   coreBridgeService: CoreBridgeService;
   logger?: StructuredLogger;
   includeOnboardingTools?: boolean;
+  /** The instructions of a chat as they hold now. Its session may have begun with others. */
+  howToWork?: (threadId: string, place: { projectId: string; hostId: string | null; workspacePath: string | null }) => string | null;
 }
 
 const pmProposeBriefToolInputSchema = discoveryBriefDraftInputSchema
@@ -147,9 +149,9 @@ export function registerPmTools(bb: BbPluginApi, options: PmToolsOptions): void 
   if (options.includeOnboardingTools === true) {
     bb.agents.registerTool({
       name: "graph_orchestrator_pm_passport",
-      description: "Read the compact project passport: connection mode, stacks, architecture target, No-Gos, roadmap, ideas, and wiki paths.",
-      parameters: pmGetProjectPassportInputSchema,
-      async execute(params, ctx) {
+      description: "Read the compact project passport: connection mode, stacks, architecture target, No-Gos, roadmap, ideas, and wiki paths. Set howToWork only when your instructions say that the orchestrator is switched off although its tools are here.",
+      parameters: pmGetProjectPassportInputSchema.extend({ howToWork: z.boolean().optional() }),
+      async execute({ howToWork, ...params }, ctx) {
         const caller = extractVkCaller(ctx);
         const endOp = coreBridgeService.beginOperation("tool:graph_orchestrator_pm_passport");
         try {
@@ -157,8 +159,10 @@ export function registerPmTools(bb: BbPluginApi, options: PmToolsOptions): void 
             caller,
             projectId: params.projectId,
           });
-          const passport = await pmRoomService.getProjectPassport({ ...inOwnChat(params, ctx), signal: ctx.signal });
-          return JSON.stringify(passport);
+          const passport = await pmRoomService.getProjectPassport({ ...inOwnChat(howToWork === true ? { ...params, threadId: ownThreadId(ctx) } : params, ctx), signal: ctx.signal });
+          return JSON.stringify(howToWork !== true ? passport : {
+            ...passport, howToWork: options.howToWork?.(ctx.threadId, { projectId: passport.projectId, hostId: passport.hostId, workspacePath: passport.workspaceRoot }),
+          });
         } catch (error) {
           logger.error("tool", "Tool graph_orchestrator_pm_passport failed", {
             caller,

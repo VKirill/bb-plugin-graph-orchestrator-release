@@ -130,6 +130,8 @@ export interface CoreBridgeService {
   watchMessages(listener: (message: MessageOnItsWay) => void): void;
   /** The agent of a chat hears of its new settings with the next message, in a session started anew. */
   chatSettingsChanged(threadId: string): void;
+  /** Nothing of a deleted chat is kept. */
+  chatForgotten(threadId: string): void;
   inspectThreadCompletion(params: InspectThreadCompletionParams): Promise<ThreadCompletionSnapshot>;
   resolveEnvironmentWorkspace(params: ResolveEnvironmentWorkspaceParams): Promise<ResolvedEnvironmentWorkspace>;
   resolveProjectWorkspace(params: ResolveProjectWorkspaceParams): Promise<ResolvedProjectWorkspace>;
@@ -391,6 +393,7 @@ export function createCoreBridgeService(
     },
 
     chatSettingsChanged: (threadId) => sessionRenewal.settingsChanged(threadId),
+    chatForgotten: (threadId) => sessionRenewal.forget(threadId),
 
     resolveThreadWorkspace(params: ResolveThreadWorkspaceParams): Promise<ResolvedThreadWorkspace> {
       return runTrackedOperation("resolveThreadWorkspace", () => repo.resolveThreadWorkspace(params));

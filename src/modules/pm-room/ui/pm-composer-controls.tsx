@@ -11,6 +11,7 @@ import {
   GRAPH_ORCHESTRATOR_NEW_THREAD_ACTION_ID,
   GRAPH_ORCHESTRATOR_SIDEBAR_TAB_ID,
 } from "./right-sidebar-panel";
+import { sessionHears } from "@/src/modules/core-bridge";
 import { useComposerPrefs } from "./composer-prefs";
 import { targetOfComposer } from "./composer-target";
 import { MAIN_PAGE } from "./main-page-links";
@@ -18,7 +19,7 @@ import { useOptionalNavigate } from "./optional-bb";
 import { SeveralProjects } from "./project-facts";
 import { CONNECTION_WORDS, setupOf, useProjectPassport } from "./project-passport";
 import { inFolder } from "@/src/shared/sections";
-import { useReadyText, useUnsentReason, writeToChat } from "./write-to-chat";
+import { openChatWith, useReadyText, useUnsentReason, writeToChat } from "./write-to-chat";
 
 export const PM_COMPOSER_POPUP_ID = "pm-controls-popup";
 
@@ -152,11 +153,7 @@ interface ControlsPanelProps {
 function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
   const { prefs, known, loading, saving, error, updatePrefs: savePrefs } = useComposerPrefs(props.threadId);
   const composer = useComposer();
-  const [isChanged, setIsChanged] = useState(false);
-  const updatePrefs = useCallback<typeof savePrefs>((patch) => {
-    setIsChanged(true);
-    savePrefs(patch);
-  }, [savePrefs]);
+  const [changed, setChanged] = useState<"nothing" | "switch" | "manner">("nothing");
   const context = useBbContext();
   const panel = useOptionalAppPanel();
   const navigate = useOptionalNavigate();
@@ -166,26 +163,34 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
   const [plan] = usePlansHere(target, passport.data);
   const unsent = useUnsentReason(composer);
   const [panelError, setPanelError] = useState("");
-  const disabled = !known || saving;
+  // Nothing to tell in a new chat: its session has not begun.
+  const hears = props.threadId === null || composer.selection?.providerId === undefined ? "all" : sessionHears(composer.selection.providerId);
+  const canAsk = known && !saving;
+  const disabled = !canAsk || hears === "nothing";
   const masterEnabled = known && prefs.participationMode !== "plain-chat";
   const grillMe = grillMeActive(prefs);
   const ideas = ideasActive(prefs);
 
+  const updateManner = useCallback<typeof savePrefs>((patch) => {
+    setChanged("manner");
+    savePrefs(patch);
+  }, [savePrefs]);
+
   const updateGrillMe = useCallback((enabled: boolean) => {
-    updatePrefs((current) => ({
+    updateManner((current) => ({
       grillMeEnabled: enabled,
       ideasEnabled: ideasActive(current),
       dialogMode: dialogModeForToggles(enabled, ideasActive(current), current.dialogMode),
     }));
-  }, [updatePrefs]);
+  }, [updateManner]);
 
   const updateIdeas = useCallback((enabled: boolean) => {
-    updatePrefs((current) => ({
+    updateManner((current) => ({
       grillMeEnabled: grillMeActive(current),
       ideasEnabled: enabled,
       dialogMode: dialogModeForToggles(grillMeActive(current), enabled, current.dialogMode),
     }));
-  }, [updatePrefs]);
+  }, [updateManner]);
 
   const openRightPanel = useCallback(() => {
     setPanelError("");
@@ -205,10 +210,15 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
     setPanelError("");
     setHostPopupOpen(composer.key, false);
     props.onClose?.();
+    // This chat can learn of the orchestrator no more, and the text of the button switches it on in a new one.
+    if (hears === "nothing" && !masterEnabled && navigate !== null && passport.data !== null) {
+      openChatWith(navigate, passport.data, setup.prompt);
+      return;
+    }
     // This window is closed by now. A refusal is shown beside the message field and here once it is opened again.
     void writeToChat(composer, setupText, { send: true })
       .then((result) => { if (!result.ok) setPanelError(result.error); });
-  }, [composer, setupText, props]);
+  }, [composer, hears, masterEnabled, navigate, passport.data, props, setup.prompt, setupText]);
 
   return (
     // Nothing in this window is typed into, so no tap may take the focus from the message field: see the icon below.
@@ -248,13 +258,17 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
           aria-label="Граф-менеджер в этом чате"
           aria-checked={masterEnabled}
           disabled={disabled}
-          onClick={() => updatePrefs(() => ({ participationMode: masterEnabled ? "plain-chat" : "pm-and-graph" }))}
+          onClick={() => {
+            setChanged("switch");
+            savePrefs(() => ({ participationMode: masterEnabled ? "plain-chat" : "pm-and-graph" }));
+          }}
         >
           {!known ? "…" : masterEnabled ? "Вкл" : "Выкл"}
         </button>
       </div>
 
-      {isChanged && composer.isRunning ? <p className="go-muted" role="status">Агент ещё отвечает. Перемену он увидит, когда закончит и получит ваше следующее сообщение.</p> : null}
+      {hears === "nothing" ? <p className="go-muted" role="note">Эта модель узнаёт об оркестраторе только в начале чата. Чтобы это изменить, откройте новый чат и нажмите значок до первого сообщения.</p> : null}
+      {changed !== "nothing" && composer.isRunning ? <p className="go-muted" role="status">Агент ещё отвечает. Перемену он увидит, когда закончит и получит ваше следующее сообщение.</p> : null}
 
       <div className="go-mini-checks" role="group" aria-label="Дополнительные режимы">
         <label className={grillMe ? "go-check-card go-check-card-on" : "go-check-card"}>
@@ -282,6 +296,7 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
           </span>
         </label>
       </div>
+      {hears === "tools" && changed === "manner" ? <p className="go-muted" role="status">Если агент здесь уже работает с оркестратором, эта модель узнает о перемене только в новом чате.</p> : null}
 
       {plan === undefined ? null : <button type="button" className="go-mini-panel-btn" onClick={openRightPanel}>План: сделано {howFar(plan)}</button>}
       {connection === "several-projects" && passport.data !== null ? <SeveralProjects names={passport.data.projectsInside} />
@@ -295,7 +310,7 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
           <button
             type="button"
             className="go-mini-primary-btn"
-            disabled={disabled || connection === "checking"}
+            disabled={!canAsk || connection === "checking"}
             onClick={askAboutProject}
           >
             {connection === "checking" ? "Проверяем проект…" : setup.label}

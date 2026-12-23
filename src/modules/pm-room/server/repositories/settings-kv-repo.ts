@@ -51,6 +51,7 @@ export interface SettingsKvRepo {
   readAllComposerPrefs(): Promise<Map<string, unknown>>;
   readRawComposerPrefs(threadId: string | null): Promise<RawComposerPrefs>;
   writeComposerPrefs(threadId: string | null, prefs: ComposerPrefs, signal?: AbortSignal): Promise<void>;
+  deleteComposerPrefs(threadId: string): Promise<void>;
 }
 
 export function createSettingsKvRepo(options: SettingsKvRepoOptions): SettingsKvRepo {
@@ -143,6 +144,7 @@ export function createSettingsKvRepo(options: SettingsKvRepoOptions): SettingsKv
     readAllSectionSettings: () => readAll(SECTION_SETTINGS),
     readAllProjectSettings: () => readAll(PROJECT_SETTINGS),
     readAllComposerPrefs: () => readAll(COMPOSER_OF_CHAT),
+    deleteComposerPrefs: (threadId) => coreBridgeService.kvDelete(composerThreadKvKey(threadId)),
     readRawComposerPrefs,
     writeComposerPrefs,
   };

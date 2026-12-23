@@ -20,6 +20,8 @@ export {
   type AgentAccessPolicy,
 } from "./models/agent-access";
 
+export { sessionHears, type SessionHears } from "./models/session-hears";
+
 export {
   buildRoleSessionPolicy,
   buildRoleSpawnOptions,

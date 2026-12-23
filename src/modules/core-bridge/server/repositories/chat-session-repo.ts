@@ -9,6 +9,8 @@ export interface MessageOnItsWay {
   isOfOwner: boolean;
   /** The first message of a chat: it has no session yet. */
   isFirst: boolean;
+  /** Not started by another chat. */
+  isRoot: boolean;
   /** Nothing runs or starts in the chat, and its machine is there. BB asks about every other message too, long before it can go out. */
   isChatFree: boolean;
   /** This plugin has kept the message waiting, and BB asks about it again. */
@@ -16,6 +18,7 @@ export interface MessageOnItsWay {
   /** Kept until a time its sender chose. */
   isForLater: boolean;
   hostId: string | null;
+  providerId: string | null;
 }
 
 /** "wait" keeps the message in the queue of the chat, where the owner reads the reason. */
@@ -38,12 +41,13 @@ export function onMessageOnItsWay(bb: BbPluginApi, decide: (message: MessageOnIt
   on.call(hooks, "message.dispatch", (context: unknown): Passage => {
     try {
       const { thread, input, initiator, senderThreadId, originPluginId, parentThreadId, host, queuedMessages } = asJson(context);
-      const [{ id, status }, { id: hostId, status: hostStatus }] = [asJson(thread), asJson(host)];
+      const [{ id, status, providerId }, { id: hostId, status: hostStatus }] = [asJson(thread), asJson(host)];
       if (typeof id !== "string") return { action: "proceed" };
       const queued = list(queuedMessages);
       const waitingOn = asJson(queued[0]?.["waitingOn"]);
       return decide({
-        threadId: id, hostId: typeof hostId === "string" ? hostId : null, isFirst: status === "pending", isChatFree: isFree(status) && hostStatus === "connected",
+        threadId: id, hostId: typeof hostId === "string" ? hostId : null, providerId: typeof providerId === "string" ? providerId : null,
+        isRoot: (parentThreadId ?? null) === null, isFirst: status === "pending", isChatFree: isFree(status) && hostStatus === "connected",
         text: list(asJson(input)["blocks"]).flatMap(({ type, text, visibility }) => type === "text" && visibility !== "agent-only" && typeof text === "string" ? [text] : []).join("\n"),
         isOfOwner: initiator === "user" && [senderThreadId, originPluginId, parentThreadId].every((value) => (value ?? null) === null),
         isHeldHere: waitingOn["kind"] === "plugin" && waitingOn["pluginId"] === asJson(bb)["pluginId"],

@@ -63,15 +63,17 @@ export function wholePlugin(chats: Record<string, { projectId: string; folder: s
     spawn: (args: never) => sdk.threads.spawn(args), get: (args: never) => sdk.threads.get(args), output: (args: never) => sdk.threads.output(args),
     events: { list: async ({ threadId }: { threadId: string }) => (state.said[threadId] ?? []).map((text, index) => (
       { seq: index + 1, createdAt: 1000 + index, type: "client/turn/requested", data: { initiator: "user", senderThreadId: null, input: [{ type: "text", text }] } })) } };
+  let onDeleted: (payload: unknown) => Promise<void> = async () => undefined;
   registerPluginServer({
-    ...host.bb, events: { on() { /* no chat ends in these tests */ } },
+    ...host.bb, events: { on(event: string, handler: (payload: unknown) => Promise<void>) { if (event === "thread.deleted") onDeleted = handler; } },
     sdk: { threads, hosts: { get: async ({ hostId }: { hostId: string }) => ({ id: hostId, status: state.isAway ? "disconnected" : "connected" }) }, environments: { get: (args: never) => sdk.environments.get(args) }, plugins: { callRpc: (args: never) => sdk.plugins.callRpc(args) } },
   } as never);
-  const agentOf = async (threadId: string, hostId = "host"): Promise<{ tools: unknown[]; instructions?: string | null }> => {
+  const agentOf = async (threadId: string, hostId = "host", providerId = "claude-code"): Promise<{ tools: unknown[]; instructions?: string | null }> => {
     const { projectId, folder } = chats[threadId]!;
     return await host.harness.behavior.resolveAgentConfiguration({
       pluginMetadata: {}, thread: { id: threadId, title: null, parentThreadId: null, sourceThreadId: null }, project: { id: projectId, kind: "standard", name: "P", gitRemoteUrl: null },
       environment: { id: "env:" + threadId, name: null, path: folder, branchName: null, workspaceProvisionType: null }, host: { id: hostId, name: hostId },
+      provider: { id: providerId, model: "m", capabilities: { supportsNativeUserQuestion: true } },
     } as never) as { tools: unknown[]; instructions?: string | null };
   };
   return {
@@ -81,6 +83,7 @@ export function wholePlugin(chats: Record<string, { projectId: string; folder: s
       host.harness.inspection.registrations.hooks["message.dispatch"]!(makeMessageDispatchHookContext({
         initiator: "user", senderThreadId: null, originPluginId: null, parentThreadId: null, attempt: "start-turn", input: { text, blocks: [{ type: "text", text }] as never }, host: { id: "host", status: state.isAway ? "disconnected" : "connected" }, ...more, thread: { id: threadId, status: state.busy.includes(threadId) ? "active" : "idle", ...more.thread },
       })),
+    deleteChat: (threadId: string) => onDeleted({ thread: { id: threadId } }),
     /** How often BB was asked to look at the waiting messages again. */
     recheckCount: () => host.harness.inspection.recheckCount,
     agentOf,

@@ -11,6 +11,7 @@ import {
   listRecentChats,
   type LifecycleDrainOptions,
   type LifecycleHandler,
+  type RegisterSessionPoliciesOptions,
 } from "@/src/modules/core-bridge/server";
 import {
   folderOfCommand,
@@ -88,7 +89,8 @@ import {
   registerMemoryTools,
   registerPlaybookDreamerTools,
 } from "@/src/modules/memory-hub/server";
-import { asksForOrchestrator, SWITCHED_OFF_RULE, buildDialogModeInstructions, buildOnDemandInstructions, DEFAULT_GIT_DELIVERY, docsLanguageOfRun, isShelfOfProjects, modelOfRole, projectRulesNotice } from "@/src/modules/pm-room";
+import { sessionHears } from "@/src/modules/core-bridge";
+import { asksForOrchestrator, SWITCHED_OFF_LATER_RULE, switchedOffRule, buildDialogModeInstructions, buildOnDemandInstructions, DEFAULT_GIT_DELIVERY, docsLanguageOfRun, isShelfOfProjects, modelOfRole, projectRulesNotice } from "@/src/modules/pm-room";
 import {
   PM_ONBOARDING_TOOL_NAMES,
   PM_ROOM_MIGRATION_STATEMENTS,
@@ -290,8 +292,10 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
   // after a server restart or plugin update uses persisted owner preferences immediately.
   void settingsService.getCommonSettings().catch(() => undefined);
   void settingsService.getComposerPrefs(null).catch(() => undefined);
-  coreBridgeService.watchMessages(({ threadId, text, isOfOwner, isForLater }) => {
-    if (isOfOwner && !isForLater && asksForOrchestrator(text)) settingsService.switchOn(threadId);
+  coreBridgeService.watchMessages(({ threadId, text, providerId, isOfOwner, isFirst, isRoot, isForLater }) => {
+    if (isRoot) settingsService.keepAsBegun(threadId);
+    const canHear = isFirst || sessionHears(providerId) !== "nothing";
+    if (isOfOwner && !isForLater && canHear && asksForOrchestrator(text)) settingsService.switchOn(threadId);
   });
   const executionHostClientRepo = createExecutionHostClientRepo(bb);
   const modelChoiceService = createModelChoiceService({ catalog: createProviderCatalogRepo(bb), nowFn });
@@ -713,42 +717,47 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
   });
 
   activeLifecycleHandler = coreBridgeService.createLifecycleHandler();
+  /** What the agent of a chat gets by the switches of its icon. Null when nothing is known about the chat. */
+  const agentOfChat: NonNullable<RegisterSessionPoliciesOptions["resolveComposerConfig"]> = (threadId, ctx) => {
+    const prefs = settingsService.resolveComposerPrefs({
+      threadId, metadataPrefs: ctx?.metadataComposerPrefs, allowDefault: ctx?.allowDefaultFallback === true,
+    });
+    if (prefs === null) {
+      return null;
+    }
+    const hears = sessionHears(ctx?.providerId ?? null);
+    if (prefs.participationMode === "plain-chat") {
+      return { tools: [], instructions: switchedOffRule(hears) };
+    }
+    if (prefs.participationMode === "on-demand") {
+      return {
+        tools: [...ALL_PLUGIN_TOOL_NAMES],
+        instructions: buildOnDemandInstructions(prefs),
+      };
+    }
+    const { languages, isCertain } = settingsService.languagesOfChat({ projectId: ctx?.projectId ?? null, hostId: ctx?.hostId ?? null, folder: ctx?.workspacePath ?? null });
+    const contextBits = [
+      // An agent that keeps its first instructions takes them along into a fork, and every tool knows its own chat.
+      ...(threadId !== "" && hears !== "tools" ? [`parentThreadId=${threadId}`] : []),
+      ...(ctx?.projectId ? [`projectId=${ctx.projectId}`] : []),
+      ...(ctx?.environmentId ? [`environmentId=${ctx.environmentId}`] : []),
+      ...(ctx?.workspacePath ? [`workspaceRoot=${ctx.workspacePath}`] : []),
+    ];
+    return {
+      tools: [...ALL_PLUGIN_TOOL_NAMES],
+      instructions: [
+        buildDialogModeInstructions(prefs, languages, isCertain),
+        ...(contextBits.length > 0 ? [`Active thread context for the graph_orchestrator_* tools (each takes only the fields it has; parentThreadId is for starting a run or a plan): ${contextBits.join(", ")}.`] : []),
+        "Core workflow: (1) inspect passport/grounding via graph_orchestrator_pm_passport or graph_orchestrator_pm_ground and check memory via graph_orchestrator_memory_search; (2) if the project is not onboarded yet, offer the owner to connect it and then follow the skill graph-project-setup; (3) check graph_orchestrator_playbook_list for a matching domain playbook and graph_orchestrator_dreamer_digest for learned taste rules; (4) for feature work, propose 3 concrete A/B/C options with appetite and No-Gos via graph_orchestrator_pm_propose_brief (never self-approve G1); (5) after G1 approval or for standalone content/fix/research/marketing work, launch graph_orchestrator_handoff_start with matching routeKind and workType; copy the sentences in which the owner asked for it unchanged into ownerWords, here and in a brief; (6) emit ::graph-orch{run=\"<runId>\" brief=\"<briefId>\"} on milestones and record lessons via graph_orchestrator_distiller_record_event.",
+        ...(hears === "tools" ? [SWITCHED_OFF_LATER_RULE] : []),
+      ].join("\n"),
+    };
+  };
   coreBridgeService.registerRolePolicies({
     pluginToolNames: ALL_PLUGIN_TOOL_NAMES,
     stageToolsFor: ({ threadId, metadata }) =>
       stageToolsFor(threadId === "" ? null : handoffSqliteRepo.findStageThreadByThreadId(threadId)?.stage ?? null, metadata),
-    resolveComposerConfig: (threadId, ctx) => {
-      const prefs = settingsService.resolveComposerPrefs({
-        threadId, metadataPrefs: ctx?.metadataComposerPrefs, allowDefault: ctx?.allowDefaultFallback === true,
-      });
-      if (prefs === null) {
-        return null;
-      }
-      if (prefs.participationMode === "plain-chat") {
-        return { tools: [], instructions: SWITCHED_OFF_RULE };
-      }
-      if (prefs.participationMode === "on-demand") {
-        return {
-          tools: [...ALL_PLUGIN_TOOL_NAMES],
-          instructions: buildOnDemandInstructions(prefs),
-        };
-      }
-      const { languages, isCertain } = settingsService.languagesOfChat({ projectId: ctx?.projectId ?? null, hostId: ctx?.hostId ?? null, folder: ctx?.workspacePath ?? null });
-      const contextBits = [
-        ...(threadId !== "" ? [`parentThreadId=${threadId}`] : []),
-        ...(ctx?.projectId ? [`projectId=${ctx.projectId}`] : []),
-        ...(ctx?.environmentId ? [`environmentId=${ctx.environmentId}`] : []),
-        ...(ctx?.workspacePath ? [`workspaceRoot=${ctx.workspacePath}`] : []),
-      ];
-      return {
-        tools: [...ALL_PLUGIN_TOOL_NAMES],
-        instructions: [
-          buildDialogModeInstructions(prefs, languages, isCertain),
-          ...(contextBits.length > 0 ? [`Active thread context for the graph_orchestrator_* tools (each takes only the fields it has; parentThreadId is for starting a run or a plan): ${contextBits.join(", ")}.`] : []),
-          "Core workflow: (1) inspect passport/grounding via graph_orchestrator_pm_passport or graph_orchestrator_pm_ground and check memory via graph_orchestrator_memory_search; (2) if the project is not onboarded yet, offer the owner to connect it and then follow the skill graph-project-setup; (3) check graph_orchestrator_playbook_list for a matching domain playbook and graph_orchestrator_dreamer_digest for learned taste rules; (4) for feature work, propose 3 concrete A/B/C options with appetite and No-Gos via graph_orchestrator_pm_propose_brief (never self-approve G1); (5) after G1 approval or for standalone content/fix/research/marketing work, launch graph_orchestrator_handoff_start with matching routeKind and workType; copy the sentences in which the owner asked for it unchanged into ownerWords, here and in a brief; (6) emit ::graph-orch{run=\"<runId>\" brief=\"<briefId>\"} on milestones and record lessons via graph_orchestrator_distiller_record_event.",
-        ].join("\n"),
-      };
-    },
+    resolveComposerConfig: agentOfChat,
   });
   const bbEvents = (bb as unknown as { events?: { on?: (event: string, handler: (payload: unknown) => void | Promise<void>) => void } }).events;
   if (typeof bbEvents?.on === "function") {
@@ -823,6 +832,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
         await handoffDriverService.handleThreadArchived({ threadId });
         await handoffDriverService.handleParentThreadDeleted({ threadId });
         await bigPlanService.onChatDeleted(threadId);
+        await settingsService.forgetChat(threadId);
       } catch (error) {
         logger.error("events", "Autonomous handoff thread.deleted handler failed", {
           threadId,
@@ -883,7 +893,10 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     memoryHubService, coreBridgeService,
     runsElsewhere: async (chat) => handoffSqliteRepo.runsBySection(await pmRoomService.findSection(chat)).elsewhere,
   });
-  registerPmTools(bb, { pmRoomService, coreBridgeService, includeOnboardingTools: true });
+  registerPmTools(bb, {
+    pmRoomService, coreBridgeService, includeOnboardingTools: true,
+    howToWork: (threadId, place) => agentOfChat(threadId, { ...place, allowDefaultFallback: true })?.instructions ?? null,
+  });
   registerHandoffTools(bb, { handoffDriverService, coreBridgeService });
   registerBigPlanTools(bb, bigPlanService);
   registerHandoffCli(bb, {

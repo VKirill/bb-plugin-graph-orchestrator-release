@@ -16,6 +16,7 @@ import type { ProjectCard } from "@/src/contracts/project-card-schemas";
 import { ONLY_WITH_YES } from "@/src/shared/owner-rules";
 import { holdsCredential, redactForProject } from "@/src/shared/redaction";
 import type { WikiProvenance } from "@/src/contracts/memory-schemas";
+import type { SessionHears } from "@/src/modules/core-bridge";
 import { serializeWikiMarkdownPage } from "@/src/modules/memory-hub";
 import { declaredProjectMode, resolveProjectMode } from "./grounding";
 import { ASK_FOR_THE_LANGUAGE, languagePolicy, type LanguageSettings } from "./languages";
@@ -1207,9 +1208,17 @@ export const CARD_RULE =
   "The card of the project (passport.card, the owner sees it on the tab «Проект»): when the owner says what holds here from now on (\"никогда\", \"без меня не\", \"наш бот — @…\"), put it on the card at once with graph_orchestrator_pm_card, their whole sentence in ownerWords, and mention it in half a sentence. " +
   "What is wanted only in the task of today is no rule. A condition you find in a file or think sensible yourself is no ban of the owner: propose it there, do not stop work for it and never write it into notes as if they had said it. What stands under takenBack binds nobody.";
 
-/** Said to a chat in which the owner has not switched the orchestrator on. Its tools are missing there on purpose. */
-export const SWITCHED_OFF_RULE =
-  "Graph Orchestrator is switched off in this chat, so its tools are not here. Only when the owner asks for it: tell them in one sentence that the icon of the orchestrator under the message field switches it on, and do not look for the tools.";
+/**
+ * Said to a chat in which the owner has not switched the orchestrator on. Its tools are missing there on purpose. Most
+ * agents keep this sentence when the owner switches it on later, so it has to stay true then.
+ */
+export const switchedOffRule = (hears: SessionHears): string => hears === "nothing"
+  ? "Graph Orchestrator is switched off in this chat, so its tools are not here; do not look for them. Only when the owner asks for it: tell them in one sentence to open a new chat, switch it on there with the icon of the orchestrator under the message field, and ask again. This chat cannot learn of it any more."
+  : "Graph Orchestrator is switched off in this chat until the owner switches it on, so leave its tools alone. When the owner asks for it or says it is on, look once for graph_orchestrator_pm_passport: in your list of tools, and with bb_search_tools if you have that, because long lists are kept behind it. Not there: it is off; tell the owner in one sentence that the icon of the orchestrator under the message field switches it on with their next message. There: it is on; call it with howToWork true before you answer, and work the way its howToWork says.";
+
+/** For agents that keep these instructions when the owner switches the orchestrator off in the middle of a chat. */
+export const SWITCHED_OFF_LATER_RULE =
+  "When BB answers that a graph_orchestrator_* tool does not exist, the owner has switched the orchestrator off in this chat: go on without it. A tool that is only missing in your list may be behind bb_search_tools.";
 
 /** Where the orchestrator only answers when it is asked. */
 export function buildOnDemandInstructions(prefs: Pick<ComposerPrefs, "routeOverride" | "appetitePreset">): string {

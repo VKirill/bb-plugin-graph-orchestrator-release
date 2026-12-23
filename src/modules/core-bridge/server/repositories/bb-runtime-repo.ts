@@ -73,6 +73,7 @@ export interface ResolveComposerConfigContext {
   environmentId?: string | null;
   workspacePath?: string | null;
   hostId?: string | null;
+  providerId?: string | null;
 }
 
 /** A tool of this plugin, with the parameters one chat may use when they are fewer than the tool takes. */
@@ -705,6 +706,11 @@ export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOpti
       return typeof id === "string" && id.trim() !== "" ? id.trim() : null;
     };
 
+    const extractConfigureProviderId = (ctx: unknown): string | null => {
+      const id = asRecord(asRecord(ctx)?.["provider"])?.["id"];
+      return typeof id === "string" && id !== "" ? id : null;
+    };
+
     const extractConfigureMetadataComposerPrefs = (ctx: unknown): unknown => {
       const rec = asRecord(ctx);
       const thread = asRecord(rec?.["thread"]);
@@ -745,6 +751,7 @@ export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOpti
               environmentId: env.id,
               workspacePath: env.path,
               hostId: extractConfigureHostId(ctx),
+              providerId: extractConfigureProviderId(ctx),
             });
             if (composerCfg !== null) {
               return composerCfg.instructions !== undefined

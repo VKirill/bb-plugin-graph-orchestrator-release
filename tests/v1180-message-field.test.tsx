@@ -47,6 +47,46 @@ describe("the settings of a chat", () => {
     await screen.findByText("Агент ещё отвечает. Перемену он увидит, когда закончит и получит ваше следующее сообщение.");
   });
 
+  const withModel = (providerId: string, mode: string) => {
+    bb.composer = composerOf("field-" + String(chat), "P", { selection: { providerId } });
+    bb.answers["pmGetComposerPrefs"] = prefs(mode);
+    bb.answers["pmSetComposerPrefs"] = prefs(mode);
+    bb.answers["pmGetProjectPassport"] = passport("P", { onboarded: false });
+  };
+  const openWith = async (mode: string) => {
+    render(<PmComposerControls />);
+    await waitFor(() => expect(icon().dataset["stateOfGraph"]).toBe(mode === "plain-chat" ? "off" : "on"));
+    fireEvent.click(icon());
+  };
+
+  it("cannot be changed in the middle of a chat with Codex, which would not hear of it", async () => {
+    withModel("codex", "plain-chat");
+    await openWith("plain-chat");
+    expect(((await graphSwitch()) as HTMLButtonElement).disabled).toBe(true);
+    screen.getByText(/Эта модель узнаёт об оркестраторе только в начале чата/);
+    // The request goes to a chat that can still learn of it.
+    fireEvent.click(await button("Подключить проект"));
+    expect(bb.navigate.toCompose).toHaveBeenCalledWith(expect.objectContaining({ projectId: "P", initialPrompt: expect.stringContaining("Подключи этот проект") }));
+    expect(bb.composer!.replace).not.toHaveBeenCalled();
+  });
+
+  it("leave the setup in the chat when Codex has the orchestrator from the start", async () => {
+    withModel("codex", "pm-and-graph");
+    await openWith("pm-and-graph");
+    fireEvent.click(await button("Подключить проект"));
+    expect(bb.composer!.replace).toHaveBeenCalledOnce();
+    expect(bb.navigate.toCompose).not.toHaveBeenCalled();
+  });
+
+  it.each([["devin", true], ["claude-code", false]])("say what %s hears of a change of its manner", async (providerId, isSaid) => {
+    withModel(providerId, "pm-and-graph");
+    await openWith("pm-and-graph");
+    expect(screen.queryByText(/узнаёт об оркестраторе только/)).toBeNull();
+    fireEvent.click(await screen.findByRole("checkbox", { name: /Прожарка/, hidden: true }));
+    await waitFor(() => expect(callsOf("pmSetComposerPrefs")).toHaveLength(1));
+    expect(screen.queryByText(/эта модель узнает о перемене только в новом чате/) !== null).toBe(isSaid);
+  });
+
   it("are read again when the hub switches the orchestrator on for this chat, not for another", async () => {
     bb.answers["pmGetComposerPrefs"] = prefs("plain-chat");
     render(<PmComposerControls />);

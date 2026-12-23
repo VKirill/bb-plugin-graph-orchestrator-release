@@ -6,6 +6,17 @@ Format: `[version] — YYYY-MM-DD` · Every release MUST update this file and re
 
 ---
 
+## [1.23.2] — 2026-12-23
+
+### Why this release exists
+1.23.1 was tried with real agents on the owner's BB. With Claude the icon worked in the middle of a chat, with Codex it did nothing, and agents such as Devin got the tools but still read that the orchestrator was off.
+
+### Fixed
+- **The icon does or says the right thing for every model.** Agents that keep their first instructions are told in words that stay true after a switch, also when BB keeps its tools behind a search, and the passport hands them the instructions that hold now. Codex and Muse learn of the orchestrator only at the start of a chat: there the window says so instead of showing a switch that does nothing, and "Подключить проект" opens a new chat. See [ADR-035](docs/adr/ADR-035-a-switch-reaches-the-agent.md).
+- **A chat keeps the orchestrator it began with.** Turning the icon off for new chats also took it from every older chat that had never turned it itself, for instance from the chat of a big plan.
+
+---
+
 ## [1.23.1] — 2026-12-23
 
 ### Why this release exists

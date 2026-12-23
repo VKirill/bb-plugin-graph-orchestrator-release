@@ -109,8 +109,12 @@ export interface SettingsService {
   /** The settings that hold for a chat right now, null when nothing is known about it. Reads only what is in memory. */
   resolveComposerPrefs(request: ResolveComposerPrefsRequest): ComposerPrefs | null;
   setComposerPrefs(threadId: string | null, prefs: ComposerPrefs, signal?: AbortSignal): Promise<ComposerPrefs>;
+  /** A chat goes on the way it began, whatever new chats begin with later. */
+  keepAsBegun(threadId: string): void;
   /** The owner pressed a button that needs the orchestrator: this one chat gets it at once, whatever new chats begin with. */
   switchOn(threadId: string): void;
+  /** The chat was deleted. */
+  forgetChat(threadId: string): Promise<void>;
 }
 
 function asFieldObject(raw: unknown): Record<string, unknown> {
@@ -393,14 +397,31 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
     if (JSON.stringify(canonicalComposerPrefs(before)) !== JSON.stringify(prefs)) coreBridgeService.chatSettingsChanged(threadId);
   }
 
+  function save(threadId: string, prefs: ComposerPrefs): void {
+    settingsKvRepo.writeComposerPrefs(threadId, prefs).catch((error: unknown) => {
+      logger.warn("save", "The switch of a chat was not saved and holds until the next restart", { threadId, error: error instanceof Error ? error.message : String(error) });
+    });
+  }
+
+  function keepAsBegun(threadId: string): void {
+    if ((threadPrefs.get(threadId) ?? null) !== null) return;
+    const prefs = canonicalComposerPrefs(cachedDefaultPrefs);
+    threadPrefs.set(threadId, prefs);
+    save(threadId, prefs);
+  }
+
+  async function forgetChat(threadId: string): Promise<void> {
+    threadPrefs.delete(threadId);
+    coreBridgeService.chatForgotten(threadId);
+    await settingsKvRepo.deleteComposerPrefs(threadId);
+  }
+
   function switchOn(threadId: string): void {
     const now = threadPrefs.get(threadId) ?? cachedDefaultPrefs;
     if (now.participationMode !== "plain-chat") return;
     const prefs = canonicalComposerPrefs({ ...now, participationMode: "pm-and-graph" });
     keepForChat(threadId, prefs);
-    settingsKvRepo.writeComposerPrefs(threadId, prefs).catch((error: unknown) => {
-      logger.warn("switchOn", "The switch of a chat was not saved and holds until the next restart", { threadId, error: error instanceof Error ? error.message : String(error) });
-    });
+    save(threadId, prefs);
   }
 
   async function setComposerPrefs(
@@ -412,6 +433,7 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
     await settingsKvRepo.writeComposerPrefs(threadId, validated, signal);
     if (threadId === null) {
       cachedDefaultPrefs = validated;
+      coreBridgeService.publishRealtime("graph-orchestrator", { type: "composer-prefs.updated", threadId });
     } else {
       keepForChat(threadId, validated);
     }
@@ -432,6 +454,8 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
     getComposerPrefs,
     resolveComposerPrefs,
     setComposerPrefs,
+    keepAsBegun,
     switchOn,
+    forgetChat,
   };
 }

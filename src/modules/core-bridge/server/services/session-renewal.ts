@@ -5,6 +5,7 @@
  * a new one with the same history.
  */
 import type { StructuredLogger } from "@/src/shared/logger";
+import { sessionHears } from "../../models/session-hears";
 import type { MessageOnItsWay, Passage } from "../repositories/chat-session-repo";
 
 const PROCEED: Passage = { action: "proceed" };
@@ -19,8 +20,10 @@ const LONGEST_WAIT_MS = 300_000;
 export interface SessionRenewal {
   /** The next turn of this chat needs a new session. */
   settingsChanged(threadId: string): void;
+  /** The chat was deleted. */
+  forget(threadId: string): void;
   /** Answers from memory. */
-  passageOf(message: Pick<MessageOnItsWay, "threadId" | "hostId" | "isFirst" | "isChatFree" | "isHeldHere">): Passage;
+  passageOf(message: Pick<MessageOnItsWay, "threadId" | "hostId" | "providerId" | "isFirst" | "isChatFree" | "isHeldHere">): Passage;
 }
 
 interface Renewal {
@@ -73,8 +76,13 @@ export function createSessionRenewal(deps: {
       outdated.add(threadId);
       keep(deps.marks.add(threadId));
     },
-    passageOf({ threadId, hostId, isFirst, isChatFree, isHeldHere }) {
-      if (isFirst && outdated.delete(threadId)) keep(deps.marks.remove(threadId));
+    forget(threadId) {
+      renewals.delete(threadId);
+      if (outdated.delete(threadId)) keep(deps.marks.remove(threadId));
+    },
+    passageOf({ threadId, hostId, providerId, isFirst, isChatFree, isHeldHere }) {
+      // A session that hears nothing new is not worth starting anew.
+      if ((isFirst || sessionHears(providerId) === "nothing") && outdated.delete(threadId)) keep(deps.marks.remove(threadId));
       const now = deps.nowFn();
       let renewal = renewals.get(threadId);
       if (renewal !== undefined && renewal.doneAt !== null && (isHeldHere || now >= renewal.doneAt + ITS_TURN_MS)) {
