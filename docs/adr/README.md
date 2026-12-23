@@ -37,3 +37,4 @@ Every architectural decision in `bb-plugin-graph-orchestrator` is recorded here 
 | [ADR-026](ADR-026-settings-of-one-project.md) | Accepted | What Differs From Project to Project Is Kept by the Hub or Asked of the Project | Delivery reproduced on real repositories, wish of the owner, 2026-12-23 |
 | [ADR-027](ADR-027-the-checks-of-any-project.md) | Accepted | The Checks of Any Project | Survey of the owner's 96 repositories, comparison with AI Factory, 2026-12-23 |
 | [ADR-028](ADR-028-a-result-is-proven-in-the-form.md) | Accepted | A Result Is Proven in the Form, and Measured by the Owner's Words | Comparison with AI Factory by two models, 2026-12-23 |
+| [ADR-029](ADR-029-a-run-nobody-needs-is-closed.md) | Accepted | A Run Nobody Needs Is Closed | Screenshots and wish of the owner, 22 open runs on the live hub, 2026-12-23 |

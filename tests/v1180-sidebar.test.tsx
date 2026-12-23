@@ -123,6 +123,22 @@ describe("the work of a project", () => {
     expect(await screen.findByText("Newer 19")).toBeTruthy();
   });
 
+  it("keeps a run that stopped days ago folded away until it is asked for", async () => {
+    vi.setSystemTime(4 * 24 * 60 * 60_000);
+    const old = pipeline({ runId: "old", title: "Old and waiting" });
+    bb.answers["handoffListPipelines"] = ({ status }: { status?: string }) => (status === old.status ? [old] : []);
+    bb.answers["handoffGetStatus"] = { pipeline: old, stageThreads: [] };
+    render(sidebar("A"));
+    openTab("В работе");
+    const folded = await screen.findByText("Давно без движения: 1");
+    expect(screen.getByText("Сейчас нет активной работы.")).toBeTruthy();
+    expect(screen.queryByText("Old and waiting")).toBeNull();
+    const details = folded.closest("details")!;
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
+    expect(await screen.findByText("Old and waiting")).toBeTruthy();
+  });
+
   it("offers to accept a text or to work on it, and keeps a refusal", async () => {
     const run = pipeline({ stage: "content_voice_review", workType: "content-post", humanStopReason: "no_progress", ownerNeed: null });
     bb.answers["handoffListPipelines"] = ({ status }: { status: string }) => (status === run.status ? [run] : []);

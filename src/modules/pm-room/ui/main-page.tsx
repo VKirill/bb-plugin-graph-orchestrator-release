@@ -8,7 +8,7 @@ import { type MainPagePlace, MAIN_PAGE, placeInMainPage, subPathOf } from "./mai
 import { PmWorldModelTab } from "./pm-world-model-tab";
 import { type KnownProject, projectName, useKnownProjects } from "./projects";
 import { STAGE_WORDS, STATUS_WORDS } from "./run-words";
-import { useEveryRun } from "./runs";
+import { isForgotten, useEveryRun } from "./runs";
 import { type Tab, TabBar } from "./tab-bar";
 
 const TABS: readonly Tab<MainPagePlace["tab"]>[] = [
@@ -58,10 +58,13 @@ function RunsTab({ chosen, onOpen }: { chosen: string | null; onOpen(place: Main
   const reading = useEveryRun();
   const projects = useKnownProjects();
   const [showsAll, setShowsAll] = useState(false);
-  const { open, finished, isCut } = reading.data ?? { open: [], finished: [], isCut: false };
+  const { open: unfinished, finished, isCut } = reading.data ?? { open: [], finished: [], isCut: false };
+  const now = Date.now();
+  const open = unfinished.filter((run) => !isForgotten(run, now));
+  const forgotten = unfinished.filter((run) => isForgotten(run, now));
   const shown = showsAll ? finished : finished.slice(0, FINISHED_SHOWN);
   const group = { projects, chosen, onChoose: (runId: string) => onOpen({ tab: "runs", runId }) };
-  const isEmpty = reading.data !== null && open.length === 0 && finished.length === 0;
+  const isEmpty = reading.data !== null && unfinished.length === 0 && finished.length === 0;
   const detail = useRef<HTMLDivElement>(null);
   useEffect(() => {
     // List and run scroll together, so a run chosen far down the list would open with its beginning out of sight.
@@ -91,6 +94,12 @@ function RunsTab({ chosen, onOpen }: { chosen: string | null; onOpen(place: Main
         ) : null}
         <RunRows {...group} title="Ждут вас" runs={open.filter(({ status }) => status === "awaiting_human")} />
         <RunRows {...group} title="Идут сейчас" runs={open.filter(({ status }) => status !== "awaiting_human")} />
+        {forgotten.length === 0 ? null : (
+          <details className="go-runs-forgotten" open={forgotten.some(({ runId }) => runId === chosen)}>
+            <summary>Давно без движения: {forgotten.length}</summary>
+            <RunRows {...group} title="Давно без движения" runs={forgotten} />
+          </details>
+        )}
         <RunRows {...group} title="Законченные" runs={shown} />
         {shown.length < finished.length ? (
           <button type="button" className="go-btn" onClick={() => setShowsAll(true)}>Показать ещё {finished.length - shown.length}</button>

@@ -105,7 +105,7 @@ export function registerHandoffCli(bb: BbPluginApi, deps: HandoffCliDeps): void 
             project: { type: "string", description: "Filter by BB project ID" },
             status: {
               type: "enum",
-              values: ["running", "awaiting_human", "paused", "completed", "failed"] as const,
+              values: ["running", "awaiting_human", "paused", "completed", "failed", "closed"] as const,
               description: "Filter by pipeline status",
             },
             limit: { type: "integer", min: 1, max: 200, default: 20, description: "Maximum number of pipelines to show (1-200)" },
@@ -298,6 +298,24 @@ export function registerHandoffCli(bb: BbPluginApi, deps: HandoffCliDeps): void 
                 });
               }
               return { exitCode: 0, stdout: "Continued " + runId + " with a closing round (" + result.reasonCode + ")\n" };
+            } finally {
+              endOp();
+            }
+          },
+        }),
+
+        close: cliCommand({
+          summary: "Close runs nobody needs any more: nothing is delivered, their files stay",
+          positionals: [{ name: "runId", description: "Handoff run IDs", required: true, variadic: true }] as const,
+          async run({ positionals }) {
+            const endOp = deps.coreBridgeService.beginOperation("cli.graph-orchestrator.close");
+            try {
+              const lines: string[] = [];
+              for (const runId of positionals.runId) {
+                const { ok, reasonCode } = await deps.handoffDriverService.pauseOrResume({ runId, action: "close" });
+                lines.push((ok ? "Closed " : "Not closed: ") + runId + " (" + reasonCode + ")");
+              }
+              return { exitCode: lines.some((line) => line.startsWith("Not")) ? 1 : 0, stdout: lines.join("\n") + "\n" };
             } finally {
               endOp();
             }

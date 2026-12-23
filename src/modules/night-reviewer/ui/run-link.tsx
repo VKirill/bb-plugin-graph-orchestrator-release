@@ -9,6 +9,7 @@ const statusLabels: Record<HandoffPipelineStatus, string> = {
   awaiting_human: "ждёт решения",
   completed: "завершён",
   failed: "завершён с ошибкой",
+  closed: "закрыт",
 };
 
 export function RunLink({ runId }: { runId: string }): React.JSX.Element {

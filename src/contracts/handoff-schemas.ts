@@ -39,8 +39,12 @@ export const handoffPipelineStatusSchema = z.enum([
   "paused",
   "completed",
   "failed",
+  "closed",
 ]);
 export type HandoffPipelineStatus = z.infer<typeof handoffPipelineStatusSchema>;
+/** Such a run does nothing by itself any more. `closed`: nobody needs it, so it is neither a success nor a failure. */
+export const ENDED_STATUSES = ["completed", "failed", "closed"] as const satisfies readonly HandoffPipelineStatus[];
+export const hasEnded = (status: HandoffPipelineStatus): boolean => (ENDED_STATUSES as readonly HandoffPipelineStatus[]).includes(status);
 export type HandoffPipelineStatusInput = z.input<typeof handoffPipelineStatusSchema>;
 
 export const handoffStageThreadStatusSchema = z.enum([
@@ -462,8 +466,11 @@ export type HandoffListPipelinesOutputInput = z.input<typeof handoffListPipeline
 
 export const handoffPauseOrResumeInputSchema = z.strictObject({
   runId: z.string().min(1).max(160),
-  /** `continue` repeats stopped checks or starts one more round of work; `advance` accepts the state as it is. */
-  action: z.enum(["pause", "resume", "advance", "retry", "continue"]),
+  /**
+   * `continue` repeats stopped checks or starts one more round of work; `advance` accepts the state as it is; `close` ends
+   * a run nobody needs, delivers nothing and leaves its files where they are.
+   */
+  action: z.enum(["pause", "resume", "advance", "retry", "continue", "close"]),
   /** `updatedAt` of the run whose buttons the owner saw. A press is an answer to that state and to no later one. */
   seenUpdatedAt: z.number().int().nonnegative().optional(),
   /** What the owner answers to the question of the run, in their own words. The next agent gets it. */

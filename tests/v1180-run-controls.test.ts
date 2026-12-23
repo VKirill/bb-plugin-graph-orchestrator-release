@@ -76,7 +76,7 @@ describe("the buttons of a stopped run", () => {
     for (const stage of ["research_fanout", "content_draft", "content_revise"] as const) {
       const pipeline = run(stage, { workType: stage === "research_fanout" ? "backend" : "content-post" });
       const records = [record(stage, stage + ":r0", ASKS)];
-      expect(controlsOf(pipeline, records).controls.map(({ action, effect }) => [action, effect])).toEqual([["continue", "again"]]);
+      expect(controlsOf(pipeline, records).controls.map(({ action, effect }) => [action, effect])).toEqual([["continue", "again"], ["close", "close"]]);
       expect(whatHappens(pipeline, records)).toBe("again");
     }
   });
@@ -84,8 +84,8 @@ describe("the buttons of a stopped run", () => {
   it("name the checks that would be left out, and offer that only when nothing else failed", () => {
     const stopped = run("stage0_verify", { humanStopReason: "infrastructure_offline", ownerNeed: "Install the browser" });
     const machine = checks({ verdict: "fail", blockers: [ENVIRONMENT_BLOCKER_PREFIX + "no browser"] });
-    expect(controlsOf(stopped, [machine]).controls.map(({ effect }) => effect)).toEqual(["again", "skip_checks"]);
-    expect(controlsOf(stopped, [checks({ verdict: "fail", blockers: ["a test fails"] })]).controls.map(({ effect }) => effect)).toEqual(["again"]);
+    expect(controlsOf(stopped, [machine]).controls.map(({ effect }) => effect)).toEqual(["again", "skip_checks", "close"]);
+    expect(controlsOf(stopped, [checks({ verdict: "fail", blockers: ["a test fails"] })]).controls.map(({ effect }) => effect)).toEqual(["again", "close"]);
     expect(MACHINE_BLOCKER_PREFIX).toBe(ENVIRONMENT_BLOCKER_PREFIX);
   });
 
@@ -104,6 +104,25 @@ describe("the buttons of a stopped run", () => {
     const question = "Which one? ".repeat(600).trim();
     const { decision } = controlsOf(run("merge_judge", { ownerNeed: question }), [...read, { ...judge, blockers: ["K1 loses a line"] }]);
     expect(decision).toMatchObject({ question, remarks: ["K1 loses a line"] });
+  });
+
+  it("advise to repair what somebody who does not program cannot weigh, unless repairing no longer helps", () => {
+    const remarks = [...read, { ...judge, blockers: ["K1 loses a line"] }];
+    const effectsOf = (extra: Partial<HandoffPipelineRecord>, records = remarks) => controlsOf(run("merge_judge", extra), records).controls.map(({ effect }) => effect);
+    expect(effectsOf({ humanStopReason: null, ownerNeed: null })).toEqual(["improve", "finish", "close"]);
+    expect(controlsOf(run("merge_judge", { humanStopReason: null }), remarks).controls[0]!.says).toContain("Советуем это.");
+    expect(effectsOf({ humanStopReason: "no_progress" })).toEqual(["finish", "improve", "close"]);
+    expect(effectsOf({}, [...read, judge])).toEqual(["finish", "improve", "close"]);
+  });
+
+  it("can close every run that has not ended, asked first, and none that has", () => {
+    for (const status of ["running", "paused", "awaiting_human"] as const) {
+      const last = controlsOf(run("merge_judge", { status }), [...read, judge]).controls.at(-1)!;
+      expect([last.action, last.asks === undefined]).toEqual(["close", false]);
+    }
+    for (const status of ["completed", "failed", "closed"] as const) {
+      expect(controlsOf(run("merge_judge", { status }), []).controls.some(({ action }) => action === "close"), status).toBe(false);
+    }
   });
 
   it("do not call it done when the run stops again at once", () => {

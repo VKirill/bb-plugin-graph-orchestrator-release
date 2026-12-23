@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { HandoffPipelineRecord, HandoffRouteKind, HandoffSetAside, HandoffWorkType } from "@/src/contracts/handoff-schemas";
+import { type HandoffPipelineRecord, type HandoffRouteKind, type HandoffSetAside, type HandoffWorkType, hasEnded } from "@/src/contracts/handoff-schemas";
 import type { GitDeliverySettings } from "@/src/contracts/pm-schemas";
 import {
   BASELINE_COPY_SUFFIX,
@@ -489,7 +489,7 @@ export function createRunWorkspaceService(deps: RunWorkspaceServiceDeps): RunWor
     };
     for (const pipeline of deps.listRunsWithCopy(options.projectId)) {
       result.scanned += 1;
-      if (pipeline.status !== "completed" && pipeline.status !== "failed") {
+      if (!hasEnded(pipeline.status)) {
         result.keptActive += 1;
         continue;
       }

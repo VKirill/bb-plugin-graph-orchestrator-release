@@ -26,6 +26,7 @@ import {
   type HandoffWaveTask,
   type HandoffWorkType,
   OWNER_NEED_MAX_CHARS,
+  hasEnded,
 } from "@/src/contracts/handoff-schemas";
 import { STAGE_FORM_VERSION, stageResultInputSchema, type StageResult } from "@/src/contracts/stage-result-schemas";
 import { CORE_BRIDGE_MIGRATION_STATEMENTS } from "@/src/modules/core-bridge/server";
@@ -877,7 +878,7 @@ export function createHandoffSqliteRepo(
     const limit = input?.limit ?? 50;
     const offset = Math.max(0, input?.offset ?? 0);
     // A run may wait for days and end after many younger ones. A list of ended runs is cut by when they ended.
-    const age = input?.status === "completed" || input?.status === "failed" ? "COALESCE(completed_at, updated_at)" : "created_at";
+    const age = input?.status !== undefined && hasEnded(input.status) ? "COALESCE(completed_at, updated_at)" : "created_at";
     const rows = database
       .prepare(
         "SELECT " + pipelineSelectColumns() + " FROM handoff_pipelines" + whereSql +
@@ -951,13 +952,14 @@ export function createHandoffSqliteRepo(
     if (input.completedAt !== undefined) {
       assignments.push("completed_at = ?");
       values.push(input.completedAt);
-    } else if (input.status === "completed" || input.status === "failed") {
+    } else if (input.status !== undefined && hasEnded(input.status)) {
       assignments.push("completed_at = ?");
       values.push(now);
     }
     const update = database.transaction(() => {
       database.prepare(
-        "UPDATE handoff_pipelines SET " + assignments.join(", ") + " WHERE pipeline_id = ?",
+        // Closed is final: a step that was under way must not bring the run back.
+        "UPDATE handoff_pipelines SET " + assignments.join(", ") + " WHERE pipeline_id = ? AND status <> 'closed'",
       ).run(...values, input.pipelineId);
     });
     update();

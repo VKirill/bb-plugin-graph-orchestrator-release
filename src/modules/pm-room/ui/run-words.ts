@@ -26,6 +26,7 @@ export const STATUS_WORDS: Record<HandoffPipelineStatus, string> = {
   paused: "Пауза",
   completed: "Готово",
   failed: "Ошибка",
+  closed: "Закрыта",
 };
 
 export const ROUTE_WORDS: Record<HandoffRouteKind, string> = {
@@ -62,6 +63,7 @@ const REFUSAL_WORDS: Record<string, { text: string; details?: true }> = {
   // An action on a run.
   run_moved_on: { text: "Пока вы решали, работа ушла дальше. Посмотрите, что она спрашивает сейчас." },
   another_question: { text: "Есть ещё один вопрос. Прочитайте его и решите снова." },
+  pipeline_ended: { text: "Эта работа уже закончена." },
   working_copy_removed: { text: "Рабочей копии этого запуска уже нет, но его правки сохранены в отдельной ветке. Начните новый запуск.", details: true },
   advance_not_available: { text: "Отсюда так продолжить нельзя: этап не закончен или работа уже запустила столько агентов, сколько ей можно." },
   unchecked_edits: { text: "После последней проверки в рабочей копии изменились файлы. Отправьте работу на доработку, чтобы их проверили, или отмените эти правки.", details: true },

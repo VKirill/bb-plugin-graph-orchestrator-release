@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import type { HandoffPipelineRecord, HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
@@ -28,8 +28,6 @@ export function useRunControl(action: Action, refresh: () => Promise<void>): Pre
     }).then(refresh);
   }, [refresh, rpc, run]);
 }
-
-const REMARKS_SHOWN_OPEN = 5;
 
 export interface RunStopProps {
   pipeline: HandoffPipelineRecord;
@@ -99,6 +97,7 @@ export function RunStop({ pipeline, stageThreads, busy, onPress, buttonClass, ma
   const draft = answerDrafts.useDraft(pipeline.runId);
   const answer = isWaiting && !isForAnotherQuestion(pipeline, draft) ? draft.text : "";
   const problem = answerProblem(answer);
+  const [asked, setAsked] = useState<RunControl["effect"] | null>(null);
   const { decision, controls } = controlsOf(pipeline, stageThreads ?? []);
   if (controls.length === 0) return null;
   const isAnswered = answer.trim() !== "";
@@ -111,9 +110,9 @@ export function RunStop({ pipeline, stageThreads, busy, onPress, buttonClass, ma
           <strong className="go-run-stop-heading">{decision.heading}</strong>
           {decision.question === null ? null : <p className="go-run-stop-question">{decision.question}</p>}
           {decision.remarks.length === 0 ? null : (
-            // A button may accept them, so a short list stands open.
-            <details className="go-run-stop-remarks" open={decision.remarks.length <= REMARKS_SHOWN_OPEN}>
+            <details className="go-run-stop-remarks">
               <summary>Осталось {plural(decision.remarks.length, "замечание", "замечания", "замечаний")}</summary>
+              <p className="go-run-stop-says">Их написали проверяющие для агентов, обычно по-английски. Разбираться в них вам не нужно.</p>
               <ul>{decision.remarks.map((remark) => <li key={remark}>{remark}</li>)}</ul>
             </details>
           )}
@@ -127,10 +126,17 @@ export function RunStop({ pipeline, stageThreads, busy, onPress, buttonClass, ma
             className={isWaiting && control === main ? mainButtonClass : buttonClass}
             disabled={busy || problem !== null}
             title={control.says}
-            onClick={() => onPress(pipeline, control, answer)}
+            onClick={() => (control.asks === undefined ? onPress(pipeline, control, answer) : setAsked(asked === control.effect ? null : control.effect))}
           >
             {control.label}
           </button>
+          {control.asks === undefined || asked !== control.effect ? null : (
+            <div className="go-run-answer-old" role="alert">
+              {control.asks}
+              <button type="button" className={buttonClass} disabled={busy} onClick={() => { setAsked(null); onPress(pipeline, control, ""); }}>Да, закрыть</button>
+              <button type="button" className={buttonClass} onClick={() => setAsked(null)}>Нет</button>
+            </div>
+          )}
           {isWaiting || pipeline.status === "failed" ? (
             <span className="go-run-stop-says">
               {control.says}

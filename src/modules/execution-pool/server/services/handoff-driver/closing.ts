@@ -6,6 +6,7 @@ import {
   type HandoffPauseOrResumeOutput,
   type HandoffPipelineRecord,
   type HandoffStageThreadRecord,
+  hasEnded,
 } from "@/src/contracts/handoff-schemas";
 import { baseStageKeyOf, REPEATED_AFTER_A_STOP, STARTED_AGAIN_ON_THE_MACHINE } from "@/src/contracts/stage-keys";
 import {
@@ -234,6 +235,24 @@ export function createClosing(run: DriverParts): ClosingPart {
     return { ...result, pipeline: result.pipeline === null ? null : { ...result.pipeline, ownerAnswers: before } };
   }
 
+  /** Nothing is delivered and nothing deleted. A copy with work that no commit has stays; the sweep of the copies sees to it. */
+  async function closeRun(pipeline: HandoffPipelineRecord): Promise<HandoffPauseOrResumeOutput> {
+    if (pipeline.status === "closed") return { ok: true, reasonCode: "already_closed", pipeline };
+    if (hasEnded(pipeline.status)) return { ok: false, reasonCode: "pipeline_ended", pipeline };
+    const atWork = handoffRepo.listStageThreads(pipeline.pipelineId).filter(({ status }) => status === "running");
+    handoffRepo.clearPendingSpawn(pipeline.pipelineId);
+    // Closed first: whatever a stopped agent still says belongs to a run that has ended.
+    const closed = handoffRepo.updatePipelineState({
+      pipelineId: pipeline.pipelineId, status: "closed", infrastructureWaits: {}, humanStopReason: null, ownerNeed: null,
+    });
+    run.publishPipelineUpdated(pipeline.pipelineId);
+    await Promise.all(atWork.map(async ({ threadId }) => {
+      const stopped = await run.coreBridgeService.inspectThreadCompletion?.({ threadId, stopIfActive: true }).catch((error: unknown) => ({ stopError: String(error) }));
+      if (stopped?.stopError) run.logger.warn("closeRun", "An agent of a closed run could not be stopped", { runId: pipeline.runId, threadId, error: stopped.stopError });
+    }));
+    return { ok: true, reasonCode: "closed", pipeline: closed };
+  }
+
   async function pauseOrResume(input: HandoffPauseOrResumeCallInput): Promise<HandoffPauseOrResumeOutput> {
     const parsed = handoffPauseOrResumeInputSchema.parse(input);
     if (parsed.action === "continue") return continuePipeline(parsed);
@@ -287,6 +306,7 @@ export function createClosing(run: DriverParts): ClosingPart {
           pipeline: handoffRepo.getPipelineById(pipeline.pipelineId),
         };
       }
+      if (parsed.action === "close") return closeRun(pipeline);
       const stale = movedOn(pipeline, parsed.seenUpdatedAt);
       if (stale !== null) return stale;
       return withAnswer(pipeline, parsed.answer, () => goOnAs(pipeline, parsed.action));

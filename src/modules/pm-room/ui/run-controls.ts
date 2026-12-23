@@ -22,7 +22,7 @@ import { refusalWords } from "./run-words";
 import type { ActionResult } from "./target-data";
 
 /** finish: the run ends with what is there. go_on: the next step. check: checks first. again: the same stage once more. */
-export type ControlEffect = "pause" | "resume" | "finish" | "go_on" | "check" | "again" | "improve" | "skip_checks";
+export type ControlEffect = "pause" | "resume" | "finish" | "go_on" | "check" | "again" | "improve" | "skip_checks" | "close";
 
 export interface RunControl {
   action: HandoffPauseOrResumeCallInput["action"];
@@ -32,6 +32,8 @@ export interface RunControl {
   says: string;
   /** Shown once the server has done it. */
   done: string;
+  /** Asked before it is sent, because it cannot be taken back. */
+  asks?: string;
 }
 
 export interface OwnerDecision {
@@ -80,6 +82,13 @@ const RESUME: RunControl = {
 };
 const RETRY: RunControl = {
   action: "retry", effect: "again", label: "Повторить этап", says: "Работа начнёт снова с этапа, на котором сломалась.", done: "Этап начинается снова.",
+};
+
+/** Always the last one: most often a run is needed. */
+const CLOSE: RunControl = {
+  action: "close", effect: "close", label: "Закрыть, больше не нужно",
+  says: "Работа остановится насовсем и ни о чём больше не спросит. Сделанные файлы останутся на месте.",
+  done: "Работа закрыта.", asks: "Закрыть насовсем? Продолжить её потом будет нельзя, только начать новую.",
 };
 
 /** The last attempt of every role at the current stage; of reviewers only those of this round. */
@@ -180,12 +189,20 @@ function controlsOfStop(pipeline: HandoffPipelineRecord, stageThreads: StageReco
   }
 }
 
+/** Who does not program cannot weigh remarks about code. While repairing still helps, taking the result as it is comes second. */
+function advisedFirst(controls: RunControl[], hasRepairableRemarks: boolean): RunControl[] {
+  const repair = controls.find(({ effect }) => effect === "improve");
+  if (!hasRepairableRemarks || repair === undefined || controls[0]?.effect !== "finish") return controls;
+  return [{ ...repair, says: repair.says + " Советуем это." }, ...controls.filter((control) => control !== repair)];
+}
+
 export function controlsOf(pipeline: HandoffPipelineRecord, stageThreads: StageRecords): RunControls {
   switch (pipeline.status) {
-    case "running": return { decision: null, controls: [PAUSE] };
-    case "paused": return { decision: null, controls: [RESUME] };
+    case "running": return { decision: null, controls: [PAUSE, CLOSE] };
+    case "paused": return { decision: null, controls: [RESUME, CLOSE] };
     case "failed": return { decision: null, controls: [RETRY] };
-    case "completed": return { decision: null, controls: [] };
+    case "completed":
+    case "closed": return { decision: null, controls: [] };
     case "awaiting_human": break;
   }
   const reason = pipeline.humanStopReason ?? "none";
@@ -196,7 +213,7 @@ export function controlsOf(pipeline: HandoffPipelineRecord, stageThreads: StageR
     .filter((item) => !(question ?? "").includes(item));
   return {
     decision: { heading: reason === "none" ? "Работа ждёт вашего решения" : HEADINGS[reason], question, remarks: [...new Set(remarks)] },
-    controls: controlsOfStop(pipeline, stageThreads),
+    controls: [...advisedFirst(controlsOfStop(pipeline, stageThreads), remarks.length > 0 && reason !== "no_progress"), CLOSE],
   };
 }
 

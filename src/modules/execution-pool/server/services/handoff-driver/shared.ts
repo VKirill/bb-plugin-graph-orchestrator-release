@@ -1,10 +1,11 @@
 /** Limits and small helpers of the driver. */
-import type {
-  HandoffInfrastructureInterruptionKind,
-  HandoffInfrastructureWait,
-  HandoffPipelineRecord,
-  HandoffStageThreadRecord,
-  HandoffStartPipelineInput,
+import {
+  type HandoffInfrastructureInterruptionKind,
+  type HandoffInfrastructureWait,
+  type HandoffPipelineRecord,
+  type HandoffStageThreadRecord,
+  type HandoffStartPipelineInput,
+  hasEnded,
 } from "@/src/contracts/handoff-schemas";
 import { isSameStageWork, retryNumberOf } from "@/src/contracts/stage-keys";
 import type { ThreadCompletionSnapshot } from "@/src/modules/core-bridge/server";
@@ -79,7 +80,7 @@ export function normalizeError(error: unknown): string {
 }
 
 export function isTerminalPipeline(pipeline: HandoffPipelineRecord): boolean {
-  return pipeline.status === "completed" || pipeline.status === "failed";
+  return hasEnded(pipeline.status);
 }
 
 export function hasLaterRetryThread(

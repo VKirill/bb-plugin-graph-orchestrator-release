@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
-import type { HandoffPipelineRecord, HandoffPipelineStatus } from "@/src/contracts/handoff-schemas";
+import { ENDED_STATUSES, type HandoffPipelineRecord, type HandoffPipelineStatus } from "@/src/contracts/handoff-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
 import { type TargetData, useTargetData } from "./target-data";
 
@@ -8,7 +8,7 @@ type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
 
 /** What an owner may still act on, the waiting runs first. Every list of runs has this order. */
 const OPEN_STATUSES: readonly HandoffPipelineStatus[] = ["awaiting_human", "running", "paused"];
-const FINISHED_STATUSES: readonly HandoffPipelineStatus[] = ["completed", "failed"];
+const FINISHED_STATUSES: readonly HandoffPipelineStatus[] = ENDED_STATUSES;
 /** The most one call of the list returns. */
 const OPEN_PER_STATUS = 200;
 const FINISHED_PER_STATUS = 50;
@@ -24,6 +24,11 @@ async function readRuns(
 export async function readOpenRuns(rpc: Rpc, projectId: string | null): Promise<HandoffPipelineRecord[]> {
   return (await readRuns(rpc, OPEN_STATUSES, OPEN_PER_STATUS, projectId)).flat();
 }
+
+const FORGOTTEN_AFTER_MS = 3 * 24 * 60 * 60_000;
+/** Stopped for days, so nobody waits for it either. It stays in reach without asking for attention. */
+export const isForgotten = ({ status, updatedAt }: Pick<HandoffPipelineRecord, "status" | "updatedAt">, now: number): boolean =>
+  (status === "awaiting_human" || status === "paused") && now - updatedAt > FORGOTTEN_AFTER_MS;
 
 /** Whether an event may have changed a list of runs or of proposals. */
 export function changesWork(payload: unknown): boolean {

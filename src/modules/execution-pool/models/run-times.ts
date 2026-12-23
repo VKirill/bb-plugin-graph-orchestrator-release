@@ -1,3 +1,5 @@
+import { type HandoffPipelineStatus, hasEnded } from "@/src/contracts/handoff-schemas";
+
 /** Times of a run and its stages as `inspect` shows them. All inputs are epoch milliseconds. */
 
 export interface TimedStage {
@@ -9,7 +11,7 @@ export interface TimedStage {
 }
 
 export interface TimedRun {
-  status: string;
+  status: HandoffPipelineStatus;
   createdAt: number;
   updatedAt: number;
   completedAt: number | null;
@@ -40,7 +42,7 @@ export function describeRunTimes(run: TimedRun, stages: readonly TimedStage[], n
     return "+" + minutes(stage.createdAt - run.createdAt) + " " + label;
   });
   // A paused or waiting run has not ended, and a continued run may still carry an old completion time.
-  const ended = run.status === "completed" || run.status === "failed";
+  const ended = hasEnded(run.status);
   const runEnd = ended ? (run.completedAt ?? run.updatedAt) : now;
   const top = longest as { stageKey: string; label: string } | null;
   return {

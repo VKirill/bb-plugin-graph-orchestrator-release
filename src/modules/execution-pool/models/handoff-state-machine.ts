@@ -270,7 +270,7 @@ export function planNextHandoffTransition(
   const finish = (actions: readonly HandoffPlannerAction[]): HandoffPlannerAction[] =>
     enrichSpawnActionsWithUpstreamContext(actions, pipeline, overlayEventOutcome(stageThreads, event), runtimeContext);
 
-  if (pipeline.status === "completed") {
+  if (pipeline.status === "completed" || pipeline.status === "closed") {
     return [];
   }
   if (pipeline.status === "failed") {

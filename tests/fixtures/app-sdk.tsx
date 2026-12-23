@@ -28,6 +28,8 @@ export const bb = {
 };
 
 export function resetBb(): void {
+  // The invented runs changed at 1, 2, 3 …: a run that stopped long ago is folded away.
+  vi.setSystemTime(1000);
   listeners.clear();
   bb.calls = [];
   bb.page = { projectId: null, threadId: null };

@@ -109,6 +109,42 @@ describe("a button of a stopped run", () => {
   });
 });
 
+describe("a run nobody needs", () => {
+  it("is closed whatever it was at: its agents stop, nothing is delivered and nobody is told", async () => {
+    for (const status of ["running", "paused", "awaiting_human"] as const) {
+      const env = setUp();
+      const { pipelineId } = env.add("run", { status, ownerNeed: status === "awaiting_human" ? "Blue or green?" : null, stage: "merge_judge" });
+      env.repo.insertStageThreadSync({ pipelineId, stage: "merge_judge", stageKey: "merge_judge:r0", threadId: "thr-judge", role: "judge", modelRole: "merge-judge" });
+      env.clock.now += 5;
+      expect(await env.driver.pauseOrResume({ runId: "run", action: "close" })).toMatchObject({
+        ok: true, reasonCode: "closed", pipeline: { status: "closed", ownerNeed: null, humanStopReason: null, completedAt: env.clock.now },
+      });
+      expect(env.inspectThreadCompletion).toHaveBeenCalledWith({ threadId: "thr-judge", stopIfActive: true });
+      expect(env.releaseRunWorkspace).not.toHaveBeenCalled();
+      expect(env.repo.listUnfinishedRuns()).toEqual([]);
+      expect(await env.driver.pauseOrResume({ runId: "run", action: "close" })).toMatchObject({ ok: true, reasonCode: "already_closed" });
+    }
+  });
+
+  it("stays closed: neither a late answer nor a button nor a step under way brings it back", async () => {
+    const env = setUp();
+    const { pipelineId } = env.add("run", { status: "awaiting_human", stage: "merge_judge" });
+    env.repo.insertStageThreadSync({ pipelineId, stage: "merge_judge", stageKey: "merge_judge:r0", threadId: "thr-judge", role: "judge", modelRole: "merge-judge" });
+    await env.driver.pauseOrResume({ runId: "run", action: "close" });
+    await env.driver.handleThreadIdle({ threadId: "thr-judge", lastAssistantText: "HANDOFF_STATUS: pass\nHANDOFF_SUMMARY: green\nHANDOFF_MERGE_LANE: green" });
+    for (const action of ["resume", "advance", "retry", "continue", "pause"] as const) expect((await env.driver.pauseOrResume({ runId: "run", action })).ok, action).toBe(false);
+    env.repo.updatePipelineState({ pipelineId, status: "running", stage: "fixer" });
+    expect(env.repo.getPipelineByRunId("run")).toMatchObject({ status: "closed", stage: "merge_judge" });
+  });
+
+  it("is not closed after it has ended by itself", async () => {
+    const env = setUp();
+    env.add("run");
+    env.end("run", "completed");
+    expect(await env.driver.pauseOrResume({ runId: "run", action: "close" })).toMatchObject({ ok: false, reasonCode: "pipeline_ended", pipeline: { status: "completed" } });
+  });
+});
+
 describe("a run that has ended", () => {
   it("is not tried again in a folder that is gone", async () => {
     const env = setUp();

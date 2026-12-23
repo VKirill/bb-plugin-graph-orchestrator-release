@@ -41,7 +41,7 @@ import { inFolder } from "./project-setup-prompts";
 import { usePlanItem } from "./plan-item";
 import { RunPlan } from "./run-plan";
 import { type PressControl, RunStop, useRunControl } from "./run-stop";
-import { changesWork, readOpenRuns } from "./runs";
+import { changesWork, isForgotten, readOpenRuns } from "./runs";
 import { ModelsTab } from "./settings-tab";
 import { TabBar } from "./tab-bar";
 import { refusalWords, ROUTE_WORDS, STAGE_WORDS, STATUS_WORDS } from "./run-words";
@@ -587,7 +587,11 @@ function WorkTab(props: {
   const press = useRunControl(action, refresh);
   const approvals = useBriefApprovals({ targetKey, place: props.passport, parentThreadId: props.threadId, refresh });
   const [showsAll, setShowsAll] = useState(false);
-  const pipelines = work.data?.pipelines ?? [];
+  const [showsForgotten, setShowsForgotten] = useState(false);
+  const unfinished = work.data?.pipelines ?? [];
+  const now = Date.now();
+  const pipelines = unfinished.filter((run) => !isForgotten(run, now));
+  const forgotten = unfinished.filter((run) => isForgotten(run, now));
   const briefs = work.data?.briefs ?? [];
   const visible = showsAll ? pipelines : pipelines.slice(0, RUNS_SHOWN);
   const problems = [work.error, action.error, approvals.action.error].filter((text) => text !== "");
@@ -596,6 +600,12 @@ function WorkTab(props: {
   const openThread = useCallback((targetThreadId: string) => {
     navigate?.toThread(chatOf(targetThreadId), { split: true });
   }, [navigate]);
+  const card = (pipeline: HandoffPipelineRecord): React.JSX.Element => (
+    <PipelineCard
+      key={pipeline.pipelineId} pipeline={pipeline} providers={providersState.providers} busy={action.busy !== null}
+      onOpenThread={navigate === null ? undefined : openThread} onPress={press}
+    />
+  );
 
   return (
     <div className="go-sidebar-stack">
@@ -611,20 +621,17 @@ function WorkTab(props: {
         </div>
         {work.data === null && work.loading ? <p className="go-sidebar-muted">Загружаем работу…</p> : null}
         {work.data !== null && pipelines.length === 0 ? <p className="go-sidebar-muted">Сейчас нет активной работы.</p> : null}
-        {visible.map((pipeline) => (
-          <PipelineCard
-            key={pipeline.pipelineId}
-            pipeline={pipeline}
-            providers={providersState.providers}
-            busy={action.busy !== null}
-            onOpenThread={navigate === null ? undefined : openThread}
-            onPress={press}
-          />
-        ))}
+        {visible.map(card)}
         {visible.length === pipelines.length ? null : (
           <button type="button" className="go-sidebar-secondary-btn" onClick={() => setShowsAll(true)}>
             Показать ещё {pipelines.length - visible.length}
           </button>
+        )}
+        {forgotten.length === 0 ? null : (
+          <details className="go-runs-forgotten" onToggle={(event) => setShowsForgotten(event.currentTarget.open)}>
+            <summary>Давно без движения: {forgotten.length}</summary>
+            {showsForgotten ? forgotten.map(card) : null}
+          </details>
         )}
       </section>
 

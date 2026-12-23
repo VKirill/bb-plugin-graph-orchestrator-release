@@ -6,6 +6,18 @@ Format: `[version] — YYYY-MM-DD` · Every release MUST update this file and re
 
 ---
 
+## [1.21.1] — 2026-12-23
+
+### Why this release exists
+The side panel asked the owner to decide about two runs whose work had been released a day before. Both buttons were wrong, and a run could not be closed. 22 runs were open like this.
+
+### Added
+- **"Закрыть, больше не нужно" at every run that has not ended,** asked twice, and `bb graph-orchestrator close <run> …` for the agent, whose instructions now say that sorting out old runs is its work. Nothing is delivered, files stay, agents at work are stopped. See [ADR-029](docs/adr/ADR-029-a-run-nobody-needs-is-closed.md).
+
+### Changed
+- **A run that waits or is paused and did not change for three days is folded away** on the main page and in the side panel.
+- **While repairing still helps, it is the advised button,** and the remarks of reviewers stay folded: they are written for agents, mostly in English.
+
 ## [1.21.0] — 2026-12-23
 
 ### Why this release exists

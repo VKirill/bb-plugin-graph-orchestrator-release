@@ -3671,6 +3671,13 @@
   white-space: pre-line;
 }
 
+.go-runs-forgotten summary {
+  cursor: pointer;
+  font-size: 0.8rem;
+  opacity: 0.7;
+  padding-block: 6px;
+}
+
 .go-run-stop-remarks {
   font-size: 0.76rem;
   overflow-wrap: anywhere;

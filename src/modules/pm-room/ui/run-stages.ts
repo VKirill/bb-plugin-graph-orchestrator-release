@@ -62,6 +62,8 @@ function stagesOfRoute(pipeline: HandoffPipelineRecord, stageThreads: StageRecor
 
 function stateOf(pipeline: HandoffPipelineRecord, records: StageRecords, position: number): StepState {
   if (pipeline.status === "completed") return "done";
+  // Nobody works in a closed run any more, whatever its agents were at.
+  if (pipeline.status === "closed") return records.length === 0 ? "pending" : "done";
   if (position === 0) return pipeline.status === "running" ? "active" : "blocked";
   if (records.some(({ status }) => status === "running")) return "active";
   if (position < 0) return "done";

@@ -48,6 +48,17 @@ describe("the runs of every project", () => {
     expect(callsOf("handoffListPipelines").every((input) => !("projectId" in input))).toBe(true);
   });
 
+  it("that stopped days ago wait folded away and ask for nothing", async () => {
+    vi.setSystemTime(4 * 24 * 60 * 60_000);
+    openPage();
+    await screen.findByText("Давно без движения: 2");
+    expect(screen.queryByRole("region", { name: "Ждут вас" })).toBeNull();
+    expect(screen.getByText("Waits").closest("details")?.open).toBe(false);
+    expect(screen.getByText("Paused").closest("details")?.open).toBe(false);
+    // One that is at work is never forgotten: its agents may think for long.
+    expect(screen.getByText("At work").closest("details")).toBeNull();
+  });
+
   it("show the chosen one with its question, and the way back", async () => {
     openPage();
     fireEvent.click((await screen.findByText("Waits")).closest("button")!);

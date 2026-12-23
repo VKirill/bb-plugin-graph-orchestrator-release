@@ -22,8 +22,25 @@ describe.each([["chat card", card], ["full panel", panel]])("a stopped run on th
     open();
     await screen.findByRole("button", { name: "Принять и завершить" });
     expect(shown()).toContain(question);
-    expect(screen.getByText("K1 loses a line").closest("details")?.open).toBe(true);
+    // Written for agents: in reach, and nothing the owner has to read.
+    expect(screen.getByText("K1 loses a line").closest("details")?.open).toBe(false);
+    expect(shown()).toContain("Разбираться в них вам не нужно.");
     expect(shown()).toContain("Результат сдаётся как есть");
+  });
+
+  it("closes a run only after a second yes", async () => {
+    bb.answers["handoffGetStatus"] = { pipeline: pipeline(), stageThreads: judged };
+    bb.answers["handoffPauseOrResume"] = { ok: true, reasonCode: "closed", pipeline: pipeline({ status: "closed", ownerNeed: null }) };
+    open();
+    const close = await screen.findByRole("button", { name: "Закрыть, больше не нужно" });
+    fireEvent.click(close);
+    fireEvent.click(screen.getByRole("button", { name: "Нет" }));
+    expect(screen.queryByRole("button", { name: "Да, закрыть" })).toBeNull();
+    fireEvent.click(close);
+    expect(callsOf("handoffPauseOrResume")).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Да, закрыть" }));
+    await screen.findByText("Работа закрыта.");
+    expect(callsOf("handoffPauseOrResume")).toEqual([{ runId: "run", action: "close", seenUpdatedAt: 1 }]);
   });
 
   it("says that checks would be left out before anybody agrees to it", async () => {

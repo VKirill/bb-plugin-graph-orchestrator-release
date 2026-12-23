@@ -20,6 +20,7 @@ const HEADER_STATUS_LABELS: Record<HandoffPipelineStatus, string> = {
   paused: "на паузе",
   completed: "готово",
   failed: "ошибка",
+  closed: "закрыта",
 };
 
 export function GraphThreadHeaderRow(props: ExperimentalThreadHeaderRowProps) {

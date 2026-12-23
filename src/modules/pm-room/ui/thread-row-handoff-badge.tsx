@@ -43,6 +43,7 @@ function badgeToneClass(status: HandoffPipelineStatus): string {
     case "failed":
       return "go-thread-row-badge go-thread-row-badge-danger";
     case "completed":
+    case "closed":
       return "go-thread-row-badge";
   }
 }
@@ -56,6 +57,9 @@ function badgeText(badge: HandoffSidebarThreadBadge): string {
   }
   if (badge.status === "failed") {
     return "Граф · Ошибка";
+  }
+  if (badge.status === "closed") {
+    return "Граф · Закрыта";
   }
   return "Граф · " + (SHORT_STAGE_LABELS[badge.stage] ?? badge.stage);
 }
