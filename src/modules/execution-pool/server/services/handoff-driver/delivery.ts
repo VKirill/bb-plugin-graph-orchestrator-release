@@ -5,17 +5,21 @@ import type {
   HandoffStageThreadRecord,
 } from "@/src/contracts/handoff-schemas";
 import {
+  classifyStage0Failure,
   type GitDeliveryReceipt,
   MAX_CLOSING_ROUNDS,
   renderRunPassport,
   reviewedTreeToKeep,
   runPassportPath,
+  verdictOnCommit,
 } from "@/src/modules/execution-pool";
 import {
   classifyDeliveryFailure,
   evaluateDeliveryClosingProgress,
   WORKING_COPY_FAULT_MARKER,
 } from "../../../models/delivery-recovery";
+import type { CommittedCheck } from "../git-delivery-service";
+import type { HandoffStage0CheckResult } from "./contract";
 import type { DriverParts } from "./parts";
 import { normalizeError } from "./shared";
 
@@ -176,6 +180,25 @@ export function createDelivery(run: DriverParts): DeliveryPart {
     }
   }
 
+  /** The checks of the run on what delivery has committed. A fault of the machine is no verdict about the content. */
+  async function checkCommitted(pipeline: HandoffPipelineRecord): Promise<CommittedCheck> {
+    const { runStage0Check } = deps;
+    if (runStage0Check === undefined) return { kind: "unknown", reason: "no checks are configured" };
+    const last = handoffRepo.listStageThreads(pipeline.pipelineId).filter(({ stage }) => stage === "stage0_verify").at(-1);
+    const check = (): Promise<HandoffStage0CheckResult> => Promise.resolve(runStage0Check({
+      pipeline, stageKey: last?.stageKey ?? "stage0_verify:r0", waveIndex: pipeline.currentWaveIndex, round: pipeline.fixRound,
+    }));
+    try {
+      // A hook may have changed the commit and not the folder in which the checks run.
+      await putReviewedFilesBack(pipeline.pipelineId);
+      let result = await check();
+      if (!result.ok && result.error === undefined && classifyStage0Failure(result.blockers ?? []) === "flaky_test") result = await check();
+      return verdictOnCommit(result, last?.summary);
+    } catch (error) {
+      return { kind: "unknown", reason: normalizeError(error) };
+    }
+  }
+
   async function executeGitDeliveryWithRecovery(
     pipeline: HandoffPipelineRecord,
   ): Promise<{ pipeline: HandoffPipelineRecord; receipt: GitDeliveryReceipt | null; canComplete: boolean }> {
@@ -192,7 +215,9 @@ export function createDelivery(run: DriverParts): DeliveryPart {
       try {
         const stageThreads = handoffRepo.listStageThreads(pipeline.pipelineId);
         return {
-          receipt: await deps.deliverAndCleanup!({ pipeline, stageThreads, passport: passportOf(pipeline, stageThreads) }),
+          receipt: await deps.deliverAndCleanup!({
+            pipeline, stageThreads, passport: passportOf(pipeline, stageThreads), checkCommitted: () => checkCommitted(pipeline),
+          }),
           error: null,
         };
       } catch (error) {

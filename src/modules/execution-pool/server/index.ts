@@ -1,25 +1,4 @@
 export {
-  AIRLOCK_TAINT_PRODUCER_SENTINEL,
-  EXECUTION_POOL_MIGRATION_STATEMENTS,
-  WorkerSeatsExhaustedError,
-  createExecutionPoolSqliteRepo,
-  type ApplyWatchdogTickAtomicallyInput,
-  type CompiledWaveContext,
-  type CreateExecutionAttemptInput,
-  type ExecutionPoolSqliteRepo,
-  type ExecutionPoolSqliteRepoOptions,
-  type InsertSpecDeltaProposalInput,
-  type QuarantineProviderAndFailoverInput,
-  type QuarantineProviderAndFailoverResult,
-  type RecordArtifactConsumptionInput,
-  type ResolveSpecDeltaProposalInput,
-  type ResolveSpecDeltaProposalResult,
-  type UpdateAttemptWithFencingTokenInput,
-  type UpdateAttemptWithFencingTokenResult,
-  type WavePilotState,
-} from "./repositories/execution-pool-sqlite-repo";
-export {
-  createExecutionHostCaller,
   createExecutionHostClientRepo,
   type ExecutionHostCallOptions,
   type ExecutionHostCaller,
@@ -42,6 +21,7 @@ export {
   type DeliverPipelineInput,
   type GitDeliveryService,
   type GitDeliveryServiceDeps,
+  type CommittedCheck,
 } from "./services/git-delivery-service";
 export {
   createRunWorkspaceService,
@@ -51,6 +31,7 @@ export {
   type RunWorkspaceService,
   type RunWorkspaceServiceDeps,
 } from "./services/run-workspace-service";
+export { createProjectContextService, type ProjectContext } from "./services/project-context-service";
 export {
   createLearningLoopService,
   type LearningLoopDistillerPort,
@@ -61,17 +42,6 @@ export {
   type RecordRunLearningInput,
   type RecordRunLearningResult,
 } from "./services/learning-loop-service";
-export {
-  createExecutionRpcHandlers,
-  type ExecutionRpcHandlers,
-  type ExecutionRpcHandlersDeps,
-} from "./handlers/execution-rpc";
-export {
-  EXECUTION_POOL_TOOL_NAMES,
-  registerExecutionTools,
-  type ExecutionPoolToolName,
-  type ExecutionToolsDeps,
-} from "./handlers/execution-tools";
 export {
   HANDOFF_MIGRATION_STATEMENTS,
   HANDOFF_NOTICE_OUTBOX_MIGRATION_STATEMENTS,
@@ -107,6 +77,7 @@ export {
   createHandoffDriverService,
   hostCheckIsDue,
   type HandoffDriverService,
+  type ConnectedHandoffDriverDeps,
   type HandoffDriverServiceDeps,
   type HandoffDriverSettings,
   type HandoffStage0CheckInput,

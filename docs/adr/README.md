@@ -30,3 +30,10 @@ Every architectural decision in `bb-plugin-graph-orchestrator` is recorded here 
 | [ADR-019](ADR-019-each-card-has-its-own-repairs.md) | Accepted | Each Card Has Its Own Repairs and Its Own Commit | Timings of 25 rounds with checks, first four live runs with cards |
 | [ADR-020](ADR-020-prevention-at-the-earliest-stage.md) | Accepted | A Mistake Is Prevented at the Earliest Stage, and What Happens After Delivery Counts | Shift-left rule of the owner, 2026-12-23 |
 | [ADR-021](ADR-021-a-fast-model-in-the-shadow.md) | Accepted as a trial | A Fast Model Is Tried in the Shadow First | Trial with 24 invented requests and 14 findings |
+| [ADR-022](ADR-022-independence-is-held-by-the-program.md) | Accepted | Independence, Accepted Findings and the Reviewers' Folder Are Held by the Program | Comparison with other conveyors, 2026-12-22 |
+| [ADR-023](ADR-023-one-source-for-what-belongs-together.md) | Accepted | What Belongs Together Has One Source | Review of the whole plugin by eight reviewers, 2026-12-23 |
+| [ADR-024](ADR-024-the-manual-pipeline-is-removed.md) | Accepted | The Manual Pipeline Is Removed | Usage on the live hub, review of the whole plugin, decision of the owner, 2026-12-23 |
+| [ADR-025](ADR-025-one-setup-and-an-architecture-to-strive-for.md) | Accepted | One Setup With the Steps of AI Factory, and an Architecture the Program Holds | 35 skills of AI Factory read and checked, 72 sources on architecture, 8 chats of real runs, wish of the owner, 2026-12-23 |
+| [ADR-026](ADR-026-settings-of-one-project.md) | Accepted | What Differs From Project to Project Is Kept by the Hub or Asked of the Project | Delivery reproduced on real repositories, wish of the owner, 2026-12-23 |
+| [ADR-027](ADR-027-the-checks-of-any-project.md) | Accepted | The Checks of Any Project | Survey of the owner's 96 repositories, comparison with AI Factory, 2026-12-23 |
+| [ADR-028](ADR-028-a-result-is-proven-in-the-form.md) | Accepted | A Result Is Proven in the Form, and Measured by the Owner's Words | Comparison with AI Factory by two models, 2026-12-23 |

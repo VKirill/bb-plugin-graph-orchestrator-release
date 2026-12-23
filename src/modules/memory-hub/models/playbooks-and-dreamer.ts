@@ -5,6 +5,7 @@ import type {
   PlaybookUpsertCallInput,
   TasteExemplarRecord,
 } from "@/src/contracts/playbook-dreamer-schemas";
+import { excerptForOutside } from "@/src/shared/redaction";
 
 export const MAX_TASTE_EXEMPLARS_PER_POLARITY = 15;
 
@@ -122,7 +123,7 @@ export const BUILTIN_STARTER_PLAYBOOKS: readonly PlaybookUpsertCallInput[] = [
 ];
 
 const PUSHBACK_PATTERNS: readonly RegExp[] = [
-  /(?:^|[\s,.!?;:])(переделай|не\s+так|криво|убери|перестань|хватит|слишком\s+длинн|не\s+надо|не\s+делай|ошибк|баг|поехало|обрезает|сломал|вылезает)/i,
+  /(?:^|[\s,.!?;:])(переделай|не\s+так|криво|убери|перестань|хватит|слишком\s+длинн|не\s+надо|не\s+делай|поехало|обрезает|сломал|вылезает)/i,
   /(?:^|[\s,.!?;:])(wrong|redo|don'?t\s+do|stop\s+delegat|too\s+long|broken|clipping|overflow|fix\s+this|revert)/i,
 ];
 
@@ -131,20 +132,8 @@ const GOLDEN_PATTERNS: readonly RegExp[] = [
   /(?:^|[\s,.!?;:])(perfect|awesome|ship\s+it|looks\s+great|love\s+it|spot\s+on)/i,
 ];
 
-const SECRET_PATTERNS: readonly RegExp[] = [
-  /\b(sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|AIza[A-Za-z0-9_-]{20,}|Bearer\s+[A-Za-z0-9._-]{16,})\b/g,
-  /(api[_-]?key|token|secret|password)\s*[:=]\s*["']?[^\s"']{8,}["']?/gi,
-];
-
 export function redactDreamerText(raw: string, maxChars = 420): string {
-  let cleaned = raw.replace(/\s+/g, " ").trim();
-  for (const pattern of SECRET_PATTERNS) {
-    cleaned = cleaned.replace(pattern, "[REDACTED]");
-  }
-  if (cleaned.length <= maxChars) {
-    return cleaned;
-  }
-  return cleaned.slice(0, maxChars - 1).trimEnd() + "…";
+  return excerptForOutside(raw, maxChars, "[REDACTED]");
 }
 
 function normalizeSlug(raw: string): string {
@@ -193,34 +182,6 @@ export function matchPlaybookForGoal(
   return bestScore > 0 ? best : active[0] ?? null;
 }
 
-export function serializePlaybookYaml(playbook: PlaybookRecord): string {
-  const lines: string[] = [
-    "slug: " + playbook.slug,
-    "title: " + JSON.stringify(playbook.title),
-    "description: " + JSON.stringify(playbook.description),
-    "domain: " + playbook.domain,
-    "routeKind: " + playbook.routeKind,
-    "baseWorkType: " + playbook.baseWorkType,
-    "status: " + playbook.status,
-    "triggerKeywords: " + JSON.stringify(playbook.triggerKeywords ?? []),
-    "stages:",
-  ];
-  for (const stage of playbook.stages) {
-    lines.push("  - stageId: " + stage.stageId);
-    lines.push("    label: " + JSON.stringify(stage.label));
-    lines.push("    role: " + stage.role);
-    lines.push("    modelRole: " + stage.modelRole);
-    lines.push("    promptTemplate: " + JSON.stringify(stage.promptTemplate));
-    if ((stage.requiredSkills ?? []).length > 0) {
-      lines.push("    requiredSkills: " + JSON.stringify(stage.requiredSkills));
-    }
-    if ((stage.gates ?? []).length > 0) {
-      lines.push("    gates: " + JSON.stringify(stage.gates));
-    }
-  }
-  return lines.join("\n") + "\n";
-}
-
 function unquoteYamlScalar(value: string): string {
   const trimmed = value.trim();
   if ((trimmed.startsWith("\"") && trimmed.endsWith("\"")) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
@@ -244,99 +205,6 @@ function parseYamlStringArray(value: string): string[] {
     }
   }
   return trimmed.split(",").map((part) => unquoteYamlScalar(part)).filter((part) => part !== "");
-}
-
-export function parsePlaybookYaml(rawYaml: string): PlaybookUpsertCallInput | null {
-  const lines = rawYaml.split(/\r?\n/);
-  const meta: Record<string, string> = {};
-  const stages: Array<Record<string, string>> = [];
-  let inStages = false;
-  let currentStage: Record<string, string> | null = null;
-
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    if (trimmed === "" || trimmed.startsWith("#")) {
-      continue;
-    }
-    if (trimmed === "stages:") {
-      inStages = true;
-      continue;
-    }
-    if (inStages) {
-      if (trimmed.startsWith("- ")) {
-        currentStage = {};
-        stages.push(currentStage);
-        const rest = trimmed.slice(2);
-        const colon = rest.indexOf(":");
-        if (colon > 0) {
-          currentStage[rest.slice(0, colon).trim()] = rest.slice(colon + 1).trim();
-        }
-      } else if (currentStage !== null) {
-        const colon = trimmed.indexOf(":");
-        if (colon > 0) {
-          currentStage[trimmed.slice(0, colon).trim()] = trimmed.slice(colon + 1).trim();
-        }
-      }
-      continue;
-    }
-    const colon = trimmed.indexOf(":");
-    if (colon > 0) {
-      meta[trimmed.slice(0, colon).trim()] = trimmed.slice(colon + 1).trim();
-    }
-  }
-
-  const slug = meta.slug ? normalizeSlug(unquoteYamlScalar(meta.slug)) : "";
-  const title = meta.title ? unquoteYamlScalar(meta.title) : "";
-  const description = meta.description ? unquoteYamlScalar(meta.description) : "";
-  const domain = meta.domain ? unquoteYamlScalar(meta.domain) : "general";
-  if (slug === "" || title === "" || description === "" || stages.length === 0) {
-    return null;
-  }
-
-  const routeRaw = meta.routeKind ? unquoteYamlScalar(meta.routeKind) : "feature";
-  const routeKind = routeRaw === "fix" || routeRaw === "docs" || routeRaw === "research" ? routeRaw : "feature";
-  const workRaw = meta.baseWorkType ? unquoteYamlScalar(meta.baseWorkType) : "backend";
-  const baseWorkType =
-    workRaw === "frontend-design" || workRaw === "content-post" || workRaw === "marketing-ads" || workRaw === "research-docs"
-      ? workRaw
-      : "backend";
-  const statusRaw = meta.status ? unquoteYamlScalar(meta.status) : "active";
-  const status = statusRaw === "proposed" || statusRaw === "archived" ? statusRaw : "active";
-
-  const parsedStages = stages
-    .map((stage, index) => {
-      const stageId = stage.stageId ? unquoteYamlScalar(stage.stageId) : "stage-" + String(index + 1);
-      const label = stage.label ? unquoteYamlScalar(stage.label) : stageId;
-      const role = stage.role ? unquoteYamlScalar(stage.role) : "coder";
-      const modelRole = stage.modelRole ? unquoteYamlScalar(stage.modelRole) : "code-worker";
-      const promptTemplate = stage.promptTemplate ? unquoteYamlScalar(stage.promptTemplate) : "Execute stage cleanly.";
-      const requiredSkills = stage.requiredSkills ? parseYamlStringArray(stage.requiredSkills) : [];
-      const gates = stage.gates
-        ? parseYamlStringArray(stage.gates).filter(
-          (gate): gate is "stage0_build" | "voice_review" | "ai_detect" | "human_approve" =>
-            gate === "stage0_build" || gate === "voice_review" || gate === "ai_detect" || gate === "human_approve",
-        )
-        : [];
-      return { stageId, label, role, modelRole, promptTemplate, requiredSkills, gates };
-    })
-    .filter((stage) => stage.stageId !== "" && stage.label !== "");
-
-  if (parsedStages.length === 0) {
-    return null;
-  }
-
-  return {
-    slug,
-    title,
-    description,
-    domain,
-    routeKind,
-    baseWorkType,
-    stages: parsedStages,
-    triggerKeywords: meta.triggerKeywords ? parseYamlStringArray(meta.triggerKeywords) : [],
-    source: "workspace_yaml",
-    status,
-  };
 }
 
 export interface DreamSignalDraft {
@@ -423,11 +291,13 @@ export function analyzeThreadTranscriptForDream(
     }
     const domain = inferDomainFromText(thread.title + " " + text + " " + prevAssistant.slice(0, 300));
 
-    const isPushback = PUSHBACK_PATTERNS.some((pattern) => pattern.test(text));
-    const isGolden = !isPushback && GOLDEN_PATTERNS.some((pattern) => pattern.test(text));
+    // What is quoted was written by the agent.
+    const ownWords = text.split("\n").filter((line) => !line.startsWith(">")).join("\n").trim();
+    const isPushback = PUSHBACK_PATTERNS.some((pattern) => pattern.test(ownWords));
+    const isGolden = !isPushback && GOLDEN_PATTERNS.some((pattern) => pattern.test(ownWords));
 
     if (isPushback) {
-      const why = redactDreamerText(text, 300);
+      const why = redactDreamerText(ownWords, 300);
       const bad = redactDreamerText(prevAssistant || thread.title, 360);
       const key = "pushback:" + thread.threadId + ":" + stableHashKey(why);
       pushbacks.push({
@@ -444,8 +314,8 @@ export function analyzeThreadTranscriptForDream(
         kind: "skill_rule",
         dedupeKey: "dream:rule:" + domain + ":" + stableHashKey(why),
         projectId: thread.projectId,
-        title: "Правило из правки владельца (" + domain + ")",
-        summary: "В чате «" + redactDreamerText(thread.title, 60) + "» владелец поправил: " + why,
+        title: "Запомнить вашу правку?",
+        summary: "В чате «" + redactDreamerText(thread.title, 60) + "» вы написали: " + why,
         evidenceThreadIds: [thread.threadId],
         payload: {
           domain,
@@ -457,7 +327,7 @@ export function analyzeThreadTranscriptForDream(
       });
     } else if (isGolden && prevAssistant.trim() !== "") {
       const good = redactDreamerText(prevAssistant, 380);
-      const reason = redactDreamerText(text, 240);
+      const reason = redactDreamerText(ownWords, 240);
       const key = "golden:" + thread.threadId + ":" + stableHashKey(good);
       goldens.push({
         threadId: thread.threadId,
@@ -471,8 +341,8 @@ export function analyzeThreadTranscriptForDream(
         kind: "taste_exemplar",
         dedupeKey: "dream:taste:" + domain + ":" + stableHashKey(good),
         projectId: thread.projectId,
-        title: "Эталон вкуса для " + domain,
-        summary: "Одобренный результат из «" + redactDreamerText(thread.title, 60) + "»: " + reason,
+        title: "Запомнить как удачный пример?",
+        summary: "В чате «" + redactDreamerText(thread.title, 60) + "» вы похвалили: " + reason,
         evidenceThreadIds: [thread.threadId],
         payload: {
           domain,

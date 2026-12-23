@@ -5,6 +5,7 @@ import type {
   HandoffWaveTask,
 } from "@/src/contracts/handoff-schemas";
 import { baseStageKeyOf } from "@/src/contracts/stage-keys";
+import { lastWorkOnTask, repairedWaveNodeIds } from "@/src/contracts/task-progress";
 import { idsOfSetAside, SET_ASIDE_AFTER_REPAIRS, setTasksAside } from "../set-aside";
 import {
   completePipelineActions,
@@ -153,37 +154,11 @@ export function latestWaveRecordsByNode(
   return [...latestWaveRecordByNode.values()];
 }
 
-export function repairedWaveNodeIds(
-  pipeline: HandoffPipelineRecord,
-  stageThreads: readonly HandoffStageThreadRecord[],
-): string[] {
-  const fixed: string[] = [];
-  for (const entry of pipeline.closingHistory ?? []) {
-    if (entry.originStage !== "wave_exec" || entry.originNodeId === undefined) {
-      continue;
-    }
-    const fixer = findStageThread(stageThreads, singletonStageKey("fixer", 0, entry.round));
-    if (
-      fixer !== null &&
-      fixer.status === "completed" &&
-      fixer.verdict === "pass" &&
-      fixer.blockers.length === 0
-    ) {
-      fixed.push(entry.originNodeId);
-    }
-  }
-  for (const record of stageThreads) {
-    if (
-      (record.stage === "fixer" || record.stage === "recovery_architect") &&
-      record.status === "completed" &&
-      record.verdict === "pass" &&
-      record.blockers.length === 0 &&
-      record.nodeId !== null
-    ) {
-      fixed.push(record.nodeId);
-    }
-  }
-  return uniqueStrings(fixed);
+/** What stands in the way of a task, by whoever worked on it last. What was asked has been answered by now. */
+function openItemsOfTask(pipeline: HandoffPipelineRecord, stageThreads: readonly HandoffStageThreadRecord[], record: HandoffStageThreadRecord): string[] {
+  const last = (record.nodeId === null ? undefined : lastWorkOnTask(pipeline, stageThreads, record.nodeId)) ?? record;
+  const asked = last.ownerStop?.need ?? null;
+  return uniqueStrings([...(asked === null ? [] : [asked]), ...(last === record ? [] : last.blockers), ...record.blockers]);
 }
 
 function completedPassNodeIds(
@@ -261,9 +236,8 @@ export function progressWaveExecution(
     if (runningNodeIds.length > 0) {
       return [];
     }
-    const blockers = blockedRecord.blockers.length > 0
-      ? blockedRecord.blockers
-      : [recordFailureReason(blockedRecord)];
+    const open = openItemsOfTask(pipeline, stageThreads, blockedRecord);
+    const blockers = open.length > 0 ? open : [recordFailureReason(blockedRecord)];
     // Auto-recover once when a worker finished cleanly but forgot the structured HANDOFF_STATUS footer.
     const onlyMissingStatus =
       blockers.length === 1 && blockers[0] === MISSING_STATUS_BLOCKER;
@@ -300,7 +274,7 @@ export function progressWaveExecution(
       return [];
     }
     const blockers = uniqueStrings([
-      ...failedWaveRecord.blockers,
+      ...openItemsOfTask(pipeline, stageThreads, failedWaveRecord),
       ...(failedWaveRecord.blockers.length === 0
         ? ["wave worker " + (failedWaveRecord.nodeId ?? failedWaveRecord.stageKey) + " failed: " + recordFailureReason(failedWaveRecord)]
         : []),

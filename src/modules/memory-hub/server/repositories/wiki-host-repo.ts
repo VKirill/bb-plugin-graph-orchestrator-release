@@ -5,7 +5,6 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
-  renameSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -19,9 +18,11 @@ import type {
   WriteWikiPageHostInput,
   WriteWikiPageHostOutput,
 } from "@/src/contracts/memory-schemas";
-import { canonicalizeWorkspacePaths } from "@/src/modules/dag-engine/server/host";
+import { canonicalizeWorkspacePaths } from "@/src/shared/workspace-paths";
 import { computeGitBlobSha1FromBytes } from "@/src/modules/memory-hub";
+import { isPathWithinRoot } from "@/src/shared/contained-file";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import { replaceFile } from "@/src/shared/replace-file";
 
 const WIKI_ROOT_POSIX = ".orchestrator/wiki";
 const WIKI_ROOT_PREFIX = WIKI_ROOT_POSIX + "/";
@@ -56,14 +57,6 @@ function canonicalizeRoot(workspaceRoot: string): string | null {
   } catch {
     return null;
   }
-}
-
-function isPathWithinRoot(canonicalRoot: string, candidatePath: string): boolean {
-  const relative = path.relative(canonicalRoot, candidatePath);
-  return (
-    relative === "" ||
-    (relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative))
-  );
 }
 
 function compareBinaryStrings(left: string, right: string): number {
@@ -414,26 +407,6 @@ function failedWikiWrite(
   };
 }
 
-function renameAtomically(tempPath: string, targetPath: string): void {
-  try {
-    renameSync(tempPath, targetPath);
-    return;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "EPERM" && code !== "EEXIST") {
-      throw error;
-    }
-  }
-  try {
-    unlinkSync(targetPath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      throw error;
-    }
-  }
-  renameSync(tempPath, targetPath);
-}
-
 export function writeWikiPageOnHost(
   input: WriteWikiPageHostInput,
   options?: WikiHostRepoOptions,
@@ -488,7 +461,7 @@ export function writeWikiPageOnHost(
     const bytes = Buffer.from(normalizedContent, "utf8");
     try {
       writeFileSync(tempPath, bytes, { flag: "wx" });
-      renameAtomically(tempPath, targetPath);
+      replaceFile(tempPath, targetPath);
     } finally {
       try {
         unlinkSync(tempPath);

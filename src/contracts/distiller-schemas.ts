@@ -29,6 +29,16 @@ export const repairSeamKindSchema = z.enum([
 export type RepairSeamKind = z.infer<typeof repairSeamKindSchema>;
 export type RepairSeamKindInput = z.input<typeof repairSeamKindSchema>;
 
+/** What can be repaired for which cause. Nothing the plugin writes repairs a wall of the environment. */
+export const SEAMS_OF_REGIME: Readonly<Record<DistillerFailureRegime, readonly RepairSeamKind[]>> = {
+  skill_gap: ["evolve_block_skill"],
+  prompt_ambiguity: ["evolve_block_skill"],
+  context_crowding: ["context_packer_rule"],
+  judge_wrong: ["critic_rubric"],
+  rubric_wrong: ["critic_rubric"],
+  env_wall: [],
+};
+
 export const skillPoolScopeSchema = z.enum(["general", "env_specific"]);
 export type SkillPoolScope = z.infer<typeof skillPoolScopeSchema>;
 export type SkillPoolScopeInput = z.input<typeof skillPoolScopeSchema>;
@@ -145,6 +155,8 @@ export const distillerTrainingEventRecordSchema = z.strictObject({
   sourceKind: distillerSourceKindSchema,
   dedupeKey: z.string().min(1),
   failureRegime: distillerFailureRegimeSchema,
+  /** What happened. Null in events from before v1.20, which did not keep it. */
+  summary: z.string().nullable(),
   badExample: z.string().nullable(),
   whyExplanation: z.string().nullable(),
   goodExample: z.string().nullable(),
@@ -213,25 +225,6 @@ export const identityManifestCheckResultSchema = z.strictObject({
 export type IdentityManifestCheckResult = z.infer<typeof identityManifestCheckResultSchema>;
 export type IdentityManifestCheckResultInput = z.input<typeof identityManifestCheckResultSchema>;
 
-export const readEvolveBlockSkillHostInputSchema = z.strictObject({
-  workspaceRoot: z.string().min(1),
-  skillRelPath: z.string().min(1),
-});
-export type ReadEvolveBlockSkillHostInput = z.infer<typeof readEvolveBlockSkillHostInputSchema>;
-export type ReadEvolveBlockSkillHostCallInput = z.input<typeof readEvolveBlockSkillHostInputSchema>;
-
-export const readEvolveBlockSkillHostOutputSchema = z.strictObject({
-  skillPath: z.string().min(1),
-  exists: z.boolean(),
-  fullContent: z.string(),
-  markersValid: z.boolean(),
-  blockContent: z.string(),
-  sha256: z.string(),
-  error: z.string().nullable(),
-});
-export type ReadEvolveBlockSkillHostOutput = z.infer<typeof readEvolveBlockSkillHostOutputSchema>;
-export type ReadEvolveBlockSkillHostOutputInput = z.input<typeof readEvolveBlockSkillHostOutputSchema>;
-
 export const writeEvolveBlockSkillHostInputSchema = z.strictObject({
   workspaceRoot: z.string().min(1),
   skillRelPath: z.string().min(1),
@@ -270,7 +263,10 @@ export const distillerRecordEventInputSchema = z.strictObject({
   runId: z.string().min(1).nullable().optional(),
   routeKind: z.string().min(1),
   sourceKind: distillerSourceKindSchema,
-  failureSignature: z.string().optional(),
+  failureSignature: z.string().optional()
+    .describe("Names this one defect: events with the same signature count once in six hours. Leave it out when only the kind of the defect is known."),
+  defectCategory: z.string().optional()
+    .describe("The kind of the defect, such as review_blocker. Many defects share it, so it never makes two events one."),
   summary: z.string().min(1),
   explicitRegime: distillerFailureRegimeSchema.optional(),
   badExample: z.string().nullable().optional(),
@@ -323,6 +319,20 @@ export const distillerEvaluateCandidateInputSchema = z.strictObject({
   applyToSkillFile: z.boolean().default(false),
   workspaceRoot: z.string().min(1).optional(),
   hostId: z.string().min(1).optional(),
+}).superRefine((input, ctx) => {
+  if (!SEAMS_OF_REGIME[input.targetRegime].includes(input.seamKind)) {
+    ctx.addIssue({ code: "custom", path: ["seamKind"], message: `${input.seamKind} cannot repair ${input.targetRegime}` });
+  }
+  const pin = input.identityPin;
+  if (pin === undefined) return;
+  // What was checked in one project on one machine says nothing about another.
+  const root = (path: string): string => path.replace(/[\\/]+$/, "");
+  if (input.workspaceRoot !== undefined && root(input.workspaceRoot) !== root(pin.workspaceRoot)) {
+    ctx.addIssue({ code: "custom", path: ["workspaceRoot"], message: "is not the workspace whose identity is checked" });
+  }
+  if (input.hostId !== undefined && input.hostId !== pin.hostId) {
+    ctx.addIssue({ code: "custom", path: ["hostId"], message: "is not the host whose identity is checked" });
+  }
 });
 export type DistillerEvaluateCandidateInput = z.infer<typeof distillerEvaluateCandidateInputSchema>;
 export type DistillerEvaluateCandidateCallInput = z.input<typeof distillerEvaluateCandidateInputSchema>;

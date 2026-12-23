@@ -8,7 +8,7 @@ import { normalizeError } from "./shared";
 export interface RunQueuePart {
   enqueuePipelineOp: <T>(pipelineId: string, operation: () => Promise<T>) => Promise<T>;
   publishPipelineUpdated: (pipelineId: string) => void;
-  resolveSettings: () => Promise<HandoffDriverSettings>;
+  resolveSettings: (projectId: string) => Promise<HandoffDriverSettings>;
   planAndExecute: (pipelineId: string, event: HandoffPlannerEvent) => Promise<void>;
 }
 
@@ -18,7 +18,11 @@ export function createRunQueue(run: DriverParts): RunQueuePart {
   function enqueuePipelineOp<T>(pipelineId: string, operation: () => Promise<T>): Promise<T> {
     const previous = operationChains.get(pipelineId) ?? Promise.resolve();
     const run = previous.catch(() => undefined).then(operation);
-    operationChains.set(pipelineId, run.then(() => undefined, () => undefined));
+    const settled = run.then(() => undefined, () => undefined).then(() => {
+      // Whoever came after this one has put its own entry here.
+      if (operationChains.get(pipelineId) === settled) operationChains.delete(pipelineId);
+    });
+    operationChains.set(pipelineId, settled);
     return run;
   }
 
@@ -38,12 +42,12 @@ export function createRunQueue(run: DriverParts): RunQueuePart {
     });
   }
 
-  async function resolveSettings(): Promise<HandoffDriverSettings> {
+  async function resolveSettings(projectId: string): Promise<HandoffDriverSettings> {
     if (deps.getSettings === undefined) {
       return {};
     }
     try {
-      return await deps.getSettings();
+      return await deps.getSettings(projectId);
     } catch (error) {
       logger.warn("settings", "Handoff settings lookup failed; deterministic defaults used", {
         error: normalizeError(error),

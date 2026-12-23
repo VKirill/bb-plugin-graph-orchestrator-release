@@ -1,19 +1,51 @@
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vitest/config";
+import { defineConfig, type Plugin } from "vitest/config";
+import { directImports } from "./tests/support/direct-imports.ts";
+
+const root = path.dirname(fileURLToPath(import.meta.url));
+const testsWith = (pattern: RegExp): string[] => readdirSync(path.join(root, "tests"))
+  .filter((file) => /\.test\.tsx?$/.test(file) && pattern.test(readFileSync(path.join(root, "tests", file), "utf8")))
+  .map((file) => "tests/" + file);
+
+/** They replace modules, the clock or the environment. The next file in the same process would inherit that. */
+const ALONE = testsWith(/\bvi\.(?:mock|doMock|hoisted|stubGlobal|stubEnv|useFakeTimers)\(|@vitest-environment|process\.env(?:\.\w+|\[\w+\]) = |delete process\.env/);
+
+/** They read files of the project as text. No import tells that, so `--changed` has to be told: any change may be theirs. */
+const READ_THE_PROJECT = testsWith(/__dirname|import\.meta\.dirname|process\.cwd\(\)|(?:readFile|readdir|exists|stat|copyFile)Sync\((?:path\.resolve\()?"(?!\/)|new URL\("\.\./);
+const changedForReaders: Plugin = {
+  name: "graph-orchestrator:changed-for-readers",
+  configureVitest({ vitest }) {
+    const find = vitest.vcs.findChangedFiles.bind(vitest.vcs);
+    vitest.vcs.findChangedFiles = async (options) => {
+      // A short hash of digits alone arrives as a number, and Vitest then silently looks at what is not committed.
+      if (typeof (options.changedSince as unknown) === "number") throw new Error("--changed " + String(options.changedSince) + " is read as a number. Write the whole hash of the commit.");
+      const changed = await find(options);
+      return changed.length === 0 ? changed : [...changed, ...READ_THE_PROJECT.map((file) => path.join(root, file))];
+    };
+  },
+};
 
 export default defineConfig({
+  plugins: [directImports(root), changedForReaders],
   resolve: {
     alias: {
-      "@": fileURLToPath(new URL(".", import.meta.url)),
+      "@": root,
     },
   },
   test: {
-    include: ["tests/**/*.test.{ts,tsx}"],
-    exclude: ["node_modules/**", "dist/**", "reference/**"],
     globalSetup: ["@get-bb/plugin-sdk/testing/vitest-global-setup"],
+    // Programs and data that tests start or read without importing them.
+    forceRerunTriggers: ["**/package.json", "**/package-lock.json", "**/vitest.config.ts", "**/tests/support/**", "**/tests/fixtures/**", "**/tools/**"],
     // A delivery test starts git some eighty times: 0.8 s on macOS, 5.7 s on an idle Windows with 4 cores, and over
     // 15 s there beside the rest of the suite. A test that hangs still fails.
     testTimeout: process.platform === "win32" ? 45_000 : 15_000,
     silent: "passed-only",
+    projects: [
+      { extends: true, test: { name: "alone", include: ALONE } },
+      // A process for every file loaded nearly the same code 160 times. Sharing it takes a quarter off the whole work.
+      { extends: true, test: { name: "shared", isolate: false, include: ["tests/*.test.{ts,tsx}"], exclude: ALONE } },
+    ],
   },
 });

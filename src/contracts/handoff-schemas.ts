@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MOST_CARDS, MOST_FILES_OF_A_CARD, MOST_PLACES_TO_READ, MOST_POINTS_OF_A_TASK, MOST_TASKS, ownerWordsSchema, parallelWorkersSchema } from "./limits";
 import { livePageSchema, reviewChangeSchema, runRevertSchema, runWorkspaceSchema, startRefSchema, uncommittedChangesModeSchema } from "./run-workspace-schemas";
 
 export const handoffWorkTypeSchema = z.enum([
@@ -111,6 +112,8 @@ export const handoffRoutePlanSchema = z.strictObject({
   reviewers: z.array(z.string().min(1).max(80)).min(1).max(8),
   /** Risk zones of the settings at the start of the run. */
   riskZones: z.array(z.string().min(1)),
+  /** The request reports something that does not work, whatever route it took. */
+  repair: z.boolean().optional(),
   /** The caller sent finished task cards, so no architect and no plan reviewer ran. */
   fromCards: z.boolean().optional(),
 });
@@ -122,6 +125,9 @@ export type HandoffQualityLoopModeInput = z.input<typeof handoffQualityLoopModeS
 
 const LIVE_FIELD =
   "Only when people meet the result on a running site, app or service after delivery: how to see there that it works. Leave it out for libraries, documents and inner changes";
+
+const REPAIRS_FIELD =
+  "true: this repairs something that does not work, so its coder first shows the fault. false: it only adds or changes something";
 
 /** How to see on the running product that a result is there. Green checks before delivery cannot show that. */
 export const handoffLiveSchema = z.strictObject({
@@ -141,13 +147,23 @@ export const handoffWaveTaskSchema = z.strictObject({
   isPilot: z.boolean().optional(),
   workType: handoffWorkTypeSchema.optional(),
   /** Numbered points that must be true at the end; reviewers answer for each one. */
-  doneWhen: z.array(z.string().min(1).max(4500)).max(60).optional(),
+  doneWhen: z.array(z.string().min(1).max(4500)).max(MOST_POINTS_OF_A_TASK).optional(),
   /** Why this task may be larger than the limits of `task-cards.ts`. */
   sizeException: z.string().max(500).optional(),
   live: handoffLiveSchema.optional().describe(LIVE_FIELD),
+  repairs: z.boolean().optional().describe(REPAIRS_FIELD),
 });
 export type HandoffWaveTask = z.input<typeof handoffWaveTaskSchema>;
 export type HandoffWaveTaskInput = z.input<typeof handoffWaveTaskSchema>;
+
+/**
+ * A task as an agent or a caller hands it in. A space around an id would make it another task than the one its points and
+ * its findings are answered for. What is stored already is read as it is.
+ */
+export const plannedWaveTaskSchema = handoffWaveTaskSchema.extend({
+  nodeId: z.string().trim().min(1).max(160),
+  dependsOn: z.array(z.string().trim().min(1).max(160)).max(200),
+});
 
 /** Tasks that left a run because their findings stayed open; the run delivers the others without them. */
 export const handoffSetAsideSchema = z.strictObject({
@@ -171,15 +187,16 @@ export const handoffTaskCardSchema = z.strictObject({
   doneWhen: z.array(z.strictObject({
     text: z.string().min(1).max(2000).describe("What is true at the end"),
     check: z.string().max(2000).optional().describe("Command that proves it; leave it out when a reviewer has to look"),
-  })).min(1).max(60).describe("1-5 points"),
-  files: z.array(z.string().min(1).max(500)).max(200).default([]).describe("Existing files to change, tests included; at most 5 together with newFiles, no patterns. The coder edits no others. Two cards may name the same file: they then run one after another without dependsOn"),
-  newFiles: z.array(z.string().min(1).max(500)).max(200).default([]).describe("Files this card creates"),
-  readFirst: z.array(z.string().min(1).max(500)).max(20).default([]).describe("Places to read before coding, also outside files: path:line and symbol"),
+  })).min(1).max(MOST_POINTS_OF_A_TASK).describe("1-5 points"),
+  files: z.array(z.string().min(1).max(500)).max(MOST_FILES_OF_A_CARD).default([]).describe("Existing files to change, tests included; at most 5 together with newFiles, no patterns. The coder edits no others. Two cards may name the same file: they then run one after another without dependsOn"),
+  newFiles: z.array(z.string().min(1).max(500)).max(MOST_FILES_OF_A_CARD).default([]).describe("Files this card creates"),
+  readFirst: z.array(z.string().min(1).max(500)).max(MOST_PLACES_TO_READ).default([]).describe("Places to read before coding, also outside files: path:line and symbol"),
   doNot: z.array(z.string().min(1).max(1000)).max(20).default([]).describe("Limits of the request that matter for this card; its coder does not see the others"),
   dependsOn: z.array(z.string().min(1).max(40)).max(60).default([]).describe("Ids of cards whose result this one needs, not of cards that only touch the same file"),
   sizeException: z.string().max(500).optional().describe("Only when the card cannot be split, for example one rename in 12 files: the reason"),
   workType: handoffWorkTypeSchema.optional().describe("Only when it differs from the workType of the call"),
   live: handoffLiveSchema.optional().describe(LIVE_FIELD),
+  repairs: z.boolean().optional().describe(REPAIRS_FIELD + ". Left out, a card repairs when routeKind is fix"),
 });
 export type HandoffTaskCard = z.infer<typeof handoffTaskCardSchema>;
 
@@ -194,10 +211,19 @@ export const handoffStartPipelineInputSchema = z.strictObject({
   workType: handoffWorkTypeSchema.default("backend"),
   title: z.string().min(1).max(240),
   goal: z.string().min(1).max(12000).describe(
-    "The whole request: result, done-when points, known source files with paths, limits. Without cards it is one task and fits 2500 characters; with cards it keeps every point of the request and may be longer. It stays in the history of the project: no passwords, no personal data",
+    "The whole request: result, known source files with paths, limits. Without cards it is one task and fits 2500 characters; with cards it keeps every point of the request and may be longer. It stays in the history of the project: no passwords, no personal data",
+  ),
+  /** The measure of the plan and of the result where the goal says less or something else. */
+  ownerWords: ownerWordsSchema.optional(),
+  doneWhen: handoffTaskCardSchema.shape.doneWhen.max(5).optional().describe(
+    "Only without cards: 1-5 points that must be true at the end. The coder and the reviewer answer each one",
+  ),
+  /** Titles that are alike proved nothing, so only this ties a run to the roadmap. */
+  milestone: z.string().trim().min(1).max(200).optional().describe(
+    "Only when this run completes a milestone of the roadmap: its title as the passport shows it. You are reminded at the end to propose the tick to the owner",
   ),
   /** Several results in one request: one card each. Coders start at once, without an architect. */
-  cards: z.array(handoffTaskCardSchema).min(1).max(60).optional().describe(
+  cards: z.array(handoffTaskCardSchema).min(1).max(MOST_CARDS).optional().describe(
     "Use when the files are known and the request holds several results: one card per result. Every point of the goal belongs to a card. A coder reads only its own card, so repeat there what it must know. Typecheck, lint, tests and build of the whole project run by themselves and need no card",
   ),
   qualityLoopMode: handoffQualityLoopModeSchema.optional(),
@@ -205,10 +231,10 @@ export const handoffStartPipelineInputSchema = z.strictObject({
   coderFixAttempts: z.number().int().min(0).max(10).optional(),
   fixerEscalationAttempts: z.number().int().min(0).max(10).optional(),
   autoEscalateFailures: z.number().int().positive().max(20).optional(),
-  maxParallelWorkers: z.number().int().positive().max(32).optional(),
+  maxParallelWorkers: parallelWorkersSchema.optional(),
   pilotFirstRequired: z.boolean().optional(),
   parallelResearchEnabled: z.boolean().optional(),
-  waveTasks: z.array(handoffWaveTaskSchema).max(200).optional().describe("Older form of cards; use cards"),
+  waveTasks: z.array(plannedWaveTaskSchema).max(MOST_TASKS).optional().describe("Older form of cards; use cards"),
   uncommittedChanges: uncommittedChangesModeSchema.optional().describe(
     "Leave it out first. When the source folder has uncommitted files the start is refused with their list; then repeat the call with include when the task builds on them, or leave when they are other work",
   ),
@@ -230,6 +256,17 @@ export type HandoffLiveCheck = z.infer<typeof handoffLiveCheckSchema>;
 /** One agent may write 1000 characters; several may need something at once, and none of it may be cut off. */
 export const OWNER_NEED_MAX_CHARS = 8000;
 
+/** What the owner answered when a run had stopped. */
+export const handoffOwnerAnswerSchema = z.strictObject({
+  /** What the run had waited for; null when it stopped without a question. */
+  question: z.string().min(1).nullable(),
+  /** No limit here: hiding a secret may lengthen the text, and a run that cannot be read blocks every list of runs. */
+  answer: z.string().min(1),
+  stage: handoffStageSchema,
+  answeredAt: z.number().int().nonnegative(),
+});
+export type HandoffOwnerAnswer = z.infer<typeof handoffOwnerAnswerSchema>;
+
 export const handoffPipelineRecordSchema = z.strictObject({
   pipelineId: z.string().min(1),
   runId: z.string().min(1),
@@ -242,6 +279,9 @@ export const handoffPipelineRecordSchema = z.strictObject({
   workType: handoffWorkTypeSchema.default("backend"),
   title: z.string().min(1),
   goal: z.string().min(1),
+  /** Null when the caller gave none, and for runs stored before v1.20.0. */
+  ownerWords: z.string().min(1).nullable().default(null),
+  milestone: z.string().min(1).nullable().default(null),
   qualityLoopMode: handoffQualityLoopModeSchema,
   maxFixRounds: z.number().int().positive(),
   coderFixAttempts: z.number().int().min(0).max(10).optional(),
@@ -265,6 +305,7 @@ export const handoffPipelineRecordSchema = z.strictObject({
   infrastructureInterruptionCounts: z.record(z.string().min(1), z.number().int().nonnegative()).default({}),
   humanStopReason: handoffHumanStopReasonSchema.nullable().default(null),
   ownerNeed: z.string().min(1).max(OWNER_NEED_MAX_CHARS).nullable().default(null),
+  ownerAnswers: z.array(handoffOwnerAnswerSchema).default([]),
   /** Null for runs stored before v1.11.0 and for texts, documents and research: they keep the fixed stages. */
   routePlan: handoffRoutePlanSchema.nullable().default(null),
   /** Null for runs stored before v1.10.0; they work in the source folder. */
@@ -314,6 +355,8 @@ export const handoffStageThreadRecordSchema = z.strictObject({
   waveTasks: z.array(handoffWaveTaskSchema),
   /** Null when the agent said nothing about it; its wording is then looked at. */
   ownerStop: handoffOwnerStopSchema.nullable().optional(),
+  /** `STAGE_FORM_VERSION` when its chat began; null for chats from before v1.20.0. */
+  formVersion: z.number().int().nonnegative().nullable().optional(),
   error: z.string().nullable(),
   createdAt: z.number().int().nonnegative(),
   updatedAt: z.number().int().nonnegative(),
@@ -361,6 +404,8 @@ export const handoffStartPipelineOutputSchema = z.strictObject({
   /** What the caller should know or do next; always present when the start was refused. */
   message: z.string().min(1).optional(),
   uncommittedFiles: z.array(z.string()).optional(),
+  /** How many there really are: the list holds only the first ones. */
+  uncommittedFileCount: z.number().int().nonnegative().optional(),
 });
 export type HandoffStartPipelineOutput = z.input<typeof handoffStartPipelineOutputSchema>;
 export type HandoffStartPipelineOutputInput = z.input<typeof handoffStartPipelineOutputSchema>;
@@ -419,6 +464,10 @@ export const handoffPauseOrResumeInputSchema = z.strictObject({
   runId: z.string().min(1).max(160),
   /** `continue` repeats stopped checks or starts one more round of work; `advance` accepts the state as it is. */
   action: z.enum(["pause", "resume", "advance", "retry", "continue"]),
+  /** `updatedAt` of the run whose buttons the owner saw. A press is an answer to that state and to no later one. */
+  seenUpdatedAt: z.number().int().nonnegative().optional(),
+  /** What the owner answers to the question of the run, in their own words. The next agent gets it. */
+  answer: z.string().trim().min(1).max(4000).optional(),
 });
 export type HandoffPauseOrResumeInput = z.infer<typeof handoffPauseOrResumeInputSchema>;
 export type HandoffPauseOrResumeCallInput = z.input<typeof handoffPauseOrResumeInputSchema>;

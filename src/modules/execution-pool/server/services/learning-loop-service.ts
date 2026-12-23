@@ -1,3 +1,8 @@
+import type { AiFactoryConfig } from "@/src/contracts/ai-factory-config";
+import { OWN_RULES_PAGE, RUN_RULES_FILE, RUN_STRUCTURE_FILE } from "@/src/contracts/run-workspace-schemas";
+import { notesFolderOf } from "../../models/project-notes";
+import type { ProjectStructureText } from "../../models/project-structure";
+import type { DistillerSourceKind } from "@/src/contracts/distiller-schemas";
 import type { StageResult } from "@/src/contracts/stage-result-schemas";
 import type {
   HandoffPipelineRecord,
@@ -7,11 +12,10 @@ import { PAGES_CHANGED, PAGE_WRITE_ATTEMPTS } from "@/src/contracts/pm-schemas";
 import {
   buildPostmortemPatchArtifact,
   collectResolvedFixEpisodes,
-  composeProjectContext,
   cutLesson,
-  markRoadmapMilestoneDoneIfMatched,
   updateInFlightWikiAfterDelivery,
   type GitDeliveryReceipt,
+  type RulesText,
 } from "@/src/modules/execution-pool";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
 
@@ -45,7 +49,7 @@ export interface LearningLoopDistillerPort {
     runId: string;
     nodeId: string;
     role: string;
-    outcome: "pass" | "fail";
+    sourceKind: DistillerSourceKind;
     routeKind?: "feature" | "fix" | "docs" | "research";
     summary: string;
     defectCategory?: string;
@@ -63,10 +67,11 @@ export interface LearningLoopPmHostPort {
     options: { hostId: string; timeoutMs?: number },
   ): Promise<{
     rulesMarkdown?: string | null;
+    architectureMarkdown?: string | null;
+    aiFactoryArchitectureMarkdown?: string | null;
+    aiFactoryConfig?: AiFactoryConfig | null;
     inFlightMarkdown?: string | null;
-    roadmapMarkdown?: string | null;
-    projectLocalSkills?: string[];
-    packageJsonRaw?: string | null;
+    aiFactoryRules?: RulesText[];
   }>;
   writePmPlanningArtifacts(
     input: {
@@ -100,15 +105,18 @@ export interface RecordRunLearningResult {
 }
 
 export interface ProjectWarmup {
-  /** RULES.md as it is on disk; composeProjectContext decides how much of it fits. */
-  rulesMarkdown: string | null;
+  /** As they are on disk; composeProjectContext decides how much of them fits. */
+  rules: RulesText[];
+  /** All of them in one file, when the agents work in a copy. */
+  wholeRules: string | null;
   deadEnds: string | null;
+  /** How the project describes the layout of its code. */
+  structure: ProjectStructureText | null;
 }
 
 export interface LearningLoopService {
   readProjectWarmup(pipeline: HandoffPipelineRecord): Promise<ProjectWarmup>;
   recordRunLearningAndSyncWiki(input: RecordRunLearningInput): Promise<RecordRunLearningResult>;
-  buildProjectWarmupContext(pipeline: HandoffPipelineRecord): Promise<string | null>;
 }
 
 export function createLearningLoopService(deps: LearningLoopServiceDeps): LearningLoopService {
@@ -171,7 +179,7 @@ export function createLearningLoopService(deps: LearningLoopServiceDeps): Learni
           runId: pipeline.runId,
           nodeId: fix.stageName,
           role: fix.stageName,
-          outcome: "fail",
+          sourceKind: "review_return",
           routeKind: pipeline.routeKind,
           summary: patch.preventionRule,
           defectCategory: fix.stageName === "recovery_architect" ? "loop_recovery" : "review_blocker",
@@ -198,7 +206,7 @@ export function createLearningLoopService(deps: LearningLoopServiceDeps): Learni
         runId: pipeline.runId,
         nodeId: "terminal",
         role: "orchestrator",
-        outcome,
+        sourceKind: outcome === "pass" ? "run_pass" : "run_fail",
         routeKind: pipeline.routeKind,
         summary: pipeline.error ?? `${pipeline.title} completed cleanly.`,
       });
@@ -227,11 +235,6 @@ export function createLearningLoopService(deps: LearningLoopServiceDeps): Learni
           }),
           basedOn: inFlight,
         });
-        const roadmap = grounding.roadmapMarkdown ?? null;
-        const roadmapMatch = markRoadmapMilestoneDoneIfMatched(roadmap, pipeline.title);
-        if (roadmapMatch.updated && roadmapMatch.content !== null) {
-          pages.push({ relPath: ".orchestrator/wiki/ROADMAP.md", content: roadmapMatch.content, basedOn: roadmap });
-        }
       }
       const files = [...patchFiles, ...pages];
       if (files.length === 0) return null;
@@ -247,7 +250,7 @@ export function createLearningLoopService(deps: LearningLoopServiceDeps): Learni
       return null;
     };
 
-    // Update IN-FLIGHT.md, ROADMAP.md and write patch files inside bound workspace.
+    // Update IN-FLIGHT.md and write patch files inside bound workspace.
     // RULES.md goes to every agent, so a lesson enters it only after the owner's yes, never from here.
     // Not for a run with its own copy: the copy is delivered or gone by now, and edits in the source
     // folder would be uncommitted changes in the way of the next run. Lessons stay in the database.
@@ -273,7 +276,7 @@ export function createLearningLoopService(deps: LearningLoopServiceDeps): Learni
   }
 
   async function readProjectWarmup(pipeline: HandoffPipelineRecord): Promise<ProjectWarmup> {
-    const warmup: ProjectWarmup = { rulesMarkdown: null, deadEnds: null };
+    const warmup: ProjectWarmup = { rules: [], wholeRules: null, deadEnds: null, structure: null };
 
     // 1. Recent Dead-Ends from episodic memory-hub
     try {
@@ -289,18 +292,31 @@ export function createLearningLoopService(deps: LearningLoopServiceDeps): Learni
       // Best-effort dead-end recall.
     }
 
-    // 2. Standing RULES.md + project-local .agents/skills/ inventory
-    if (pipeline.workspaceRoot !== null && pipeline.hostId !== null) {
+    // 2. The standing rules and the layout of the code
+    const folder = notesFolderOf(pipeline);
+    if (folder !== null && pipeline.hostId !== null) {
       try {
         const grounding = await deps.pmHost.inspectRepoGrounding(
           {
-            workspaceRoot: pipeline.workspaceRoot,
+            workspaceRoot: folder,
             maxFiles: 120,
             disableAstGrep: true,
           },
           { hostId: pipeline.hostId, timeoutMs: 12000 },
         );
-        warmup.rulesMarkdown = grounding.rulesMarkdown ?? null;
+        const isOwnCopy = pipeline.runWorkspace?.mode === "own";
+        warmup.rules = [...(grounding.aiFactoryRules ?? []), ...(grounding.rulesMarkdown ? [{ file: OWN_RULES_PAGE, markdown: grounding.rulesMarkdown }] : [])];
+        warmup.wholeRules = isOwnCopy ? RUN_RULES_FILE : null;
+        const described = grounding.aiFactoryArchitectureMarkdown ?? null;
+        const ownPage = grounding.architectureMarkdown ?? null;
+        // A run with a copy of its own finds the text there, also when git does not know it.
+        if (described !== null) {
+          const file = isOwnCopy ? RUN_STRUCTURE_FILE
+            : grounding.aiFactoryConfig?.paths.architecture ?? ".ai-factory/ARCHITECTURE.md";
+          warmup.structure = { markdown: described, file };
+        } else if (ownPage !== null) {
+          warmup.structure = { markdown: ownPage, file: ".orchestrator/wiki/ARCHITECTURE.md" };
+        }
       } catch {
         // Best-effort workspace warmup.
       }
@@ -309,14 +325,8 @@ export function createLearningLoopService(deps: LearningLoopServiceDeps): Learni
     return warmup;
   }
 
-  async function buildProjectWarmupContext(pipeline: HandoffPipelineRecord): Promise<string | null> {
-    const { rulesMarkdown, deadEnds } = await readProjectWarmup(pipeline);
-    return composeProjectContext({ rulesMarkdown, sections: [deadEnds] }, Number.POSITIVE_INFINITY);
-  }
-
   return {
     readProjectWarmup,
     recordRunLearningAndSyncWiki,
-    buildProjectWarmupContext,
   };
 }

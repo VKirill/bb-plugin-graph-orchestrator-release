@@ -4,7 +4,7 @@ import type {
   MemoryEpisodeRecord,
   WikiNodeRecord,
 } from "@/src/contracts/memory-schemas";
-import { computeContractSha } from "@/src/modules/dag-engine";
+import { shaOfContent } from "@/src/shared/content-sha";
 import { scanAndSanitizeMemoryText, wrapInUntrustedMemoryFence } from "./injection-fence";
 
 export const GLOBAL_INVARIANTS_MAX_BYTES = 3072;
@@ -405,9 +405,8 @@ function formatDemotedPointer(demotedIds: readonly string[]): string {
   if (demotedIds.length === 0) {
     return "";
   }
-  const visibleIds = demotedIds.slice(0, 8).map(id =>
-    truncateUtf8Bytes(id.replace(/\s+/g, " ").trim(), DEMOTED_POINTER_ID_MAX_BYTES),
-  );
+  // An identifier is written by the author of the page, so it is as little trusted as the page itself.
+  const visibleIds = demotedIds.slice(0, 8).map(id => collapseInline(id, DEMOTED_POINTER_ID_MAX_BYTES));
   const suffix = demotedIds.length > 8 ? " (+" + String(demotedIds.length - 8) + " more)" : "";
   return truncateUtf8Bytes(
     "Demoted refs (fetch on demand): " + visibleIds.join(", ") + suffix,
@@ -544,7 +543,7 @@ export function compileContextPack(input: CompileContextPackModelInput): Compile
 
   for (let attempt = 0; attempt < candidates.items.length + 20; attempt += 1) {
     const staticSlices = buildStaticSlices(candidates.items, includedKeys);
-    const memoryGenerationSha = computeContractSha({
+    const memoryGenerationSha = shaOfContent({
       version: 1,
       staticSlices,
     });
@@ -584,7 +583,7 @@ export function compileContextPack(input: CompileContextPackModelInput): Compile
     activeSkillStep: "",
     scopedPitfalls: "",
   };
-  const memoryGenerationSha = computeContractSha({
+  const memoryGenerationSha = shaOfContent({
     version: 1,
     staticSlices,
   });

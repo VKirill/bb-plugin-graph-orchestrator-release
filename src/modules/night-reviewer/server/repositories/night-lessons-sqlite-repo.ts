@@ -16,16 +16,7 @@ import {
   type NightRunReviewState,
 } from "@/src/contracts/night-reviewer-schemas";
 import { CORE_BRIDGE_MIGRATION_STATEMENTS } from "@/src/modules/core-bridge/server";
-import { M8_PORTFOLIO_MIGRATION_STATEMENTS } from "@/src/modules/creative-portfolio/server";
-import { DAG_SQLITE_MIGRATION_STATEMENTS } from "@/src/modules/dag-engine/server";
-import {
-  EXECUTION_POOL_MIGRATION_STATEMENTS,
-  HANDOFF_MIGRATION_STATEMENTS,
-  HANDOFF_RESEARCH_FANOUT_MIGRATION_STATEMENTS,
-  HANDOFF_TWO_TIER_MIGRATION_STATEMENTS,
-  HANDOFF_V160_MIGRATION_STATEMENTS,
-} from "@/src/modules/execution-pool/server";
-import { M9_GROWTH_PACKS_MIGRATION_STATEMENTS } from "@/src/modules/growth-packs/server";
+import { HANDOFF_MIGRATION_STATEMENTS, HANDOFF_RESEARCH_FANOUT_MIGRATION_STATEMENTS, HANDOFF_TWO_TIER_MIGRATION_STATEMENTS, HANDOFF_V160_MIGRATION_STATEMENTS } from "@/src/modules/execution-pool/server";
 import {
   DISTILLER_MIGRATION_STATEMENTS,
   MEMORY_HUB_BITEMPORAL_MIGRATION_STATEMENTS,
@@ -33,9 +24,15 @@ import {
   PLAYBOOK_DREAMER_MIGRATION_STATEMENTS,
 } from "@/src/modules/memory-hub/server";
 import { PM_ROOM_MIGRATION_STATEMENTS } from "@/src/modules/pm-room/server";
-import { REVIEW_GATE_MIGRATION_STATEMENTS } from "@/src/modules/review-gate/server";
-import { SPEC_PLANNER_MIGRATION_STATEMENTS } from "@/src/modules/spec-planner/server";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import {
+  DAG_SQLITE_MIGRATION_STATEMENTS,
+  EXECUTION_POOL_MIGRATION_STATEMENTS,
+  M8_PORTFOLIO_MIGRATION_STATEMENTS,
+  M9_GROWTH_PACKS_MIGRATION_STATEMENTS,
+  REVIEW_GATE_MIGRATION_STATEMENTS,
+  SPEC_PLANNER_MIGRATION_STATEMENTS,
+} from "@/src/shared/earlier-tables";
 
 export const NIGHT_REVIEWER_MIGRATION_STATEMENTS: readonly string[] = [
   "CREATE TABLE IF NOT EXISTS night_review_nights (night_id TEXT PRIMARY KEY, status TEXT NOT NULL, model TEXT NOT NULL, started_at INTEGER NOT NULL, completed_at INTEGER, runs_read INTEGER NOT NULL DEFAULT 0, new_lessons INTEGER NOT NULL DEFAULT 0, repeats INTEGER NOT NULL DEFAULT 0, skipped INTEGER NOT NULL DEFAULT 0, skipped_runs_json TEXT NOT NULL DEFAULT '[]', skip_reason TEXT, error TEXT, dry_run INTEGER NOT NULL DEFAULT 0)",
@@ -71,6 +68,14 @@ export const NIGHT_REVIEWER_ALL_MIGRATION_STATEMENTS: readonly string[] = [
   ...HANDOFF_V160_MIGRATION_STATEMENTS,
   ...NIGHT_REVIEWER_MIGRATION_STATEMENTS,
 ];
+
+/** Another night has taken the place of this one, so it may not write any more. */
+export class NightLeaseLostError extends Error {
+  constructor(nightId: string) {
+    super("night is not running any more: " + nightId);
+    this.name = "NightLeaseLostError";
+  }
+}
 
 export interface NightLessonsSqliteRepoOptions {
   db?: Database.Database;
@@ -146,6 +151,7 @@ export interface ListNightLessonsInput {
 export interface NightLessonsSqliteRepo {
   migrate(): void;
   beginNight(input?: BeginNightInput): NightReviewNightSummary;
+  /** Null when the night is not running any more: its end was written by whoever took its place. */
   finishNight(input: FinishNightInput): NightReviewNightSummary | null;
   touchRunningNight(nightId: string, at?: number): boolean;
   reclaimStaleRunningNight(input: ReclaimStaleRunningNightInput): NightReviewNightSummary | null;
@@ -153,6 +159,7 @@ export interface NightLessonsSqliteRepo {
   getRunningNight(): NightReviewNightSummary | null;
   isRunningNightStale(staleBefore: number): boolean;
   getLatestNight(): NightReviewNightSummary | null;
+  /** Throws NightLeaseLostError when the night is not running any more. */
   commitRunReview(input: CommitRunReviewInput): CommitRunReviewResult;
   getRunReviewState(runId: string): NightRunReviewState | null;
   listRunReviewStates(): NightRunReviewState[];
@@ -390,7 +397,7 @@ export function createNightLessonsSqliteRepo(
     return database
       .transaction((): NightReviewNightSummary | null => {
         const existing = readNightRow(database, input.nightId);
-        if (existing === null) return null;
+        if (existing === null || existing.status !== "running") return null;
         const skippedRuns = input.skippedRuns ?? (parseJson(existing.skipped_runs_json) as NightReviewSkippedRun[]);
         database
           .prepare(
@@ -504,9 +511,10 @@ export function createNightLessonsSqliteRepo(
     const database = ensureDb();
     return database
       .transaction((): CommitRunReviewResult => {
-        if (readNightRow(database, input.nightId) === null) {
-          throw new Error("night not found: " + input.nightId);
-        }
+        // Read inside the same transaction as the writing, so nobody can take the night over in between.
+        const night = readNightRow(database, input.nightId);
+        if (night === null) throw new Error("night not found: " + input.nightId);
+        if (night.status !== "running") throw new NightLeaseLostError(input.nightId);
         const now = input.nowMs ?? nowFn();
         const affectedIds = new Set<string>();
         const newIds: string[] = [];

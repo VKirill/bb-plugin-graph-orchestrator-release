@@ -1,6 +1,8 @@
+import { ARCHITECTURE_RULES_FILE, type ArchitectureDecision, type CheckArchitectureHostInput, type CheckArchitectureHostOutput } from "@/src/contracts/architecture-schemas";
 import { randomUUID } from "node:crypto";
 import type { z } from "zod";
 import {
+  FOR_OWNER_FILE,
   PAGES_CHANGED,
   PAGE_WRITE_ATTEMPTS,
   abcOptionIdSchema,
@@ -13,15 +15,16 @@ import {
   pmOnboardProjectInputSchema,
   pmRequestAbcChoiceInputSchema,
   pmSaveIdeaOrMilestoneInputSchema,
+  type ApproveDiscoveryBriefInput,
   type ApproveDiscoveryBriefOutput,
   type DiscoveryBriefCore,
   type DiscoveryBriefDraftInput,
   type DiscoveryBriefRecord,
   type DiscoveryBriefStatus,
   type GroundingReport,
-  type GroundingTier,
   type InspectRepoGroundingHostOutput,
   type PmGetProjectPassportOutput,
+  type ProjectReadiness,
   type PmOnboardProjectOutput,
   type PmPlanningArtifactFileInput,
   type PmRequestAbcChoiceOutput,
@@ -29,43 +32,47 @@ import {
   type WorldModelSnapshot,
 } from "@/src/contracts/pm-schemas";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
-import type { DagRunService } from "@/src/modules/dag-engine/server";
 import type { MemoryHubService } from "@/src/modules/memory-hub/server";
 import {
   ONBOARDING_WIKI_PATHS,
+  addInFlightEntry,
   describeAgentsFile,
   analyzeBrownfieldGrounding,
   appendIdeaMarkdown,
   appendRoadmapMilestoneMarkdown,
-  buildDagRunHandoffFromBrief,
   buildDefaultProjectRulesMarkdown,
-  buildGreenfieldWorldModelSeed,
   buildProjectPassport,
-  classifyProjectMode,
   computeDiscoveryBriefSha,
   decisionRecordCount,
+  describeGrounding,
   evaluateDiscoveryGateG1,
   generateOnboardingArtifacts,
   isWritten,
+  linksStructure,
   parseAdrSummary,
   parseIdeasList,
-  parseInFlightMarkdown,
   parseProductMapMarkdown,
   parseRoadmapMilestones,
-  recommendProjectLocalSkills,
+  refuseDraftChange,
   renderDiscoveryBriefMarkdown,
   renderHtmlScreenSketch,
-  renderInFlightMarkdown,
+  compareWithKeptPage,
+  resolveProjectMode,
   stripBriefAuthorityFields,
+  type DiscoveryBriefSnapshot,
   type InFlightWorkEntry,
+  USUAL_PLACES,
 } from "@/src/modules/pm-room";
+import { redactForProject } from "@/src/shared/redaction";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
 import type { CodeIntelRepo } from "../repositories/code-intel-repo";
 import type { PmHostCaller } from "../repositories/pm-host-client-repo";
 import type { PmSqliteRepo } from "../repositories/pm-sqlite-repo";
+import { resolveProjectPlace, type FoundPlace, type NamedPlace, type ProjectPlace } from "./project-place";
 import type { SettingsService } from "./settings-service";
 
 const RULES_PAGE = ".orchestrator/wiki/RULES.md";
+const NOT_DECIDED_YET: ArchitectureDecision = { choice: "-", because: "-", cost: "-", rejected: ["-"], reconsiderWhen: "-" };
 
 class PagesChangedError extends Error {}
 
@@ -85,7 +92,7 @@ async function untilPagesAreWritten<T>(attempt: () => Promise<T>): Promise<T> {
 /** Names for each page the text it was made from, so that the host does not replace a newer one. */
 function madeFrom(
   inspection: InspectRepoGroundingHostOutput,
-  files: readonly { relPath: string; content: string }[],
+  files: readonly PmPlanningArtifactFileInput[],
 ): PmPlanningArtifactFileInput[] {
   const seen = new Map<string, string | null>([
     [ONBOARDING_WIKI_PATHS.productMap, inspection.productMapMarkdown ?? null],
@@ -94,11 +101,13 @@ function madeFrom(
     [ONBOARDING_WIKI_PATHS.ideas, inspection.ideasMarkdown ?? null],
     [ONBOARDING_WIKI_PATHS.inFlight, inspection.inFlightMarkdown ?? null],
     [RULES_PAGE, inspection.rulesMarkdown ?? null],
+    [ARCHITECTURE_RULES_FILE, inspection.architectureRulesText],
   ]);
-  return files.map(({ relPath, content }) => {
-    // Setup writes a decision record only where none is.
-    const basedOn = relPath.startsWith(ONBOARDING_WIKI_PATHS.decisionsDir + "/") ? null : seen.get(relPath);
-    return basedOn === undefined ? { relPath, content } : { relPath, content, basedOn };
+  return files.map((file) => {
+    if (file.basedOn !== undefined) return file;
+    // Setup writes a new decision record only where none is.
+    const basedOn = file.relPath.startsWith(ONBOARDING_WIKI_PATHS.decisionsDir + "/") ? null : seen.get(file.relPath);
+    return basedOn === undefined ? file : { ...file, basedOn };
   });
 }
 
@@ -135,9 +144,19 @@ export interface PmRoomServiceOptions {
   settingsService: SettingsService;
   codeIntelRepo: CodeIntelRepo;
   memoryHubService: MemoryHubService;
-  dagRunService: DagRunService;
   coreBridgeService: CoreBridgeService;
   callHost: PmHostCaller;
+  /** Compares the code of a project with the rules of its architecture, on its machine. */
+  checkArchitecture: (input: CheckArchitectureHostInput, options: { hostId: string; timeoutMs: number }) => Promise<CheckArchitectureHostOutput>;
+  /**
+   * Whether an approved brief was handed to an autonomous run. Its row in the DAG engine then never ends by itself; the
+   * files of the run count, for as long as it is at work.
+   */
+  isAutonomousRun?: (runId: string) => boolean;
+  /** A run is being prepared on the machine and not stored yet. */
+  isRunStarting?: (runId: string) => boolean;
+  /** Which checks run here by themselves. Without an answer the passport says nothing about them. */
+  readReadiness?: (place: { workspaceRoot: string; hostId: string; signal?: AbortSignal | undefined }) => Promise<ProjectReadiness>;
   /** Files of runs at work outside the DAG engine, for the collision warning. */
   listLiveRunFiles?: (projectId: string) => readonly { runId: string; nodeId: string; ownsPaths: readonly string[] }[];
   logger?: StructuredLogger;
@@ -160,17 +179,21 @@ export interface PmRoomService {
   countPendingDecisions(): number;
 }
 
-interface ResolvedWorkspaceTarget {
-  workspaceRoot: string | null;
-  hostId: string | null;
-}
+/** A brief that was approved always has its run. */
+type ApprovedBrief = DiscoveryBriefRecord & { handoffRunId: string };
 
-function nonEmptyString(value: string | null | undefined): string | null {
-  return typeof value === "string" && value.trim() !== "" ? value : null;
-}
+type InspectedPlace =
+  | (FoundPlace & { inspection: InspectRepoGroundingHostOutput })
+  | { found: false; problem: string };
 
 function errorCode(error: unknown): string {
   return error instanceof Error ? error.name : "unknown";
+}
+
+/** The files of a brief are named by its ID alone, so a draft cannot point one of them at a page of somebody else. */
+function briefFiles(briefId: string): { brief: string; sketch: string } {
+  const folder = ".orchestrator/discovery/" + briefId;
+  return { brief: folder + "/01-discovery-brief.md", sketch: folder + "/sketch.html" };
 }
 
 function directiveText(runId: string, briefId: string): string {
@@ -187,14 +210,12 @@ function approvalFailure(
     reasonCode,
     blockingReasons: [...blockingReasons],
     brief,
-    handoffRun: null,
     directiveText: null,
   };
 }
 
 function approvalSuccess(
   brief: DiscoveryBriefRecord,
-  handoffRun: ApproveDiscoveryBriefOutput["handoffRun"],
   runId: string,
 ): ApproveDiscoveryBriefOutput {
   return {
@@ -202,7 +223,6 @@ function approvalSuccess(
     reasonCode: null,
     blockingReasons: [],
     brief,
-    handoffRun,
     directiveText: directiveText(runId, brief.briefId),
   };
 }
@@ -247,7 +267,13 @@ function briefCore(record: DiscoveryBriefCore): DiscoveryBriefCore {
     sketchRelPath: record.sketchRelPath,
     walkingSkeletonRequired: record.walkingSkeletonRequired,
     targetPaths: [...record.targetPaths],
+    ...(record.ownerWords === undefined ? {} : { ownerWords: record.ownerWords }),
   };
+}
+
+function briefSnapshot(record: DiscoveryBriefSnapshot): DiscoveryBriefSnapshot {
+  const { screens, projectId, workspaceRoot, hostId } = record;
+  return { ...briefCore(record), screens, projectId, workspaceRoot, hostId };
 }
 
 export function createPmRoomService(options: PmRoomServiceOptions): PmRoomService {
@@ -257,123 +283,38 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
   const settingsService = options.settingsService;
   const codeIntelRepo = options.codeIntelRepo;
   const memoryHubService = options.memoryHubService;
-  const dagRunService = options.dagRunService;
   const coreBridgeService = options.coreBridgeService;
-  const callHost = options.callHost;
+  const { callHost, checkArchitecture } = options;
+  const placeOf = (named: NamedPlace) => resolveProjectPlace(coreBridgeService, named);
 
-  async function resolveWorkspaceTarget(input: {
-    projectId?: string;
-    threadId?: string;
-    environmentId?: string;
-    sectionFolderId?: string;
-    workspaceRoot?: string;
-    hostId?: string;
-    signal?: AbortSignal;
-  }): Promise<ResolvedWorkspaceTarget> {
-    let workspaceRoot = nonEmptyString(input.workspaceRoot);
-    let hostId = nonEmptyString(input.hostId);
-    const requestedEnvId = nonEmptyString(input.environmentId);
-    const requestedSectionId = nonEmptyString(input.sectionFolderId);
-
-    if (
-      requestedEnvId !== null &&
-      (workspaceRoot === null || hostId === null) &&
-      typeof coreBridgeService.resolveEnvironmentWorkspace === "function"
-    ) {
-      try {
-        const envWs = await coreBridgeService.resolveEnvironmentWorkspace({
-          environmentId: requestedEnvId,
-          signal: input.signal,
-        });
-        workspaceRoot = workspaceRoot ?? nonEmptyString(envWs.workspacePath);
-        hostId = hostId ?? nonEmptyString(envWs.hostId);
-      } catch {
-        // Environment workspace resolution is best-effort.
-      }
+  /** Looks at the project where it lives. A folder that cannot be read is no empty project. */
+  async function inspectPlace(
+    place: ProjectPlace,
+    signal: AbortSignal | undefined,
+    looks: { astGrep: boolean } = { astGrep: false },
+  ): Promise<InspectedPlace> {
+    if (!place.found) {
+      return place;
     }
-
-    if (
-      requestedSectionId !== null &&
-      input.projectId !== undefined &&
-      (workspaceRoot === null || hostId === null) &&
-      typeof coreBridgeService.resolveProjectWorkspace === "function"
-    ) {
-      try {
-        const sectionWs = await coreBridgeService.resolveProjectWorkspace({
-          projectId: input.projectId,
-          sectionFolderId: requestedSectionId,
-          ...(hostId === null ? {} : { hostId }),
-          signal: input.signal,
-        });
-        workspaceRoot = workspaceRoot ?? nonEmptyString(sectionWs.workspacePath);
-        hostId = hostId ?? nonEmptyString(sectionWs.hostId);
-      } catch {
-        // Section workspace resolution is best-effort.
-      }
-      // If a specific section folder was explicitly requested and couldn't be mapped,
-      // do not fall back to a different section's cached workspace.
-      if (workspaceRoot === null) {
-        return { workspaceRoot: null, hostId: null };
-      }
-    }
-
-    if (input.threadId !== undefined && (workspaceRoot === null || hostId === null)) {
-      const resolved = await coreBridgeService.resolveThreadWorkspace({
-        threadId: input.threadId,
-        signal: input.signal,
-      });
-      workspaceRoot = workspaceRoot ?? nonEmptyString(resolved.workspacePath);
-      hostId = hostId ?? nonEmptyString(resolved.hostId);
-    }
-    if (
-      input.projectId !== undefined &&
-      requestedEnvId === null &&
-      requestedSectionId === null &&
-      (workspaceRoot === null || hostId === null)
-    ) {
-      try {
-        const cached = await coreBridgeService.kvGet<{ workspaceRoot?: string; hostId?: string }>(
-          "pm_onboarded_workspace:" + input.projectId,
-        );
-        workspaceRoot = workspaceRoot ?? nonEmptyString(cached?.workspaceRoot);
-        hostId = hostId ?? nonEmptyString(cached?.hostId);
-      } catch {
-        // KV cache lookup is best-effort.
-      }
-    }
-    if (
-      input.projectId !== undefined &&
-      requestedSectionId === null &&
-      (workspaceRoot === null || hostId === null) &&
-      typeof coreBridgeService.resolveProjectWorkspace === "function"
-    ) {
-      try {
-        const projectWs = await coreBridgeService.resolveProjectWorkspace({
-          projectId: input.projectId,
-          ...(hostId === null ? {} : { hostId }),
-          signal: input.signal,
-        });
-        workspaceRoot = workspaceRoot ?? nonEmptyString(projectWs.workspacePath);
-        hostId = hostId ?? nonEmptyString(projectWs.hostId);
-      } catch {
-        // Project workspace resolution is best-effort.
-      }
-    }
-    if (workspaceRoot === null) {
-      return { workspaceRoot: null, hostId: null };
-    }
-    return { workspaceRoot, hostId: hostId ?? "local" };
+    const inspection = await callHost.inspectRepoGrounding({
+      workspaceRoot: place.workspaceRoot,
+      maxFiles: 500,
+      astGrepCandidates: [],
+      disableAstGrep: !looks.astGrep,
+    }, { hostId: place.hostId, signal });
+    return inspection.unavailable === undefined
+      ? { ...place, inspection }
+      : { found: false, problem: inspection.unavailable };
   }
 
-  async function inspectWorldModel(params: {
-    projectId: string;
-    target: ResolvedWorkspaceTarget;
-    signal?: AbortSignal;
-  }): Promise<WorldModelSnapshot> {
-    const settings = await settingsService.getSettings();
-    if (params.target.workspaceRoot === null) {
+  async function getWorldModel(input: PmGetWorldModelServiceInput): Promise<WorldModelSnapshot> {
+    const { projectId, signal } = input;
+    const settings = await settingsService.getSettings(projectId);
+    const place = await inspectPlace(await placeOf(input), signal);
+    if (!place.found) {
+      logger.info("getWorldModel", "The project could not be read", { projectId, problem: place.problem });
       return {
-        projectId: params.projectId,
+        projectId,
         workspaceRoot: null,
         hostId: null,
         initialized: false,
@@ -387,96 +328,49 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
         syncedAt: nowFn(),
       };
     }
-    const hostId = params.target.hostId ?? "local";
-    const inspection = await callHost.inspectRepoGrounding({
-      workspaceRoot: params.target.workspaceRoot,
-      maxFiles: 500,
-      astGrepCandidates: [],
-      disableAstGrep: true,
-    }, { hostId, signal: params.signal });
     return snapshotFromInspection({
-      projectId: params.projectId,
-      hostId,
-      inspection,
+      projectId,
+      hostId: place.hostId,
+      inspection: place.inspection,
       slopFreeZonePatterns: settings.slopFreeZones,
       nowMs: nowFn(),
     });
   }
 
-  async function getWorldModel(input: PmGetWorldModelServiceInput): Promise<WorldModelSnapshot> {
-    const target = await resolveWorkspaceTarget(input);
-    return inspectWorldModel({
-      projectId: input.projectId,
-      target,
-      signal: input.signal,
-    });
+  async function readinessAt(workspaceRoot: string, hostId: string, signal: AbortSignal | undefined): Promise<ProjectReadiness | null> {
+    return await options.readReadiness?.({ workspaceRoot, hostId, signal }).catch((error: unknown) => {
+      logger.warn("readiness", "The checks of the project could not be read", { workspaceRoot, error: error instanceof Error ? error.message : String(error) });
+      return null;
+    }) ?? null;
   }
 
-  function disconnectedProjectPassport(projectId: string): PmGetProjectPassportOutput {
-    return buildProjectPassport({
-      projectId,
-      connected: false,
-      mode: "unknown",
-      workspaceRoot: null,
-      hostId: null,
-    });
-  }
-
-  function passportModeFromInspection(inspection: InspectRepoGroundingHostOutput): "greenfield" | "brownfield" {
-    const declared = inspection.architectureMarkdown?.match(/^-\s*Mode:\s*(greenfield|brownfield)\s*$/im)?.[1];
-    if (declared === "greenfield" || declared === "brownfield") {
-      return declared;
-    }
-    return classifyProjectMode({
-      hasSourceFiles: inspection.hasSourceFiles,
-      hasPackageOrBuildManifest: inspection.hasPackageOrBuildManifest,
-      productMapExists: inspection.productMapMarkdown !== null,
-    });
-  }
-
-  async function inspectPassportTarget(params: {
-    projectId: string;
-    target: ResolvedWorkspaceTarget;
-    signal?: AbortSignal;
-  }): Promise<PmGetProjectPassportOutput> {
-    if (params.target.workspaceRoot === null || params.target.hostId === null) {
-      return disconnectedProjectPassport(params.projectId);
-    }
-    const hostId = params.target.hostId;
-    let inspection: InspectRepoGroundingHostOutput;
-    try {
-      inspection = await callHost.inspectRepoGrounding({
-        workspaceRoot: params.target.workspaceRoot,
-        maxFiles: 500,
-        astGrepCandidates: [],
-        disableAstGrep: true,
-      }, { hostId, signal: params.signal });
-    } catch (error) {
-      logger.warn("getProjectPassport", "Project passport grounding failed gracefully", {
-        projectId: params.projectId,
-        code: errorCode(error),
-      });
-      return disconnectedProjectPassport(params.projectId);
-    }
-    const mode = passportModeFromInspection(inspection);
-    return buildProjectPassport({
-      projectId: params.projectId,
-      connected: true,
-      mode,
-      workspaceRoot: inspection.canonicalWorkspaceRoot,
-      hostId,
-      inspection,
-    });
+  function disconnectedProjectPassport(projectId: string, problem: string): PmGetProjectPassportOutput {
+    return {
+      ...buildProjectPassport({ projectId, connected: false, mode: "unknown", workspaceRoot: null, hostId: null }),
+      problem,
+    };
   }
 
   async function getProjectPassport(input: PmGetProjectPassportServiceInput): Promise<PmGetProjectPassportOutput> {
     const { signal, ...schemaPayload } = input;
-    const parsed = pmGetProjectPassportInputSchema.parse(schemaPayload);
-    const target = await resolveWorkspaceTarget({ ...parsed, signal });
-    return inspectPassportTarget({
-      projectId: parsed.projectId,
-      target,
-      ...(signal === undefined ? {} : { signal }),
+    const { projectId, ...named } = pmGetProjectPassportInputSchema.parse(schemaPayload);
+    const target = await placeOf({ projectId, ...named, signal });
+    const place = await inspectPlace(target, signal).catch((error: unknown): InspectedPlace => ({
+      found: false,
+      problem: "The machine of the project did not answer: " + (error instanceof Error ? error.message : String(error)),
+    }));
+    if (!place.found) {
+      logger.warn("getProjectPassport", "The project could not be read", { projectId, problem: place.problem });
+      return disconnectedProjectPassport(projectId, place.problem);
+    }
+    return buildProjectPassport({
+      projectId,
+      connected: true,
+      mode: resolveProjectMode(place.inspection),
+      workspaceRoot: place.inspection.canonicalWorkspaceRoot,
+      hostId: place.hostId,
+      inspection: place.inspection,
+      readiness: await readinessAt(place.workspaceRoot, place.hostId, signal),
     });
   }
 
@@ -508,29 +402,19 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
   }
 
   function onboardProject(input: PmOnboardProjectServiceInput): Promise<PmOnboardProjectOutput> {
-    return untilPagesAreWritten(() => onboardOnce(input));
+    const firstLook: { rulesText?: string | null } = {};
+    return untilPagesAreWritten(() => onboardOnce(input, firstLook));
   }
 
-  async function onboardOnce(input: PmOnboardProjectServiceInput): Promise<PmOnboardProjectOutput> {
+  async function onboardOnce(input: PmOnboardProjectServiceInput, firstLook: { rulesText?: string | null }): Promise<PmOnboardProjectOutput> {
     const { signal, ...schemaPayload } = input;
     const parsed = pmOnboardProjectInputSchema.parse(schemaPayload);
-    const target = await resolveWorkspaceTarget({ ...parsed, signal });
-    if (target.workspaceRoot === null || target.hostId === null) {
-      throw new Error("Cannot onboard project because no workspace is bound to the project or thread.");
+    const target = await inspectPlace(await placeOf({ ...parsed, signal }), signal);
+    if (!target.found) {
+      throw new Error("Cannot onboard the project. " + target.problem);
     }
-    const hostId = target.hostId;
-    const inspection = await callHost.inspectRepoGrounding({
-      workspaceRoot: target.workspaceRoot,
-      maxFiles: 500,
-      astGrepCandidates: [],
-      disableAstGrep: true,
-    }, { hostId, signal });
-    const mode = classifyProjectMode({
-      hasSourceFiles: inspection.hasSourceFiles,
-      hasPackageOrBuildManifest: inspection.hasPackageOrBuildManifest,
-      productMapExists: inspection.productMapMarkdown !== null,
-    });
-    const requestedArchitecture = (parsed.targetArchitecture ?? "keep-existing") === "keep-existing" ? null : parsed.targetArchitecture!;
+    const { hostId, inspection } = target;
+    const mode = resolveProjectMode(inspection);
     const artifacts = generateOnboardingArtifacts({
       projectId: parsed.projectId,
       ...(parsed.productTitle === undefined ? {} : { productTitle: parsed.productTitle }),
@@ -538,26 +422,16 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       mode,
       detectedStacks: inspection.detectedStacks,
       entryPoints: inspection.entryPoints,
-      targetArchitecture: parsed.targetArchitecture ?? null,
-      ...(parsed.stranglerRules === undefined ? {} : { stranglerRules: parsed.stranglerRules }),
+      // Only a preview may lack it, and it has to name the files the decision will bring.
+      ...(parsed.architecture === undefined ? {} : { architectureDecision: parsed.architecture.decision ?? NOT_DECIDED_YET }),
       ...(parsed.noGos === undefined ? {} : { noGos: parsed.noGos }),
       importAiFactory: parsed.importAiFactory,
       ...(parsed.initialMilestones === undefined ? {} : { initialMilestones: parsed.initialMilestones }),
       inspection,
-      structureDescribedByAiFactory: parsed.importAiFactory && isWritten(inspection.aiFactoryArchitectureMarkdown) &&
-        requestedArchitecture === null && parsed.stranglerRules === undefined,
       nowMs: nowFn(),
     });
-    const localSkillFiles = recommendProjectLocalSkills(
-      inspection.detectedStacks,
-      inspection.projectLocalSkills ?? [],
-      4,
-    ).map((skill) => ({
-      relPath: skill.relPath,
-      content: skill.content,
-    }));
     const rulesFile =
-      isWritten(inspection.rulesMarkdown)
+      isWritten(inspection.rulesMarkdown) || inspection.aiFactoryRules.length > 0
         ? []
         : [{
             relPath: RULES_PAGE,
@@ -565,32 +439,25 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
               productTitle: parsed.productTitle ?? parsed.projectId,
               detectedStacks: inspection.detectedStacks,
               noGos: parsed.noGos ?? [],
-              targetArchitecture: parsed.targetArchitecture ?? null,
             }),
           }];
-    const onboardingAdrRelPath = ONBOARDING_WIKI_PATHS.decisionsDir + "/ADR-0001-architecture.md";
     // A second setup must not undo what people and agents corrected since the first one.
     const kept = new Set([
       ...(isWritten(inspection.productMapMarkdown) ? [ONBOARDING_WIKI_PATHS.productMap as string] : []),
       ...(isWritten(inspection.architectureMarkdown) ? [ONBOARDING_WIKI_PATHS.architecture] : []),
       ...(artifacts.roadmapKept ? [ONBOARDING_WIKI_PATHS.roadmap] : []),
       ...(isWritten(inspection.ideasMarkdown) ? [ONBOARDING_WIKI_PATHS.ideas] : []),
-      ...(inspection.adrFiles.some((file) => file.relPath === onboardingAdrRelPath) ? [onboardingAdrRelPath] : []),
     ]);
-    const keptProductMap = kept.has(ONBOARDING_WIKI_PATHS.productMap) ? inspection.productMapMarkdown : null;
-    const keptStructure = [
-      kept.has(ONBOARDING_WIKI_PATHS.architecture) ? inspection.architectureMarkdown : null,
-      ...inspection.adrFiles.filter((file) => file.relPath === onboardingAdrRelPath).map((file) => file.content),
-    ].filter(isWritten).join("\n");
-    const notApplied = [
-      ...(keptProductMap === null ? [] : [["primaryGoal", parsed.primaryGoal], ...(parsed.noGos ?? []).map((noGo) => ["noGo", noGo])]
-        .filter(([, value]) => !keptProductMap.includes(value!))),
-      ...(keptStructure === "" ? [] : [
-        ...(requestedArchitecture === null ? [] : [["targetArchitecture", requestedArchitecture]]),
-        ...(parsed.stranglerRules ?? []).map((rule) => ["stranglerRule", rule]),
-      ].filter(([, value]) => !keptStructure.includes(value!))),
-      ...artifacts.unlistedMilestones.map((title) => ["initialMilestone", title]),
-    ].map(([name, value]) => name + ": " + value);
+    // The pages are made anew from what lies there now. The rules come whole from the caller, who has not seen the new ones.
+    if (firstLook.rulesText === undefined) firstLook.rulesText = inspection.architectureRulesText;
+    if (parsed.architecture !== undefined && firstLook.rulesText !== inspection.architectureRulesText) {
+      throw new Error(ARCHITECTURE_RULES_FILE + " changed during the setup, and nothing was written. Read it, put both together and call again.");
+    }
+    // The words for the owner are shown instead of the page agents read, so they may neither promise nor hide anything.
+    const { notOnPage, noGosNotInRequest } = compareWithKeptPage(parsed, kept.has(ONBOARDING_WIKI_PATHS.productMap) ? inspection.productMapMarkdown : null);
+    const isPageAsAsked = notOnPage.length === 0 && noGosNotInRequest.length === 0;
+    const forOwner = isPageAsAsked ? parsed.forOwner : undefined;
+    const places = inspection.aiFactoryConfig?.paths ?? USUAL_PLACES;
     const agentsFile = describeAgentsFile(
       await callHost.inspectProjectRules({ workspaceRoot: target.workspaceRoot }, { hostId, signal }).catch((error: unknown) => {
         logger.warn("onboardProject", "AGENTS.md could not be inspected", {
@@ -599,36 +466,48 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
         return null;
       }),
     );
-    const writeResult = await callHost.writePmPlanningArtifacts({
-      workspaceRoot: target.workspaceRoot,
-      files: madeFrom(inspection, [...artifacts.files.filter((file) => !kept.has(file.relPath)), ...rulesFile, ...localSkillFiles]),
-    }, { hostId, signal });
+    const architecture = parsed.architecture === undefined ? null
+      : await checkArchitecture({ workspacePath: target.workspaceRoot, rules: parsed.architecture.rules }, { hostId, timeoutMs: 70_000 });
+    const files = [
+      ...artifacts.files.filter((file) => !kept.has(file.relPath)), ...rulesFile,
+      ...(parsed.architecture === undefined ? [] : [{ relPath: ARCHITECTURE_RULES_FILE, content: JSON.stringify(parsed.architecture.rules, null, 2) + "\n" }]),
+      ...(forOwner === undefined ? [] : [{ relPath: FOR_OWNER_FILE, content: JSON.stringify(forOwner, null, 2) + "\n" }]),
+    ];
+    // A look at what would happen needs the same answer without the writing.
+    const writeResult = parsed.preview
+      ? { ok: true, reasonCode: null, canonicalWorkspaceRoot: null, writtenFiles: [
+        ...files.map(({ relPath }) => ({ relPath })),
+        // They come with the consent, so a preview has none yet.
+        ...(isPageAsAsked && parsed.architecture !== undefined && parsed.forOwner === undefined ? [{ relPath: FOR_OWNER_FILE }] : []),
+      ] }
+      : await callHost.writePmPlanningArtifacts({ workspaceRoot: target.workspaceRoot, files: madeFrom(inspection, files) }, { hostId, signal });
     if (!writeResult.ok) {
       throw writeProblem("onboarding wiki artifacts", writeResult.reasonCode);
     }
     const canonicalWorkspaceRoot = writeResult.canonicalWorkspaceRoot ?? inspection.canonicalWorkspaceRoot;
-    try {
-      await coreBridgeService.kvSet("pm_onboarded_workspace:" + parsed.projectId, {
+    if (!parsed.preview) {
+      try {
+        await coreBridgeService.kvSet("pm_onboarded_workspace:" + parsed.projectId, {
+          workspaceRoot: canonicalWorkspaceRoot,
+          hostId,
+          onboardedAt: nowFn(),
+        });
+      } catch {
+        // KV cache persistence is best-effort.
+      }
+      await syncOnboardedWikiBestEffort({
+        projectId: parsed.projectId,
         workspaceRoot: canonicalWorkspaceRoot,
         hostId,
-        onboardedAt: nowFn(),
+        ...(signal === undefined ? {} : { signal }),
       });
-    } catch {
-      // KV cache persistence is best-effort.
+      coreBridgeService.publishRealtime("graph-orchestrator", {
+        kind: "project-onboarded",
+        projectId: parsed.projectId,
+        workspaceRoot: canonicalWorkspaceRoot,
+        hostId,
+      });
     }
-    await syncOnboardedWikiBestEffort({
-      projectId: parsed.projectId,
-      workspaceRoot: canonicalWorkspaceRoot,
-      hostId,
-      ...(signal === undefined ? {} : { signal }),
-    });
-    coreBridgeService.publishRealtime("graph-orchestrator", {
-      kind: "project-onboarded",
-      projectId: parsed.projectId,
-      workspaceRoot: canonicalWorkspaceRoot,
-      hostId,
-    });
-    const starterWritten = writeResult.writtenFiles.some((file) => file.relPath === onboardingAdrRelPath);
     const passport = buildProjectPassport({
       projectId: parsed.projectId,
       connected: true,
@@ -644,9 +523,23 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       aiFactoryDescriptionMarkdown: inspection.aiFactoryDescriptionMarkdown,
       aiFactoryArchitectureMarkdown: inspection.aiFactoryArchitectureMarkdown,
       aiFactoryRoadmapMarkdown: inspection.aiFactoryRoadmapMarkdown,
-      adrCount: decisionRecordCount(inspection) + (starterWritten ? 1 : 0),
+      aiFactoryPaths: inspection.aiFactoryConfig?.paths,
+      adrCount: decisionRecordCount(inspection) + (parsed.architecture === undefined ? 0 : 1),
+      readiness: await readinessAt(target.workspaceRoot, hostId, signal),
+      forOwner: forOwner ?? inspection.forOwner,
     });
-    logger.info("onboardProject", "Project onboarding artifacts written", {
+    const notApplied = [
+      ...notOnPage,
+      ...(parsed.forOwner === undefined || isPageAsAsked ? [] : [
+        "forOwner: not written, because " + ONBOARDING_WIKI_PATHS.productMap + " says something else than this call" +
+          (noGosNotInRequest.length === 0 ? "" : "; it also forbids: " + noGosNotInRequest.join("; ")) + ". Settle with the owner what holds, make page and call the same, and call again",
+      ]),
+      ...artifacts.unlistedMilestones.map((title) => "initialMilestone: " + title),
+      // Somebody may have written into it, so only the owner decides about it.
+      ...(parsed.architecture !== undefined && isWritten(inspection.architectureMarkdown) && !linksStructure(inspection.architectureMarkdown, places)
+        ? [ONBOARDING_WIKI_PATHS.architecture + " describes the layout by itself. Offer to keep only a link to " + places.architecture + " there"] : []),
+    ];
+    logger.info("onboardProject", parsed.preview ? "Project setup looked at" : "Project onboarding artifacts written", {
       projectId: parsed.projectId,
       mode,
       importedFromAiFactory: artifacts.importedFromAiFactory,
@@ -659,6 +552,8 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       workspaceRoot: canonicalWorkspaceRoot,
       hostId,
       writtenFiles: writeResult.writtenFiles.map((file) => file.relPath),
+      preview: parsed.preview,
+      architecture,
       keptFiles: [...kept],
       notApplied,
       agentsFile,
@@ -687,17 +582,11 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
   async function saveIdeaOrMilestoneOnce(input: PmSaveIdeaOrMilestoneServiceInput): Promise<PmSaveIdeaOrMilestoneOutput> {
     const { signal, ...schemaPayload } = input;
     const parsed = pmSaveIdeaOrMilestoneInputSchema.parse(schemaPayload);
-    const target = await resolveWorkspaceTarget({ ...parsed, signal });
-    if (target.workspaceRoot === null || target.hostId === null) {
-      throw new Error("Cannot save an idea or milestone because no workspace is bound to the project or thread.");
+    const target = await inspectPlace(await placeOf({ ...parsed, signal }), signal);
+    if (!target.found) {
+      throw new Error("Cannot save the " + parsed.kind + ". " + target.problem);
     }
-    const hostId = target.hostId;
-    const inspection = await callHost.inspectRepoGrounding({
-      workspaceRoot: target.workspaceRoot,
-      maxFiles: 500,
-      astGrepCandidates: [],
-      disableAstGrep: true,
-    }, { hostId, signal });
+    const { hostId, inspection } = target;
     const nowMs = nowFn();
     const relPath = parsed.kind === "idea" ? ONBOARDING_WIKI_PATHS.ideas : ONBOARDING_WIKI_PATHS.roadmap;
     const content = parsed.kind === "idea"
@@ -710,6 +599,7 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       })
       : appendRoadmapMilestoneMarkdown(inspection.roadmapMarkdown, {
         aiFactoryRoadmapMarkdown: inspection.aiFactoryRoadmapMarkdown,
+        aiFactoryPaths: inspection.aiFactoryConfig?.paths,
         title: parsed.title,
         ...(parsed.summary === undefined ? {} : { summary: parsed.summary }),
         status: milestoneStatusFromInput(parsed.status),
@@ -740,78 +630,61 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     };
   }
 
-  function collectActiveDagNodes(projectId: string): { runId: string; nodeId: string; ownsPaths: readonly string[] }[] {
-    const activeNodes: { runId: string; nodeId: string; ownsPaths: readonly string[] }[] = [];
-    for (const run of dagRunService.listRuns({ projectId, status: "active" })) {
-      const detail = dagRunService.getRun(run.runId);
-      if (detail === null) {
-        continue;
-      }
-      for (const node of detail.nodes) {
-        if (node.status !== "file_closed") {
-          activeNodes.push({ runId: run.runId, nodeId: node.nodeId, ownsPaths: [...node.ownsPaths] });
-        }
-      }
-    }
-    for (const lock of pmSqliteRepo.listActiveInFlightLocks(projectId)) {
-      // Nothing clears a lock when its run ends, so the run decides whether it still counts.
-      if (dagRunService.getRun(lock.runId)?.summary.status !== "active") {
-        continue;
-      }
-      activeNodes.push({ runId: lock.runId, nodeId: lock.lockId, ownsPaths: [...lock.claimedPaths] });
-    }
-    activeNodes.push(...(options.listLiveRunFiles?.(projectId) ?? []));
-    return activeNodes;
+  /** Files that somebody works on already: runs at work, and approved proposals whose run is wanted and not there yet. */
+  function filesAtWork(projectId: string): { runId: string; nodeId: string; ownsPaths: readonly string[] }[] {
+    noteStartedRuns();
+    const wanted = pmSqliteRepo.listBriefs({ projectId, status: "awaiting_approval" }).flatMap(({ startPending, handoffRunId, briefId, targetPaths }) =>
+      startPending === true && handoffRunId !== null ? [{ runId: handoffRunId, nodeId: briefId, ownsPaths: targetPaths }] : []);
+    return [...wanted, ...(options.listLiveRunFiles?.(projectId) ?? [])];
   }
 
   async function groundProject(input: PmGroundProjectServiceInput): Promise<GroundingReport> {
     const { signal, ...schemaPayload } = input;
     const parsed = pmGroundProjectInputSchema.parse(schemaPayload);
-    const target = await resolveWorkspaceTarget({ ...parsed, signal });
-    if (target.workspaceRoot === null) {
-      return {
-        projectId: parsed.projectId,
-        mode: "greenfield",
-        groundingTier: "no-workspace",
-        degraded: true,
-        repowiseAvailable: false,
-        gitnexusAvailable: false,
-        astGrepAvailable: false,
-        detectedStacks: [],
-        entryPoints: [],
-        overlappingFeatures: [],
-        inFlightCollisions: [],
-        slopFreeHits: [],
-        walkingSkeletonRequired: true,
-        inspectedFileCount: 0,
-      };
+    const named = await placeOf({ ...parsed, signal });
+    const unread = (problem: string): GroundingReport => ({
+      projectId: parsed.projectId,
+      mode: "greenfield",
+      groundingTier: "no-workspace",
+      degraded: true,
+      checked: "Nothing of the project was read.",
+      repowiseAvailable: false,
+      gitnexusAvailable: false,
+      astGrepAvailable: false,
+      detectedStacks: [],
+      entryPoints: [],
+      overlappingFeatures: [],
+      inFlightCollisions: [],
+      slopFreeHits: [],
+      walkingSkeletonRequired: true,
+      inspectedFileCount: 0,
+      problem,
+    });
+    if (!named.found) {
+      return unread(named.problem);
     }
 
-    const hostId = target.hostId ?? "local";
-    const settings = await settingsService.getSettings();
-    const query = [parsed.candidateTitle, ...parsed.candidateKeywords].join(" ").trim();
+    const settings = await settingsService.getSettings(parsed.projectId);
     const bearerTokenEnvName = settings.envCatalogBindings.includes("MCP_MESH_TOKEN")
       ? "MCP_MESH_TOKEN"
       : undefined;
     const resolvedBearerToken = bearerTokenEnvName === undefined
       ? null
       : await coreBridgeService.getEnvCatalogSecret(bearerTokenEnvName, signal);
-    const [codeIntel, inspection] = await Promise.all([
-      codeIntelRepo.probeAndQueryCodeIntel({
+    const [codeIntel, target] = await Promise.all([
+      codeIntelRepo.probeCodeIntel({
         repowiseUrl: settings.repowiseUrl,
         gitnexusUrl: settings.gitnexusUrl,
-        query,
         ...(bearerTokenEnvName === undefined ? {} : { bearerTokenEnvName }),
         ...(resolvedBearerToken === null ? {} : { bearerToken: resolvedBearerToken }),
         signal,
       }),
-      callHost.inspectRepoGrounding({
-        workspaceRoot: target.workspaceRoot,
-        maxFiles: 500,
-        astGrepCandidates: [],
-        disableAstGrep: false,
-      }, { hostId, signal }),
+      inspectPlace(named, signal, { astGrep: true }),
     ]);
+    if (!target.found) {
+      return unread(target.problem);
+    }
+    const { hostId, inspection } = target;
 
     const worldModel = snapshotFromInspection({
       projectId: parsed.projectId,
@@ -820,69 +693,22 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       slopFreeZonePatterns: settings.slopFreeZones,
       nowMs: nowFn(),
     });
-    const mode = classifyProjectMode({
-      hasSourceFiles: inspection.hasSourceFiles,
-      hasPackageOrBuildManifest: inspection.hasPackageOrBuildManifest,
-      productMapExists: inspection.productMapMarkdown !== null,
-    });
+    const mode = resolveProjectMode(inspection);
     const analysis = analyzeBrownfieldGrounding({
       candidateTitle: parsed.candidateTitle,
       candidateKeywords: parsed.candidateKeywords,
       candidatePaths: parsed.candidatePaths,
       worldModel,
-      activeDagNodes: collectActiveDagNodes(parsed.projectId),
+      activeDagNodes: filesAtWork(parsed.projectId),
       slopFreeZones: settings.slopFreeZones,
     });
-
-    let groundingTier: GroundingTier;
-    let degraded: boolean;
-    if (codeIntel.repowiseAvailable || codeIntel.gitnexusAvailable) {
-      groundingTier = "code-intel-mcp";
-      degraded = false;
-    } else if (inspection.astGrepAvailable) {
-      groundingTier = "ast-grep-outline";
-      degraded = false;
-    } else {
-      groundingTier = "filesystem-fallback";
-      degraded = true;
-    }
-
-    if (mode === "greenfield" && parsed.seedWorldModel === true) {
-      const seed = buildGreenfieldWorldModelSeed({
-        projectId: parsed.projectId,
-        productTitle: parsed.candidateTitle,
-        primaryGoal: parsed.candidateTitle,
-        stackTags: inspection.detectedStacks,
-        noGos: worldModel.noGos,
-        nowMs: nowFn(),
-      });
-      // Only the product map is known to be missing here; what a person wrote on the other pages stays.
-      const existing = new Set([
-        ...(isWritten(inspection.architectureMarkdown) ? [ONBOARDING_WIKI_PATHS.architecture as string] : []),
-        ...(isWritten(inspection.inFlightMarkdown) ? [ONBOARDING_WIKI_PATHS.inFlight] : []),
-        ...inspection.adrFiles.map((file) => file.relPath),
-      ]);
-      const seedFiles = seed.files.filter((file) => !existing.has(file.relPath));
-      const writeResult = await callHost.writePmPlanningArtifacts({
-        workspaceRoot: target.workspaceRoot,
-        files: madeFrom(inspection, seedFiles),
-      }, { hostId, signal });
-      if (!writeResult.ok) {
-        throw writeProblem("greenfield world-model seed", writeResult.reasonCode);
-      }
-      await memoryHubService.syncProjectWiki({
-        projectId: parsed.projectId,
-        workspaceRoot: writeResult.canonicalWorkspaceRoot ?? target.workspaceRoot,
-        hostId,
-        signal,
-      });
-    }
 
     return {
       projectId: parsed.projectId,
       mode,
-      groundingTier,
-      degraded,
+      groundingTier: "filesystem-fallback",
+      degraded: true,
+      checked: describeGrounding({ ...codeIntel, astGrepAvailable: inspection.astGrepAvailable, fileCount: inspection.inspectedFileCount }),
       repowiseAvailable: codeIntel.repowiseAvailable,
       gitnexusAvailable: codeIntel.gitnexusAvailable,
       astGrepAvailable: inspection.astGrepAvailable,
@@ -905,12 +731,12 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       return;
     }
     const files = [{
-      relPath: record.briefRelPath ?? ".orchestrator/discovery/" + record.briefId + "/01-discovery-brief.md",
+      relPath: briefFiles(record.briefId).brief,
       content: renderDiscoveryBriefMarkdown(record, evaluation),
     }];
-    if (record.touchesUi && record.sketchRelPath !== null) {
+    if (record.touchesUi) {
       files.push({
-        relPath: record.sketchRelPath,
+        relPath: briefFiles(record.briefId).sketch,
         content: renderHtmlScreenSketch({
           briefId: record.briefId,
           title: record.title,
@@ -930,6 +756,28 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     }
   }
 
+  /**
+   * A draft may name no folder and keeps the one it has. When it names one, the machine that holds it is stored beside it.
+   * With screens it needs one: the sketch the owner has to see lies there, and without it the draft can never be approved.
+   */
+  async function draftPlace(
+    named: Pick<DiscoveryBriefDraftInput, "projectId" | "threadId" | "workspaceRoot" | "hostId" | "touchesUi">,
+    stored: DiscoveryBriefRecord | null,
+    signal?: AbortSignal,
+  ): Promise<Pick<DiscoveryBriefRecord, "workspaceRoot" | "hostId">> {
+    const workspaceRoot = named.workspaceRoot ?? null;
+    if (stored !== null && stored.workspaceRoot !== null && (named.hostId ?? stored.hostId) === stored.hostId &&
+      (workspaceRoot ?? stored.workspaceRoot) === stored.workspaceRoot) {
+      return { workspaceRoot: stored.workspaceRoot, hostId: stored.hostId };
+    }
+    const hostId = named.hostId ?? null;
+    if (workspaceRoot === null ? !named.touchesUi : hostId !== null) {
+      return { workspaceRoot, hostId };
+    }
+    const place = await placeOf({ projectId: named.projectId, threadId: named.threadId, workspaceRoot, hostId, signal });
+    return place.found ? { workspaceRoot: place.workspaceRoot, hostId: place.hostId } : { workspaceRoot, hostId };
+  }
+
   async function saveDiscoveryDraft(
     rawInput: Record<string, unknown> | DiscoveryBriefDraftInput,
     opts?: { signal?: AbortSignal },
@@ -942,11 +790,18 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     }
     const parsed = discoveryBriefDraftInputSchema.parse(stripped.sanitized);
     const briefId = parsed.briefId ?? "brief_" + randomUUID();
-    const briefRelPath = ".orchestrator/discovery/" + briefId + "/01-discovery-brief.md";
-    const sketchRelPath = parsed.touchesUi
-      ? (parsed.sketchRelPath ?? ".orchestrator/discovery/" + briefId + "/sketch.html")
-      : null;
-    const core = briefCore({
+    const stored = pmSqliteRepo.getBrief(briefId);
+    // Asked before the files are written too: they lie beside an approved brief.
+    const refusal = refuseDraftChange(stored, { briefId, projectId: parsed.projectId });
+    if (refusal !== null) {
+      throw new Error(refusal);
+    }
+    const place = await draftPlace(parsed, stored, opts?.signal);
+    const sketchRelPath = parsed.touchesUi ? briefFiles(briefId).sketch : null;
+    // A later version of the draft that leaves them out does not take them back.
+    const ownerWords = parsed.ownerWords === undefined ? stored?.ownerWords : redactForProject(parsed.ownerWords);
+    const core = briefSnapshot({
+      ...(ownerWords === undefined ? {} : { ownerWords }),
       title: parsed.title,
       problemStatement: parsed.problemStatement,
       mode: parsed.mode,
@@ -960,6 +815,9 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       sketchRelPath,
       walkingSkeletonRequired: parsed.walkingSkeletonRequired,
       targetPaths: parsed.targetPaths,
+      screens: parsed.screens,
+      projectId: parsed.projectId,
+      ...place,
     });
     const briefSha = computeDiscoveryBriefSha(core);
     const evaluation = evaluateDiscoveryGateG1({
@@ -971,17 +829,13 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     const nowMs = nowFn();
     const record: DiscoveryBriefRecord = {
       ...core,
-      screens: parsed.screens,
       briefId,
-      projectId: parsed.projectId,
-      threadId: parsed.threadId ?? null,
+      threadId: parsed.threadId ?? stored?.threadId ?? null,
       status: "awaiting_approval",
       briefSha,
       approvedBriefSha: null,
       handoffRunId: null,
-      workspaceRoot: parsed.workspaceRoot ?? null,
-      hostId: parsed.hostId ?? null,
-      briefRelPath,
+      briefRelPath: briefFiles(briefId).brief,
       createdAt: nowMs,
       updatedAt: nowMs,
     };
@@ -1006,10 +860,15 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     selectedOptionId: DiscoveryBriefRecord["selectedOptionId"],
     signal?: AbortSignal,
   ): Promise<DiscoveryBriefRecord> {
-    if (selectedOptionId === brief.selectedOptionId || brief.status !== "awaiting_approval") {
+    // The card may have been open for hours. What was approved or rewritten meanwhile is not taken back.
+    const refusal = refuseDraftChange(pmSqliteRepo.getBrief(brief.briefId), brief, brief.briefSha);
+    if (refusal !== null) {
+      throw new Error(refusal);
+    }
+    if (selectedOptionId === brief.selectedOptionId) {
       return brief;
     }
-    const core = briefCore({ ...brief, selectedOptionId });
+    const core = briefSnapshot({ ...brief, selectedOptionId, sketchRelPath: brief.touchesUi ? briefFiles(brief.briefId).sketch : null });
     const evaluation = evaluateDiscoveryGateG1({
       brief: core,
       sketchExistsOnDisk: brief.touchesUi,
@@ -1025,7 +884,7 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       updatedAt: nowFn(),
     };
     await writeDraftArtifacts(updated, evaluation, signal);
-    return pmSqliteRepo.saveBriefDraft(updated);
+    return pmSqliteRepo.saveBriefDraft(updated, brief.briefSha);
   }
 
   async function requestAbcChoice(input: PmRequestAbcChoiceServiceInput): Promise<PmRequestAbcChoiceOutput> {
@@ -1130,73 +989,122 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     }
   }
 
-  interface ApprovedArtifactsParams {
-    brief: DiscoveryBriefRecord;
-    evaluation: ReturnType<typeof evaluateDiscoveryGateG1>;
-    workspaceRoot: string;
-    hostId: string;
-    runId: string;
-    signal?: AbortSignal;
-  }
-
-  function writeApprovedArtifacts(params: ApprovedArtifactsParams): Promise<void> {
-    return untilPagesAreWritten(() => writeApprovedArtifactsOnce(params));
-  }
-
-  async function writeApprovedArtifactsOnce(params: ApprovedArtifactsParams): Promise<void> {
-    const inspection = await callHost.inspectRepoGrounding({
-      workspaceRoot: params.workspaceRoot,
-      maxFiles: 500,
-      astGrepCandidates: [],
-      disableAstGrep: true,
-    }, { hostId: params.hostId, signal: params.signal });
-    const existingEntries = parseInFlightMarkdown(inspection.inFlightMarkdown ?? "");
-    const nextEntry: InFlightWorkEntry = {
-      runId: params.runId,
-      briefId: params.brief.briefId,
-      title: params.brief.title,
-      routeKind: params.brief.routeKind,
-      claimedPaths: [...params.brief.targetPaths],
-      updatedAt: nowFn(),
+  async function writeApprovedArtifactsOnce(brief: ApprovedBrief, signal?: AbortSignal): Promise<void> {
+    if (brief.workspaceRoot === null) {
+      return;
+    }
+    const target = await inspectPlace({ found: true, workspaceRoot: brief.workspaceRoot, hostId: brief.hostId ?? "local" }, signal);
+    if (!target.found) {
+      throw new Error(target.problem);
+    }
+    const nowMs = nowFn();
+    const inFlight: InFlightWorkEntry = {
+      runId: brief.handoffRunId,
+      briefId: brief.briefId,
+      title: brief.title,
+      routeKind: brief.routeKind,
+      claimedPaths: [...brief.targetPaths],
+      updatedAt: nowMs,
     };
-    const inFlightEntries = [
-      ...existingEntries.filter((entry) => entry.runId !== params.runId),
-      nextEntry,
-    ];
-    const approvedBriefMarkdown = renderDiscoveryBriefMarkdown(params.brief, params.evaluation)
-      .replace(/^gate_status: (?:passed|blocked)$/m, "gate_status: approved");
-    const files = [{
-      relPath: params.brief.briefRelPath ?? ".orchestrator/discovery/" + params.brief.briefId + "/01-discovery-brief.md",
-      content: approvedBriefMarkdown,
-    }, {
-      relPath: ".orchestrator/wiki/IN-FLIGHT.md",
-      content: renderInFlightMarkdown(inFlightEntries, {
-        projectId: params.brief.projectId,
-        nowMs: nowFn(),
-      }),
-    }];
+    const approvedBriefMarkdown = renderDiscoveryBriefMarkdown(brief, {
+      passed: true, briefSha: brief.briefSha, blockingReasons: [], strippedAuthorityKeys: [],
+    }).replace(/^gate_status: passed$/m, "gate_status: approved");
     const writeResult = await callHost.writePmPlanningArtifacts({
-      workspaceRoot: params.workspaceRoot,
-      files: madeFrom(inspection, files),
-    }, { hostId: params.hostId, signal: params.signal });
+      workspaceRoot: target.workspaceRoot,
+      files: madeFrom(target.inspection, [{
+        relPath: briefFiles(brief.briefId).brief,
+        content: approvedBriefMarkdown,
+      }, {
+        relPath: ONBOARDING_WIKI_PATHS.inFlight,
+        content: addInFlightEntry(target.inspection.inFlightMarkdown, inFlight, { projectId: brief.projectId, nowMs }),
+      }]),
+    }, { hostId: target.hostId, signal });
     if (!writeResult.ok) {
       throw writeProblem("approved discovery artifacts", writeResult.reasonCode);
     }
   }
 
-  function tryIdempotentApproval(
-    record: DiscoveryBriefRecord,
-    approvedBriefSha: string,
-  ): ApproveDiscoveryBriefOutput | null {
-    if (
-      record.status === "approved" &&
-      record.handoffRunId !== null &&
-      (record.approvedBriefSha === approvedBriefSha || record.briefSha === approvedBriefSha)
-    ) {
-      const detail = dagRunService.getRun(record.handoffRunId);
-      return approvalSuccess(record, detail?.summary ?? null, record.handoffRunId);
+  /**
+   * What follows from an approval: its files and the message to the screens. The approval is stored before, so a machine
+   * that is away does not lose it; approving again comes back here until it is done.
+   */
+  async function finishApproval(brief: ApprovedBrief, signal?: AbortSignal): Promise<ApproveDiscoveryBriefOutput> {
+    if (brief.approvalUnfinished === true) {
+      await untilPagesAreWritten(() => writeApprovedArtifactsOnce(brief, signal)).catch((error: unknown) => {
+        throw new Error("The brief is approved, but its files are not written yet. Approve it again to finish. " +
+          (error instanceof Error ? error.message : String(error)), { cause: error });
+      });
+      if (pmSqliteRepo.finishApproval(brief.briefId) !== null) {
+        coreBridgeService.publishRealtime("graph-orchestrator", {
+          kind: "g1-approved",
+          briefId: brief.briefId,
+          runId: brief.handoffRunId,
+          projectId: brief.projectId,
+        });
+        logger.info("approveDiscoveryBrief", "Discovery brief approved and its files written", {
+          briefId: brief.briefId,
+          handoffRunId: brief.handoffRunId,
+        });
+      }
     }
-    return null;
+    return approvalSuccess(
+      pmSqliteRepo.getBrief(brief.briefId) ?? brief,
+      brief.handoffRunId,
+    );
+  }
+
+  /**
+   * The stored approval, when the owner approves the same once more: the same version, variant and place. The
+   * version from before the approval says nothing about the last two, so a screen that means others gets a refusal.
+   */
+  function alreadyApproved(
+    record: DiscoveryBriefRecord,
+    { approvedBriefSha, selectedOptionId, workspaceRoot, hostId }: ApproveDiscoveryBriefInput,
+  ): ApprovedBrief | null {
+    return record.status === "approved" && record.handoffRunId !== null &&
+      (record.approvedBriefSha === approvedBriefSha || record.briefSha === approvedBriefSha) &&
+      (selectedOptionId === undefined || selectedOptionId === record.selectedOptionId) &&
+      (workspaceRoot === undefined || workspaceRoot === record.workspaceRoot) && (hostId === undefined || hostId === record.hostId)
+      ? { ...record, handoffRunId: record.handoffRunId }
+      : null;
+  }
+
+  async function finishAgain(brief: ApprovedBrief, start: boolean | undefined, signal?: AbortSignal): Promise<ApproveDiscoveryBriefOutput> {
+    // A start takes a while on the machine. What is under way cannot be given up here, so nobody is told that it was.
+    const { handoffRunId: runId } = brief;
+    if (start === false && (options.isRunStarting?.(runId) === true || options.isAutonomousRun?.(runId) === true)) {
+      return approvalFailure("start_in_progress", ["start_in_progress"], brief);
+    }
+    if (start !== undefined && start !== (brief.startPending === true)) {
+      pmSqliteRepo.setStartPending(brief.briefId, start);
+      coreBridgeService.publishRealtime("graph-orchestrator", { kind: "brief-updated", briefId: brief.briefId, projectId: brief.projectId });
+    }
+    return finishApproval(brief, signal);
+  }
+
+  /**
+   * Where the files of an approval go and its run works, stored whole with the approval: a start uses this and nothing
+   * else. It comes from one source: the caller, only as a whole that agrees with the brief, or the brief's chat or project.
+   * It stays open only when nothing was named, nothing is found and no run is to follow.
+   */
+  async function placeOfApproval(
+    brief: DiscoveryBriefRecord,
+    caller: Pick<ApproveDiscoveryBriefInput, "workspaceRoot" | "hostId" | "start">,
+    signal?: AbortSignal,
+  ): Promise<Pick<DiscoveryBriefRecord, "workspaceRoot" | "hostId"> | { problem: string }> {
+    const isOpen = brief.workspaceRoot === null && brief.hostId === null;
+    const named: typeof caller = isOpen || (caller.workspaceRoot !== undefined && caller.hostId !== undefined) ? caller : {};
+    const workspaceRoot = brief.workspaceRoot ?? named.workspaceRoot ?? null;
+    const hostId = brief.hostId ?? named.hostId ?? null;
+    if (workspaceRoot !== null && hostId !== null) {
+      return { workspaceRoot, hostId };
+    }
+    const place = await placeOf({ projectId: brief.projectId, threadId: brief.threadId, workspaceRoot, hostId, signal })
+      .catch((error: unknown): ProjectPlace => ({ found: false, problem: error instanceof Error ? error.message : String(error) }));
+    if (place.found) {
+      return { workspaceRoot: place.workspaceRoot, hostId: place.hostId };
+    }
+    return workspaceRoot === null && hostId === null && caller.start !== true ? { workspaceRoot, hostId } : { problem: place.problem };
   }
 
   async function approveDiscoveryBrief(input: PmApproveDiscoveryBriefServiceInput): Promise<ApproveDiscoveryBriefOutput> {
@@ -1214,13 +1122,13 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       return approvalFailure("brief_not_found", ["brief_not_found"], null);
     }
 
-    const preAwaitReplay = tryIdempotentApproval(brief, parsed.approvedBriefSha);
+    const preAwaitReplay = alreadyApproved(brief, parsed);
     if (preAwaitReplay !== null) {
       logger.info("approveDiscoveryBrief", "Returning idempotent G1 approval replay", {
         briefId: brief.briefId,
         handoffRunId: brief.handoffRunId,
       });
-      return preAwaitReplay;
+      return finishAgain(preAwaitReplay, parsed.start, signal);
     }
 
     if (
@@ -1233,9 +1141,12 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       return approvalFailure("workspace_binding_mismatch", ["workspace_binding_mismatch"], brief);
     }
 
-    const effectiveWorkspaceRoot = brief.workspaceRoot ?? parsed.workspaceRoot ?? null;
-    const effectiveHostId = brief.hostId ?? parsed.hostId ?? "local";
-    const sketchExistsOnDisk = await inspectSketchExists(brief, effectiveWorkspaceRoot, effectiveHostId, signal);
+    const place = await placeOfApproval(brief, parsed, signal);
+    if ("problem" in place) {
+      logger.warn("approveDiscoveryBrief", "The place of a brief is not known", { briefId: brief.briefId, problem: place.problem });
+      return approvalFailure("place_unknown", [place.problem], brief);
+    }
+    const sketchExistsOnDisk = await inspectSketchExists(brief, place.workspaceRoot, place.hostId ?? "local", signal);
 
     // Re-read synchronously after awaiting host I/O so concurrent approvals cannot create orphan DAG runs.
     const latestBrief = pmSqliteRepo.getBrief(parsed.briefId);
@@ -1245,13 +1156,13 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       });
       return approvalFailure("brief_not_found", ["brief_not_found"], null);
     }
-    const postAwaitReplay = tryIdempotentApproval(latestBrief, parsed.approvedBriefSha);
+    const postAwaitReplay = alreadyApproved(latestBrief, parsed);
     if (postAwaitReplay !== null) {
       logger.info("approveDiscoveryBrief", "Concurrent G1 approval resolved via idempotent replay before run creation", {
         briefId: latestBrief.briefId,
         handoffRunId: latestBrief.handoffRunId,
       });
-      return postAwaitReplay;
+      return finishAgain(postAwaitReplay, parsed.start, signal);
     }
     if (latestBrief.status === "approved" || latestBrief.briefSha !== brief.briefSha) {
       logger.warn("approveDiscoveryBrief", "Discovery brief changed concurrently before G1 handoff", {
@@ -1265,22 +1176,19 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       );
     }
 
-    let effectiveBrief = latestBrief;
-    let ownerApprovalSha = parsed.approvedBriefSha;
-    if (parsed.selectedOptionId !== undefined && parsed.selectedOptionId !== latestBrief.selectedOptionId) {
-      if (parsed.approvedBriefSha !== latestBrief.briefSha) {
-        return approvalFailure(
-          "stale_or_mismatched_brief_sha",
-          ["stale_or_mismatched_brief_sha"],
-          latestBrief,
-        );
-      }
-      effectiveBrief = { ...latestBrief, selectedOptionId: parsed.selectedOptionId };
-      ownerApprovalSha = computeDiscoveryBriefSha(briefCore(effectiveBrief));
-    }
+    // The place belongs to what is approved, so a finished approval never looks for another one.
+    const effectiveBrief: DiscoveryBriefRecord = {
+      ...latestBrief,
+      selectedOptionId: parsed.selectedOptionId ?? latestBrief.selectedOptionId,
+      ...place,
+    };
+    // The owner approves the stored version. Its number may stem from an older release, which left the screens out.
+    const ownerApprovalSha = parsed.approvedBriefSha === latestBrief.briefSha
+      ? computeDiscoveryBriefSha(briefSnapshot(effectiveBrief))
+      : parsed.approvedBriefSha;
 
     const evaluation = evaluateDiscoveryGateG1({
-      brief: briefCore(effectiveBrief),
+      brief: briefSnapshot(effectiveBrief),
       sketchExistsOnDisk,
       ownerApproval: {
         approvedByOwner: true,
@@ -1297,66 +1205,48 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       return approvalFailure("g1_gate_blocked", evaluation.blockingReasons, latestBrief);
     }
 
-    const handoffRun = dagRunService.createRun(buildDagRunHandoffFromBrief(effectiveBrief));
+    const handoffRunId = "run_" + randomUUID();
     const updatedBrief: DiscoveryBriefRecord = {
       ...effectiveBrief,
       status: "approved",
       briefSha: evaluation.briefSha,
       approvedBriefSha: parsed.approvedBriefSha,
-      handoffRunId: handoffRun.runId,
+      handoffRunId,
+      approvalUnfinished: true,
+      ...(parsed.start === true ? { startPending: true as const } : {}),
       updatedAt: nowFn(),
     };
     const handoffPersisted = pmSqliteRepo.recordApprovedBriefHandoff({
       briefId: latestBrief.briefId,
       expectedBriefSha: latestBrief.briefSha,
-      handoffRunId: handoffRun.runId,
-      claimedPaths: effectiveBrief.targetPaths,
+      handoffRunId,
       updatedBrief,
     });
 
-    if (handoffPersisted.idempotentReplay) {
-      const replayedBrief = handoffPersisted.brief ?? latestBrief;
-      const replayedRunId = replayedBrief.handoffRunId;
-      const replayedRun = replayedRunId === null ? null : dagRunService.getRun(replayedRunId)?.summary ?? null;
-      return approvalSuccess(replayedBrief, replayedRun, replayedRunId ?? handoffRun.runId);
+    const persisted = handoffPersisted.brief;
+    if (persisted !== null && persisted.handoffRunId !== null && (handoffPersisted.applied || handoffPersisted.idempotentReplay)) {
+      return finishApproval({ ...persisted, handoffRunId: persisted.handoffRunId }, signal);
     }
-    if (!handoffPersisted.applied || handoffPersisted.brief === null) {
-      const reasonCode = handoffPersisted.reasonCode ?? "handoff_persistence_failed";
-      return approvalFailure(reasonCode, [reasonCode], handoffPersisted.brief ?? latestBrief);
-    }
-
-    const persistedBrief = handoffPersisted.brief;
-    if (effectiveWorkspaceRoot !== null) {
-      await writeApprovedArtifacts({
-        brief: persistedBrief,
-        evaluation,
-        workspaceRoot: effectiveWorkspaceRoot,
-        hostId: effectiveHostId,
-        runId: handoffRun.runId,
-        signal,
-      });
-    }
-
-    coreBridgeService.publishRealtime("graph-orchestrator", {
-      kind: "g1-approved",
-      briefId: latestBrief.briefId,
-      runId: handoffRun.runId,
-      projectId: latestBrief.projectId,
-    });
-    logger.info("approveDiscoveryBrief", "Discovery brief G1 approval evaluated", {
-      briefId: latestBrief.briefId,
-      ok: true,
-      handoffRunId: handoffRun.runId,
-      blockingReasons: [],
-    });
-    return approvalSuccess(persistedBrief, handoffRun, handoffRun.runId);
+    const reasonCode = handoffPersisted.reasonCode ?? "handoff_persistence_failed";
+    return approvalFailure(reasonCode, [reasonCode], persisted ?? latestBrief);
   }
 
   function listDiscoveryBriefs(filter?: { projectId?: string; status?: DiscoveryBriefStatus }): DiscoveryBriefRecord[] {
+    noteStartedRuns();
     return pmSqliteRepo.listBriefs(filter);
   }
 
+  /** A wish for a run ends with the run. Whoever started it, the run itself is asked, and once is enough. */
+  function noteStartedRuns(): void {
+    for (const { briefId, startPending, handoffRunId } of pmSqliteRepo.listBriefs({ status: "awaiting_approval" })) {
+      if (startPending === true && handoffRunId !== null && options.isAutonomousRun?.(handoffRunId) === true) {
+        pmSqliteRepo.setStartPending(briefId, false);
+      }
+    }
+  }
+
   function countPendingDecisions(): number {
+    noteStartedRuns();
     return pmSqliteRepo.countPendingDecisions();
   }
 

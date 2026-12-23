@@ -1,4 +1,4 @@
-import type { RouteKind } from "@/src/contracts/dag-schemas";
+import type { RouteKind } from "@/src/contracts/common-schemas";
 import type { WikiProvenance } from "@/src/contracts/memory-schemas";
 import type { AdrSummary } from "@/src/contracts/pm-schemas";
 import { serializeWikiMarkdownPage } from "@/src/modules/memory-hub";
@@ -476,6 +476,47 @@ export function parseInFlightMarkdown(md: string): InFlightWorkEntry[] {
   ];
 }
 
+function renderInFlightEntry(entry: InFlightWorkEntry): string {
+  return [
+    "### Run",
+    "",
+    "- run_id: " + encodeString(entry.runId),
+    "- brief_id: " + encodeNullableString(entry.briefId),
+    "- title: " + encodeString(entry.title),
+    "- route_kind: " + entry.routeKind,
+    "- updated_at: " + String(entry.updatedAt),
+    "- claimed_paths: " + JSON.stringify(entry.claimedPaths),
+  ].join("\n");
+}
+
+const NO_ACTIVE_RUNS = "_No active runs._";
+
+/**
+ * Adds one run to the page and leaves every other line as it is. People write on this page (ADR-017), so it is never
+ * rendered anew from what the parser understands.
+ */
+export function addInFlightEntry(
+  markdown: string | null,
+  entry: InFlightWorkEntry,
+  meta: { projectId: string; nowMs: number },
+): string {
+  if (markdown === null || markdown.trim() === "") {
+    return renderInFlightMarkdown([entry], meta);
+  }
+  if (parseInFlightMarkdown(markdown).some((known) => known.runId === entry.runId)) {
+    return markdown;
+  }
+  const lines = normalizeMarkdown(markdown).split("\n");
+  const heading = lines.findIndex((line) => /^##\s+Active Runs\s*$/i.test(line));
+  if (heading < 0) {
+    return lines.join("\n").trimEnd() + "\n\n## Active Runs\n\n" + renderInFlightEntry(entry) + "\n";
+  }
+  const next = lines.findIndex((line, index) => index > heading && /^#{1,2}\s/.test(line));
+  const section = lines.slice(heading, next < 0 ? lines.length : next).filter((line) => line.trim() !== NO_ACTIVE_RUNS);
+  const rest = next < 0 ? [] : lines.slice(next);
+  return [...lines.slice(0, heading), section.join("\n").trimEnd(), "", renderInFlightEntry(entry), "", ...rest].join("\n");
+}
+
 export function renderInFlightMarkdown(
   entries: readonly InFlightWorkEntry[],
   meta: { projectId?: string; nowMs?: number } = {},
@@ -491,17 +532,8 @@ export function renderInFlightMarkdown(
     }
   }
   const entriesMarkdown = entries.length === 0
-    ? "_No active runs._"
-    : entries.map(entry => [
-      "### Run",
-      "",
-      "- run_id: " + encodeString(entry.runId),
-      "- brief_id: " + encodeNullableString(entry.briefId),
-      "- title: " + encodeString(entry.title),
-      "- route_kind: " + entry.routeKind,
-      "- updated_at: " + String(entry.updatedAt),
-      "- claimed_paths: " + JSON.stringify(entry.claimedPaths),
-    ].join("\n")).join("\n\n");
+    ? NO_ACTIVE_RUNS
+    : entries.map(renderInFlightEntry).join("\n\n");
   const bodyMarkdown = [
     "# In-Flight Work",
     "",
@@ -608,133 +640,5 @@ export function parseAdrSummary(md: string, relPath: string): AdrSummary {
     title,
     status: parseAdrStatus(normalized),
     relPath,
-  };
-}
-
-function renderArchitectureSeedMarkdown(params: {
-  productTitle: string;
-  primaryGoal: string;
-  stackTags: readonly string[];
-  noGos: readonly string[];
-}): string {
-  const stack = params.stackTags.length === 0
-    ? "_Stack not selected yet._"
-    : params.stackTags.map(tag => "- " + tag).join("\n");
-  const noGos = params.noGos.length === 0
-    ? "_No No-Gos recorded yet._"
-    : params.noGos.map(noGo => "- " + noGo).join("\n");
-  return [
-    "# Architecture: " + params.productTitle,
-    "",
-    "## Primary Goal",
-    "",
-    params.primaryGoal,
-    "",
-    "## Initial Stack",
-    "",
-    stack,
-    "",
-    "## Domain Map",
-    "",
-    "- Wave 0 establishes the walking skeleton before domain expansion.",
-    "",
-    "## Path Risk Tiers",
-    "",
-    "- Low risk: documentation, product wiki, and isolated UI copy.",
-    "- High risk: authentication, billing, migrations, and owner instructions.",
-    "",
-    "## No-Gos",
-    "",
-    noGos,
-    "",
-  ].join("\n");
-}
-
-function renderInitialAdrMarkdown(params: {
-  productTitle: string;
-  primaryGoal: string;
-  stackTags: readonly string[];
-}): string {
-  const stack = params.stackTags.length === 0 ? "No stack tags selected yet." : params.stackTags.join(", ");
-  return [
-    "# ADR-0001: Initial stack",
-    "",
-    "- Status: proposed",
-    "",
-    "## Context",
-    "",
-    params.productTitle + " starts as a greenfield product. Primary goal: " + params.primaryGoal,
-    "",
-    "## Decision",
-    "",
-    "Start with the declared initial stack: " + stack + ".",
-    "",
-    "## Consequences",
-    "",
-    "Wave 0 must prove a walking skeleton end to end before parallel feature waves are planned.",
-    "",
-  ].join("\n");
-}
-
-export function buildGreenfieldWorldModelSeed(params: {
-  projectId: string;
-  productTitle: string;
-  primaryGoal: string;
-  stackTags: readonly string[];
-  noGos: readonly string[];
-  nowMs: number;
-}): GreenfieldWorldModelSeed {
-  const productMapMarkdown = renderProductMapMarkdown({
-    projectId: params.projectId,
-    productTitle: params.productTitle,
-    primaryGoal: params.primaryGoal,
-    noGos: params.noGos,
-    nowMs: params.nowMs,
-    sourceRun: "pm-room:greenfield-seed",
-  });
-  const architectureMarkdown = serializeWorldModelPage({
-    canonicalId: "project:" + params.projectId + ":architecture",
-    title: "Architecture: " + params.productTitle,
-    relPath: WORLD_MODEL_PATHS.architecture,
-    entityType: "project",
-    projectId: params.projectId,
-    nowMs: params.nowMs,
-    sourceRun: "pm-room:greenfield-seed",
-    bodyMarkdown: renderArchitectureSeedMarkdown(params),
-  });
-  const initialAdrRelPath = WORLD_MODEL_PATHS.decisionsDir + "/ADR-0001-initial-stack.md";
-  const initialAdrMarkdown = serializeWorldModelPage({
-    canonicalId: "project:" + params.projectId + ":decision-adr-0001-initial-stack",
-    title: "ADR-0001: Initial stack",
-    relPath: initialAdrRelPath,
-    entityType: "decision",
-    projectId: params.projectId,
-    nowMs: params.nowMs,
-    sourceRun: "pm-room:greenfield-seed",
-    bodyMarkdown: renderInitialAdrMarkdown(params),
-  });
-  const inFlightMarkdown = renderInFlightMarkdown([], {
-    projectId: params.projectId,
-    nowMs: params.nowMs,
-  });
-  const files: GreenfieldWorldModelSeedFile[] = [
-    { relPath: WORLD_MODEL_PATHS.productMap, content: productMapMarkdown },
-    { relPath: WORLD_MODEL_PATHS.architecture, content: architectureMarkdown },
-    { relPath: initialAdrRelPath, content: initialAdrMarkdown },
-    { relPath: WORLD_MODEL_PATHS.inFlight, content: inFlightMarkdown },
-  ];
-
-  return {
-    files,
-    productMapMarkdown,
-    architectureMarkdown,
-    initialAdrMarkdown,
-    inFlightMarkdown,
-    walkingSkeletonSlice: {
-      nodeId: "wave0-walking-skeleton",
-      waveIndex: 0,
-      tracer: true,
-      title: "Walking Skeleton: " + params.productTitle,
-    },
   };
 }

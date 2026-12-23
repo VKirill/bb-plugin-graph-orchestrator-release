@@ -1,5 +1,5 @@
 import { handoffWaveTaskSchema, type HandoffTaskCard, type HandoffWaveTask } from "@/src/contracts/handoff-schemas";
-import { CARD_MAX_CHARS, isPathPattern, normalizeRepoPath, repoPathKey } from "./route-plan";
+import { CARD_MAX_CHARS, isPathPattern, leavesProject, normalizeRepoPath, repoPathKey } from "./route-plan";
 
 /** One card is one result that a reviewer can check in one go. */
 export const CARD_MAX_FILES = 5;
@@ -10,11 +10,6 @@ type SizedTask = Pick<HandoffWaveTask, "nodeId" | "prompt" | "ownsPaths" | "done
 
 function filesOf(card: HandoffTaskCard): string[] {
   return [...new Set([...card.files, ...card.newFiles].map(normalizeRepoPath))];
-}
-
-function leavesProject(rawPath: string): boolean {
-  const path = rawPath.trim().replace(/\\/g, "/");
-  return path.startsWith("/") || path.startsWith("~") || /^[A-Za-z]:/.test(path) || path.split("/").includes("..");
 }
 
 function hasException(task: { sizeException?: string | undefined }): boolean {
@@ -59,15 +54,24 @@ export function renderTaskCard(card: HandoffTaskCard): string {
 }
 
 function cardPoints(card: HandoffTaskCard): string[] {
-  return card.doneWhen.map((point, index) =>
-    card.id + "." + String(index + 1) + " " + point.text.trim() +
-    (point.check === undefined || point.check.trim() === "" ? " [a reviewer checks it]" : " [check: " + point.check.trim() + "]"));
+  return pointsOfRequest(card.doneWhen).map((point, index) => card.id + "." + String(index + 1) + " " + point);
+}
+
+/** The points as they were asked for, still without the number of a task. */
+export function pointsOfRequest(points: HandoffTaskCard["doneWhen"]): string[] {
+  return points.map(({ text, check }) =>
+    text.trim() + (check === undefined || check.trim() === "" ? " [a reviewer checks it]" : " [check: " + check.trim() + "]"));
+}
+
+/** The numbers alone, by which a form answers. A form has no space around them, and a plan stored before v1.20.0 may. */
+export function numbersOfPoints(task: Pick<HandoffWaveTask, "nodeId" | "doneWhen">): string[] {
+  return (task.doneWhen ?? []).map((_, index) => task.nodeId.trim() + "." + String(index + 1));
 }
 
 /** The points of a task with their numbers; a plan of the architect comes without them. */
 export function numberedPoints(task: Pick<HandoffWaveTask, "nodeId" | "doneWhen">): string[] {
   return (task.doneWhen ?? []).map((point, index) => {
-    const number = task.nodeId + "." + String(index + 1);
+    const number = numbersOfPoints(task)[index]!;
     return point.startsWith(number + " ") ? point : number + " " + point;
   });
 }
@@ -122,6 +126,7 @@ export function cardsToWaveTasks(cards: readonly HandoffTaskCard[]): HandoffWave
     ...(card.sizeException === undefined ? {} : { sizeException: card.sizeException }),
     ...(card.workType === undefined ? {} : { workType: card.workType }),
     ...(card.live === undefined ? {} : { live: card.live }),
+    ...(card.repairs === undefined ? {} : { repairs: card.repairs }),
   }));
 }
 

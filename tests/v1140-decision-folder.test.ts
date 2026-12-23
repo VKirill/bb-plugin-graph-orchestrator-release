@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { inspectRepoGroundingHostOutputSchema } from "@/src/contracts/pm-schemas";
 import { createCoreBridgeService } from "@/src/modules/core-bridge/server";
-import { createDagRunService, createDagSqliteRepo, createHostClientRepo } from "@/src/modules/dag-engine/server";
 import { createMemoryHubService, createMemorySqliteRepo } from "@/src/modules/memory-hub/server";
 import { parseAdrSummary } from "@/src/modules/pm-room";
 import {
@@ -127,6 +126,7 @@ async function setUpProject() {
   const pmSqliteRepo = createPmSqliteRepo(host.bb);
   pmSqliteRepo.migrate();
   const service = createPmRoomService({
+    checkArchitecture: () => Promise.reject(new Error("nobody asked for the architecture")),
     pmSqliteRepo,
     settingsService: createSettingsService({
       settingsKvRepo: createSettingsKvRepo({ coreBridgeService }),
@@ -138,10 +138,6 @@ async function setUpProject() {
       coreBridgeService,
       callHost: {} as never,
       nowFn: () => 1,
-    }),
-    dagRunService: createDagRunService({
-      sqliteRepo: createDagSqliteRepo(host.bb),
-      hostClientRepo: createHostClientRepo(host.bb),
     }),
     coreBridgeService,
     callHost: {
@@ -208,12 +204,12 @@ describe("project setup beside the project's own records", () => {
     expect(result.worldModel.adrSummaries).toHaveLength(1);
   });
 
-  it("writes the starter record when there are none", async () => {
+  it("invents no record when nobody has decided anything", async () => {
     write("docs/adr/README.md");
 
     const result = await setUpProject();
 
-    expect(result.writtenFiles).toContain(STARTER_ADR);
-    expect(result.passport.adrCount).toBe(1);
+    expect(result.writtenFiles).not.toContain(STARTER_ADR);
+    expect(result.passport.adrCount).toBe(0);
   });
 });

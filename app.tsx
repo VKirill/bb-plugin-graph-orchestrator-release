@@ -1,11 +1,12 @@
 import { definePluginApp } from "@get-bb/plugin-sdk/app";
-import { OrchestratorPage } from "./src/modules/dag-engine/ui";
 import {
   GRAPH_ORCHESTRATOR_NEW_THREAD_ACTION_ID,
   GRAPH_ORCHESTRATOR_SIDEBAR_TAB_ID,
   GraphOrchDirectiveCard,
   GraphThreadHeaderRow,
   GraphThreadRowBadge,
+  MAIN_PAGE,
+  MainPage,
   NewThreadRightSidebarPanel,
   OrchestratorSettingsSection,
   PM_COMPOSER_POPUP_ID,
@@ -23,24 +24,24 @@ export default definePluginApp(app => {
   app.contentScripts.register({ id: "stage-message-format", mount: mountStageMessageFormatter });
   app.slots.navPanel({
     id: "graph-orchestrator",
-    path: "graph-orchestrator",
-    title: "Graph Orchestrator",
+    path: MAIN_PAGE,
+    title: "Граф-оркестратор",
     icon: "Layers",
-    component: OrchestratorPage,
+    component: MainPage,
     experimental_useBadge: usePendingDecisionsBadge,
   });
   app.slots.experimental_tab({
     id: GRAPH_ORCHESTRATOR_SIDEBAR_TAB_ID,
     context: { kind: "thread" },
     availability: "fixed",
-    title: "Graph Orchestrator",
+    title: "Граф-оркестратор",
     icon: "Layers",
     layout: "flush",
     component: ThreadRightSidebarPanel,
   });
   app.slots.experimental_newThreadPanelAction({
     id: GRAPH_ORCHESTRATOR_NEW_THREAD_ACTION_ID,
-    title: "Graph Orchestrator",
+    title: "Граф-оркестратор",
     icon: "Layers",
     layout: "flush",
     component: NewThreadRightSidebarPanel,
@@ -52,7 +53,7 @@ export default definePluginApp(app => {
     experimental_popups: [
       {
         id: PM_COMPOSER_POPUP_ID,
-        label: "Graph Orchestrator controls",
+        label: "Управление граф-оркестратором",
         component: PmComposerControlsPopup,
       },
     ],
@@ -76,8 +77,8 @@ export default definePluginApp(app => {
   app.slots.pendingInteraction({ id: "pm-discovery-choice", component: PmAbcInteractionForm });
   app.slots.settingsSection({
     id: "graph-orchestrator-settings",
-    title: "Graph Orchestrator",
-    description: "Models, quality loops, limits, and VK core hooks.",
+    title: "Граф-оркестратор",
+    description: "Модели, проверки, доставка, память и возможности BB.",
     component: OrchestratorSettingsSection,
   });
 });

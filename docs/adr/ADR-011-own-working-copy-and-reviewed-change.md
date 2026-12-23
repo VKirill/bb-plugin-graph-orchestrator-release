@@ -42,7 +42,7 @@ A reviewer can only judge what it sees, and a delivery can only be trusted when 
 
 The change file records the git tree it was made from. After the last reviewer of a stage, and again right before delivery, the host puts the copy back to that tree when it differs. What was taken out is kept beside the copy in `<copy>.leftovers/`, as files and as a patch, outlives it, and is named in a notice. Nothing is put back while a reviewer works, or when an agent was allowed to edit after the last checks. If this fails, delivery is repeated once and then waits for the owner: no change to the code repairs a folder.
 
-Delivery then commits exactly that tree, not whatever lies in the folder. The commit is remembered in a ref of the copy, so a second attempt after a failed push sends it instead of making another one. Two differences remain possible and are said: the project's own commit hooks may change files, and with automatic commits off the work waits uncommitted and nothing counts as delivered.
+Delivery then commits exactly that tree, not whatever lies in the folder. The commit is remembered in a ref of the copy, so a second attempt after a failed push sends it instead of making another one. The project's own commit hooks may change files; since v1.20.0 the checks then run again on the commit before anything is sent ([ADR-028](ADR-028-a-result-is-proven-in-the-form.md)). With automatic commits off the work waits uncommitted and nothing counts as delivered.
 
 While a run waits for its owner, edits in its copy are the owner's. `advance` is refused with their names (`unchecked_edits`); `continue` has them checked. The same holds when the owner wants to go on without checks the machine cannot run.
 
@@ -102,3 +102,7 @@ Seeded review with the real prompt (one small change with four hidden defects, O
 - Lessons are not written into the source folder during such runs; they stay in the database.
 - Runs stored before `v1.10.0` have no own copy and no change file. They finish in the source folder under the old rules, and nothing is ever put back there.
 - Not measured yet: the effect on the length of real runs.
+
+## Corrected in v1.20.0
+
+Reviewers no longer read in the run's own copy but in a folder beside it, see [ADR-022](ADR-022-independence-is-held-by-the-program.md). A delivery in the owner's folder merges like one from a copy: git builds the merge in its storage and the folder only moves forward.

@@ -9,6 +9,7 @@ import type {
   WikiEntityType,
   WikiProvenance,
 } from "@/src/contracts/memory-schemas";
+import { scanAndSanitizeMemoryText } from "./injection-fence";
 
 export interface WikiFrontmatterParseErrorDetails {
   code: string;
@@ -80,7 +81,9 @@ interface KeyValueSplit {
 }
 
 const wikiIdentifierSchema = z.string().min(1)
-  .refine(value => !/[\u0000-\u001f]/.test(value), "must not contain ASCII control characters");
+  .refine(value => !/[\u0000-\u001f]/.test(value), "must not contain ASCII control characters")
+  // Agents get identifiers as they are, in a search and in a context pack.
+  .refine(value => scanAndSanitizeMemoryText(value).matchedRuleIds.length === 0, "must not contain instructions or role tags");
 
 const wikiOntologyHeaderSchema = z.strictObject({
   canonicalId: wikiIdentifierSchema,
@@ -677,6 +680,12 @@ export function computeGitBlobSha1FromBytes(content: Uint8Array | string): strin
   return hash.digest("hex");
 }
 
+/** Age is no state that can be stored: a page grows old without anybody writing it. Every reading asks again. */
+export function isWikiPageTooOld(provenance: WikiProvenance, atMs: number): boolean {
+  const maxAgeDays = provenance.invalidationRule.maxAgeDays;
+  return maxAgeDays !== null && atMs - provenance.fetchedAt > maxAgeDays * 86_400_000;
+}
+
 export function evaluateWikiPageDrift(params: EvaluateWikiPageDriftParams): WikiDriftEvaluation {
   const finish = (driftStatus: WikiDriftStatus, reasons: string[]): WikiDriftEvaluation => ({
     driftStatus,
@@ -710,8 +719,7 @@ export function evaluateWikiPageDrift(params: EvaluateWikiPageDriftParams): Wiki
     return finish("stale_sha", mismatchedPaths.map(path => "stale_sha:" + path));
   }
 
-  const maxAgeDays = params.provenance.invalidationRule.maxAgeDays;
-  if (maxAgeDays !== null && params.nowMs - params.provenance.fetchedAt > maxAgeDays * 86_400_000) {
+  if (isWikiPageTooOld(params.provenance, params.nowMs)) {
     return finish("stale_ttl", ["stale_ttl:max_age_days_exceeded"]);
   }
 

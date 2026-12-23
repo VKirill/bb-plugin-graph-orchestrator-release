@@ -114,6 +114,7 @@ describe("computeSixHourDedupeKey", () => {
     projectId: "project-alpha",
     routeKind: "fix",
     regime: "skill_gap" as const,
+    sourceKind: "run_fail" as const,
     signature: "Same Failure Signature",
   };
 

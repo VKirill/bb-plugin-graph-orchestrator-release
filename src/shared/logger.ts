@@ -1,3 +1,4 @@
+import { redactForLog } from "./redaction";
 // Structured, zero-dependency logger shared by server, host, and UI contexts.
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
@@ -38,6 +39,8 @@ const SENSITIVE_KEY_PATTERN = /token|key|secret|password|authorization/i;
 
 const NON_SENSITIVE_KEY_NAMES = new Set<string>([
   "threadkey",
+  "stagekey",
+  "stagekeys",
   "collisionkey",
   "primarykey",
   "cachekey",
@@ -114,7 +117,10 @@ function toErrorObject(error: Error): Record<string, unknown> {
 }
 
 function redactDeep(value: unknown, seen: WeakSet<object>): unknown {
-  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+  if (typeof value === "string") {
+    return redactForLog(value);
+  }
+  if (typeof value === "number" || typeof value === "boolean") {
     return value;
   }
   if (typeof value === "undefined" || value === null) {
@@ -204,10 +210,11 @@ export function createLogger(scope: string, options?: LoggerOptions): Structured
   const level = options?.level ?? resolveLogLevel(env);
   const sink = options?.sink ?? defaultSink;
   const shouldEmit = (entryLevel: LogLevel): boolean => LEVEL_RANK[entryLevel] >= LEVEL_RANK[level];
-  const emit = (entryLevel: LogLevel, method: string, message: string, context: unknown): void => {
+  const emit = (entryLevel: LogLevel, method: string, text: string, context: unknown): void => {
     if (!shouldEmit(entryLevel)) {
       return;
     }
+    const message = redactForLog(text);
     const redacted = typeof context === "undefined" ? undefined : redactSensitiveValue(context);
     const entry: LogEntry = {
       level: entryLevel,

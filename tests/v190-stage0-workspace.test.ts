@@ -69,7 +69,6 @@ describe("v1.9.0 Stage-0 workspace resolution", () => {
                 roadmapMarkdown: null,
                 ideasMarkdown: null,
                 rulesMarkdown: null,
-                projectLocalSkills: [],
                 packageJsonRaw: null,
                 aiFactoryDescriptionMarkdown: null,
                 aiFactoryArchitectureMarkdown: null,

@@ -9,7 +9,6 @@ import {
   type HandoffWaveTask,
 } from "@/src/contracts/handoff-schemas";
 import { STAGE_RESULT_TOOL_NAME, stageResultInputSchema, type StageResultInput } from "@/src/contracts/stage-result-schemas";
-import { execSpawnRoleThreadRequestSchema } from "@/src/contracts/execution-schemas";
 import { agentAccessPolicy } from "@/src/modules/core-bridge";
 import { createBbRuntimeRepo } from "@/src/modules/core-bridge/server";
 import {
@@ -23,6 +22,7 @@ import {
   type HandoffPlannerEvent,
 } from "@/src/modules/execution-pool";
 import { createHandoffDriverService, createHandoffSqliteRepo } from "@/src/modules/execution-pool/server";
+import { complete } from "./fixtures/forms";
 
 const LOGIN_BUG = "src/a.ts:3 shows \"CAPTCHA required\" to a user who has just signed in";
 const DATA_BUG = "src/a.ts:9 has a data loss when two people save at once";
@@ -74,11 +74,11 @@ function plan(pipeline: HandoffPipelineRecord, records: HandoffStageThreadRecord
 describe("the form of a stage", () => {
   it("shows each stage only its own fields", () => {
     const fields = (stage: HandoffStage) => Object.keys(stageResultParameters(stage)["properties"] as object);
-    expect(fields("wave_exec")).toEqual(["status", "summary", "blockers", "stopReason", "ownerNeed", "friction", "why"]);
+    expect(fields("wave_exec")).toEqual(["status", "summary", "blockers", "stopReason", "ownerNeed", "friction", "why", "points", "reproduction", "prevention"]);
     expect(fields("spec_architect")).toContain("waveTasks");
     expect(fields("spec_architect")).not.toContain("lane");
     expect(fields("merge_judge")).toContain("lane");
-    expect(fields("review_fanout")).toEqual(["status", "summary", "findings", "stopReason", "ownerNeed", "friction", "decisionRecord"]);
+    expect(fields("review_fanout")).toEqual(["status", "summary", "findings", "stopReason", "ownerNeed", "friction", "points", "decisionRecord"]);
     expect(stageResultParameters("merge_judge")["required"]).toEqual(["status", "summary", "lane"]);
   });
 
@@ -190,7 +190,7 @@ function setup() {
     getSettings: () => ({ coderFixAttempts: 1, fixerEscalationAttempts: 1, parallelResearchEnabled: true }),
   });
   const idle = (thread: number, text: string) => driver.handleThreadIdle({ threadId: "thr-" + String(thread), lastAssistantText: text });
-  const submit = (thread: number, value: unknown) => driver.submitStageResult("thr-" + String(thread), value);
+  const submit = (thread: number, value: unknown) => driver.submitStageResult("thr-" + String(thread), complete(repo, "thr-" + String(thread), value as StageResultInput));
   const stored = (thread: number) => repo.findStageThreadByThreadId("thr-" + String(thread));
   return { db, repo, driver, spawned, idle, submit, stored };
 }
@@ -349,12 +349,13 @@ describe("a run that waited for the owner", () => {
     env.db.close();
   });
 
-  it("starts a new chat when a task is repeated, not the ended one with its old answer", async () => {
+  it("starts a new chat for a task that failed and waited, not the ended one with its old answer", async () => {
     const env = await begin(cards.slice(0, 1));
     await env.end(1, fail(["the shop key is absent"], need));
     await env.driver.pauseOrResume({ runId: "run-form", action: "advance" });
     expect(env.spawned).toHaveLength(2);
-    expect(env.spawned[1]).toMatchObject({ node: "K1", stage: "wave_exec" });
+    // Its edits are in the files already, so it is repaired and does not begin again.
+    expect(env.spawned[1]).toMatchObject({ node: "K1", stage: "fixer" });
     expect(env.spawned[1]!.key).not.toBe(env.spawned[0]!.key);
     env.db.close();
   });
@@ -392,11 +393,5 @@ describe("the limits of an agent", () => {
       expect(agentAccessPolicy(access, true).bbPlugins.names).toContain("graph-orchestrator");
       expect(agentAccessPolicy(access, false).bbPlugins.names).not.toContain("graph-orchestrator");
     }
-  });
-
-  it("keep the stage out of what an agent may ask for", () => {
-    const request = { projectId: "proj-invented", role: "critic", threadKey: "key", title: "Look", prompt: "Look", access: "review" };
-    expect(execSpawnRoleThreadRequestSchema.safeParse(request).success).toBe(true);
-    expect(execSpawnRoleThreadRequestSchema.safeParse({ ...request, stage: "review_fanout" }).success).toBe(false);
   });
 });

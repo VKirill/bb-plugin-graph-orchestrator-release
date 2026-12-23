@@ -1,4 +1,4 @@
-import type { RouteKind } from "@/src/contracts/dag-schemas";
+import type { RouteKind } from "@/src/contracts/common-schemas";
 import type {
   AbcOption,
   AbcOptionId,

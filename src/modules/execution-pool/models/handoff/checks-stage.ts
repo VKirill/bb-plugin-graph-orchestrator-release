@@ -7,7 +7,7 @@ import {
   isMachineFaultBlocker,
 } from "../autonomy-and-feedback";
 import { changeStayedTiny } from "../route-plan";
-import { namesUncheckedParts } from "../stage0-checks";
+import { namesUncheckedParts, ranNoProjectCheck } from "../stage0-checks";
 import {
   completePipelineActions,
   failPipelineActions,
@@ -101,7 +101,8 @@ export function progressStage0Verify(
   }
   if (ok) {
     const summary = event.type === "stage0.completed" ? event.summary : record?.summary;
-    if (mayEndWithoutReview(pipeline, stageThreads, directQuickLoopDelivery) && !namesUncheckedParts(summary)) {
+    if (mayEndWithoutReview(pipeline, stageThreads, directQuickLoopDelivery) &&
+      !namesUncheckedParts(summary) && !ranNoProjectCheck(summary)) {
       return completePipelineActions(
         pipeline,
         "Earned two-way-door quick-loop passed Stage-0 cleanly; delivered without redundant review ceremony.",

@@ -1,12 +1,22 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback } from "react";
 import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import type { ExperimentalBadge } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "@/src/contracts/rpc";
+import { plural } from "./run-words";
+import { useTargetData } from "./target-data";
 
 export { mountStageMessageFormatter } from "./stage-message-formatter";
 export { PM_COMPOSER_POPUP_ID, PmComposerControls, PmComposerControlsPopup } from "./pm-composer-controls";
+export { approvalOf, approvalRefusal, GOAL_MAX_CHARS, goalOfApprovedBrief } from "./approval";
+export { MainPage } from "./main-page";
+export { MAIN_PAGE, type MainPagePlace, placeInMainPage, subPathOf } from "./main-page-links";
+export { type KnownProject, projectName, useKnownProjects } from "./projects";
+export { baseBranchProblem, branchPrefixProblem } from "./branch-name";
 export {
+  composerBelongsTo,
   extractComposerWorkspaceTarget,
+  type ScreenTarget,
+  targetOfScreen,
   type ExtractedComposerWorkspaceTarget,
 } from "./composer-target";
 export {
@@ -34,32 +44,24 @@ export {
 } from "./model-display";
 export { GraphThreadRowBadge, useGraphThreadRowStatuses } from "./thread-row-handoff-badge";
 export { GraphThreadHeaderRow } from "./graph-thread-header-row";
+export { controlsOf, MACHINE_BLOCKER_PREFIX, resultOfControl } from "./run-controls";
+export { planOfRun, RunPlan, wordsOfPoint } from "./run-plan";
+export { placeOfRun, stagesOfRun } from "./run-stages";
+export { RunStop, useRunControl } from "./run-stop";
+export { ProjectChoice, useChosenProject } from "./project-choice";
+export { PROJECT_ALIGN_PROMPT, PROJECT_AUDIT_PROMPT, PROJECT_CONNECT_PROMPT } from "./project-setup-prompts";
+export { useProjectPassport } from "./project-passport";
+export { hasRefusalWords, plural, refusalWords, ROUTE_WORDS, STAGE_WORDS, STATUS_WORDS } from "./run-words";
+export { describeFailure, useAction, useTargetData } from "./target-data";
 export { PmAbcInteractionForm } from "./pm-abc-interaction-form";
 export { OrchestratorSettingsSection } from "./orchestrator-settings-section";
 export { PmWorldModelTab } from "./pm-world-model-tab";
 
 export function usePendingDecisionsBadge(): ExperimentalBadge | null {
   const rpc = useRpc<typeof rpcContract>();
-  const [count, setCount] = useState(0);
-
-  const refresh = useCallback(async () => {
-    try {
-      const status = await rpc.call("status", null);
-      setCount(status.pendingDecisionCount ?? 0);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to load pending PM decision count.";
-      console.warn("[usePendingDecisionsBadge.rpc]", { action: "status", message });
-    }
-  }, [rpc]);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  const handleRealtime = useCallback(() => {
-    void refresh();
-  }, [refresh]);
-  useRealtime("graph-orchestrator", handleRealtime);
+  const { data, refresh } = useTargetData("status", () => rpc.call("status", null), "Не удалось узнать, что ждёт одобрения");
+  const count = data?.pendingDecisionCount ?? 0;
+  useRealtime("graph-orchestrator", useCallback(() => { void refresh(); }, [refresh]));
 
   if (count <= 0) {
     return null;
@@ -67,6 +69,6 @@ export function usePendingDecisionsBadge(): ExperimentalBadge | null {
   return {
     count,
     tone: "warning",
-    label: String(count) + " pending PM decisions",
+    label: plural(count, "предложение ждёт", "предложения ждут", "предложений ждут") + " вашего одобрения",
   };
 }

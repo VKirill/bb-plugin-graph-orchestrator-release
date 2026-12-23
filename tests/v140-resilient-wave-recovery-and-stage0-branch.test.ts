@@ -254,7 +254,7 @@ describe("v1.4.0 resilient wave recovery, partial critic fault-tolerance, and St
 
     const pipeline = makePipeline();
     const specPrompt = buildHierarchicalStagePrompt("spec_architect", pipeline);
-    expect(specPrompt).toContain("Do NOT prescribe manual git worktree creation commands");
+    expect(specPrompt).toContain("Write no git worktree or branch commands into task prompts");
 
     const workerPrompt = buildHierarchicalStagePrompt("wave_exec", pipeline, {
       task: pipeline.waveTasks[1],

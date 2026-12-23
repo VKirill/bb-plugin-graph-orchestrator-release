@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-graph-orchestrator",
-  "version": "1.17.0",
+  "version": "1.20.0",
   "type": "module",
   "description": "BB plugin for cross-project AI PM, compiled Wiki-Graph memory, right-sized 4-route DAG orchestration, and 4-ray cross-model verification.",
   "keywords": [
@@ -24,6 +24,7 @@
     "app.tsx",
     "app.css",
     "src",
+    "skills",
     "README.md",
     "vk-requires.json"
   ],
@@ -47,6 +48,7 @@
   },
   "dependencies": {
     "@get-bb/plugin-sdk": "0.6.255",
+    "yaml": "2.9.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -71,6 +73,7 @@
     "lint": "eslint --max-warnings 0 .",
     "pretest": "npm run lint",
     "test": "vitest run",
+    "test:changed": "vitest run --changed",
     "build": "bb plugin build ."
   },
   "author": "Kirill Vechkasov",

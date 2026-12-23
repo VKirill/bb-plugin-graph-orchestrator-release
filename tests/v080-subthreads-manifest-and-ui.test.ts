@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path, { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { checksOf } from "@/tests/fixtures/project-checks";
 import registerPluginServer from "@/server";
 import {
   buildHierarchicalStagePrompt,
@@ -158,8 +159,8 @@ describe("v0.8.0 subthread nesting, shared environment inheritance, Stage-0 mani
               }
               return { exitCode: 0, timedOut: false, stdoutSnippet: "", stderrSnippet: "" };
             }
+            if (method === "inspectProjectChecks") return { isUnderGit: true, hasCommits: true, ...checksOf(null) };
             if (method === "inspectRepoGrounding") {
-              // Stage-0 check discovery reads package.json through host grounding; a failed read is a blocker.
               return {
                 canonicalWorkspaceRoot: "/workspace/demo-app",
                 hasSourceFiles: true,

@@ -3,10 +3,11 @@ import type { HandoffPipelineRecord, HandoffStageThreadRecord } from "@/src/cont
 import { RUN_PASSPORT_DIR } from "@/src/contracts/run-workspace-schemas";
 import type { PreventionStage, StageResult } from "@/src/contracts/stage-result-schemas";
 import { cardsOfRepair } from "@/src/contracts/stage-keys";
+import { redactForProject } from "@/src/shared/redaction";
+import { roundsReadByTheirAuthor } from "./independent-review";
 import { findingsOfRun } from "./handoff-state-machine";
-import { REPAIRING_STAGES } from "./stage-instructions";
+import { reproductionLines } from "./reproduction";
 import { notedFindings } from "./stage-result";
-import { redactForProject } from "./stage0-checks";
 
 /** Nobody reads a passport until somebody asks why a line is there; then it has to fit on one screen or two. */
 export const RUN_PASSPORT_MAX_BYTES = 3000;
@@ -102,11 +103,16 @@ function render(input: RunPassportInput, room: Room): string {
   const coders = modelsOf(threads, new Set(["wave_exec", "fixer"]));
   const reviewers = modelsOf(threads, new Set(["review_fanout", "merge_judge"]));
 
+  const readByAuthor = roundsReadByTheirAuthor(threads);
+
   const cards = pipeline.waveTasks.flatMap((task) => {
-    const why = threads.filter((thread) => thread.stage === "wave_exec" && thread.nodeId === task.nodeId).map(whyOf).filter(Boolean).at(-1);
+    const coders = threads.filter((thread) => thread.stage === "wave_exec" && thread.nodeId === task.nodeId);
+    const why = coders.map(whyOf).filter(Boolean).at(-1);
+    const fault = coders.flatMap((thread) => reproductionLines(forms.get(thread.threadId)?.reproduction)).at(-1);
     const files = withinProject(task.ownsPaths.slice(0, room.items).join(", "), pipeline) + (task.ownsPaths.length > room.items ? ", …" : "");
     return [
       "- **" + task.nodeId + "** " + short(task.title, room.text) + (files === "" ? "" : " (" + files + ")"),
+      ...(fault === undefined ? [] : ["  - " + short(fault, room.text)]),
       ...(why === undefined ? [] : ["  - Why so: " + short(why, room.text)]),
     ];
   });
@@ -124,7 +130,7 @@ function render(input: RunPassportInput, room: Room): string {
     return why === "" ? [] : ["- Repair" + (cards.length === 0 ? "" : " of " + cards.join(", ")) + ": " + short(why, room.text)];
   });
   const preventions = threads.flatMap((thread) => {
-    const prevention = REPAIRING_STAGES.has(thread.stage) ? forms.get(thread.threadId)?.prevention : undefined;
+    const prevention = forms.get(thread.threadId)?.prevention;
     return prevention === undefined ? [] : ["- " + PREVENTION_LABELS[prevention.stage] + ": " + short(prevention.how, room.text)];
   });
   const findings = findingsOfRun(pipeline, input.stageThreads).map((finding) =>
@@ -141,7 +147,10 @@ function render(input: RunPassportInput, room: Room): string {
       String(Math.max(1, Math.round((nowMs - pipeline.createdAt) / 60000))) + " min, " + pipeline.routeKind,
     ...(workspace?.baseCommit ? ["- Started from: " + (workspace.startBranch ?? "commit") + " " + workspace.baseCommit.slice(0, 12)] : []),
     ...(coders === "" ? [] : ["- Coders: " + coders + (reviewers === "" ? "" : "; reviewers: " + reviewers)]),
+    ...(readByAuthor.length === 0 ? [] : ["- Read only by models of the company that wrote it: " + readByAuthor.join(", ")]),
     ...section("Request", [short(pipeline.goal, room.goal)]),
+    ...section("Answered by the owner", limited((pipeline.ownerAnswers ?? []).map(({ question, answer }) =>
+      "- " + (question === null ? "" : short(question, room.text) + " — ") + short(answer, room.text)), room.items)),
     ...section("Cards", limited(cards, room.items * 2)),
     ...section("Not delivered", limited(left, room.items * 2)),
     ...section("Choices", limited([...plan, ...repairs], room.items)),
@@ -170,6 +179,13 @@ export function renderRunPassport(input: RunPassportInput): string {
   const lines = text.split("\n");
   while (Buffer.byteLength(lines.join("\n") + note) > RUN_PASSPORT_MAX_BYTES) lines.pop();
   return lines.join("\n") + note;
+}
+
+/** What is left for the owner after the delivery, for the end of its message. */
+export function remindersAfterDelivery({ reviewChange, milestone }: Pick<HandoffPipelineRecord, "reviewChange" | "milestone">): string {
+  const settings = reviewChange?.newSettings ?? [];
+  return (settings.length === 0 ? "" : " · the running product needs these new settings: " + settings.join(", ")) +
+    (milestone ? " · this run was to complete the milestone \"" + milestone + "\": propose to the owner to tick it in the roadmap, and do it only after a yes" : "");
 }
 
 /** Why the reviewer of the goal misses a decision record, or null. The last answer counts. */

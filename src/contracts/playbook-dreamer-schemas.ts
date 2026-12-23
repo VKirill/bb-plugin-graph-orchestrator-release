@@ -138,7 +138,8 @@ export const dreamRunRecordSchema = z.strictObject({
   goldenCount: z.number().int().nonnegative(),
   proposalsCreated: z.number().int().nonnegative(),
   tasteAdded: z.number().int().nonnegative(),
-  status: z.enum(["completed", "failed"]),
+  /** Partial: some chats could not be read. Failed: none could, so the counts say nothing about the owner's chats. */
+  status: z.enum(["completed", "partial", "failed"]),
   summary: z.string(),
   startedAt: z.number().int().nonnegative(),
   completedAt: z.number().int().nonnegative(),
@@ -148,6 +149,8 @@ export type DreamRunRecord = z.infer<typeof dreamRunRecordSchema>;
 export const dreamerTranscriptTurnSchema = z.strictObject({
   role: z.enum(["user", "assistant"]),
   text: z.string(),
+  /** The number of the message in its chat, by which BB says who sent it. */
+  seq: z.number().int().nonnegative().optional(),
 });
 export type DreamerTranscriptTurn = z.infer<typeof dreamerTranscriptTurnSchema>;
 

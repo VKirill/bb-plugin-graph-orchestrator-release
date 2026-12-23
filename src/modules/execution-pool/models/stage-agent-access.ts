@@ -1,17 +1,18 @@
 import type { HandoffPipelineRecord, HandoffStage, HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
+import { STAGES_THAT_CHANGE_FILES } from "@/src/contracts/stage-keys";
 import type { AgentAccess } from "@/src/modules/core-bridge";
 
 const REVIEWER_ROLES: ReadonlySet<string> = new Set(["spec-critic", "code-critic", "security-critic", "merge-judge"]);
 const REVIEW_STAGES: ReadonlySet<HandoffStage> = new Set(["review_fanout", "merge_judge"]);
-const CHANGE_STAGES: ReadonlySet<HandoffStage> = new Set(["wave_exec", "fixer", "recovery_architect"]);
 
 /** Reviewers lose their shell only when the change lies ready in a file: without it they need git to see it. */
 export function stageAgentAccess(
   stage: HandoffStage,
   modelRole: string,
-  pipeline: Pick<HandoffPipelineRecord, "reviewChange">,
+  pipeline: Pick<HandoffPipelineRecord, "reviewChange" | "routeKind">,
 ): AgentAccess {
-  if (CHANGE_STAGES.has(stage)) return "change";
+  // Research works in the folder of the owner, so nobody in it may write, also not whoever repairs its answer.
+  if (STAGES_THAT_CHANGE_FILES.has(stage)) return pipeline.routeKind === "research" ? "explore" : "change";
   const hasChangeFile = (pipeline.reviewChange ?? null) !== null;
   return REVIEW_STAGES.has(stage) && REVIEWER_ROLES.has(modelRole) && hasChangeFile ? "review" : "explore";
 }

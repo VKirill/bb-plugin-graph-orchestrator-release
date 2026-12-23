@@ -9,37 +9,10 @@ import {
   type FindingEffect,
   type ReviewFinding,
 } from "@/src/contracts/stage-result-schemas";
+import { redactForOutside } from "@/src/shared/redaction";
 import { z } from "zod";
 import { NORMAL_ROUTE_MAX_CODE_FILES, TINY_ROUTE_MAX_CODE_FILES } from "./route-plan";
-import { redactForProject, redactSecrets } from "./stage0-checks";
 import { holdsTheRun } from "./stage-result";
-
-/** Header lines that carry a session, to the end of the line. */
-const SESSION_LINE = /\b((?:set-)?cookie|(?:proxy-)?authorization)(["'`]?\s*[:=]\s*)\S.*/gi;
-const SECRET_NAME = "(?:passw(?:or)?d|passphrase|passcode|secret|token|api[_ -]?key|access[_ -]?key|private[_ -]?key|парол[а-яё]{0,20}|ключ[а-яё]{0,20})[\\w-]{0,400}";
-/** Also with the escaped quotes of a JSON text inside a JSON text. */
-const NAMED = `(${SECRET_NAME}\\\\*["'\`]?\\s*[:=])`;
-/** Everything below a name that is indented or a list, as YAML and JSON write a long value or several. */
-const NAMED_BLOCK = new RegExp(`${NAMED}[ \\t]*(?:[|>][-+\\d]*|\\\\*["'\`]|[\\[{(])?[ \\t]*(?:\\r?\\n(?:[ \\t]+|[-\\]})])[^\\n]*)+`, "gi");
-/** Otherwise its whole line, or the next one when nothing follows the name: where a value ends cannot be told. */
-const NAMED_LINE = new RegExp(`${NAMED}[ \\t]*(?:\\r?\\n\\s*)?[^\\s][^\\n]*`, "gi");
-const QUOTED = "\\\\*\"[^\"\\n]*\"|\\\\*'[^'\\n]*'|`[^`\\n]*`";
-const COMMAND_VALUE = new RegExp(`(--?${SECRET_NAME}[ \\t]+)(?:${QUOTED}|\\S+)`, "gi");
-const ANY_MAIL_ADDRESS = /(?<![\p{L}\p{N}._+-])[\p{L}\p{N}._+-]+(?:@|%40)[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/giu;
-/** Also as it stands in a JSON log, with every separator twice. */
-const WINDOWS_HOME = /\b[a-z]:[\\/]+(?:users|documents and settings)[\\/]+[^\\/\r\n"'`]+/gi;
-
-/**
- * Stricter than what is written into a project: a word too many may be missing in a question to an outside service,
- * a password may not be in it. So a named value goes whatever it looks like, with the rest of its line.
- */
-export function redactForOutside(text: string): string {
-  // Whole keys and addresses with a login go first: what follows would take pieces out of them and hide the rest.
-  return redactForProject(redactSecrets(text)
-    .replace(SESSION_LINE, "$1$2[redacted]").replace(NAMED_BLOCK, "$1[redacted]").replace(COMMAND_VALUE, "$1[redacted]")
-    .replace(NAMED_LINE, "$1[redacted]")
-    .replace(ANY_MAIL_ADDRESS, "[email]").replace(WINDOWS_HOME, "~"));
-}
 
 /** Below this the heavier of both answers counts. */
 const SURE_ENOUGH = 0.7;

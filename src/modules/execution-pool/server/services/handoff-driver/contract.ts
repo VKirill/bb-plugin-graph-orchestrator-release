@@ -18,16 +18,20 @@ import type { LivePageAnswer, ReviewChange, RunRevert } from "@/src/contracts/ru
 import type { StageResult, StageResultOutput } from "@/src/contracts/stage-result-schemas";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import type { AiSlopAnalysisResult, GitDeliveryReceipt } from "@/src/modules/execution-pool";
+import type { RoleModel } from "@/src/shared/model-maker";
 import type { StructuredLogger } from "@/src/shared/logger";
 import type { RunNote } from "../../../models/run-notes";
 import type { AutonomyLedgerSqliteRepo } from "../../repositories/autonomy-ledger-sqlite-repo";
 import type { HandoffSqliteRepo } from "../../repositories/handoff-sqlite-repo";
+import type { ProjectContext } from "../project-context-service";
 import type { ExecutionPoolService } from "../execution-pool-service";
+import type { CommittedCheck } from "../git-delivery-service";
 import type { ShadowDecisionsService } from "../shadow-decisions-service";
-import type { PreparedRunWorkspace, PrepareRunWorkspaceInput, RestoredFiles } from "../run-workspace-service";
+import type { ReadingCopy, PreparedRunWorkspace, PrepareRunWorkspaceInput, RestoredFiles } from "../run-workspace-service";
 
 export interface HandoffDriverSettings {
   maxParallelWorkers?: number;
+  defaultQualityLoopMode?: HandoffPipelineRecord["qualityLoopMode"];
   autoEscalateFailures?: number;
   coderFixAttempts?: number;
   fixerEscalationAttempts?: number;
@@ -61,9 +65,12 @@ export interface HandoffDriverServiceDeps {
   handoffRepo: HandoffSqliteRepo;
   executionPoolService: Pick<ExecutionPoolService, "spawnRoleThread">;
   coreBridgeService: Pick<CoreBridgeService, "notifyThread" | "publishRealtime"> &
-    Partial<Pick<CoreBridgeService, "resolveThreadWorkspace" | "inspectThreadCompletion" | "resolveEnvironmentWorkspace" | "locateProjectFolder">>;
+    Partial<Pick<CoreBridgeService, "resolveThreadWorkspace" | "inspectThreadCompletion" | "resolveEnvironmentWorkspace" | "locateProjectFolder" | "continueThread">>;
+  /** The model the owner chose for a role, or null when the choice is left to BB. */
+  resolveRoleModel?: (modelRole: string, projectId: string) => Promise<RoleModel | null>;
   runStage0Check?: (input: HandoffStage0CheckInput) => Promise<HandoffStage0CheckResult> | HandoffStage0CheckResult;
-  resolveProjectContext?: (pipeline: HandoffPipelineRecord) => Promise<string | null>;
+  resolveProjectContext?: (pipeline: HandoffPipelineRecord) => Promise<ProjectContext>;
+  /** Left out, the texts are judged by the rules of the plugin itself. */
   runContentAiDetect?: (text: string) => Promise<AiSlopAnalysisResult>;
   /** Decides where a run works and creates its own working copy, before the run is stored. */
   prepareRunWorkspace?: (input: PrepareRunWorkspaceInput) => Promise<PreparedRunWorkspace>;
@@ -71,6 +78,7 @@ export interface HandoffDriverServiceDeps {
     pipeline: HandoffPipelineRecord;
     stageThreads: readonly HandoffStageThreadRecord[];
     passport?: { path: string; text: string } | null;
+    checkCommitted?: () => Promise<CommittedCheck>;
   }) => Promise<GitDeliveryReceipt>;
   releaseRunWorkspace?: (pipeline: HandoffPipelineRecord) => Promise<unknown>;
   /** Stores the plan where the stages that judge it can read it in full; throws when that did not work. */
@@ -79,6 +87,8 @@ export interface HandoffDriverServiceDeps {
   takeOutTaskFiles?: (pipeline: HandoffPipelineRecord, entry: HandoffSetAside) => Promise<{ branchName: string; files: string[] }>;
   /** Puts the run's own copy back to the checked files; throws when that did not work. */
   restoreReviewedFiles?: (pipeline: HandoffPipelineRecord, tree: string) => Promise<RestoredFiles>;
+  /** Lays the files under review out in a folder of their own, or null when the reviewers read in the run's copy. */
+  openReadingCopy?: (pipeline: HandoffPipelineRecord) => Promise<ReadingCopy | null>;
   /** Names the files of the copy that differ from the checked ones and leaves them alone. */
   findUncheckedFiles?: (pipeline: HandoffPipelineRecord, tree: string) => Promise<string[]>;
   /** Opens a page of the running product from the machine of the project. */
@@ -102,18 +112,34 @@ export interface HandoffDriverServiceDeps {
     deliveryReceipt?: GitDeliveryReceipt | null;
     forms?: ReadonlyMap<string, StageResult>;
   }) => Promise<unknown> | unknown;
-  getSettings?: () => Promise<HandoffDriverSettings> | HandoffDriverSettings;
+  getSettings?: (projectId: string) => Promise<HandoffDriverSettings> | HandoffDriverSettings;
   nowFn?: () => number;
   logger?: StructuredLogger;
 }
 
+/**
+ * What the plugin itself has to hand over. A part that is optional for a test is easily written and never connected: the
+ * check after a delivery and the memory of accepted findings were. Here a missing one does not compile.
+ */
+export type ConnectedHandoffDriverDeps = Required<Omit<HandoffDriverServiceDeps, "logger" | "nowFn" | "staleThreadTimeoutMs" | "runContentAiDetect">> &
+  Pick<HandoffDriverServiceDeps, "nowFn">;
+
+/** A chat that has ended or broken off. */
+export interface ThreadEnd {
+  threadId: string;
+  /** For whoever looked at the chat a while ago: the work it did then. A chat may have been given other work since. */
+  stageKey?: string;
+}
+
 export interface HandoffDriverService {
   startPipeline(input: HandoffStartPipelineCallInput): Promise<HandoffStartPipelineOutput>;
-  handleThreadIdle(input: { threadId: string; lastAssistantText: string | null }): Promise<void>;
+  /** A start is preparing the working copy; the run is not stored yet. */
+  isStarting(runId: string): boolean;
+  handleThreadIdle(input: ThreadEnd & { lastAssistantText: string | null }): Promise<void>;
   /** Takes the form of a stage agent, or says what to correct while the agent still works. */
   submitStageResult(threadId: string, form: unknown): StageResultOutput;
-  handleThreadFailed(input: { threadId: string; error: string | null }): Promise<void>;
-  handleThreadArchived(input: { threadId: string }): Promise<void>;
+  handleThreadFailed(input: ThreadEnd & { error: string | null }): Promise<void>;
+  handleThreadArchived(input: ThreadEnd): Promise<void>;
   handleParentThreadDeleted(input: { threadId: string }): Promise<{ cleanedPipelines: number }>;
   getStatus(input: HandoffGetStatusCallInput): HandoffGetStatusOutput;
   listPipelines(input?: HandoffListPipelinesCallInput): HandoffListPipelinesOutput;

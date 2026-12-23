@@ -29,7 +29,6 @@ import {
 } from "@/src/contracts/pm-schemas";
 import { rpcContract } from "@/src/contracts/rpc";
 import { createCoreBridgeService, type CoreBridgeService } from "@/src/modules/core-bridge/server";
-import { createDagRunService, createDagSqliteRepo, createHostClientRepo } from "@/src/modules/dag-engine/server";
 import {
   createMemoryHostClientRepo,
   createMemoryHubService,
@@ -78,6 +77,8 @@ const onboardingRpcContract = defineRpcContract({
   pmSetComposerPrefs: rpcContract.pmSetComposerPrefs,
   settingsGet: rpcContract.settingsGet,
   settingsUpdate: rpcContract.settingsUpdate,
+  projectSettingsGet: rpcContract.projectSettingsGet,
+  projectSettingsUpdate: rpcContract.projectSettingsUpdate,
   pmGetProjectPassport: {
     input: pmGetProjectPassportInputSchema,
     output: pmGetProjectPassportOutputSchema,
@@ -161,20 +162,16 @@ function createOnboardingIntegrationEnv(): OnboardingIntegrationEnv {
     callHost: createMemoryHostClientRepo(host.bb),
     nowFn: () => TEST_NOW_MS,
   });
-  const dagRunService = createDagRunService({
-    sqliteRepo: createDagSqliteRepo(host.bb),
-    hostClientRepo: createHostClientRepo(host.bb),
-  });
   const settingsService = createSettingsService({
     settingsKvRepo: createSettingsKvRepo({ coreBridgeService }),
     coreBridgeService,
   });
   const pmRoomService = createPmRoomService({
+    checkArchitecture: () => Promise.reject(new Error("nobody asked for the architecture")),
     pmSqliteRepo,
     settingsService,
     codeIntelRepo: createCodeIntelRepo({ timeoutMs: 100 }),
     memoryHubService,
-    dagRunService,
     coreBridgeService,
     callHost: createPmHostClientRepo(host.bb),
     nowFn: () => TEST_NOW_MS,
@@ -289,12 +286,11 @@ describe("pm onboarding pure models", () => {
       "- [x] **M1: Foundation** — completed shell",
       "- [~] **M2:** Cockpit migration (in progress)",
       "- [ ] **M3: Import audit**",
-      "- [ ] **M3: Duplicate ignored**",
+      "- [ ] **M3: Same number, another milestone**",
     ].join("\n"));
 
-    expect(milestones).toHaveLength(3);
-    expect(milestones.map((milestone) => milestone.id)).toEqual(["M1", "M2", "M3"]);
-    expect(milestones.map((milestone) => milestone.status)).toEqual(["done", "in_progress", "pending"]);
+    expect(milestones.map((milestone) => milestone.id)).toEqual(["M1", "M2", "M3", "M4"]);
+    expect(milestones.map((milestone) => milestone.status)).toEqual(["done", "in_progress", "pending", "pending"]);
     expect(milestones[0]?.title).toBe("Foundation");
     expect(milestones[1]?.title).toBe("Cockpit migration");
     expect(milestones[2]?.rawLine).toBe("- [ ] **M3: Import audit**");
@@ -342,7 +338,6 @@ describe("pm onboarding pure models", () => {
       projectId: "proj-greenfield",
       primaryGoal: "Prove a walking skeleton for a greenfield operator console.",
       mode: "greenfield",
-      targetArchitecture: "feature-sliced",
       initialMilestones: ["Walking skeleton", "First operator workflow"],
       nowMs: TEST_NOW_MS,
     });
@@ -353,12 +348,10 @@ describe("pm onboarding pure models", () => {
       ".orchestrator/wiki/ROADMAP.md",
       ".orchestrator/wiki/IDEAS.md",
       ".orchestrator/wiki/IN-FLIGHT.md",
-      ".orchestrator/wiki/DECISIONS/ADR-0001-architecture.md",
     ]);
     expect(artifacts.importedFromAiFactory).toBe(false);
-    expect(artifacts.architectureMarkdown).toContain("## Target Architecture & Strangler Fig Migration Rules");
+    expect(artifacts.architectureMarkdown).toContain("Nobody has described yet how the code is laid out.");
     expect(artifacts.architectureMarkdown).toContain("- Mode: greenfield");
-    expect(artifacts.architectureMarkdown).toContain("Feature-Sliced");
     expect(artifacts.roadmapMarkdown).toContain("**M1: Walking skeleton**");
     expect(artifacts.roadmapMarkdown).toContain("**M2: First operator workflow**");
     expect(artifacts.inFlightMarkdown).toContain("# In-Flight");
@@ -379,7 +372,7 @@ describe("pm onboarding pure models", () => {
     expect(artifacts.unlistedMilestones).toEqual(["Next migration slice"]);
   });
 
-  it("generates brownfield Strangler Fig rules and imports .ai-factory excerpts", () => {
+  it("leads to what AI Factory describes instead of repeating it", () => {
     const artifacts = generateOnboardingArtifacts({
       projectId: "proj-brownfield",
       productTitle: "Billing Portal",
@@ -387,8 +380,6 @@ describe("pm onboarding pure models", () => {
       mode: "brownfield",
       detectedStacks: ["node", "react", "typescript"],
       entryPoints: ["src/index.ts"],
-      targetArchitecture: "structured-modules",
-      stranglerRules: ["Every touched legacy route receives a port and adapter."],
       noGos: ["No big-bang rewrite."],
       importAiFactory: true,
       initialMilestones: ["Audit billing seams"],
@@ -401,14 +392,13 @@ describe("pm onboarding pure models", () => {
     expect(artifacts.importedFromAiFactory).toBe(true);
     expect(artifacts.productMapMarkdown).toContain("Imported product context for billing operators.");
     expect(artifacts.architectureMarkdown).toContain("- Mode: brownfield");
-    expect(artifacts.architectureMarkdown).toContain("Legacy files migrate opportunistically");
-    expect(artifacts.architectureMarkdown).toContain("Every touched legacy route receives a port and adapter.");
-    expect(artifacts.architectureMarkdown).toContain("Imported legacy coupling notes.");
+    expect(artifacts.architectureMarkdown).toContain("](../../.ai-factory/ARCHITECTURE.md)");
+    expect(artifacts.architectureMarkdown).not.toContain("Imported legacy coupling notes.");
     expect(artifacts.roadmapMarkdown).toContain("](../../.ai-factory/ROADMAP.md)");
     expect(artifacts.roadmapMarkdown).not.toContain("Imported legacy milestone");
     const ownMilestones = parseRoadmapMilestones(artifacts.roadmapMarkdown);
     expect(ownMilestones.map((milestone) => [milestone.id, milestone.title])).toEqual([["M10", "Audit billing seams"]]);
-    expect(artifacts.adrMarkdown).toContain("Structured Modules");
+    expect(artifacts.files.some(({ relPath }) => relPath.includes("DECISIONS"))).toBe(false);
   });
 
   it("builds project passports from onboarding and imported planning markdown", () => {
@@ -416,7 +406,6 @@ describe("pm onboarding pure models", () => {
       projectId: "proj-passport-model",
       primaryGoal: "Build a safer migration cockpit.",
       mode: "brownfield",
-      targetArchitecture: "clean-hexagonal",
       noGos: ["Never bypass owner approval."],
       initialMilestones: ["Map legacy seams"],
       nowMs: TEST_NOW_MS,
@@ -436,7 +425,7 @@ describe("pm onboarding pure models", () => {
 
     expect(passport.connected).toBe(true);
     expect(passport.mode).toBe("brownfield");
-    expect(passport.targetArchitecture).toBe("clean-hexagonal");
+    expect(passport.structure).toBeNull();
     expect(passport.noGos).toContain("Never bypass owner approval.");
     expect(passport.roadmapMilestones.map((milestone) => milestone.title)).toContain("Map legacy seams");
     expect(passport.ideasCount).toBe(0);
@@ -603,7 +592,6 @@ describe("pm onboarding service end-to-end", () => {
         threadId: "thr_onboarding",
         productTitle: "Billing Portal",
         primaryGoal: "Modernize billing while product work continues.",
-        targetArchitecture: "structured-modules",
         noGos: ["No big-bang rewrite."],
         initialMilestones: ["Audit billing seams", "Isolate first module"],
       }) as PmOnboardProjectOutput;
@@ -618,10 +606,7 @@ describe("pm onboarding service end-to-end", () => {
         ".orchestrator/wiki/ROADMAP.md",
         ".orchestrator/wiki/IDEAS.md",
         ".orchestrator/wiki/IN-FLIGHT.md",
-        ".orchestrator/wiki/DECISIONS/ADR-0001-architecture.md",
         ".orchestrator/wiki/RULES.md",
-        ".agents/skills/project-typescript-strict/SKILL.md",
-        ".agents/skills/project-vitest-testing/SKILL.md",
       ]);
       for (const relPath of onboarded.writtenFiles) {
         expect(existsSync(workspacePath(workspaceRoot, relPath))).toBe(true);
@@ -630,14 +615,11 @@ describe("pm onboarding service end-to-end", () => {
       expect(onboarded.agentsFile.state).toBe("missing");
       expect(existsSync(workspacePath(workspaceRoot, "AGENTS.md"))).toBe(false);
       const architecture = readFileSync(workspacePath(workspaceRoot, ONBOARDING_WIKI_PATHS.architecture), "utf8");
-      expect(architecture).toContain("## Target Architecture & Strangler Fig Migration Rules");
-      expect(architecture).toContain("Legacy files migrate opportunistically");
-      expect(architecture).toContain("Legacy Express routes call billing services directly.");
+      expect(architecture).toContain("](../../.ai-factory/ARCHITECTURE.md)");
       expect(onboarded.passport).toMatchObject({
         connected: true,
         mode: "brownfield",
-        targetArchitecture: "structured-modules",
-        adrCount: 1,
+        adrCount: 0,
         ideasCount: 0,
         hasAiFactory: true,
       });
@@ -670,7 +652,7 @@ describe("pm onboarding service end-to-end", () => {
         threadId: "thr_onboarding",
       })) as unknown as PmGetProjectPassportOutput;
       expect(toolPassport.connected).toBe(true);
-      expect(toolPassport.targetArchitecture).toBe("structured-modules");
+      expect(toolPassport.structure).toMatchObject({ file: ".ai-factory/ARCHITECTURE.md" });
     } finally {
       await disposeOnboardingIntegrationEnv(env, [workspaceRoot]);
     }
@@ -706,11 +688,10 @@ describe("pm onboarding service end-to-end", () => {
       });
       expect(second.keptFiles).toEqual([
         ONBOARDING_WIKI_PATHS.productMap, ONBOARDING_WIKI_PATHS.architecture, ONBOARDING_WIKI_PATHS.roadmap, ONBOARDING_WIKI_PATHS.ideas,
-        ONBOARDING_WIKI_PATHS.decisionsDir + "/ADR-0001-architecture.md",
       ]);
       expect(second.notApplied).toEqual(["primaryGoal: Another goal.", "initialMilestone: A later slice"]);
       expect(read(ONBOARDING_WIKI_PATHS.roadmap)).toBe(roadmap);
-      expect(second.passport.roadmapMilestones.map((milestone) => milestone.id)).toEqual(["M7", "M8"]);
+      expect(second.passport.roadmapMilestones.map((milestone) => milestone.id)).toEqual(["M7"]);
       expect(second.passport.architectureSummary).toContain("Legacy Express routes");
       expect(read(ONBOARDING_WIKI_PATHS.productMap)).toBe(corrected);
       expect(second.passport.productSummary).toContain("Modernize billing");
@@ -766,7 +747,6 @@ describe("pm onboarding service end-to-end", () => {
         projectId: "proj-greenfield-service",
         threadId: "thr_greenfield",
         primaryGoal: "Prove the walking skeleton before scaling scope.",
-        targetArchitecture: "structured-modules",
       });
       expect(onboarded.mode).toBe("greenfield");
       expect(onboarded.passport.mode).toBe("greenfield");
@@ -796,7 +776,6 @@ describe("pm onboarding service end-to-end", () => {
         projectId: "proj-planning",
         threadId: "thr_planning",
         primaryGoal: "Plan the migration in small slices.",
-        targetArchitecture: "modular-monolith",
         initialMilestones: ["Initial seam audit"],
       });
 

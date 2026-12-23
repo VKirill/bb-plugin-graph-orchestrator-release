@@ -18,7 +18,6 @@ import {
   formatConfirmPromptInput,
   formatExtractPromptInput,
   formatJudgePromptInput,
-  isJudgeQuoteGrounded,
   isRealRemark,
   judge,
   maxPerRun,
@@ -118,7 +117,7 @@ describe("night-reviewer evidence models", () => {
     expect(isRealRemark('[{"nodeId":"N2","ownsPaths":["src/x","src/y"]}]')).toBe(false);
     expect(isRealRemark('["src/modules/alpha.ts", "src/modules/beta.ts"]')).toBe(false);
     expect(isRealRemark("[10, 20, 30, 40, 50, 60, 70, 80, 90]")).toBe(false);
-    expect(isRealRemark("too short")).toBe(false);
+    expect(isRealRemark("too short")).toBe(true);
   });
 
   it("keeps prose remarks that start with a label and a colon", () => {
@@ -508,16 +507,6 @@ describe("night-reviewer lesson validation and similarity", () => {
     expect(overlap(proposal.title + proposal.rule, exact.title + exact.rule)).toBeGreaterThan(0.4);
     expect(nearest(proposal, [unrelated, exact], 2)[0]).toEqual({ id: "L1", s: expect.any(Number) });
   });
-
-  it("accepts only judge quotes that really occur in the existing lesson", () => {
-    const existing = {
-      title: "Save markers after transactions",
-      cause: "A marker was saved too early.",
-      rule: "Write the marker only after the transaction succeeds.",
-    };
-    expect(isJudgeQuoteGrounded("after the transaction succeeds", existing)).toBe(true);
-    expect(isJudgeQuoteGrounded("run every test twice", existing)).toBe(false);
-  });
 });
 
 describe("night-reviewer prompts and prompt formatters", () => {
@@ -525,7 +514,7 @@ describe("night-reviewer prompts and prompt formatters", () => {
     expect(maxPerRun).toBe(5);
     expect(pool).toBe(20);
     expect(sha256(extract)).toBe("d1a8e5d851e5b976b69cd241d0374876d3c986b6d7f8e0636f8c2571825f7113");
-    expect(sha256(check)).toBe("49d98884e872c519c8e83c40c566923706fb9afc22e022ac5dee51d213537898");
+    expect(sha256(check)).toBe("9e6bb5d374635f0a5c215995abb7a425e9d1a24ead7062dda55e172cfb9d8c1f");
     expect(sha256(judge)).toBe("46eedfcc917166e604b1d20f32e52b9081c21c19f48e12b8cfc442fe86d8f5db");
     expect(sha256(confirm)).toBe("40da1c6d1cb65064c139e36c8933b6ff93ea284ffe0735fffc47a5e90a58b735");
   });

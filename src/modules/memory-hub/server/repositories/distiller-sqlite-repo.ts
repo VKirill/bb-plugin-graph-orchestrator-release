@@ -23,15 +23,17 @@ import {
   type SkillPoolScope,
 } from "@/src/contracts/distiller-schemas";
 import { CORE_BRIDGE_MIGRATION_STATEMENTS } from "@/src/modules/core-bridge/server";
-import { DAG_SQLITE_MIGRATION_STATEMENTS } from "@/src/modules/dag-engine/server";
-import { EXECUTION_POOL_MIGRATION_STATEMENTS } from "@/src/modules/execution-pool/server";
 import { createEmptyRegimeHistogram } from "@/src/modules/memory-hub";
 import { PM_ROOM_MIGRATION_STATEMENTS } from "@/src/modules/pm-room/server";
-import { REVIEW_GATE_MIGRATION_STATEMENTS } from "@/src/modules/review-gate/server";
-import { SPEC_PLANNER_MIGRATION_STATEMENTS } from "@/src/modules/spec-planner/server";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
-import { MEMORY_HUB_BITEMPORAL_MIGRATION_STATEMENTS } from "./bitemporal-memory-repo";
+import { MEMORY_HUB_BITEMPORAL_MIGRATION_STATEMENTS } from "./bitemporal-tables";
 import { MEMORY_HUB_MIGRATION_STATEMENTS } from "./memory-sqlite-repo";
+import {
+  DAG_SQLITE_MIGRATION_STATEMENTS,
+  EXECUTION_POOL_MIGRATION_STATEMENTS,
+  REVIEW_GATE_MIGRATION_STATEMENTS,
+  SPEC_PLANNER_MIGRATION_STATEMENTS,
+} from "@/src/shared/earlier-tables";
 
 // Append-only M7 distiller statements. Appended strictly after the M1..M6
 // statements occupying shared _bb_migrations indexes 0..58; these five statements
@@ -42,6 +44,11 @@ export const DISTILLER_MIGRATION_STATEMENTS: readonly string[] = [
   "CREATE TABLE IF NOT EXISTS distiller_regime_runs (distill_run_id TEXT PRIMARY KEY, route_kind TEXT NOT NULL, baseline_score REAL NOT NULL, final_score REAL NOT NULL, histogram_json TEXT NOT NULL, exhausted_regimes_json TEXT NOT NULL DEFAULT '[]', promotions_count INTEGER NOT NULL DEFAULT 0, max_promotions_cap INTEGER NOT NULL DEFAULT 2, stop_reason TEXT NOT NULL, named_wall TEXT NOT NULL, created_at INTEGER NOT NULL)",
   "CREATE INDEX IF NOT EXISTS idx_distiller_events_dedupe ON distiller_training_events (dedupe_key, created_at)",
   "CREATE INDEX IF NOT EXISTS idx_skill_candidates_scope ON skill_evolution_candidates (pool_scope, route_kind, status)",
+];
+
+/** Stands at the very end of all statements of the plugin, because the database numbers them by position. */
+export const DISTILLER_SUMMARY_MIGRATION_STATEMENTS: readonly string[] = [
+  "ALTER TABLE distiller_training_events ADD COLUMN summary TEXT",
 ];
 
 export interface DistillerSqliteRepoOptions {
@@ -58,6 +65,7 @@ export interface RecordTrainingEventInput {
   sourceKind: DistillerSourceKind;
   dedupeKey: string;
   failureRegime: DistillerFailureRegime;
+  summary: string;
   badExample?: string | null;
   whyExplanation?: string | null;
   goodExample?: string | null;
@@ -91,16 +99,6 @@ export interface InsertSkillCandidateInput {
   nowMs?: number;
 }
 
-export interface UpdateSkillCandidateEvaluationInput {
-  candidateId: string;
-  optimizeDelta?: number | null;
-  targetRegimeDelta?: number | null;
-  confirmDelta?: number | null;
-  confirmThreshold?: number;
-  status: CandidateStatus;
-  rejectionReasons?: readonly string[];
-}
-
 export interface InsertRegimeRunInput {
   distillRunId?: string;
   routeKind: string;
@@ -128,9 +126,6 @@ export interface DistillerSqliteRepo {
   migrate(): void;
   recordTrainingEvent(input: RecordTrainingEventInput): RecordTrainingEventResult;
   insertSkillCandidate(input: InsertSkillCandidateInput): SkillEvolutionCandidateRecord;
-  updateSkillCandidateEvaluation(
-    input: UpdateSkillCandidateEvaluationInput,
-  ): SkillEvolutionCandidateRecord | null;
   insertRegimeRun(input: InsertRegimeRunInput): DistillerRegimeRunRecord;
   computeRegimeHistogram(params?: DistillerFilterParams): DistillerRegimeHistogram;
   getDistillerOverview(params?: DistillerGetOverviewParams): DistillerGetOverviewOutput;
@@ -148,6 +143,7 @@ interface DistillerTrainingEventRow {
   why_explanation: string | null;
   good_example: string | null;
   payload_json: string;
+  summary?: string | null;
   created_at: number;
 }
 
@@ -185,10 +181,6 @@ interface DistillerRegimeRunRow {
   named_wall: string;
   created_at: number;
 }
-
-const TRAINING_EVENT_COLUMNS =
-  "event_id, project_id, run_id, route_kind, source_kind, dedupe_key, failure_regime, " +
-  "bad_example, why_explanation, good_example, payload_json, created_at";
 
 const SKILL_CANDIDATE_COLUMNS =
   "candidate_id, pool_scope, route_kind, target_skill_path, target_regime, seam_kind, " +
@@ -239,6 +231,7 @@ function toTrainingEventRecord(row: DistillerTrainingEventRow): DistillerTrainin
     sourceKind: row.source_kind,
     dedupeKey: row.dedupe_key,
     failureRegime: row.failure_regime,
+    summary: row.summary ?? null,
     badExample: row.bad_example,
     whyExplanation: row.why_explanation,
     goodExample: row.good_example,
@@ -291,9 +284,14 @@ function readTrainingEventRow(
   eventId: string,
 ): DistillerTrainingEventRow | null {
   const row = database
-    .prepare("SELECT " + TRAINING_EVENT_COLUMNS + " FROM distiller_training_events WHERE event_id = ?")
+    .prepare("SELECT * FROM distiller_training_events WHERE event_id = ?")
     .get(eventId) as DistillerTrainingEventRow | undefined;
   return row === undefined ? null : row;
+}
+
+/** False only where this module runs with its first statements alone; the plugin itself always adds the column. */
+function keepsSummary(database: Database.Database): boolean {
+  return database.prepare("SELECT 1 FROM pragma_table_info('distiller_training_events') WHERE name = 'summary'").get() !== undefined;
 }
 
 function readLatestTrainingEventRowByDedupeKey(
@@ -432,6 +430,9 @@ export function createDistillerSqliteRepo(
               stringifyJson(input.payload ?? {}),
               now,
             );
+          if (keepsSummary(database)) {
+            database.prepare("UPDATE distiller_training_events SET summary = ? WHERE event_id = ?").run(input.summary, eventId);
+          }
           const row = readTrainingEventRow(database, eventId);
           if (row === null) {
             throw new Error("distiller training event insert did not produce a readable row");
@@ -518,72 +519,6 @@ export function createDistillerSqliteRepo(
         seamKind: input.seamKind,
         status: input.status,
       });
-      throw error;
-    }
-  }
-
-  function updateSkillCandidateEvaluation(
-    input: UpdateSkillCandidateEvaluationInput,
-  ): SkillEvolutionCandidateRecord | null {
-    try {
-      const database = ensureDb();
-      const candidate = database
-        .transaction((): SkillEvolutionCandidateRecord | null => {
-          if (readSkillCandidateRow(database, input.candidateId) === null) {
-            return null;
-          }
-
-          const assignments: string[] = [];
-          const values: unknown[] = [];
-          if (input.optimizeDelta !== undefined) {
-            assignments.push("optimize_delta = ?");
-            values.push(input.optimizeDelta);
-          }
-          if (input.targetRegimeDelta !== undefined) {
-            assignments.push("target_regime_delta = ?");
-            values.push(input.targetRegimeDelta);
-          }
-          if (input.confirmDelta !== undefined) {
-            assignments.push("confirm_delta = ?");
-            values.push(input.confirmDelta);
-          }
-          if (input.confirmThreshold !== undefined) {
-            assignments.push("confirm_threshold = ?");
-            values.push(input.confirmThreshold);
-          }
-          assignments.push("status = ?");
-          values.push(input.status);
-          if (input.rejectionReasons !== undefined) {
-            assignments.push("rejection_reasons_json = ?");
-            values.push(stringifyJson(input.rejectionReasons));
-          }
-          values.push(input.candidateId);
-
-          database
-            .prepare(
-              "UPDATE skill_evolution_candidates SET " + assignments.join(", ") + " WHERE candidate_id = ?",
-            )
-            .run(...values);
-          const row = readSkillCandidateRow(database, input.candidateId);
-          if (row === null) {
-            throw new Error("skill candidate evaluation update did not produce a readable row");
-          }
-          return toSkillCandidateRecord(row);
-        })
-        .immediate();
-      logger.info("updateSkillCandidateEvaluation", "Skill evolution candidate evaluation updated", {
-        candidateId: input.candidateId,
-        found: candidate !== null,
-        status: candidate?.status ?? null,
-      });
-      return candidate;
-    } catch (error) {
-      logSqlError(
-        "updateSkillCandidateEvaluation",
-        "Failed to update skill evolution candidate evaluation",
-        error,
-        { candidateId: input.candidateId, status: input.status },
-      );
       throw error;
     }
   }
@@ -679,7 +614,7 @@ export function createDistillerSqliteRepo(
     appendFilters(params, where, values, { includeProjectId: true, includeRouteKind: true });
     const rows = database
       .prepare(
-        "SELECT " + TRAINING_EVENT_COLUMNS + " FROM distiller_training_events" +
+        "SELECT * FROM distiller_training_events" +
           whereSql(where) +
           " ORDER BY created_at DESC, event_id DESC LIMIT ?",
       )
@@ -750,7 +685,6 @@ export function createDistillerSqliteRepo(
     migrate,
     recordTrainingEvent,
     insertSkillCandidate,
-    updateSkillCandidateEvaluation,
     insertRegimeRun,
     computeRegimeHistogram,
     getDistillerOverview,

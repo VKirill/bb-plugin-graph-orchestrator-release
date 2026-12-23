@@ -12,15 +12,17 @@ import type {
   WikiNodeRecord,
 } from "@/src/contracts/memory-schemas";
 import { CORE_BRIDGE_MIGRATION_STATEMENTS } from "@/src/modules/core-bridge/server";
-import { DAG_SQLITE_MIGRATION_STATEMENTS } from "@/src/modules/dag-engine/server";
 import {
   evaluateNonRevivalAdmission,
+  isWikiPageTooOld,
   normalizeEntityAlias,
   resolveCanonicalEntity,
   type CanonicalEntityRecord,
   type EntityResolutionDecision,
 } from "@/src/modules/memory-hub";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import { redactForOutside } from "@/src/shared/redaction";
+import { DAG_SQLITE_MIGRATION_STATEMENTS } from "@/src/shared/earlier-tables";
 
 // Append-only SQLite DDL for the federated memory hub. Concatenated after the
 // core-bridge registry (index 0) and M1 DAG statements (indexes 1..13), these
@@ -71,9 +73,12 @@ export interface SearchEpisodesFtsParams {
   query?: string;
   projectId?: string;
   outcome?: MemoryEpisodeOutcome;
+  /** An episode with any of them. */
+  stackTags?: readonly string[];
   asOfValidMs?: number;
   asOfTxMs?: number;
   includeExpired?: boolean;
+  /** Counts episodes that fit every condition here, so nobody has to sort out afterwards. */
   limit?: number;
 }
 
@@ -114,6 +119,7 @@ export interface ListWikiNodesParams {
   includeExpired?: boolean;
   asOfValidMs?: number;
   asOfTxMs?: number;
+  nowMs?: number;
 }
 
 export interface ListExpiredOrRetractedWikiNodeIdsParams {
@@ -791,6 +797,27 @@ function addGraphEdgeKey(
   return true;
 }
 
+function normalizedTags(tags: readonly string[]): string[] {
+  return tags.map(normalizeEntityAlias).filter((tag) => tag !== "");
+}
+
+/** Takes the first rows that carry one of the tags. Tags are compared in their normal form, which SQL does not know. */
+function takeEpisodes<Row extends MemoryEpisodeRow>(
+  rows: Iterable<Row>,
+  stackTags: readonly string[],
+  limit: number,
+): Array<{ row: Row; episode: MemoryEpisodeRecord }> {
+  const wanted = new Set(normalizedTags(stackTags));
+  const taken: Array<{ row: Row; episode: MemoryEpisodeRecord }> = [];
+  for (const row of rows) {
+    const episode = toEpisodeRecord(row);
+    if (wanted.size > 0 && !normalizedTags(episode.stackTags).some((tag) => wanted.has(tag))) continue;
+    taken.push({ row, episode });
+    if (taken.length >= limit) break;
+  }
+  return taken;
+}
+
 function appendEpisodeSearchFilters(
   conditions: string[],
   params: unknown[],
@@ -878,17 +905,15 @@ export function createMemorySqliteRepo(bb: BbPluginApi, options?: MemorySqliteRe
       const createdAt = input.createdAt ?? Date.now();
       const result = database
         .transaction((): RecordEpisodeAndGraphEdgesResult => {
+          // Warnings and the search index are made from an episode once. One that could change would leave them behind.
+          if (database.prepare("SELECT 1 FROM memory_episodes WHERE episode_id = ?").get(episodeId) !== undefined) {
+            throw new Error("Memory episode is already recorded and is not changed afterwards: " + episodeId);
+          }
           database
             .prepare(
               "INSERT INTO memory_episodes (episode_id, project_id, run_id, route_kind, outcome, task_archetype, " +
                 "stack_tags_json, failure_signature, summary, dead_ends_json, raw_trace_ptr, created_at) " +
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
-                "ON CONFLICT(episode_id) DO UPDATE SET " +
-                "project_id = excluded.project_id, run_id = excluded.run_id, route_kind = excluded.route_kind, " +
-                "outcome = excluded.outcome, task_archetype = excluded.task_archetype, " +
-                "stack_tags_json = excluded.stack_tags_json, failure_signature = excluded.failure_signature, " +
-                "summary = excluded.summary, dead_ends_json = excluded.dead_ends_json, " +
-                "raw_trace_ptr = excluded.raw_trace_ptr, created_at = excluded.created_at",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .run(
               episodeId,
@@ -904,7 +929,6 @@ export function createMemorySqliteRepo(bb: BbPluginApi, options?: MemorySqliteRe
               input.rawTracePtr,
               createdAt,
             );
-          database.prepare("DELETE FROM memory_episodes_fts WHERE episode_id = ?").run(episodeId);
           database
             .prepare(
               "INSERT INTO memory_episodes_fts (episode_id, project_id, task_archetype, stack_tags, " +
@@ -1085,14 +1109,12 @@ export function createMemorySqliteRepo(bb: BbPluginApi, options?: MemorySqliteRe
               "FROM memory_episodes_fts " +
               "JOIN memory_episodes e ON e.episode_id = memory_episodes_fts.episode_id " +
               "WHERE memory_episodes_fts MATCH ?" + whereSuffix + " " +
-              "ORDER BY bm25(memory_episodes_fts), e.created_at DESC, e.episode_id ASC LIMIT ?",
+              "ORDER BY bm25(memory_episodes_fts), e.created_at DESC, e.episode_id ASC",
           )
-          .all(ftsQuery, ...queryParams, limit) as MemoryEpisodeFtsRow[];
-        const ftsRanks = new Map<string, number>();
-        const episodes = rows.map((row) => {
-          ftsRanks.set(row.episode_id, row.fts_rank);
-          return toEpisodeRecord(row);
-        });
+          .iterate(ftsQuery, ...queryParams) as Iterable<MemoryEpisodeFtsRow>;
+        const taken = takeEpisodes(rows, params.stackTags ?? [], limit);
+        const ftsRanks = new Map(taken.map(({ row }) => [row.episode_id, row.fts_rank]));
+        const episodes = taken.map(({ episode }) => episode);
         logger.debug("searchEpisodesFts", "Memory episode FTS search completed", {
           projectId: params.projectId,
           hitCount: episodes.length,
@@ -1104,10 +1126,10 @@ export function createMemorySqliteRepo(bb: BbPluginApi, options?: MemorySqliteRe
         .prepare(
           "SELECT " + EPISODE_SELECT_COLUMNS + " FROM memory_episodes e " +
             (conditions.length > 0 ? "WHERE " + conditions.join(" AND ") + " " : "") +
-            "ORDER BY e.created_at DESC, e.episode_id ASC LIMIT ?",
+            "ORDER BY e.created_at DESC, e.episode_id ASC",
         )
-        .all(...queryParams, limit) as MemoryEpisodeRow[];
-      const episodes = rows.map(toEpisodeRecord);
+        .iterate(...queryParams) as Iterable<MemoryEpisodeRow>;
+      const episodes = takeEpisodes(rows, params.stackTags ?? [], limit).map(({ episode }) => episode);
       logger.debug("searchEpisodesFts", "Memory episode fallback search completed", {
         projectId: params.projectId,
         hitCount: episodes.length,
@@ -1189,7 +1211,13 @@ export function createMemorySqliteRepo(bb: BbPluginApi, options?: MemorySqliteRe
 
   function upsertWikiNodesSnapshot(params: UpsertWikiNodesSnapshotParams): UpsertWikiNodesSnapshotResult {
     try {
+      const seenIds = new Set<string>();
       for (const page of params.pages) {
+        // Two pages would take turns as the active one and leave a copy in the history at every synchronization.
+        if (seenIds.has(page.canonicalId)) {
+          throw new Error("Wiki snapshot holds two pages with the canonical_id " + JSON.stringify(page.canonicalId));
+        }
+        seenIds.add(page.canonicalId);
         if (page.projectId !== params.projectId) {
           throw new Error(
             "Wiki snapshot project mismatch: expected " + params.projectId + ", got " + page.projectId +
@@ -1337,14 +1365,15 @@ export function createMemorySqliteRepo(bb: BbPluginApi, options?: MemorySqliteRe
               existing.project_id,
               historicalCanonicalId,
               existing.rel_path,
-              existing.title,
+              // Up to v1.17.0 a page was stored with the passwords in it.
+              redactForOutside(existing.title),
               existing.entity_type,
               existing.scope_paths_json,
               existing.supersedes,
               existing.provenance_json,
               existing.drift_status,
               existing.needs_reverification,
-              existing.body_markdown,
+              redactForOutside(existing.body_markdown),
               existing.content_sha256,
               existing.synced_at,
               ...wikiNodeTemporalValues(wikiCapabilities, {
@@ -1828,7 +1857,12 @@ export function createMemorySqliteRepo(bb: BbPluginApi, options?: MemorySqliteRe
             " ORDER BY project_id ASC, canonical_id ASC",
         )
         .all(...queryParams) as MemoryWikiNodeStoredRow[];
-      return rows.map(toWikiNodeRecord);
+      const atMs = params.asOfValidMs ?? params.asOfTxMs ?? params.nowMs ?? nowFn();
+      const nodes = rows.map(toWikiNodeRecord).map((node) =>
+        node.driftStatus === "fresh" && isWikiPageTooOld(node.provenance, atMs)
+          ? { ...node, driftStatus: "stale_ttl" as const, needsReverification: true }
+          : node);
+      return freshOnly ? nodes.filter(({ driftStatus }) => driftStatus === "fresh") : nodes;
     } catch (error) {
       logger.error("error", "Failed to list memory wiki nodes", {
         ...sqliteErrorContext(error),

@@ -1,6 +1,8 @@
 /** Which tasks may start now, and whether a plan can be carried out at all. */
 import type { HandoffPipelineRecord, HandoffWaveTask } from "@/src/contracts/handoff-schemas";
-import { handoffOwnsPathsOverlap, normalizeRepoPath } from "../route-plan";
+import { readsAsAttempt } from "@/src/contracts/stage-keys";
+import { handoffOwnsPathsOverlap, leavesProject } from "../route-plan";
+import { isCodeRun } from "./stage-keys";
 import type { SelectNextWaveTasksToDispatchParams } from "./types";
 import { uniqueStrings } from "./verdict-text";
 
@@ -76,9 +78,20 @@ export function selectNextWaveTasksToDispatch(
   return selected;
 }
 
+/** The id of the task that is the request itself. A card may be called so too, and is a part of the request all the same. */
+export const WHOLE_REQUEST = "main";
+
+export function takesTheWholeRequest(pipeline: HandoffPipelineRecord): boolean {
+  if (pipeline.routePlan?.fromCards === true) return false;
+  const tasks = effectiveWaveTasks(pipeline);
+  return pipeline.routeKind !== "feature" && tasks.length === 1 && tasks[0]!.nodeId === WHOLE_REQUEST;
+}
+
+/** The whole request as one task. Without points of its own it has one, so that somebody has to answer for it. */
 function defaultWaveTask(pipeline: HandoffPipelineRecord): HandoffWaveTask {
   return {
-    nodeId: "main",
+    ...(isCodeRun(pipeline) ? { doneWhen: ["What the goal asks for is there, with every point the goal names"] } : {}),
+    nodeId: WHOLE_REQUEST,
     title: pipeline.title,
     prompt: pipeline.goal,
     waveIndex: 0,
@@ -103,12 +116,14 @@ export function validateHandoffWaveTaskGraph(tasks: readonly HandoffWaveTask[]):
       errors.push("duplicate wave task nodeId: " + task.nodeId);
     }
     ids.add(task.nodeId);
+    if (readsAsAttempt(task.nodeId)) {
+      errors.push("wave task " + task.nodeId + ": give it an id that does not end like the number of an attempt");
+    }
   }
   for (const task of tasks) {
     for (const path of task.ownsPaths) {
-      // Two spellings of one file would let two coders write it at the same time.
-      if (/[^/]\/\.\.(?:\/|$)/.test(normalizeRepoPath(path))) {
-        errors.push("wave task " + task.nodeId + " names " + path + "; write this path without \"..\"");
+      if (leavesProject(path)) {
+        errors.push("wave task " + task.nodeId + " names " + path + "; paths start at the project folder, so write this path without \"..\"");
       }
     }
     for (const dependency of task.dependsOn) {

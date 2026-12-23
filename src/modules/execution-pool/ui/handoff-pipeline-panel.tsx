@@ -1,14 +1,24 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useId } from "react";
 import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
-import { ModelDisplayChip, resolveModelDisplay, useOptionalProviderCatalog } from "@/src/modules/pm-room/ui";
+import {
+  ModelDisplayChip,
+  placeOfRun,
+  resolveModelDisplay,
+  ROUTE_WORDS,
+  RunPlan,
+  RunStop,
+  STAGE_WORDS,
+  stagesOfRun,
+  STATUS_WORDS,
+  useAction,
+  useOptionalProviderCatalog,
+  useRunControl,
+  useTargetData,
+} from "@/src/modules/pm-room/ui";
 import {
   handoffGetStatusInputSchema,
   handoffGetStatusOutputSchema,
-  handoffPauseOrResumeInputSchema,
-  handoffPauseOrResumeOutputSchema,
-  type HandoffGetStatusOutput,
   type HandoffPipelineRecord,
-  type HandoffStage,
   type HandoffStageThreadRecord,
 } from "@/src/contracts/handoff-schemas";
 import { leftOutOfRun } from "../models/set-aside";
@@ -18,18 +28,10 @@ const handoffPanelRpcContract = {
     input: handoffGetStatusInputSchema,
     output: handoffGetStatusOutputSchema,
   },
-  handoffPauseOrResume: {
-    input: handoffPauseOrResumeInputSchema,
-    output: handoffPauseOrResumeOutputSchema,
-  },
 } as const;
 
 export interface HandoffPipelinePanelProps {
   runId: string;
-}
-
-function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message !== "" ? error.message : fallback;
 }
 
 function payloadRecords(payload: unknown): readonly Record<string, unknown>[] {
@@ -62,47 +64,37 @@ function isHandoffRefreshPayload(payload: unknown, runId: string): boolean {
   return type === "handoff.pipeline.updated" && payloadStringField(payload, "runId") === runId;
 }
 
-function stageOrderForPipeline(pipeline: HandoffPipelineRecord): HandoffStage[] {
-  const withResearch = pipeline.parallelResearchEnabled === true || pipeline.stage === "research_fanout";
-  if (pipeline.routeKind === "feature") {
-    return [
-      ...(withResearch ? (["research_fanout"] as const) : []),
-      "spec_architect",
-      "plan_critic",
-      "wave_exec",
-      "stage0_verify",
-      "review_fanout",
-      "fixer",
-      "merge_judge",
-      "done",
-    ];
-  }
-  if (pipeline.routeKind === "fix") {
-    return ["wave_exec", "stage0_verify", "review_fanout", "fixer", "merge_judge", "done"];
-  }
-  if (pipeline.routeKind === "docs") {
-    return ["wave_exec", "review_fanout", "merge_judge", "done"];
-  }
-  return [...(withResearch ? (["research_fanout"] as const) : []), "wave_exec", "done"];
-}
+type RunStages = ReturnType<typeof stagesOfRun>;
 
-function stageLabel(stage: HandoffStage): string {
-  return stage.replace(/_/g, " ");
-}
+const RECORD_STATUS_WORDS: Record<HandoffStageThreadRecord["status"], string> = {
+  running: "работает",
+  completed: "закончил",
+  failed: "сломался",
+  archived: "убран",
+};
+const VERDICT_WORDS: Record<NonNullable<HandoffStageThreadRecord["verdict"]>, string> = {
+  pass: "принято",
+  fail: "есть замечания",
+  blocked: "остановлен",
+};
+const SIZE_WORDS: Record<NonNullable<HandoffPipelineRecord["routePlan"]>["size"], string> = {
+  tiny: "совсем маленькая",
+  normal: "обычная",
+  large: "большая",
+  unclear: "объём пока неясен",
+};
+const LANE_WORDS: Record<NonNullable<HandoffStageThreadRecord["mergeLane"]>, string> = {
+  green: "можно сдавать",
+  yellow: "есть сомнения",
+  red: "сдавать нельзя",
+};
 
-function progressPercent(pipeline: HandoffPipelineRecord): number {
+function progressPercent(pipeline: HandoffPipelineRecord, stages: RunStages): number {
   if (pipeline.status === "completed") {
     return 100;
   }
-  if (pipeline.status === "failed") {
-    return 100;
-  }
-  const order = stageOrderForPipeline(pipeline);
-  const index = Math.max(0, order.indexOf(pipeline.stage));
-  if (order.length <= 1) {
-    return 0;
-  }
-  return Math.round((index / (order.length - 1)) * 100);
+  const place = stages.findIndex(({ stage }) => stage === placeOfRun(pipeline));
+  return stages.length === 0 ? 0 : Math.round((Math.max(0, place) / stages.length) * 100);
 }
 
 function statusBadgeClass(status: HandoffPipelineRecord["status"]): string {
@@ -122,37 +114,37 @@ function threadStatusBadgeClass(status: HandoffStageThreadRecord["status"]): str
 }
 
 function formatTimestamp(timestamp: number | null): string {
-  return timestamp === null ? "—" : new Date(timestamp).toISOString();
+  return timestamp === null ? "—" : new Date(timestamp).toLocaleString("ru-RU");
 }
 
 function StageThreadTable({ stageThreads }: { stageThreads: readonly HandoffStageThreadRecord[] }): React.JSX.Element {
   const providers = useOptionalProviderCatalog();
   return (
-    <section className="go-card go-exec-section" aria-label="Autonomous handoff child threads">
+    <section className="go-card go-exec-section" aria-label="Чаты этапов">
       <div className="go-card-head-row">
         <div>
-          <h3 className="go-section-title">Child Stage Threads</h3>
+          <h3 className="go-section-title">Чаты этапов</h3>
           <p className="go-muted">
-            Isolated BB threads spawned by the server-side handoff driver, with model routing and verdict state.
+            Каждый агент работает в своём чате. Здесь видно, на какой он модели и чем закончил.
           </p>
         </div>
-        <span className="go-badge">{stageThreads.length} threads</span>
+        <span className="go-badge">{stageThreads.length}</span>
       </div>
       {stageThreads.length === 0 ? (
-        <p className="go-empty">No child stage threads have been spawned yet.</p>
+        <p className="go-empty">Пока не запущен ни один агент.</p>
       ) : (
         <div className="go-exec-table-wrap">
           <table className="go-exec-table">
-            <caption>Autonomous handoff stage threads ordered by creation time</caption>
+            <caption>Чаты этапов в том порядке, в котором они начались</caption>
             <thead>
               <tr>
-                <th scope="col">Stage</th>
-                <th scope="col">Role</th>
-                <th scope="col">Model role</th>
-                <th scope="col">Provider / model</th>
-                <th scope="col">Status</th>
-                <th scope="col">Verdict</th>
-                <th scope="col">Completed</th>
+                <th scope="col">Этап</th>
+                <th scope="col">Роль</th>
+                <th scope="col">Роль модели</th>
+                <th scope="col">Модель</th>
+                <th scope="col">Состояние</th>
+                <th scope="col">Итог</th>
+                <th scope="col">Закончен</th>
               </tr>
             </thead>
             <tbody>
@@ -160,7 +152,7 @@ function StageThreadTable({ stageThreads }: { stageThreads: readonly HandoffStag
                 <tr key={thread.stageThreadId}>
                   <td>
                     <div className="go-exec-cell-stack">
-                      <span>{stageLabel(thread.stage)}</span>
+                      <span>{STAGE_WORDS[thread.stage]}</span>
                       <code className="go-mono go-exec-cell-subtle" title={thread.stageKey}>{thread.stageKey}</code>
                     </div>
                   </td>
@@ -178,12 +170,12 @@ function StageThreadTable({ stageThreads }: { stageThreads: readonly HandoffStag
                       })()}
                     </div>
                   </td>
-                  <td><span className={threadStatusBadgeClass(thread.status)}>{thread.status}</span></td>
+                  <td><span className={threadStatusBadgeClass(thread.status)}>{RECORD_STATUS_WORDS[thread.status]}</span></td>
                   <td>
                     <div className="go-exec-cell-stack">
-                      <span>{thread.verdict ?? "—"}</span>
+                      <span>{thread.verdict === null ? "—" : VERDICT_WORDS[thread.verdict]}</span>
                       {thread.mergeLane !== null ? (
-                        <span className="go-exec-cell-subtle">{thread.mergeLane} lane</span>
+                        <span className="go-exec-cell-subtle">{LANE_WORDS[thread.mergeLane]}</span>
                       ) : null}
                     </div>
                   </td>
@@ -204,8 +196,8 @@ function NotDelivered({ pipeline }: { pipeline: HandoffPipelineRecord }): React.
     return null;
   }
   return (
-    <section className="go-card go-exec-section" aria-label="Not delivered">
-      <h3 className="go-section-title">Not delivered</h3>
+    <section className="go-card go-exec-section" aria-label="Не сдано">
+      <h3 className="go-section-title">Не сдано</h3>
       <ul className="go-list">
         {entries.map(entry => (
           <li key={entry.tasks.map(task => task.nodeId).join(" ")} className="go-list-item">
@@ -213,12 +205,12 @@ function NotDelivered({ pipeline }: { pipeline: HandoffPipelineRecord }): React.
               {entry.tasks.map(task => (
                 <span key={task.nodeId}>
                   <code className="go-mono">{task.nodeId}</code> {task.title}
-                  {entry.stuck.includes(task.nodeId) ? <span className="go-badge">stuck</span> : null}
+                  {entry.stuck.includes(task.nodeId) ? <span className="go-badge">застряла</span> : null}
                 </span>
               ))}
-              <span className="go-exec-cell-subtle">findings: {entry.findingCount}</span>
+              <span className="go-exec-cell-subtle">замечаний: {entry.findingCount}</span>
               <span className="go-exec-cell-subtle">
-                {entry.branchName === null ? "being taken out" : <>branch <code className="go-mono">{entry.branchName}</code></>}
+                {entry.branchName === null ? "убираем из работы" : <>ветка <code className="go-mono">{entry.branchName}</code></>}
               </span>
             </div>
           </li>
@@ -232,187 +224,111 @@ export function HandoffPipelinePanel(props: HandoffPipelinePanelProps): React.JS
   const { runId } = props;
   const rpc = useRpc<typeof handoffPanelRpcContract>();
   const idPrefix = useId();
-  const [status, setStatus] = useState<HandoffGetStatusOutput | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [actionPending, setActionPending] = useState<"pause" | "resume" | "advance" | null>(null);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-  const requestRef = useRef(0);
-
-  const loadStatus = useCallback(
-    async (options?: { silent?: boolean }) => {
-      const requestId = ++requestRef.current;
-      if (options?.silent !== true) {
-        setLoading(true);
-      }
-      setError("");
-      try {
-        const result = await rpc.call("handoffGetStatus", { runId });
-        if (requestId === requestRef.current) {
-          setStatus(result);
-        }
-      } catch (err) {
-        if (requestId === requestRef.current) {
-          const message = errorMessage(err, "Failed to load autonomous handoff status.");
-          setError(message);
-          console.warn("[HandoffPipelinePanel.rpc]", { action: "handoffGetStatus", message });
-        }
-      } finally {
-        if (requestId === requestRef.current) {
-          setLoading(false);
-        }
-      }
-    },
-    [rpc, runId],
-  );
-
-  useEffect(() => {
-    void loadStatus();
-  }, [loadStatus]);
+  const reading = useTargetData(runId, () => rpc.call("handoffGetStatus", { runId }), "Не удалось узнать состояние работы");
+  const { refresh } = reading;
+  const action = useAction(runId, "Не удалось выполнить действие");
+  const press = useRunControl(action, refresh);
 
   const handleRealtime = useCallback(
     (payload: unknown) => {
       if (isHandoffRefreshPayload(payload, runId)) {
-        void loadStatus({ silent: true });
+        void refresh();
       }
     },
-    [loadStatus, runId],
+    [refresh, runId],
   );
   useRealtime("graph-orchestrator", handleRealtime);
 
-  const runAction = useCallback(
-    (action: "pause" | "resume" | "advance") => {
-      setActionPending(action);
-      setError("");
-      setNotice("");
-      void (async () => {
-        try {
-          const result = await rpc.call("handoffPauseOrResume", { runId, action });
-          if (!result.ok) {
-            setError("Handoff action failed: " + (result.message ?? result.reasonCode + "."));
-          } else {
-            setNotice("Handoff action completed: " + result.reasonCode + ".");
-          }
-          await loadStatus({ silent: true });
-        } catch (err) {
-          const message = errorMessage(err, "Failed to update the autonomous handoff pipeline.");
-          setError(message);
-          console.warn("[HandoffPipelinePanel.rpc]", { action: "handoffPauseOrResume", message });
-        } finally {
-          setActionPending(null);
-        }
-      })();
-    },
-    [loadStatus, rpc, runId],
-  );
-
-  const pipeline = status?.pipeline ?? null;
-  const percent = pipeline === null ? 0 : progressPercent(pipeline);
-  const order = pipeline === null ? [] : stageOrderForPipeline(pipeline);
-  const currentStageIndex = pipeline === null ? -1 : order.indexOf(pipeline.stage);
+  const pipeline = reading.data?.pipeline ?? null;
+  const stageThreads = reading.data?.stageThreads ?? [];
+  const stages = pipeline === null ? [] : stagesOfRun(pipeline, stageThreads);
+  const percent = pipeline === null ? 0 : progressPercent(pipeline, stages);
 
   return (
     <section className="go-execution-pool" aria-labelledby={idPrefix + "-title"}>
       <header className="go-exec-header">
         <div className="go-card-head-row">
           <div>
-            <h2 id={idPrefix + "-title"} className="go-card-title">Autonomous Handoff</h2>
-            <p className="go-muted">
-              Live server-driven BB thread graph for run <code className="go-mono">{runId}</code>.
-            </p>
+            <h2 id={idPrefix + "-title"} className="go-card-title">Автономная работа</h2>
+            <p className="go-muted">Номер работы: <code className="go-mono">{runId}</code></p>
           </div>
-          <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "flex-end", gap: 8 }}>
-            <button type="button" className="go-btn" onClick={() => void loadStatus()} disabled={loading}>
-              {loading ? "Refreshing…" : "Refresh"}
-            </button>
-            <button
-              type="button"
-              className="go-btn go-btn-small"
-              onClick={() => runAction("pause")}
-              disabled={pipeline?.status !== "running" || actionPending !== null}
-            >
-              {actionPending === "pause" ? "Pausing…" : "Pause"}
-            </button>
-            <button
-              type="button"
-              className="go-btn go-btn-small"
-              onClick={() => runAction("resume")}
-              disabled={pipeline?.status !== "paused" || actionPending !== null}
-            >
-              {actionPending === "resume" ? "Resuming…" : "Resume"}
-            </button>
-            <button
-              type="button"
-              className="go-btn go-btn-small"
-              onClick={() => runAction("advance")}
-              disabled={pipeline?.status !== "awaiting_human" || actionPending !== null}
-            >
-              {actionPending === "advance" ? "Advancing…" : "Advance"}
-            </button>
-          </div>
+          <button type="button" className="go-btn" onClick={() => void refresh()} disabled={reading.loading}>
+            {reading.loading ? "Обновляем…" : "Обновить"}
+          </button>
         </div>
       </header>
 
-      {error !== "" ? <div className="go-error" role="alert">{error}</div> : null}
-      {notice !== "" ? <div className="go-exec-notice" role="status">{notice}</div> : null}
-      {loading && status === null ? <p className="go-loading">Loading autonomous handoff status…</p> : null}
-      {!loading && pipeline === null && error === "" ? (
+      {action.error !== "" ? <div className="go-error" role="alert">{action.error}</div> : null}
+      {action.notice !== "" ? <div className="go-exec-notice" role="status">{action.notice}</div> : null}
+      {reading.error !== "" ? <div className="go-error" role="alert">{reading.error}</div> : null}
+      {reading.loading && reading.data === null ? <p className="go-loading">Узнаём состояние работы…</p> : null}
+      {reading.data !== null && pipeline === null ? (
         <div className="go-card go-exec-empty-state">
-          <h3 className="go-section-title">No autonomous handoff</h3>
-          <p className="go-empty">No server-side handoff pipeline exists for this run yet.</p>
+          <h3 className="go-section-title">Автономной работы нет</h3>
+          <p className="go-empty">По этому номеру автономная работа не запускалась.</p>
         </div>
       ) : null}
 
       {pipeline !== null ? (
         <>
-          <section className="go-card go-exec-section" aria-label="Autonomous handoff pipeline progress">
+          <section className="go-card go-exec-section" aria-label="Ход работы">
             <div className="go-card-head-row">
-              <div>
-                <h3 className="go-section-title">{pipeline.title}</h3>
-                <p className="go-muted">{pipeline.goal}</p>
-              </div>
-              <span className={statusBadgeClass(pipeline.status)}>{pipeline.status}</span>
+              <h3 className="go-section-title">{pipeline.title}</h3>
+              <span className={statusBadgeClass(pipeline.status)}>{STATUS_WORDS[pipeline.status]}</span>
             </div>
+            <RunStop
+              pipeline={pipeline}
+              stageThreads={reading.error === "" ? stageThreads : null}
+              busy={action.busy !== null}
+              onPress={press}
+              buttonClass="go-btn go-btn-small"
+              mainButtonClass="go-btn go-btn-small go-btn-primary"
+            />
+            <details className="go-run-stop-remarks">
+              <summary>Что заказано</summary>
+              <p className="go-muted">{pipeline.goal}</p>
+            </details>
+            <RunPlan pipeline={pipeline} stageThreads={stageThreads} />
             <div className="go-exec-summary-grid">
               <div className="go-exec-metric">
-                <span className="go-exec-metric-label">Current stage</span>
+                <span className="go-exec-metric-label">Текущий этап</span>
                 <strong className="go-exec-metric-value go-exec-metric-value-small">
-                  {stageLabel(pipeline.stage)}
+                  {STAGE_WORDS[pipeline.stage]}
                 </strong>
                 <span className="go-exec-metric-hint">
-                  route {pipeline.routeKind}
-                  {pipeline.routePlan ? ` · ${pipeline.routePlan.size}` : ""}
+                  {ROUTE_WORDS[pipeline.routeKind]}
+                  {pipeline.routePlan ? " · " + SIZE_WORDS[pipeline.routePlan.size] : ""}
                 </span>
               </div>
               <div className="go-exec-metric">
-                <span className="go-exec-metric-label">Fix loop</span>
+                <span className="go-exec-metric-label">Круги исправлений</span>
                 <strong className="go-exec-metric-value">
                   {pipeline.fixRound}
                   <span className="go-exec-metric-limit"> / {pipeline.maxFixRounds}</span>
                 </strong>
                 <span className="go-exec-metric-hint">
                   {pipeline.coderFixAttempts !== undefined || pipeline.fixerEscalationAttempts !== undefined
-                    ? `coder ${pipeline.coderFixAttempts ?? 0} -> fixer ${pipeline.fixerEscalationAttempts ?? 0}`
-                    : `strong escalation at round ${pipeline.autoEscalateFailures}`}
+                    ? `автор: ${pipeline.coderFixAttempts ?? 0}, потом другая модель: ${pipeline.fixerEscalationAttempts ?? 0}`
+                    : `другая модель с круга ${pipeline.autoEscalateFailures}`}
                 </span>
               </div>
               <div className="go-exec-metric">
-                <span className="go-exec-metric-label">Parallel workers</span>
+                <span className="go-exec-metric-label">Одновременно работают</span>
                 <strong className="go-exec-metric-value">{pipeline.maxParallelWorkers}</strong>
                 <span className="go-exec-metric-hint">
-                  {pipeline.pilotFirstRequired ? "Pilot-First required" : "Pilot-First disabled"}
+                  {pipeline.pilotFirstRequired ? "сначала одна пробная задача" : "без пробной задачи"}
                 </span>
               </div>
               <div className="go-exec-metric">
-                <span className="go-exec-metric-label">Created</span>
+                <span className="go-exec-metric-label">Начата</span>
                 <strong className="go-exec-metric-value go-exec-metric-value-small">
                   {formatTimestamp(pipeline.createdAt)}
                 </strong>
-                <span className="go-exec-metric-hint">updated {formatTimestamp(pipeline.updatedAt)}</span>
+                <span className="go-exec-metric-hint">обновлена {formatTimestamp(pipeline.updatedAt)}</span>
               </div>
             </div>
             <div
-              aria-label={"Handoff progress " + String(percent) + " percent"}
+              aria-label={"Готово " + String(percent) + "%"}
               role="progressbar"
               aria-valuemin={0}
               aria-valuemax={100}
@@ -435,15 +351,11 @@ export function HandoffPipelinePanel(props: HandoffPipelinePanelProps): React.JS
               />
             </div>
             <ol
-              aria-label="Handoff stage order"
+              aria-label="Этапы работы"
               style={{ display: "flex", flexWrap: "wrap", gap: 8, listStyle: "none", margin: 0, padding: 0 }}
             >
-              {order.map((stage, index) => {
-                const state = pipeline.stage === "done" || index < currentStageIndex
-                  ? "done"
-                  : index === currentStageIndex
-                    ? "current"
-                    : "pending";
+              {stages.map(({ stage, label, state: step }) => {
+                const state = step === "active" || step === "blocked" ? "current" : step;
                 return (
                   <li
                     key={stage}
@@ -468,7 +380,7 @@ export function HandoffPipelinePanel(props: HandoffPipelinePanelProps): React.JS
                         background: state === "done" ? "var(--go-ok)" : state === "current" ? "var(--go-info)" : "var(--go-exec-border)",
                       }}
                     />
-                    <span>{stageLabel(stage)}</span>
+                    <span>{label}</span>
                   </li>
                 );
               })}
@@ -478,7 +390,7 @@ export function HandoffPipelinePanel(props: HandoffPipelinePanelProps): React.JS
             ) : null}
           </section>
           <NotDelivered pipeline={pipeline} />
-          <StageThreadTable stageThreads={status?.stageThreads ?? []} />
+          <StageThreadTable stageThreads={stageThreads} />
         </>
       ) : null}
     </section>

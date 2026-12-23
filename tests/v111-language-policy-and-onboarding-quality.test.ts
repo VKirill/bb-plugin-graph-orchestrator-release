@@ -27,7 +27,7 @@ describe("v1.1.1 language policy (English system docs / Russian chat) and AIF-gr
     expect(instructions).toContain("plain Russian");
   });
 
-  it("auto-inherits Structured Modules from .ai-factory/ARCHITECTURE.md, extracts package.json scripts, and avoids mid-word excerpt cuts", () => {
+  it("leads to the description of AI Factory, or names the declared commands when there is none, and cuts no excerpt inside a word", () => {
     const longDescription = [
       "# Project: FeedGen",
       "",
@@ -47,15 +47,14 @@ describe("v1.1.1 language policy (English system docs / Russian chat) and AIF-gr
       "Structured Modules — Technical Layers fits this codebase.",
     ].join("\n");
 
-    const artifacts = generateOnboardingArtifacts({
+    const setUp = (described: string | null) => generateOnboardingArtifacts({
       projectId: "proj_feedgen_test",
       productTitle: "FeedGen",
       primaryGoal: "Grow recurring revenue via reliable feed-to-banner generation",
       mode: "brownfield",
-      targetArchitecture: "keep-existing",
       importAiFactory: true,
       aiFactoryDescriptionMarkdown: longDescription,
-      aiFactoryArchitectureMarkdown: aiFactoryArch,
+      aiFactoryArchitectureMarkdown: described,
       inspection: {
         canonicalWorkspaceRoot: "/tmp/feedgen",
         hasSourceFiles: true,
@@ -71,7 +70,9 @@ describe("v1.1.1 language policy (English system docs / Russian chat) and AIF-gr
         ideasMarkdown: null,
         inFlightMarkdown: null,
         rulesMarkdown: null,
-        projectLocalSkills: [],
+        aiFactoryRules: [],
+        forOwner: null,
+        architectureRulesText: null,
         packageJsonRaw: JSON.stringify({
           scripts: {
             dev: "next dev",
@@ -81,19 +82,18 @@ describe("v1.1.1 language policy (English system docs / Russian chat) and AIF-gr
           },
         }),
         aiFactoryDescriptionMarkdown: longDescription,
-        aiFactoryArchitectureMarkdown: aiFactoryArch,
-        aiFactoryRoadmapMarkdown: null,
+        aiFactoryArchitectureMarkdown: described,
+        aiFactoryRoadmapMarkdown: null, aiFactoryConfig: null,
         adrFiles: [],
       },
       nowMs: 1_797_845_000_000,
     });
+    const artifacts = setUp(aiFactoryArch);
 
-    // Must inherit structured-modules instead of contradicting .ai-factory with Keep Existing.
-    expect(artifacts.architectureMarkdown).toContain("Target architecture: **Structured Modules** (`structured-modules`)");
-    // Must include real Build & Verification Commands from package.json.
-    expect(artifacts.architectureMarkdown).toContain("## Build & Verification Commands");
-    expect(artifacts.architectureMarkdown).toContain("`npm test` — `vitest run`");
-    expect(artifacts.architectureMarkdown).toContain("`npm run build` — `next build`");
+    expect(artifacts.architectureMarkdown).toContain("](../../.ai-factory/ARCHITECTURE.md)");
+    const undescribed = setUp(null).architectureMarkdown;
+    expect(undescribed).toContain("`npm test` — `vitest run`");
+    expect(undescribed).toContain("`npm run build` — `next build`");
     // Excerpt must end on a clean line boundary and point to full source (no mid-word ellipsis).
     expect(artifacts.productMapMarkdown).toContain("_Full source: `.ai-factory/DESCRIPTION.md` (read on demand)._");
     expect(artifacts.productMapMarkdown).not.toMatch(/Feature \d+\*\* — [^\n]*…/);
@@ -102,7 +102,6 @@ describe("v1.1.1 language policy (English system docs / Russian chat) and AIF-gr
       productTitle: "FeedGen",
       detectedStacks: ["next", "typescript"],
       noGos: ["No manual production deploys over SSH"],
-      targetArchitecture: "structured-modules",
     });
     expect(rules).toContain("concise English to minimize token spend");
   });

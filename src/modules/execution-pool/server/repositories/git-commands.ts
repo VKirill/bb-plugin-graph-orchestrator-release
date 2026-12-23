@@ -1,7 +1,7 @@
 /** Runs git in a project of the owner: without its hooks, without questions and without changing its index by reading. */
 import { execFile } from "node:child_process";
 import path from "node:path";
-import { projectZeroLeakEnv } from "../../models/watchdog-failover";
+import { projectZeroLeakEnv } from "../../models/worker-env";
 
 interface GitOutput<T> {
   code: number;
@@ -100,6 +100,11 @@ export async function gitCommitOrNull(cwd: string, rev: string, options?: GitCal
 
 export async function gitDirOf(cwd: string, options?: GitCallOptions): Promise<string> {
   return path.resolve(cwd, (await git(cwd, ["rev-parse", "--git-dir"], options)).trim());
+}
+
+/** The folder git calls its top, written as this machine writes paths. Git itself answers "C:/project" on Windows. */
+export async function topFolderOf(cwd: string, options: GitCallOptions = {}): Promise<string> {
+  return path.resolve((await git(cwd, ["rev-parse", "--show-toplevel"], options)).replace(/\r?\n$/, ""));
 }
 
 export function splitNul(value: string): string[] {

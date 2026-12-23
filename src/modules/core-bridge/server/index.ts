@@ -1,24 +1,3 @@
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import type { RuntimeMode, VkCapabilityFlags } from "../models/capabilities";
-import { probeBbRuntime } from "./repositories/bb-runtime-repo";
-
-export interface CoreBridgeSnapshot {
-  runtimeMode: RuntimeMode;
-  vkCapabilities: VkCapabilityFlags;
-}
-
-/**
- * Bind-safe runtime snapshot. probeBbRuntime wraps bind-gated bb.sdk access
- * in try/catch, so this never throws before SDK binding.
- */
-export function inspectBbRuntime(bb: BbPluginApi): CoreBridgeSnapshot {
-  const probe = probeBbRuntime(bb);
-  return {
-    runtimeMode: probe.runtimeMode,
-    vkCapabilities: probe.vkCapabilities,
-  };
-}
-
 export {
   CORE_BRIDGE_MIGRATION_STATEMENTS,
   createBbRuntimeRepo,
@@ -68,3 +47,4 @@ export {
   type ScheduleIsolatedJobParams,
   type SpawnRoleThreadParams,
 } from "./services/core-bridge-service";
+export { buildOrchestratorStatus, PLUGIN_VERSION, type OrchestratorStatusDeps } from "./services/orchestrator-status-service";

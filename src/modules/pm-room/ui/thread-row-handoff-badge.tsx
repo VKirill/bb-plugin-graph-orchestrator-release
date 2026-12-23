@@ -14,7 +14,7 @@ import type { rpcContract } from "@/src/contracts/rpc";
 export type ThreadRowHandoffMap = Readonly<Record<string, HandoffSidebarThreadBadge | null>>;
 
 const SHORT_STAGE_LABELS: Record<HandoffStage, string> = {
-  research_fanout: "Ресерч×3",
+  research_fanout: "Ресерч",
   spec_architect: "План",
   plan_critic: "Критик",
   tdd_lock: "TDD",

@@ -20,7 +20,7 @@ import { recordFailureReason } from "./actions";
 import { classifyBlockerSeverity } from "./blockers";
 import { activeClosingRound, closingRoundOpenItems } from "./closing-rounds";
 import { answerIsMissing, effectiveReviewCriticKinds } from "./reviewers";
-import { findStageThread, isCodeRun, parsePlanStageRound, reviewStageKey, singletonStageKey } from "./stage-keys";
+import { findStageThread, isCodeRun, isCodeTask, parsePlanStageRound, reviewStageKey, singletonStageKey } from "./stage-keys";
 import { type HandoffReviewForm, MISSING_STATUS_BLOCKER } from "./types";
 import { uniqueStrings } from "./verdict-text";
 import { validateHandoffWaveTaskGraph } from "./wave-graph";
@@ -347,8 +347,45 @@ export function lastDeliveredPlan(stageThreads: readonly HandoffStageThreadRecor
   return null;
 }
 
+/** What makes a plan of no use, whatever its size: an order that cannot work, or a task nobody could call finished. */
+export function brokenPlanProblems(pipeline: HandoffPipelineRecord, tasks: readonly HandoffWaveTask[]): string[] {
+  return [
+    ...validateHandoffWaveTaskGraph(tasks),
+    ...tasks.filter(task => isCodeTask(pipeline, task) && !(task.doneWhen ?? []).some(point => point.trim() !== ""))
+      .map(({ nodeId }) => `${nodeId} has no doneWhen: name at least one point that is true at the end and how it is checked`),
+  ].slice(0, 40);
+}
+
 export function planProblems(pipeline: HandoffPipelineRecord, tasks: readonly HandoffWaveTask[]): string[] {
-  return [...validateHandoffWaveTaskGraph(tasks), ...(isCodeRun(pipeline) ? tasks.flatMap(taskSizeProblems) : [])].slice(0, 40);
+  return [
+    ...brokenPlanProblems(pipeline, tasks),
+    ...(pipeline.routePlan?.repair === true && !tasks.some(task => task.repairs === true && isCodeTask(pipeline, task))
+      ? ["The request reports something that does not work, but no task that changes code repairs it: mark the one that does with repairs true"] : []),
+    ...(isCodeRun(pipeline) ? tasks.flatMap(taskSizeProblems) : []),
+  ].slice(0, 40);
+}
+
+const namesTask = (text: string, nodeId: string): boolean =>
+  new RegExp("(?<![\\w-])" + nodeId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?![\\w-])").test(text);
+
+/**
+ * Tasks of the plan before that a corrected one does not surely have, when neither its summary nor what it had to correct
+ * names them. Sure is the same id with the same title, or a title that is the only one of its kind in both plans. Nothing is
+ * paired by guessing: one word in the summary costs less than a lost task.
+ */
+export function tasksLostWithoutAWord(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  architect: Pick<HandoffStageThreadRecord, "stageKey">,
+  corrected: { summary: string | null; waveTasks: readonly HandoffWaveTask[] },
+): HandoffWaveTask[] {
+  const round = parsePlanStageRound(baseStageKeyOf(architect.stageKey), "spec_architect") ?? 0;
+  const before = lastDeliveredPlan(stageThreads, round);
+  if (before === null) return [];
+  const said = [corrected.summary ?? "", ...owedPlanBlockers("spec_architect", pipeline, stageThreads, round)].join("\n");
+  const isOnly = (title: string): boolean => [before.waveTasks, corrected.waveTasks].every(tasks => tasks.filter(task => task.title === title).length === 1);
+  return before.waveTasks.filter(({ nodeId, title }) =>
+    !corrected.waveTasks.some(task => task.title === title && (task.nodeId === nodeId || isOnly(title))) && !namesTask(said, nodeId));
 }
 
 /** What the plan of this round has to settle: the last review of the plan, or what a program found in it. */

@@ -4,9 +4,7 @@ import {
   buildRoleSpawnOptions,
   detectVkCapabilities,
   extractVkCaller,
-  extractVkLastTurn,
   resolveRuntimeMode,
-  summarizeCapabilityProbe,
   type OrchestratorRole,
   type VkCapabilityFlags,
 } from "@/src/modules/core-bridge";
@@ -125,17 +123,6 @@ describe("detectVkCapabilities", () => {
     expect(Object.values(caps).every((v) => v === false)).toBe(true);
     expect(resolveRuntimeMode(caps)).toBe("stock-bb-0.52");
   });
-
-  it("summarizes detected and missing flags", () => {
-    const summary = summarizeCapabilityProbe(fullVkFlags());
-    expect(summary.detectedFlags.sort()).toEqual([...ALL_FLAGS].sort());
-    expect(summary.missingFlags).toEqual([]);
-    expect(summary.runtimeMode).toBe("vk-fork-0.52");
-    const stock = summarizeCapabilityProbe(stockFlags());
-    expect(stock.detectedFlags).toEqual([]);
-    expect(stock.missingFlags.sort()).toEqual([...ALL_FLAGS].sort());
-    expect(stock.runtimeMode).toBe("stock-bb-0.52");
-  });
 });
 
 describe("extractVkCaller", () => {
@@ -166,27 +153,6 @@ describe("extractVkCaller", () => {
     expect(extractVkCaller("nope")).toEqual({ kind: "unknown", source: "unknown" });
     expect(extractVkCaller(42)).toEqual({ kind: "unknown", source: "unknown" });
     expect(extractVkCaller({})).toEqual({ kind: "unknown", source: "unknown" });
-  });
-});
-
-describe("extractVkLastTurn", () => {
-  it("handles object and string last turns", () => {
-    expect(
-      extractVkLastTurn({ experimental_vkLastTurn: { turnId: "t1", text: "done" } }),
-    ).toEqual({ source: "vk", turnId: "t1", text: "done" });
-    expect(extractVkLastTurn({ experimental_vkLastTurn: "hello" })).toEqual({
-      source: "vk",
-      text: "hello",
-    });
-  });
-
-  it("handles null and missing inputs safely", () => {
-    expect(extractVkLastTurn(null)).toBe(null);
-    expect(extractVkLastTurn(undefined)).toBe(null);
-    expect(extractVkLastTurn("nope")).toBe(null);
-    expect(extractVkLastTurn({})).toBe(null);
-    expect(extractVkLastTurn({ experimental_vkLastTurn: null })).toBe(null);
-    expect(extractVkLastTurn({ experimental_vkLastTurn: 42 })).toBe(null);
   });
 });
 

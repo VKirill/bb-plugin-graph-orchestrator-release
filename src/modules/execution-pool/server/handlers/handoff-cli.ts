@@ -4,10 +4,12 @@ import type { NightReviewerService } from "@/src/modules/night-reviewer/server";
 import type { ShadowDecisionsService } from "../services/shadow-decisions-service";
 import { describeRunTimes } from "../../models/run-times";
 import type { RunWorkspaceService } from "../services/run-workspace-service";
+import type { AutonomyLedgerSqliteRepo } from "../repositories/autonomy-ledger-sqlite-repo";
 import type { HandoffDriverService } from "../services/handoff-driver-service";
 
 export interface HandoffCliDeps {
   handoffDriverService: HandoffDriverService;
+  autonomyLedgerRepo: Pick<AutonomyLedgerSqliteRepo, "listAcceptedFindings" | "forgetAcceptedFinding">;
   coreBridgeService: CoreBridgeService;
   getStatusSnapshot: (signal: AbortSignal) => Promise<{
     pluginVersion: string;
@@ -26,22 +28,6 @@ export interface HandoffCliDeps {
       pendingCount: number;
       proposals: readonly { proposalId: string; kind: string; status: string; title: string; summary: string }[];
       tasteCounts: { approved: number; rejected: number };
-    };
-  };
-  creativePortfolio?: {
-    getOverview(input?: { projectId?: string }): {
-      contracts: readonly { contractId: string; domain: string; title: string; status: string }[];
-      promotedGenes: readonly { geneId: string; component: string; pathology: string; zScore: number }[];
-      totalVariants: number;
-      totalKpiObservations: number;
-    };
-  };
-  growthPacks?: {
-    getOverview(input?: { projectId?: string }): {
-      forgeArtifacts: readonly { artifactId: string; kind: string; slug: string; status: string; title: string }[];
-      openUnblockCards: readonly { cardId: string; kind: string; platform: string; title: string }[];
-      totalEvaluations: number;
-      recentSocialTopicsCount: number;
     };
   };
   nightReviewer?: NightReviewerService;
@@ -88,9 +74,8 @@ export function registerHandoffCli(bb: BbPluginApi, deps: HandoffCliDeps): void 
                 deps.getStatusSnapshot(signal),
                 deps.getConfiguredModelCount(),
               ]);
-              const active = deps.handoffDriverService.listPipelines({ limit: 50 }).filter(
-                (pipeline) => pipeline.status === "running" || pipeline.status === "awaiting_human" || pipeline.status === "paused",
-              );
+              const active = (["running", "awaiting_human", "paused"] as const).flatMap((status) =>
+                deps.handoffDriverService.listPipelines({ status, limit: 200 }));
               const payload = {
                 pluginVersion: snapshot.pluginVersion,
                 runtimeMode: snapshot.runtimeMode,
@@ -221,6 +206,35 @@ export function registerHandoffCli(bb: BbPluginApi, deps: HandoffCliDeps): void 
           },
         }),
 
+        accepted: cliCommand({
+          summary: "List the open findings the owner took as they are, or let one hold runs again",
+          options: {
+            project: { type: "string", description: "BB project ID", required: true },
+            forget: { type: "string", description: "Number of a finding that should hold runs again, for example A17" },
+            json: { type: "boolean", description: "Output JSON" },
+          },
+          run({ options }) {
+            const endOp = deps.coreBridgeService.beginOperation("cli.graph-orchestrator.accepted");
+            try {
+              if (options.forget !== undefined) {
+                if (!deps.autonomyLedgerRepo.forgetAcceptedFinding(options.project, options.forget)) {
+                  throw new PluginCliError("No accepted finding " + options.forget + " in this project.", { code: "finding_not_found" });
+                }
+                return { exitCode: 0, stdout: options.forget + " holds runs again.\n" };
+              }
+              const accepted = deps.autonomyLedgerRepo.listAcceptedFindings(options.project);
+              if (options.json) return { exitCode: 0, stdout: JSON.stringify({ accepted }, null, 2) + "\n" };
+              return {
+                exitCode: 0,
+                stdout: accepted.length === 0 ? "No accepted findings in this project.\n"
+                  : accepted.map(({ number, text }) => number + " | " + text.replace(/\s+/g, " ")).join("\n") + "\n",
+              };
+            } finally {
+              endOp();
+            }
+          },
+        }),
+
         pause: cliCommand({
           summary: "Pause a running handoff pipeline",
           positionals: [{ name: "runId", description: "Handoff run ID", required: true }] as const,
@@ -270,11 +284,14 @@ export function registerHandoffCli(bb: BbPluginApi, deps: HandoffCliDeps): void 
         continue: cliCommand({
           summary: "Continue an awaiting-human handoff pipeline with one autonomous closing round",
           positionals: [{ name: "runId", description: "Handoff run ID", required: true }] as const,
-          async run({ positionals }) {
+          options: {
+            answer: { type: "string", description: "What the owner answers to the question of the run, in their own words" },
+          },
+          async run({ positionals, options }) {
             const endOp = deps.coreBridgeService.beginOperation("cli.graph-orchestrator.continue");
             try {
               const runId = positionals.runId;
-              const result = await deps.handoffDriverService.continuePipeline({ runId });
+              const result = await deps.handoffDriverService.pauseOrResume({ runId, action: "continue", ...(options.answer === undefined ? {} : { answer: options.answer }) });
               if (!result.ok) {
                 throw new PluginCliError("Could not continue pipeline: " + result.reasonCode, {
                   code: result.reasonCode,
@@ -530,71 +547,6 @@ export function registerHandoffCli(bb: BbPluginApi, deps: HandoffCliDeps): void 
               } else {
                 lines.push("no candidate runs were reviewed");
               }
-              return { exitCode: 0, stdout: lines.join("\n") + "\n" };
-            } finally {
-              endOp();
-            }
-          },
-        }),
-
-        m8: cliCommand({
-          summary: "Show M8 Creative Portfolio contracts, promoted harness genes, and delayed-KPI counts",
-          options: {
-            project: { type: "string", description: "Filter by project ID" },
-            json: { type: "boolean", description: "Output JSON" },
-          },
-          run({ options }) {
-            const endOp = deps.coreBridgeService.beginOperation("cli.graph-orchestrator.m8");
-            try {
-              if (deps.creativePortfolio === undefined) {
-                throw new PluginCliError("Creative Portfolio M8 engine is unavailable.", { code: "m8_unavailable" });
-              }
-              const overview = deps.creativePortfolio.getOverview(
-                options.project === undefined ? {} : { projectId: options.project },
-              );
-              if (options.json) {
-                return { exitCode: 0, stdout: JSON.stringify(overview, null, 2) + "\n" };
-              }
-              const lines = [
-                "contracts: " + String(overview.contracts.length) +
-                  " | variants: " + String(overview.totalVariants) +
-                  " | promoted genes: " + String(overview.promotedGenes.length) +
-                  " | kpi obs: " + String(overview.totalKpiObservations),
-                ...overview.contracts.map((c) => "  - [" + c.status + " · " + c.domain + "] " + c.title + " (" + c.contractId + ")"),
-              ];
-              return { exitCode: 0, stdout: lines.join("\n") + "\n" };
-            } finally {
-              endOp();
-            }
-          },
-        }),
-
-        growth: cliCommand({
-          summary: "Show M9 Skill/MCP Forge artifacts, open Human Unblock Cards, and Growth Pack counters",
-          options: {
-            project: { type: "string", description: "Filter by project ID" },
-            json: { type: "boolean", description: "Output JSON" },
-          },
-          run({ options }) {
-            const endOp = deps.coreBridgeService.beginOperation("cli.graph-orchestrator.growth");
-            try {
-              if (deps.growthPacks === undefined) {
-                throw new PluginCliError("M9 Growth Packs engine is unavailable.", { code: "m9_unavailable" });
-              }
-              const overview = deps.growthPacks.getOverview(
-                options.project === undefined ? {} : { projectId: options.project },
-              );
-              if (options.json) {
-                return { exitCode: 0, stdout: JSON.stringify(overview, null, 2) + "\n" };
-              }
-              const lines = [
-                "forge artifacts: " + String(overview.forgeArtifacts.length) +
-                  " | open unblock cards: " + String(overview.openUnblockCards.length) +
-                  " | pack evals: " + String(overview.totalEvaluations) +
-                  " | 14d social topics: " + String(overview.recentSocialTopicsCount),
-                ...overview.openUnblockCards.map((c) => "  ! [UNBLOCK · " + c.platform + "/" + c.kind + "] " + c.title + " (" + c.cardId + ")"),
-                ...overview.forgeArtifacts.slice(0, 10).map((f) => "  - [" + f.status + " · " + f.kind + "] " + f.slug + ": " + f.title),
-              ];
               return { exitCode: 0, stdout: lines.join("\n") + "\n" };
             } finally {
               endOp();

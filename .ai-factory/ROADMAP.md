@@ -4,6 +4,8 @@
 
 ## Milestones
 
+> M1, M4, M5, M6, M8 and M9 built a pipeline that was driven by hand. The automatic runs replaced it on 2026-12-20, and v1.19.0 removed it: [ADR-024](../docs/adr/ADR-024-the-manual-pipeline-is-removed.md).
+
 - [x] **M0: Research Synthesis, SMA Reference Archive & Clean BB 0.52 Walking Skeleton** — 20-talk `@aiDotEngineer` dossier, target architecture blueprint, quarantined `reference/` archive, AI Factory v2.23 setup, and building/tested BB `0.52.0` + `@get-bb/plugin-sdk@0.6.255` Structured Modules skeleton (`core-bridge` + `dag-engine` health slice)
 - [x] **M1: Deterministic SQLite DAG Engine, 4 Routes & VK Core Bridge** — Four execution routes (`feature | fix | docs | research` + dynamic `reroute`), static wave topological compiler (`owns_paths` canonicalization, mechanical-file exemptions, Wave-1 `tracer` invariant), cryptographic `Artifact Receipt` & `Claim Ledger` state machine, and feature-detected `VKirill/bb` (`0.52.0-vk`) session/thread/schedule bridge with stock-BB fallbacks
 - [x] **M2: Federated Cross-Project Memory Hub & Project Wiki-Graph** — SQLite + FTS5 federated episode/entity graph (`hub.db`), Git-versioned project `.orchestrator/wiki/*.md` with 7-field provenance and `git_blob_sha`/`TTL` drift tracking, deterministic `<= 4 500`-token node context pack compiler, and read-time injection fencing

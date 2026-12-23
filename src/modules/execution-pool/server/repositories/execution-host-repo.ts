@@ -14,8 +14,10 @@ import {
   type WorkerSecretScanResult,
 } from "@/src/contracts/execution-schemas";
 import { diffCheckLocationLines, isGitDiffCheckArgv, matchSecretLeakRules } from "../../models/stage0-checks";
-import { projectZeroLeakEnv } from "../../models/watchdog-failover";
+import { projectZeroLeakEnv } from "../../models/worker-env";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import { isPrivateEnvironmentFile, PRIVATE_ENVIRONMENT_FILE } from "@/src/shared/secret-forms";
+import { startOf } from "./start-command";
 
 const OUTPUT_HEAD_LIMIT = 512;
 const OUTPUT_TAIL_LIMIT = 4096;
@@ -121,6 +123,32 @@ function processError(message: string, code: string | number): WorkerProcessErro
   return error;
 }
 
+/** A program reads what git says. Only its messages change, the letters of file names stay as they are. */
+function withEnglishMessages(env: Record<string, string>): Record<string, string> {
+  const { LC_ALL: all, ...rest } = env;
+  return { ...rest, ...(all === undefined ? {} : { LANG: all }), LC_MESSAGES: "C", LANGUAGE: "" };
+}
+
+/** How long a command has to end by itself after it was told to. */
+const KILL_GRACE_MS = 3000;
+
+function endProcessTree(child: ReturnType<typeof spawn>, signal: NodeJS.Signals): void {
+  if (child.pid === undefined) return;
+  try {
+    if (process.platform === "win32") {
+      // An account with few rights gets "Access denied" from taskkill. The command itself can still be ended then.
+      spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" })
+        .on("error", () => child.kill("SIGKILL"))
+        .on("exit", (code) => { if (code !== 0) child.kill("SIGKILL"); });
+    } else {
+      process.kill(-child.pid, signal);
+    }
+  } catch {
+    // The group is gone already.
+    child.kill(signal);
+  }
+}
+
 function captureWorkerExecution(
   command: string,
   args: readonly string[],
@@ -133,15 +161,18 @@ function captureWorkerExecution(
   return new Promise((resolve) => {
     let child: ReturnType<typeof spawn>;
     try {
+      const start = startOf(command, args, cwd);
       child = spawn(
-        command,
-        [...args],
+        start.command,
+        start.args,
         {
           cwd,
           env,
           shell: false,
           windowsHide: true,
-          signal,
+          windowsVerbatimArguments: start.windowsVerbatimArguments,
+          // A group of its own, so that what the command starts can be ended with it.
+          detached: process.platform !== "win32",
         },
       );
     } catch (error) {
@@ -160,10 +191,29 @@ function captureWorkerExecution(
     const stderrCapture = new BoundedOutputCapture();
     let timedOut = false;
     let finished = false;
+    let givingUp: NodeJS.Timeout | undefined;
+    const end = (): void => {
+      if (givingUp !== undefined || finished) return;
+      endProcessTree(child, "SIGTERM");
+      givingUp = setTimeout(() => {
+        endProcessTree(child, "SIGKILL");
+        // A process that git or a test runner left behind may hold the output open for ever; the caller waits no longer.
+        givingUp = setTimeout(() => {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          finish(null, null, "SIGKILL", false);
+        }, KILL_GRACE_MS);
+      }, KILL_GRACE_MS);
+    };
     const timeout = setTimeout(() => {
       timedOut = true;
-      child.kill();
+      end();
     }, timeoutMs);
+    const abort = (): void => {
+      aborted = true;
+      end();
+    };
+    let aborted = false;
 
     const finish = (
       error: WorkerProcessError | null,
@@ -176,7 +226,11 @@ function captureWorkerExecution(
       }
       finished = true;
       clearTimeout(timeout);
-      let finalError = error;
+      clearTimeout(givingUp);
+      // The command itself has ended, but a helper it started may have ignored the request and still write files.
+      if (givingUp !== undefined && process.platform !== "win32") endProcessTree(child, "SIGKILL");
+      signal?.removeEventListener("abort", abort);
+      let finalError = error ?? (aborted ? processError("The command was called off", "ABORT_ERR") : null);
       if (finalError === null && timedOut) {
         finalError = processError("Command timed out after " + String(timeoutMs) + "ms", "ETIMEDOUT");
         finalError.killed = true;
@@ -200,6 +254,8 @@ function captureWorkerExecution(
       });
     };
 
+    if (signal?.aborted === true) abort();
+    else signal?.addEventListener("abort", abort, { once: true });
     child.stdout?.setEncoding("utf8");
     child.stderr?.setEncoding("utf8");
     child.stdout?.on("data", (chunk: string | Buffer) => {
@@ -285,7 +341,8 @@ function addSecretFinding(
   if (collector.seenFindings.has(key)) {
     return;
   }
-  collector.seenFindings.add(key);
+  // Only what is shown has to be told apart; a count that is a little too high beyond that hurts nobody.
+  if (collector.seenFindings.size < SECRET_FINDINGS_LIMIT) collector.seenFindings.add(key);
   collector.findingCount += 1;
   if (collector.findings.length < SECRET_FINDINGS_LIMIT) {
     collector.findings.push({ file: normalizedFile, line, rule, ...(commit === null ? {} : { commit }) });
@@ -342,6 +399,12 @@ function parseDiffNewPath(line: string): string | null {
   return value === "" ? null : value;
 }
 
+const LONGEST_LINE_KEPT = 1024 * 1024;
+/** A secret that lies across two parts of a line is found in the second one. */
+const LONGER_THAN_ANY_SECRET = 1024;
+/** Room for the names of far more files than are scanned. */
+const UNTRACKED_LIST_MAX_CHARS = 16 * 1024 * 1024;
+
 class DiffSecretScanner {
   private pending = "";
   private currentFile: string | null = null;
@@ -354,6 +417,9 @@ class DiffSecretScanner {
   private combined = false;
   /** Header with the old and new file name, held back until the next line rules out a deletion. */
   private pendingHeader: string | null = null;
+  /** The file the header names, for the lines about its birth that follow. */
+  private headerFile = "";
+  private renamedFrom = "";
 
   constructor(private readonly collector: SecretScanCollector) {}
 
@@ -362,6 +428,7 @@ class DiffSecretScanner {
     for (;;) {
       const newlineIndex = this.pending.indexOf("\n");
       if (newlineIndex < 0) {
+        this.shortenLongLine();
         return;
       }
       const line = this.pending.slice(0, newlineIndex);
@@ -387,6 +454,28 @@ class DiffSecretScanner {
     this.pendingHeader = null;
   }
 
+  /** A bundle in one line may be larger than the memory. What was read of it is scanned now and only its end is kept. */
+  private shortenLongLine(): void {
+    if (this.pending.length <= LONGEST_LINE_KEPT) return;
+    const columns = this.inMessage ? "" : this.pending.slice(0, this.columns);
+    const file = this.inMessage ? SECRET_COMMIT_MESSAGE_LABEL : this.newLine > 0 && columns === "+".repeat(this.columns) ? this.currentFile : null;
+    if (file !== null) {
+      for (const rule of matchSecretLeakRules(this.pending.slice(columns.length))) {
+        addSecretFinding(this.collector, file, this.inMessage ? this.messageLine + 1 : this.newLine, rule, this.commit);
+      }
+    }
+    this.pending = columns + this.pending.slice(-LONGER_THAN_ANY_SECRET);
+  }
+
+  /** A private file that is tracked already is the owner's decision; one that a change adds is not. */
+  private lookAtName(line: string): void {
+    this.renamedFrom = /^(?:rename|copy) from (.+)$/.exec(line)?.[1] ?? this.renamedFrom;
+    const added = line.startsWith("new file mode ") ? this.headerFile : /^(?:rename|copy) to "?(.+?)"?$/.exec(line)?.[1];
+    if (added !== undefined && isPrivateEnvironmentFile(added) && !isPrivateEnvironmentFile(this.renamedFrom)) {
+      addSecretFinding(this.collector, added, 1, PRIVATE_ENVIRONMENT_FILE, this.commit);
+    }
+  }
+
   private handleLine(line: string): void {
     // Content lines always start with a diff column, so these headers cannot be content.
     const commitHeader = /^commit ([0-9a-f]{40,64})$/.exec(line);
@@ -403,6 +492,8 @@ class DiffSecretScanner {
     if (diffHeader !== null) {
       this.scanPendingHeader();
       this.pendingHeader = line;
+      this.headerFile = (diffHeader[1] === "git" ? / "?b\/(.*?)"?$/.exec(line)?.[1] : line.replace(/^diff --\w+ /, "")) ?? "";
+      this.renamedFrom = "";
       this.combined = diffHeader[1] !== "git";
       this.currentFile = null;
       this.newLine = 0;
@@ -421,6 +512,7 @@ class DiffSecretScanner {
       if (line.startsWith("deleted file mode ")) this.pendingHeader = null;
       else this.scanPendingHeader();
     }
+    if (this.newLine === 0 && this.currentFile === null) this.lookAtName(line);
     if (this.combined && this.newLine === 0 && line === "Binary files differ") {
       addScanError(
         this.collector,
@@ -527,6 +619,7 @@ async function scanUntrackedTextFile(
   if (!stats.isFile()) {
     return;
   }
+  if (isPrivateEnvironmentFile(relativePath)) addSecretFinding(collector, relativePath, 1, PRIVATE_ENVIRONMENT_FILE);
 
   await new Promise<void>((resolve) => {
     const stream = createReadStream(absolutePath, { encoding: "utf8" });
@@ -567,6 +660,11 @@ async function scanUntrackedTextFile(
         pending = pending.slice(newlineIndex + 1);
         scanLine(line.endsWith("\r") ? line.slice(0, -1) : line);
       }
+      if (pending.length > LONGEST_LINE_KEPT) {
+        scanLine(pending);
+        lineNumber -= 1;
+        pending = pending.slice(-LONGER_THAN_ANY_SECRET);
+      }
     });
     stream.on("end", () => {
       if (pending !== "") {
@@ -582,7 +680,7 @@ async function scanUntrackedTextFile(
 
 async function scanUntrackedFiles(
   workspaceRoot: string,
-  rawList: string,
+  list: { text: string; whole: boolean },
   capture: CapturedWorkerExecution,
   argv: readonly string[],
   timeoutMs: number,
@@ -593,12 +691,14 @@ async function scanUntrackedFiles(
   if (capture.error !== null) {
     return;
   }
-  const files = rawList.split("\0").filter((item) => item !== "");
-  if (files.length > MAX_UNTRACKED_SECRET_SCAN_FILES) {
+  // Every name ends with a zero, so what stands behind the last one was cut off.
+  const files = list.text.slice(0, list.text.lastIndexOf("\0") + 1)
+    .split("\0", MAX_UNTRACKED_SECRET_SCAN_FILES + 1).filter((item) => item !== "");
+  if (!list.whole || files.length > MAX_UNTRACKED_SECRET_SCAN_FILES) {
     addScanError(
       collector,
       "untracked file list exceeded " + String(MAX_UNTRACKED_SECRET_SCAN_FILES) +
-        " entries; only the first entries were scanned",
+        " entries or " + String(UNTRACKED_LIST_MAX_CHARS) + " characters; only the first entries were scanned",
     );
   }
   const scanDeadline = Date.now() + Math.max(0, timeoutMs - elapsedMs);
@@ -638,19 +738,21 @@ export async function runZeroLeakWorkerOnHost(
     ? new DiffSecretScanner(secretCollector)
     : null;
   const untrackedOutputChunks: string[] = [];
+  let untrackedChars = 0;
   const stdoutConsumer = parsed.secretScanMode === undefined
     ? undefined
     : (text: string): void => {
         diffScanner?.write(text);
         if (parsed.secretScanMode === "untracked-files") {
-          untrackedOutputChunks.push(text);
+          untrackedChars += text.length;
+          if (untrackedChars <= UNTRACKED_LIST_MAX_CHARS) untrackedOutputChunks.push(text);
         }
       };
   const capture = await captureWorkerExecution(
     parsed.argv[0] as string,
     parsed.argv.slice(1),
     canonicalRoot,
-    projected.env,
+    parsed.argv[0] === "git" ? withEnglishMessages(projected.env) : projected.env,
     parsed.timeoutMs,
     options?.signal,
     stdoutConsumer,
@@ -665,7 +767,7 @@ export async function runZeroLeakWorkerOnHost(
   } else if (secretCollector !== null && parsed.secretScanMode === "untracked-files") {
     await scanUntrackedFiles(
       canonicalRoot,
-      untrackedOutputChunks.join(""),
+      { text: untrackedOutputChunks.join(""), whole: untrackedChars <= UNTRACKED_LIST_MAX_CHARS },
       capture,
       parsed.argv.slice(1),
       parsed.timeoutMs,

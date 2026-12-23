@@ -11,6 +11,8 @@ import {
   type AbcOptionId,
   type AppetiteSpec,
 } from "@/src/contracts/pm-schemas";
+import { plural } from "./run-words";
+import { describeFailure } from "./target-data";
 
 const sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/);
 
@@ -56,7 +58,7 @@ function normalizePayload(payload: z.infer<typeof abcInteractionPayloadSchema>):
   const recommended = payload.options.find((option) => option.recommended) ?? payload.options[0];
   return {
     briefId: payload.briefId ?? null,
-    title: payload.title ?? "Choose a discovery direction",
+    title: payload.title ?? "Выберите, как делать",
     approvedBriefSha: payload.approvedBriefSha ?? payload.briefSha ?? null,
     appetite: payload.appetite,
     noGos: payload.noGos,
@@ -65,12 +67,10 @@ function normalizePayload(payload: z.infer<typeof abcInteractionPayloadSchema>):
   };
 }
 
-function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message !== "" ? error.message : fallback;
-}
+const RISK_WORDS: Record<AbcOption["riskTier"], string> = { low: "риск низкий", medium: "риск средний", high: "риск высокий" };
 
 function formatMinutes(minutes: number): string {
-  return minutes >= 60 ? String(Math.round((minutes / 60) * 10) / 10) + "h" : String(minutes) + "m";
+  return minutes >= 60 ? String(Math.round((minutes / 60) * 10) / 10) + " ч" : String(minutes) + " мин";
 }
 
 export function PmAbcInteractionForm(props: PluginPendingInteractionProps): React.JSX.Element {
@@ -99,7 +99,7 @@ export function PmAbcInteractionForm(props: PluginPendingInteractionProps): Reac
         approvedBriefSha: payload.approvedBriefSha,
       });
     } catch (err) {
-      const message = errorMessage(err, "Failed to submit the discovery decision.");
+      const message = describeFailure(err, "Не удалось отправить решение");
       setError(message);
       console.warn("[PmAbcInteractionForm.submit]", { message });
     } finally {
@@ -116,7 +116,7 @@ export function PmAbcInteractionForm(props: PluginPendingInteractionProps): Reac
     try {
       await props.cancel();
     } catch (err) {
-      const message = errorMessage(err, "Failed to cancel the discovery request.");
+      const message = describeFailure(err, "Не удалось отменить запрос");
       setError(message);
       console.warn("[PmAbcInteractionForm.cancel]", { message });
     } finally {
@@ -181,11 +181,11 @@ export function PmAbcInteractionForm(props: PluginPendingInteractionProps): Reac
     return (
       <div className="go-abc-form go-abc-form-compact" data-question-form>
         <div className="go-error" role="alert">
-          This A/B/C discovery request is malformed, so Graph Orchestrator cannot safely approve it.
+          Варианты пришли с ошибкой, поэтому одобрить их нельзя. Попросите агента предложить их снова.
         </div>
         <div className="go-action-row">
           <button type="button" className="go-btn" onClick={() => void cancelRequest()}>
-            Cancel Request
+            Закрыть запрос
           </button>
         </div>
       </div>
@@ -198,23 +198,23 @@ export function PmAbcInteractionForm(props: PluginPendingInteractionProps): Reac
   const canSubmit = selectedOptionId !== null && payload.approvedBriefSha !== null && !submitting && !cancelling;
 
   return (
-    <section className={"go-abc-form" + densityClass} data-question-form aria-label="Discovery direction choice">
+    <section className={"go-abc-form" + densityClass} data-question-form aria-label="Выбор варианта">
       <header className="go-abc-head">
         {formHost.promptShownAbove === null ? <p className="go-directive-kicker">{props.interaction.title}</p> : null}
         <h3 className="go-directive-title">{payload.title}</h3>
-        <div className="go-abc-appetite" aria-label="Appetite and No-Gos">
+        <div className="go-abc-appetite" aria-label="Размер работы и запреты">
           <span className="go-badge go-badge-quality">
-            Appetite: {payload.appetite.preset} · {formatMinutes(payload.appetite.maxMinutes)} · {payload.appetite.maxWaves} waves
+            Не больше {formatMinutes(payload.appetite.maxMinutes)} · {plural(payload.appetite.maxWaves, "очередь", "очереди", "очередей")} задач
           </span>
           {payload.noGos.map((noGo) => (
             <span key={noGo} className="go-badge go-badge-nogo">
-              No-Go: {noGo}
+              Нельзя: {noGo}
             </span>
           ))}
         </div>
       </header>
 
-      <div className="go-abc-grid" role="radiogroup" aria-label="A/B/C implementation options">
+      <div className="go-abc-grid" role="radiogroup" aria-label="Варианты">
         {payload.options.map((option, index) => {
           const selected = option.id === selectedOptionId;
           const shortcut = formHost.shortcuts.get(String(index))?.label;
@@ -236,17 +236,17 @@ export function PmAbcInteractionForm(props: PluginPendingInteractionProps): Reac
               <span className="go-abc-card-head">
                 <span className="go-abc-option-id">{option.id}</span>
                 <strong>{option.title}</strong>
-                {option.recommended ? <span className="go-badge go-badge-recommended">recommended</span> : null}
+                {option.recommended ? <span className="go-badge go-badge-recommended">советуем</span> : null}
                 {shortcut !== undefined ? <kbd className="go-shortcut">{shortcut}</kbd> : null}
               </span>
               <span className="go-abc-summary">{option.summary}</span>
               <span className="go-badge-row">
                 <span className="go-badge">{formatMinutes(option.estimatedMinutes)}</span>
-                <span className="go-badge">{option.estimatedWaves} waves</span>
-                <span className={"go-badge go-risk-" + option.riskTier}>{option.riskTier} risk</span>
+                <span className="go-badge">{plural(option.estimatedWaves, "очередь", "очереди", "очередей")} задач</span>
+                <span className={"go-badge go-risk-" + option.riskTier}>{RISK_WORDS[option.riskTier]}</span>
               </span>
               <span className="go-abc-tradeoffs">
-                <strong>Trade-offs</strong>
+                <strong>Чем придётся поступиться</strong>
                 <ul>
                   {option.tradeOffs.map((tradeOff) => (
                     <li key={tradeOff}>{tradeOff}</li>
@@ -260,7 +260,7 @@ export function PmAbcInteractionForm(props: PluginPendingInteractionProps): Reac
 
       {payload.approvedBriefSha === null ? (
         <p className="go-inline-error" role="alert">
-          The request does not carry a signed brief SHA, so G1 approval is disabled.
+          В запросе нет отметки о версии предложения, поэтому одобрить его нельзя. Попросите агента предложить варианты снова.
         </p>
       ) : null}
       {error !== "" ? (
@@ -271,7 +271,7 @@ export function PmAbcInteractionForm(props: PluginPendingInteractionProps): Reac
 
       <div className="go-action-row go-abc-actions">
         <button type="button" className="go-btn go-btn-primary" disabled={!canSubmit} onClick={() => void submitSelection()}>
-          {submitting ? "Approving…" : "Approve Option & Pass G1"}
+          {submitting ? "Одобряем…" : selectedOptionId === null ? "Выберите вариант" : "Одобрить вариант " + selectedOptionId}
           {submitShortcut !== undefined ? <kbd className="go-shortcut">{submitShortcut}</kbd> : null}
         </button>
         <button
@@ -280,7 +280,7 @@ export function PmAbcInteractionForm(props: PluginPendingInteractionProps): Reac
           disabled={submitting || cancelling}
           onClick={() => void cancelRequest()}
         >
-          {cancelling ? "Cancelling…" : "Cancel"}
+          {cancelling ? "Отменяем…" : "Отмена"}
           {cancelShortcut !== undefined ? <kbd className="go-shortcut">{cancelShortcut}</kbd> : null}
         </button>
       </div>

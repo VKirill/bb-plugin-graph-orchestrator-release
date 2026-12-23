@@ -1,0 +1,121 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { PmWorldModelTab, ThreadRightSidebarPanel } from "@/src/modules/pm-room/ui";
+import { announce, bb, callsOf, later, passport, resetBb, slot } from "./fixtures/app-sdk";
+
+vi.mock("@get-bb/plugin-sdk/app", async () => (await import("./fixtures/app-sdk")).appSdk);
+
+const field = (name: string) => screen.getByLabelText<HTMLInputElement>(name);
+const type = (name: string, value: string) => fireEvent.change(field(name), { target: { value } });
+
+beforeEach(() => {
+  resetBb();
+  bb.page = { projectId: "P", threadId: "A" };
+  bb.projects = [{ id: "P", name: "Shop" }, { id: "Q", name: "Blog" }];
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+});
+afterEach(cleanup);
+
+describe("another project in the PM room", () => {
+  it("never gets folder or machine of the one before", async () => {
+    const answers: Record<string, ReturnType<typeof later>> = { P: later(), Q: later() };
+    bb.answers["pmGetProjectPassport"] = ({ projectId }: { projectId: string }) => answers[projectId]!.promise;
+    bb.answers["pmSaveIdeaOrMilestone"] = { kind: "idea", relPath: "IDEAS.md" };
+    render(<PmWorldModelTab />);
+    await waitFor(() => expect(callsOf("pmGetProjectPassport")).toHaveLength(1));
+    type("Проект", "Q");
+    // Nothing can be typed before it is known where it would be saved.
+    expect(field("Название").disabled).toBe(true);
+    await answers["P"]!.resolve(passport("P"));
+    const save = screen.getByRole<HTMLButtonElement>("button", { name: "Сохранить идею" });
+    expect(save.disabled).toBe(true);
+    await waitFor(() => expect(callsOf("pmGetProjectPassport")).toHaveLength(2));
+    await answers["Q"]!.resolve(passport("Q"));
+    type("Название", "New idea");
+    fireEvent.click(save);
+    await screen.findByText(/Идея сохранена/);
+    // The chat of the page belongs to P, so it is not named either.
+    expect(callsOf("pmSaveIdeaOrMilestone")).toEqual([{ projectId: "Q", workspaceRoot: "/work/Q", hostId: "host-Q", kind: "idea", title: "New idea" }]);
+  });
+
+  it("keeps what was typed for the one before, and why it could not be saved", async () => {
+    const saving = later();
+    bb.answers["pmSaveIdeaOrMilestone"] = () => saving.promise;
+    render(<PmWorldModelTab />);
+    await screen.findByText("Пока не записана.");
+    type("Название", "Idea for the shop");
+    type("Суть", "It sells more");
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить идею" }));
+    type("Проект", "Q");
+    expect([field("Название").value, field("Суть").value]).toEqual(["", ""]);
+    await saving.reject(new Error("disk full"));
+    expect(screen.queryByText(/disk full/)).toBeNull();
+    type("Проект", "P");
+    await waitFor(() => expect([field("Название").value, field("Суть").value]).toEqual(["Idea for the shop", "It sells more"]));
+    expect(await screen.findByText(/disk full/)).toBeTruthy();
+    // The same text in the side panel, and gone everywhere once it is saved.
+    cleanup();
+    bb.projectOfThread = { A: "P" };
+    bb.answers["pmSaveIdeaOrMilestone"] = { kind: "idea", relPath: "IDEAS.md" };
+    render(slot(ThreadRightSidebarPanel, { threadId: "A" }));
+    fireEvent.click(screen.getByRole("tab", { name: "План" }));
+    await screen.findByText(/План пока пуст/);
+    expect(field("Название").value).toBe("Idea for the shop");
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить идею" }));
+    await screen.findByText(/Идея сохранена/);
+    expect([field("Название").value, field("Суть").value]).toEqual(["", ""]);
+    expect(screen.queryByText(/disk full/)).toBeNull();
+  });
+
+  it("keeps an idea with its folder, where a project of BB holds several repositories", async () => {
+    bb.answers["pmGetProjectPassport"] = passport("P", { workspaceRoot: "/work/shop-api" });
+    render(<PmWorldModelTab />);
+    await screen.findByText("Пока не записана.");
+    type("Название", "API only");
+    bb.answers["pmGetProjectPassport"] = passport("P", { workspaceRoot: "/work/shop" });
+    await announce({ kind: "wiki-synced" });
+    expect(field("Название").value).toBe("");
+    bb.answers["pmGetProjectPassport"] = passport("P", { workspaceRoot: "/work/shop-api" });
+    await announce({ kind: "wiki-synced" });
+    expect(field("Название").value).toBe("API only");
+  });
+
+  it("saves an idea once, also when the page is left and opened again meanwhile", async () => {
+    const saving = later();
+    bb.answers["pmSaveIdeaOrMilestone"] = () => saving.promise;
+    const open = async (): Promise<HTMLButtonElement> => {
+      render(<PmWorldModelTab />);
+      await screen.findByText("Пока не записана.");
+      return screen.getByRole<HTMLButtonElement>("button", { name: /Сохранить идею|Сохраняем/ });
+    };
+    const save = await open();
+    type("Название", "Refund");
+    fireEvent.click(save);
+    cleanup();
+    expect((await open()).disabled).toBe(true);
+    await saving.resolve({ kind: "idea", relPath: "IDEAS.md" });
+    expect(await screen.findByText(/Идея сохранена/)).toBeTruthy();
+    expect(field("Название").value).toBe("");
+    expect(callsOf("pmSaveIdeaOrMilestone")).toHaveLength(1);
+  });
+
+  it("says why a project could not be read, and claims nothing about it", async () => {
+    render(<PmWorldModelTab />);
+    await screen.findByText("Пока не записана.");
+    bb.answers["pmGetProjectPassport"] = passport("P", { connected: false, workspaceRoot: null, hostId: null, problem: "The machine sleeps." });
+    await announce({ kind: "wiki-synced" });
+    expect(await screen.findByText(/The machine sleeps/)).toBeTruthy();
+    expect(screen.queryByText("Пока не записана.")).toBeNull();
+  });
+
+  it("can be asked for again when nobody could tell where it lies", async () => {
+    bb.answers["pmGetProjectPassport"] = () => { throw new Error("offline"); };
+    render(<PmWorldModelTab />);
+    const again = await screen.findByRole("button", { name: "Проверить ещё раз" });
+    expect(screen.queryByRole("button", { name: "Подключить проект" })).toBeNull();
+    bb.answers["pmGetProjectPassport"] = passport("P");
+    fireEvent.click(again);
+    expect(await screen.findByRole("button", { name: "Проверить настройку" })).toBeTruthy();
+  });
+});

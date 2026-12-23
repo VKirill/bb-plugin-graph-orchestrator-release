@@ -1,8 +1,6 @@
 import type {
   ComputeIdentityManifestShaHostInput,
   ComputeIdentityManifestShaHostOutput,
-  ReadEvolveBlockSkillHostInput,
-  ReadEvolveBlockSkillHostOutput,
   WriteEvolveBlockSkillHostInput,
   WriteEvolveBlockSkillHostOutput,
 } from "@/src/contracts/distiller-schemas";
@@ -16,7 +14,6 @@ import type {
 } from "@/src/contracts/memory-schemas";
 import {
   computeIdentityManifestShaOnHost,
-  readEvolveBlockSkillOnHost,
   writeEvolveBlockSkillOnHost,
 } from "../repositories/distiller-host-repo";
 import {
@@ -26,7 +23,6 @@ import {
 } from "../repositories/wiki-host-repo";
 
 export interface DistillerHostHandlers {
-  readEvolveBlockSkill(input: ReadEvolveBlockSkillHostInput): Promise<ReadEvolveBlockSkillHostOutput>;
   writeEvolveBlockSkill(input: WriteEvolveBlockSkillHostInput): Promise<WriteEvolveBlockSkillHostOutput>;
   computeIdentityManifestSha(
     input: ComputeIdentityManifestShaHostInput,
@@ -41,9 +37,6 @@ export interface MemoryHostHandlers extends DistillerHostHandlers {
 
 export function createDistillerHostHandlers(): DistillerHostHandlers {
   return {
-    async readEvolveBlockSkill(input) {
-      return readEvolveBlockSkillOnHost(input);
-    },
     async writeEvolveBlockSkill(input) {
       return writeEvolveBlockSkillOnHost(input);
     },

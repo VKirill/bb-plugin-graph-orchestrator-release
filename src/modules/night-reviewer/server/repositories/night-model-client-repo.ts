@@ -170,4 +170,3 @@ export function createNightModelClientRepo(
   };
 }
 
-export const createNightModelCaller = createNightModelClientRepo;

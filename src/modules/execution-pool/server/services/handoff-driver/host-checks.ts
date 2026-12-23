@@ -5,6 +5,8 @@ import {
   type AiSlopAnalysisResult,
   analyzeAiSlopRisk,
   EARLY_REVIEW_DROPPED_LINE,
+  faultsNotShown,
+  formatNotCheckedLine,
   type HandoffPlannerAction,
   reviewersOfCurrentRound,
   stableHandoffThreadKey,
@@ -51,16 +53,8 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
     if (pipeline === null) return;
     const early = reviewersOfCurrentRound(pipeline, handoffRepo.listStageThreads(pipelineId));
     if (early.length === 0) return;
-    // Their files may be put back next, so nobody may still be writing.
-    await Promise.all(early.filter((record) => record.status === "running").map(async ({ threadId, stageKey }) => {
-      try {
-        await coreBridgeService.inspectThreadCompletion?.({ threadId, stopIfActive: true });
-      } catch (error) {
-        logger.warn("dropEarlyReviewers", "A reviewer whose answer is not used could not be stopped", {
-          pipelineId, stageKey, threadId, error: normalizeError(error),
-        });
-      }
-    }));
+    // Whoever does not stop at once writes into the folder of the reviewers, which the next round lays out anew.
+    await run.stopAgents(early);
     for (const { threadId } of early) handoffRepo.dropStageThread(threadId);
     logger.info("dropEarlyReviewers", "Reviewers that started with the checks are not used", {
       pipelineId, runId: pipeline.runId, reason, stageKeys: early.map((record) => record.stageKey),
@@ -141,6 +135,16 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
 
   function stage0Passed(result: HandoffStage0CheckResult): boolean {
     return result.ok && (result.blockers ?? []).length === 0 && result.error === undefined;
+  }
+
+  /** The line for a check that gave no answer keeps the reviewer, the judge and an honest record of trust. */
+  function withFaultsNotShown(pipelineId: string, summary: string | undefined): string | undefined {
+    const pipeline = handoffRepo.getPipelineById(pipelineId);
+    if (pipeline === null) return summary;
+    const stageThreads = handoffRepo.listStageThreads(pipelineId);
+    const lines = faultsNotShown(pipeline, stageThreads, run.formsOf(stageThreads))
+      .map(({ nodeId, reason }) => formatNotCheckedLine("fault-" + nodeId, reason));
+    return lines.length === 0 ? summary : [summary ?? "", ...lines].join("\n").trim();
   }
 
   async function executeRunHostStage0(
@@ -234,11 +238,13 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
     handoffRepo.setReviewChange(pipeline.pipelineId, result.reviewChange ?? null);
     const blockers = annotateStage0Blockers(result.blockers ?? []);
     const passed = stage0Passed(result);
+    // Known only here: whether the checks are enough says the evidence of the repairs, not the machine.
+    const summary = passed ? withFaultsNotShown(pipeline.pipelineId, result.summary) : result.summary;
     handoffRepo.completeStageThread({
       threadId: hostThreadId,
       status: "completed",
       verdict: passed ? "pass" : result.ok ? "blocked" : "fail",
-      summary: result.summary ?? null,
+      summary: summary ?? null,
       blockers,
       error: result.error ?? null,
     });
@@ -247,7 +253,7 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
     await run.planAndExecute(pipeline.pipelineId, {
       type: "stage0.completed",
       ok: result.ok,
-      ...(result.summary === undefined ? {} : { summary: result.summary }),
+      ...(summary === undefined ? {} : { summary }),
       blockers,
       ...(result.error === undefined ? {} : { error: result.error }),
     });

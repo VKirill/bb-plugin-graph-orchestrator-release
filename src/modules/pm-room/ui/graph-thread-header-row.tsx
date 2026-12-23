@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback } from "react";
 import {
   experimental_Icon as BbIcon,
   experimental_useAppPanel,
@@ -8,30 +8,11 @@ import {
 import type { ExperimentalThreadHeaderRowProps } from "@get-bb/plugin-sdk/app";
 import type {
   HandoffPipelineStatus,
-  HandoffSidebarThreadBadge,
-  HandoffStage,
 } from "@/src/contracts/handoff-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
 import { GRAPH_ORCHESTRATOR_SIDEBAR_TAB_ID } from "./right-sidebar-panel";
-
-const HEADER_STAGE_LABELS: Record<HandoffStage, string> = {
-  research_fanout: "Ресерч ×3",
-  spec_architect: "Архитектура и план",
-  plan_critic: "Проверка плана",
-  tdd_lock: "TDD-замок",
-  wave_exec: "Исполнение волн",
-  stage0_verify: "Проверка Stage-0",
-  review_fanout: "Холодное ревью",
-  fixer: "Исправление замечаний",
-  recovery_architect: "Восстановление",
-  merge_judge: "Решение о слиянии",
-  content_draft: "Черновик",
-  content_voice_review: "Редактура голоса",
-  content_ai_detect: "Фильтр стиля",
-  content_revise: "Правка текста",
-  done: "Готово",
-  failed: "Ошибка",
-};
+import { STAGE_WORDS } from "./run-words";
+import { useTargetData } from "./target-data";
 
 const HEADER_STATUS_LABELS: Record<HandoffPipelineStatus, string> = {
   running: "в работе",
@@ -44,26 +25,12 @@ const HEADER_STATUS_LABELS: Record<HandoffPipelineStatus, string> = {
 export function GraphThreadHeaderRow(props: ExperimentalThreadHeaderRowProps) {
   const rpc = useRpc<typeof rpcContract>();
   const panel = experimental_useAppPanel();
-  const [badge, setBadge] = useState<HandoffSidebarThreadBadge | null>(null);
-
-  const refresh = useCallback(() => {
-    if (!props.threadId) {
-      setBadge(null);
-      return;
-    }
-    rpc
-      .call("handoffSidebarThreadStatuses", { keys: [props.threadId] })
-      .then((map) => {
-        setBadge(map[props.threadId] ?? null);
-      })
-      .catch(() => {
-        // Ignore transient lookup failures in header row.
-      });
-  }, [props.threadId, rpc]);
-
-  useEffect(() => {
-    refresh();
-  }, [refresh]);
+  const { threadId } = props;
+  const { data: badge, refresh } = useTargetData(
+    threadId || null,
+    async () => (await rpc.call("handoffSidebarThreadStatuses", { keys: [threadId] }))[threadId] ?? null,
+    "Не удалось узнать состояние работы",
+  );
 
   const handleRealtime = useCallback(
     (payload: unknown) => {
@@ -72,7 +39,7 @@ export function GraphThreadHeaderRow(props: ExperimentalThreadHeaderRowProps) {
       }
       const type = (payload as { type?: unknown }).type;
       if (typeof type === "string" && type.startsWith("handoff.")) {
-        refresh();
+        void refresh();
       }
     },
     [refresh],
@@ -83,8 +50,8 @@ export function GraphThreadHeaderRow(props: ExperimentalThreadHeaderRowProps) {
     return null;
   }
 
-  const stageLabel = HEADER_STAGE_LABELS[badge.stage] ?? badge.stage;
-  const statusLabel = HEADER_STATUS_LABELS[badge.status] ?? badge.status;
+  const stageLabel = STAGE_WORDS[badge.stage];
+  const statusLabel = HEADER_STATUS_LABELS[badge.status];
   const toneClass =
     badge.status === "awaiting_human"
       ? "go-thread-header-strip-warn"
@@ -104,7 +71,7 @@ export function GraphThreadHeaderRow(props: ExperimentalThreadHeaderRowProps) {
         <BbIcon name="Layers" className="go-sidebar-inline-icon" />
         <strong>Граф</strong>
         <span aria-hidden="true">·</span>
-        <span>{stageLabel}</span>
+        <span className="go-thread-header-strip-stage">{stageLabel}</span>
         <span className="go-thread-header-strip-pill">{statusLabel}</span>
       </span>
       <button

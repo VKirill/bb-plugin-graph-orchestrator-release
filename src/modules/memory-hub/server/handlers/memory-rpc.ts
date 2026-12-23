@@ -2,14 +2,13 @@ import type {
   ExperimentalPluginRpcHandlerContext,
   ExperimentalPluginRpcHandlersWithContext,
 } from "@get-bb/plugin-sdk";
-import type { M4RpcContract, RpcContract } from "@/src/contracts/rpc";
+import type { RpcContract } from "@/src/contracts/rpc";
 import { extractVkCaller } from "@/src/modules/core-bridge";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
 import type { MemoryHubService } from "../services/memory-hub-service";
 
 type FullRpcHandlers = ExperimentalPluginRpcHandlersWithContext<RpcContract>;
-type FullM4RpcHandlers = ExperimentalPluginRpcHandlersWithContext<M4RpcContract>;
 
 export type MemoryRpcHandlers = Pick<
   FullRpcHandlers,
@@ -18,7 +17,7 @@ export type MemoryRpcHandlers = Pick<
   | "memoryRecordEpisode"
   | "memorySearch"
   | "memoryCompileContextPack"
-> & Pick<FullM4RpcHandlers, "memoryListDeadEnds">;
+> & Pick<FullRpcHandlers, "memoryListDeadEnds">;
 
 export interface MemoryRpcHandlerOptions {
   memoryHubService: MemoryHubService;

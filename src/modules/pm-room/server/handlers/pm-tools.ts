@@ -62,7 +62,7 @@ export function registerPmTools(bb: BbPluginApi, options: PmToolsOptions): void 
 
   bb.agents.registerTool({
     name: "graph_orchestrator_pm_ground",
-    description: "Ground a project repository through RepoWise/GitNexus, ast-grep, or the deterministic filesystem fallback.",
+    description: "Before planning: list the files and read the notes of a project, and find features that overlap, runs at work on the same files, and protected paths. It does not analyse code; `checked` says what was looked at and which code index to ask next.",
     parameters: pmGroundProjectInputSchema,
     async execute(params, ctx) {
       const caller = extractVkCaller(ctx);
@@ -71,7 +71,6 @@ export function registerPmTools(bb: BbPluginApi, options: PmToolsOptions): void 
         logger.debug("tool", "Tool graph_orchestrator_pm_ground called", {
           caller,
           projectId: params.projectId,
-          seedWorldModel: params.seedWorldModel,
         });
         const report = await pmRoomService.groundProject({ ...params, signal: ctx.signal });
         return JSON.stringify(report);
@@ -161,7 +160,7 @@ export function registerPmTools(bb: BbPluginApi, options: PmToolsOptions): void 
 
     bb.agents.registerTool({
       name: "graph_orchestrator_pm_onboard",
-      description: "Connect a project in one click and write the .orchestrator/wiki passport, architecture, roadmap, ideas, in-flight, RULES.md, local .agents/skills/, and ADR onboarding package. Pass primaryGoal, noGos, and initialMilestones in concise English (unless docsLanguage=ru) to save tokens. Notes that already exist are kept; offer the owner what notApplied lists as an edit of them. AGENTS.md is never written: do what agentsFile.nextStep in the answer says.",
+      description: "Write what the setup of a project found: goal, No-Gos, roadmap, and with `architecture` the rules the program holds and the decision behind them. Follow the skill graph-project-setup, which says what comes before. First call it with preview: true: nothing is written, and the answer shows the files, the checks of the project and the places that break the rules today. Without preview only after the owner's yes. Texts in concise English unless docsLanguage is ru. Notes that exist are kept; offer the owner what notApplied lists. AGENTS.md is never written: do what agentsFile.nextStep says.",
       parameters: pmOnboardProjectInputSchema,
       async execute(params, ctx) {
         const caller = extractVkCaller(ctx);

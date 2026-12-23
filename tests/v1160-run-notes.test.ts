@@ -10,6 +10,7 @@ import {
   registerHandoffCli,
   type HandoffCliDeps,
 } from "@/src/modules/execution-pool/server";
+import { complete } from "./fixtures/forms";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -89,7 +90,7 @@ function start() {
   });
   async function handIn(value: StageResultInput) {
     const threadId = "thr-" + String(chats);
-    expect(driver.submitStageResult(threadId, value)).toMatchObject({ ok: true });
+    expect(driver.submitStageResult(threadId, complete(repo, threadId, value))).toMatchObject({ ok: true });
     await driver.handleThreadIdle({ threadId, lastAssistantText: "Handed in." });
   }
   async function begin(runId: string, projectId = "proj-invented") {

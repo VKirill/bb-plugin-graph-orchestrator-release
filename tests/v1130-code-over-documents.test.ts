@@ -93,7 +93,7 @@ describe("the rule about documents and code", () => {
     const waveTasks = cardsToWaveTasks(cards);
     const task = waveTasks[0]!;
     const projectContextSummary = composeProjectContext({
-      rulesMarkdown: Array.from({ length: 25 }, (_, i) => `- Rule ${i} `.padEnd(99, "r")).join("\n"),
+      rules: [{ file: ".orchestrator/wiki/RULES.md", markdown: Array.from({ length: 25 }, (_, i) => `- Rule ${i} `.padEnd(99, "r")).join("\n") }],
       sections: [],
     })!;
     const prompt = buildHierarchicalStagePrompt("wave_exec", pipelineWith({ stage: "wave_exec", waveTasks }), {

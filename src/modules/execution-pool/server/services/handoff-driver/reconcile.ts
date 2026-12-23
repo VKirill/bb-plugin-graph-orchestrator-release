@@ -1,9 +1,14 @@
 /** The regular look at all running runs. */
+import { chatOf } from "@/src/contracts/stage-keys";
 import type { HandoffPipelineRecord, HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
 import type { ThreadCompletionSnapshot } from "@/src/modules/core-bridge/server";
 import type { HandoffPlannerAction } from "@/src/modules/execution-pool";
 import type { DriverParts } from "./parts";
 import { evaluateStageThreadStall, isStallCandidateState, normalizeError } from "./shared";
+
+/** A chat that was given another task shows signs of it well within this time. */
+const TASK_TAKEN_WITHIN_MS = 5 * 60_000;
+const AGE_KNOWN_WITHIN_MS = 30 * 60_000;
 
 /** What the other parts and the service use of this one. */
 export interface ReconcilePart {
@@ -36,6 +41,18 @@ export function createReconcile(run: DriverParts): ReconcilePart {
       snap: ThreadCompletionSnapshot,
       respectIdleGrace: boolean,
     ): Promise<boolean> => {
+      const { threadId, stageKey } = stageThread;
+      const hadAnotherTask = (): boolean => handoffRepo.listStageThreads(pipeline.pipelineId)
+        .some((other) => other.threadId !== threadId && chatOf(other.threadId) === threadId);
+      // A form under this chat belongs to its present task: the one of an earlier task went with that task.
+      if (snap.state === "idle" && (snap.lastActivityAt ?? 0) < stageThread.createdAt && hadAnotherTask() &&
+        handoffRepo.readStageResult(threadId).result === null) {
+        // What this chat shows may still be the answer to the task it had before. BB cannot always say how old it is, and may the next time.
+        const waitsFor = (snap.lastActivityAt ?? null) === null ? AGE_KNOWN_WITHIN_MS : TASK_TAKEN_WITHIN_MS;
+        if (nowFn() - stageThread.createdAt < waitsFor) return false;
+        await run.handleThreadFailed({ threadId, stageKey, error: "the chat did not begin with the task it was given" });
+        return true;
+      }
       if (snap.state === "idle") {
         const hasOutput = typeof snap.output === "string" && snap.output.trim() !== "";
         const ageMs = nowFn() - stageThread.createdAt;
@@ -49,7 +66,7 @@ export function createReconcile(run: DriverParts): ReconcilePart {
           threadId: stageThread.threadId,
         });
         await run.handleThreadIdle({
-          threadId: stageThread.threadId,
+          threadId, stageKey,
           lastAssistantText: snap.output,
         });
         return true;
@@ -61,7 +78,7 @@ export function createReconcile(run: DriverParts): ReconcilePart {
           threadId: stageThread.threadId,
         });
         await run.handleThreadFailed({
-          threadId: stageThread.threadId,
+          threadId, stageKey,
           error: snap.error,
         });
         return true;
@@ -72,9 +89,7 @@ export function createReconcile(run: DriverParts): ReconcilePart {
           stage: stageThread.stage,
           threadId: stageThread.threadId,
         });
-        await run.handleThreadArchived({
-          threadId: stageThread.threadId,
-        });
+        await run.handleThreadArchived({ threadId, stageKey });
         return true;
       }
       return false;
@@ -147,7 +162,7 @@ export function createReconcile(run: DriverParts): ReconcilePart {
           }
           if (stoppedSnap.stopConfirmed === true) {
             await run.handleThreadFailed({
-              threadId: stageThread.threadId,
+              threadId: stageThread.threadId, stageKey: stageThread.stageKey,
               error: "stage thread stalled / timed out after " + String(Math.round(inactiveMs / 1000)) + "s",
             });
             reconciledThreads += 1;

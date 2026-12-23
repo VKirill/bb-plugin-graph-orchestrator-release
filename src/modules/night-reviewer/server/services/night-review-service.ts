@@ -47,15 +47,16 @@ import {
   formatJudgePromptInput,
   nearestLessons,
   normalizeJudgeQuote,
+  reviewStillCounts,
   validateLesson,
   type NightReviewEvidence,
 } from "@/src/modules/night-reviewer";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
 import type { NightModelCaller } from "../repositories/night-model-client-repo";
-import type { NightLessonsSqliteRepo } from "../repositories/night-lessons-sqlite-repo";
+import { NightLeaseLostError, type NightLessonsSqliteRepo } from "../repositories/night-lessons-sqlite-repo";
 
 const DEFAULT_MODEL = "claude-haiku-5-5";
-const DEFAULT_MAX_NEW_LESSONS = 10;
+export const DEFAULT_MAX_NEW_LESSONS_PER_NIGHT = 10;
 const DEFAULT_SCAN_LIMIT = 10000;
 const DEFAULT_STALE_RUNNING_MS = 15 * 60 * 1000;
 const SCAN_PAGE_SIZE = 500;
@@ -103,6 +104,7 @@ interface NightReviewWorkItem {
 interface ScanResult {
   workItems: NightReviewWorkItem[];
   skippedRuns: NightReviewSkippedRun[];
+  unchangedRuns: number;
   runNotFound: boolean;
   selectedRunWaiting: boolean;
 }
@@ -155,7 +157,14 @@ interface NightStats {
   runsRead: number;
   newLessons: number;
   repeats: number;
+  /** Runs somebody may want to know about, each with its reason. */
   skippedRuns: NightReviewSkippedRun[];
+  /** Runs that were read on an earlier night. Only counted: a list of them in every night grows without end. */
+  unchangedRuns: number;
+}
+
+function skippedCount({ skippedRuns, unchangedRuns }: NightStats): number {
+  return skippedRuns.length + unchangedRuns;
 }
 
 class NightRunProcessingError extends Error {
@@ -370,7 +379,7 @@ function syntheticNightSummary(input: {
     runsRead: input.stats.runsRead,
     newLessons: input.stats.newLessons,
     repeats: input.stats.repeats,
-    skipped: input.stats.skippedRuns.length,
+    skipped: skippedCount(input.stats),
     skippedRuns: [...input.stats.skippedRuns],
     skipReason: input.skipReason,
     error: input.error,
@@ -382,7 +391,7 @@ export function createNightReviewerService(deps: NightReviewerServiceDeps): Nigh
   const logger = deps.logger ?? createLogger("NightReviewerService");
   const nowFn = deps.nowFn ?? (() => Date.now());
   const maxConcurrentModelCalls = Math.max(1, Math.min(6, deps.maxConcurrentModelCalls ?? 6));
-  const maxNewLessonsPerNight = Math.max(1, deps.maxNewLessonsPerNight ?? DEFAULT_MAX_NEW_LESSONS);
+  const maxNewLessonsPerNight = Math.max(1, deps.maxNewLessonsPerNight ?? DEFAULT_MAX_NEW_LESSONS_PER_NIGHT);
   const pipelineScanLimit = Math.max(1, deps.pipelineScanLimit ?? DEFAULT_SCAN_LIMIT);
   const pipelineScanPageSize = Math.max(1, deps.pipelineScanPageSize ?? SCAN_PAGE_SIZE);
   const staleRunningMs = Math.max(1, deps.staleRunningMs ?? DEFAULT_STALE_RUNNING_MS);
@@ -390,11 +399,13 @@ export function createNightReviewerService(deps: NightReviewerServiceDeps): Nigh
   const probeTimeoutMs = deps.probeTimeoutMs ?? 30000;
   const limiter = createModelCallLimiter(maxConcurrentModelCalls);
   let nightActive = false;
-  let heartbeatNightId: string | null = null;
+  /** The stored night that is running here. `lost` is aborted when another one has taken its place. */
+  let activeNight: { nightId: string; lost: AbortController } | null = null;
 
   function touchActiveNightHeartbeat(): void {
-    if (heartbeatNightId !== null) {
-      deps.nightLessonsRepo.touchRunningNight(heartbeatNightId, nowFn());
+    if (activeNight !== null && !deps.nightLessonsRepo.touchRunningNight(activeNight.nightId, nowFn())) {
+      activeNight.lost.abort();
+      throw new NightLeaseLostError(activeNight.nightId);
     }
   }
 
@@ -403,7 +414,7 @@ export function createNightReviewerService(deps: NightReviewerServiceDeps): Nigh
       touchActiveNightHeartbeat();
     } catch (error) {
       logger.warn("runNight", "Could not update the running-night heartbeat", {
-        nightId: heartbeatNightId,
+        nightId: activeNight?.nightId ?? null,
         error: boundedMessage(error),
       });
     }
@@ -474,6 +485,13 @@ export function createNightReviewerService(deps: NightReviewerServiceDeps): Nigh
   function scanRuns(input: { runId?: string; backfill?: boolean }): ScanResult {
     const skippedRuns: NightReviewSkippedRun[] = [];
     const workItems: NightReviewWorkItem[] = [];
+    let unchangedRuns = 0;
+    const nightStarts = new Map<string, number>();
+    const nightStart = (nightId: string): number => {
+      const known = nightStarts.get(nightId) ?? deps.nightLessonsRepo.getNight(nightId)?.startedAt ?? 0;
+      nightStarts.set(nightId, known);
+      return known;
+    };
     let runNotFound = false;
     let selectedRunWaiting = false;
     const scanCap = input.runId !== undefined || input.backfill === true
@@ -492,10 +510,14 @@ export function createNightReviewerService(deps: NightReviewerServiceDeps): Nigh
         return false;
       }
       const stageThreads = deps.handoffRepo.listStageThreads(pipeline.pipelineId);
-      const evidence = buildEvidence({ pipeline, stageThreads });
       const existingState = deps.nightLessonsRepo.getRunReviewState(pipeline.runId);
+      if (existingState !== null && reviewStillCounts({ pipeline, stageThreads }, nightStart(existingState.nightId))) {
+        unchangedRuns += 1;
+        return false;
+      }
+      const evidence = buildEvidence({ pipeline, stageThreads });
       if (existingState?.evidenceHash === evidence.hash) {
-        skippedRuns.push({ runId: pipeline.runId, reason: "unchanged evidence" });
+        unchangedRuns += 1;
         return false;
       }
       workItems.push({ pipeline, stageThreads, evidence });
@@ -528,7 +550,7 @@ export function createNightReviewerService(deps: NightReviewerServiceDeps): Nigh
       }
     }
 
-    return { workItems, skippedRuns, runNotFound, selectedRunWaiting };
+    return { workItems, skippedRuns, unchangedRuns, runNotFound, selectedRunWaiting };
   }
 
   function parseExtractedProposals(
@@ -598,8 +620,8 @@ export function createNightReviewerService(deps: NightReviewerServiceDeps): Nigh
         changedFields.push(field);
       }
     }
-    // The checker changed the advice and wrote down no usable prevention for it: the old one may contradict it now.
-    if (fix.prevention === null && changedFields.includes("rule")) corrected.prevention = null;
+    // The checker changed the advice and wrote down no usable prevention for it, or none at all: the old one may contradict it now.
+    if (!fix.prevention && changedFields.includes("rule")) corrected.prevention = null;
     if (fix.prevention && JSON.stringify(fix.prevention) !== JSON.stringify(corrected.prevention)) {
       corrected.prevention = fix.prevention;
       changedFields.push("prevention");
@@ -1149,23 +1171,19 @@ export function createNightReviewerService(deps: NightReviewerServiceDeps): Nigh
     stats: NightStats;
     skipReason: string | null;
     error: string | null;
-  }): NightReviewNightSummary {
-    const finished = deps.nightLessonsRepo.finishNight({
+  }): NightReviewNightSummary | null {
+    return deps.nightLessonsRepo.finishNight({
       nightId: input.nightId,
       status: input.status,
       completedAt: nowFn(),
       runsRead: input.stats.runsRead,
       newLessons: input.stats.newLessons,
       repeats: input.stats.repeats,
-      skipped: input.stats.skippedRuns.length,
+      skipped: skippedCount(input.stats),
       skippedRuns: input.stats.skippedRuns,
       skipReason: input.skipReason,
       error: input.error,
     });
-    if (finished === null) {
-      throw new Error("night review summary disappeared before finish");
-    }
-    return finished;
   }
 
   function beginNight(model: string, dryRun: boolean, startedAt: number): NightReviewNightSummary {
@@ -1181,8 +1199,13 @@ export function createNightReviewerService(deps: NightReviewerServiceDeps): Nigh
     options: NightReviewerRunOptions | undefined,
   ): Promise<NightReviewerRunOutput> {
     const input = nightReviewerRunInputSchema.parse(rawInput ?? {});
-    const signal = options?.signal;
+    const callerSignal = options?.signal;
+    const lost = new AbortController();
+    const signal = callerSignal === undefined ? lost.signal : AbortSignal.any([callerSignal, lost.signal]);
+    const leaseLost = (nightId: string): NightReviewerRunOutput =>
+      ({ ok: false, reasonCode: "lease_lost", night: deps.nightLessonsRepo.getNight(nightId) });
     const model = await modelName();
+    // Before the scan, so a run that changes from now on counts as changed after this review.
     const startedAt = nowFn();
 
     const scan = scanRuns(input);
@@ -1215,6 +1238,7 @@ export function createNightReviewerService(deps: NightReviewerServiceDeps): Nigh
                 reason: "night skipped because no host has a working Claude CLI login",
               })),
             ],
+            unchangedRuns: scan.unchangedRuns,
           };
           if (input.dryRun) {
             return {
@@ -1243,20 +1267,17 @@ export function createNightReviewerService(deps: NightReviewerServiceDeps): Nigh
             }
             throw error;
           }
-          return {
-            ok: true,
-            reasonCode: "no_working_model_host",
-            night: finishStoredNight({
-              nightId: night.nightId,
-              status: "completed",
-              stats,
-              skipReason: resolved.reason,
-              error: null,
-            }),
-          };
+          const finished = finishStoredNight({
+            nightId: night.nightId,
+            status: "completed",
+            stats,
+            skipReason: resolved.reason,
+            error: null,
+          });
+          return finished === null ? leaseLost(night.nightId) : { ok: true, reasonCode: "no_working_model_host", night: finished };
         }
       } catch (error) {
-        if (signal?.aborted === true) {
+        if (signal.aborted) {
           return { ok: false, reasonCode: "aborted", night: null };
         }
         throw error;
@@ -1271,7 +1292,7 @@ export function createNightReviewerService(deps: NightReviewerServiceDeps): Nigh
         model,
         startedAt,
         completedAt: startedAt,
-        stats: { runsRead: 0, newLessons: 0, repeats: 0, skippedRuns: [] },
+        stats: { runsRead: 0, newLessons: 0, repeats: 0, skippedRuns: [], unchangedRuns: 0 },
         skipReason: null,
         error: null,
         dryRun: true,
@@ -1292,12 +1313,13 @@ export function createNightReviewerService(deps: NightReviewerServiceDeps): Nigh
       newLessons: 0,
       repeats: 0,
       skippedRuns: [...scan.skippedRuns],
+      unchangedRuns: scan.unchangedRuns,
     };
     let repeatPool = deps.nightLessonsRepo.listRepeatPoolLessons().map(poolLessonFromRecord);
     const proposedLessons: NightReviewerProposedLesson[] = [];
     let fatalError: unknown = null;
     let capReached = false;
-    heartbeatNightId = input.dryRun ? null : night.nightId;
+    activeNight = input.dryRun ? null : { nightId: night.nightId, lost };
 
     const snapshotPool = repeatPool.map(clonePoolLesson);
     const snapshotIds = new Set(snapshotPool.map((lesson) => lesson.lessonId));
@@ -1325,6 +1347,7 @@ export function createNightReviewerService(deps: NightReviewerServiceDeps): Nigh
           dryRun: input.dryRun,
         });
       } catch (error) {
+        if (error instanceof NightLeaseLostError) lost.abort();
         throw new NightRunProcessingError(`could not commit the reviewed run atomically: ${boundedMessage(error)}`);
       }
       repeatPool = applyDecisionsToPool(repeatPool, finalDecisions, analysis.workItem.pipeline.runId);
@@ -1370,7 +1393,7 @@ export function createNightReviewerService(deps: NightReviewerServiceDeps): Nigh
       let index = 0;
       while (index < scan.workItems.length) {
         touchActiveNightHeartbeatQuietly();
-        if (signal?.aborted === true) {
+        if (signal.aborted) {
           for (const remaining of scan.workItems.slice(index)) {
             stats.skippedRuns.push({
               runId: remaining.pipeline.runId,
@@ -1413,8 +1436,9 @@ export function createNightReviewerService(deps: NightReviewerServiceDeps): Nigh
     } catch (error) {
       fatalError = error;
     } finally {
-      heartbeatNightId = null;
+      activeNight = null;
     }
+    if (lost.signal.aborted) return leaseLost(night.nightId);
 
     if (input.dryRun) {
       const scanOrder = new Map(scan.workItems.map((workItem, order) => [workItem.pipeline.runId, order]));
@@ -1422,13 +1446,13 @@ export function createNightReviewerService(deps: NightReviewerServiceDeps): Nigh
         (scanOrder.get(first.runId) ?? 0) - (scanOrder.get(second.runId) ?? 0));
     }
 
-    const aborted = signal?.aborted === true;
+    const aborted = signal.aborted;
     const status = fatalError === null ? "completed" : "failed";
     const skipReason = aborted
       ? "night review was aborted before all candidate runs started"
       : null;
     const error = fatalError === null ? null : boundedMessage(fatalError, 500);
-    let finished: NightReviewNightSummary;
+    let finished: NightReviewNightSummary | null;
     if (input.dryRun) {
       finished = syntheticNightSummary({
         nightId: night.nightId,
@@ -1451,6 +1475,7 @@ export function createNightReviewerService(deps: NightReviewerServiceDeps): Nigh
       });
     }
 
+    if (finished === null) return leaseLost(night.nightId);
     const dryRunResult = input.dryRun ? { proposedLessons } : {};
     if (fatalError !== null) {
       return { ok: false, reasonCode: "night_failed", night: finished, ...dryRunResult };

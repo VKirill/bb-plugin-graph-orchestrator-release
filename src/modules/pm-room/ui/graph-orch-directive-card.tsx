@@ -1,27 +1,23 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   experimental_FileLink as BbFileLink,
   experimental_Icon as BbIcon,
-  useBbNavigate,
   useRealtime,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
 import type { PluginMessageDirectiveProps } from "@get-bb/plugin-sdk/app";
 import { z } from "zod";
-import type { DagRunDetail } from "@/src/contracts/dag-schemas";
 import type {
   HandoffLiveCheck,
-  HandoffPauseOrResumeCallInput,
   HandoffPipelineRecord,
-  HandoffPipelineStatus,
   HandoffStage,
   HandoffStageThreadRecord,
-  HandoffWorkType,
 } from "@/src/contracts/handoff-schemas";
 import type { DiscoveryBriefRecord, QualityLoopMode } from "@/src/contracts/pm-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
-import type { SpecGetRunArtifactsOutput } from "@/src/contracts/spec-schemas";
-import { cardsOfRepair, REPEATED_AFTER_A_STOP, retryNumberOf, STARTED_AGAIN_ON_THE_MACHINE, textHasOnlyRemarksLeft } from "@/src/contracts/stage-keys";
+import { cardsOfRepair, chatOf, retryNumberOf } from "@/src/contracts/stage-keys";
+import { finishedTaskIds } from "@/src/contracts/task-progress";
+import { MAIN_PAGE, subPathOf } from "./main-page-links";
 import {
   ModelDisplayChip,
   ModelProviderLogo,
@@ -30,46 +26,18 @@ import {
   useOptionalProviderCatalog,
   type ModelDisplayEntry,
 } from "./model-display";
+import { useOptionalNavigate } from "./optional-bb";
+import { RunPlan } from "./run-plan";
+import { stagesOfRun, type StepState } from "./run-stages";
+import { RunStop, useRunControl } from "./run-stop";
+import { ROUTE_WORDS, STATUS_WORDS, WORK_TYPE_WORDS } from "./run-words";
+import { useAction, useTargetData } from "./target-data";
 
 const directiveAttributesSchema = z.object({
   run: z.string().min(1).optional(),
   brief: z.string().min(1).optional(),
   quality: z.enum(["blockers-only", "zero-bug-hunt"]).optional(),
 });
-
-type StepState = "done" | "active" | "pending" | "blocked";
-
-const LEGACY_PIPELINE_STAGES = [
-  { id: "discovery", label: "Бриф G1", subtitle: "Цель, ограничения и варианты A/B/C" },
-  { id: "spec", label: "Спецификация G2", subtitle: "План, архитектура и критерии проверки" },
-  { id: "smart-dfa", label: "Проверка графа G3", subtitle: "Зависимости и правила безопасности" },
-  { id: "critic", label: "Критик плана G4", subtitle: "Холодная проверка на лишнюю сложность" },
-  { id: "tdd", label: "TDD-замок", subtitle: "Тест падает до правок и фиксирует цель" },
-  { id: "execution", label: "Исполнение", subtitle: "Волны задач и финальная проверка" },
-] as const;
-
-const ROUTE_LABELS: Record<string, string> = {
-  feature: "Функция",
-  fix: "Исправление",
-  docs: "Документы",
-  research: "Исследование",
-};
-
-const WORK_TYPE_LABELS: Record<HandoffWorkType, string> = {
-  backend: "Backend",
-  "frontend-design": "Дизайн / UI",
-  "content-post": "Пост / Текст",
-  "marketing-ads": "Маркетинг",
-  "research-docs": "Исследование",
-};
-
-const STATUS_LABELS: Record<HandoffPipelineStatus, string> = {
-  running: "Работает",
-  awaiting_human: "Ждёт решения",
-  paused: "Пауза",
-  completed: "Готово",
-  failed: "Ошибка",
-};
 
 const STEP_STATE_LABELS: Record<StepState, string> = {
   done: "готово",
@@ -167,74 +135,8 @@ export function formatStageThreadChipLabel(
   return "чат";
 }
 
-function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message !== "" ? error.message : fallback;
-}
-
-function useOptionalNavigate(): ReturnType<typeof useBbNavigate> | null {
-  try {
-    return useBbNavigate();
-  } catch {
-    return null;
-  }
-}
-
 function shortId(value: string): string {
   return value.length <= 16 ? value : value.slice(0, 14) + "…";
-}
-
-function stageOrderForPipeline(
-  pipeline: HandoffPipelineRecord,
-  stageThreads: readonly HandoffStageThreadRecord[],
-): readonly { stage: HandoffStage; label: string }[] {
-  const workType = pipeline.workType ?? "backend";
-  if (workType === "content-post") {
-    const hasRevise = pipeline.fixRound > 0 || stageThreads.some((item) => item.stage === "content_revise");
-    return [
-      { stage: "content_draft", label: "Черновик текста" },
-      { stage: "content_voice_review", label: "Проверка голоса" },
-      ...(hasRevise ? [{ stage: "content_revise" as const, label: "Редактура текста" }] : []),
-      { stage: "content_ai_detect", label: "Фильтр текста" },
-      { stage: "done", label: "Готовый пост" },
-    ];
-  }
-  const hasResearchFanout =
-    pipeline.parallelResearchEnabled === true ||
-    pipeline.stage === "research_fanout" ||
-    stageThreads.some((item) => item.stage === "research_fanout");
-  if (pipeline.routeKind === "research") {
-    return [
-      ...(hasResearchFanout ? [{ stage: "research_fanout" as const, label: "Трёхлучевой ресерч (3 модели)" }] : []),
-      { stage: "wave_exec", label: hasResearchFanout ? "Сводка отчётов" : "Исследование" },
-      { stage: "done", label: "Итог" },
-    ];
-  }
-  const hasFixer = pipeline.fixRound > 0 || stageThreads.some((item) => item.stage === "fixer");
-  const hasRecovery = stageThreads.some((item) => item.stage === "recovery_architect");
-  // A run that is clean ends without a judge, so nobody is promised one.
-  const hasJudge = pipeline.stage === "merge_judge" || stageThreads.some((item) => item.stage === "merge_judge");
-  const needsStage0 = pipeline.routeKind !== "docs" && workType !== "research-docs" && workType !== "marketing-ads";
-  if (pipeline.routeKind === "feature") {
-    return [
-      ...(hasResearchFanout ? [{ stage: "research_fanout" as const, label: "Трёхлучевой ресерч (3 модели)" }] : []),
-      { stage: "spec_architect", label: "Архитектура и план" },
-      { stage: "plan_critic", label: "Проверка плана" },
-      { stage: "wave_exec", label: "Исполнение волн" },
-      ...(needsStage0 ? [{ stage: "stage0_verify" as const, label: "Проверка сборки" }] : []),
-      { stage: "review_fanout", label: "Холодное ревью" },
-      ...(hasFixer ? [{ stage: "fixer" as const, label: "Исправление замечаний" }] : []),
-      ...(hasRecovery ? [{ stage: "recovery_architect" as const, label: "Спасатель-архитектор" }] : []),
-      ...(hasJudge ? [{ stage: "merge_judge" as const, label: "Решение о слиянии" }] : []),
-    ];
-  }
-  return [
-    { stage: "wave_exec", label: "Выполнение задачи" },
-    ...(needsStage0 ? [{ stage: "stage0_verify" as const, label: "Проверка сборки" }] : []),
-    { stage: "review_fanout", label: "Холодное ревью" },
-    ...(hasFixer ? [{ stage: "fixer" as const, label: "Исправление замечаний" }] : []),
-    ...(hasRecovery ? [{ stage: "recovery_architect" as const, label: "Спасатель-архитектор" }] : []),
-    ...(hasJudge ? [{ stage: "merge_judge" as const, label: "Решение о слиянии" }] : []),
-  ];
 }
 
 /** Null while the delivered work still stands. */
@@ -255,14 +157,14 @@ export function liveCheckLines(pipeline: Pick<HandoffPipelineRecord, "liveChecks
 }
 
 export function formatWaveExecutionDetail(
-  pipeline: Pick<HandoffPipelineRecord, "waveTasks" | "setAside">,
-  stageThreads: readonly Pick<HandoffStageThreadRecord, "status" | "verdict" | "nodeId" | "waveIndex">[],
+  pipeline: Pick<HandoffPipelineRecord, "waveTasks" | "setAside" | "closingHistory">,
+  stageThreads: Parameters<typeof finishedTaskIds>[1],
 ): string {
   const left = (pipeline.setAside ?? []).flatMap((entry) => entry.tasks.map((task) => task.nodeId));
-  const matchingThreads = stageThreads.filter((record) => record.nodeId === null || !left.includes(record.nodeId));
   const without = left.length === 0 ? "" : " · отложено: " + left.join(", ");
+  const passedNodeIds = new Set(finishedTaskIds(pipeline, stageThreads));
   const totalTasks = pipeline.waveTasks.length;
-  const doneCount = matchingThreads.filter((record) => record.status === "completed" && record.verdict === "pass").length;
+  const doneCount = pipeline.waveTasks.filter(({ nodeId }) => passedNodeIds.has(nodeId)).length;
   const baseTasks = String(doneCount) + "/" + String(totalTasks) + " задач";
   if (totalTasks <= 1) {
     return baseTasks + without;
@@ -271,11 +173,6 @@ export function formatWaveExecutionDetail(
   if (waveIndices.length <= 1) {
     return baseTasks + " (" + String(totalTasks) + " параллельно)" + without;
   }
-  const passedNodeIds = new Set(
-    matchingThreads
-      .filter((record) => record.status === "completed" && record.verdict === "pass" && record.nodeId !== null)
-      .map((record) => record.nodeId!),
-  );
   let activeWavePos = waveIndices.length - 1;
   for (let i = 0; i < waveIndices.length; i += 1) {
     const waveTasks = pipeline.waveTasks.filter((task) => task.waveIndex === waveIndices[i]);
@@ -319,50 +216,17 @@ function buildLiveStageRows(
   stageThreads: readonly HandoffStageThreadRecord[],
   providers: ReturnType<typeof useOptionalProviderCatalog>,
 ): LiveStageRow[] {
-  const ordered = stageOrderForPipeline(pipeline, stageThreads);
-  const currentIndex = ordered.findIndex((item) => item.stage === pipeline.stage);
-
-  return ordered.map((item, index) => {
-    const matching = stageThreads.filter((record) => record.stage === item.stage);
-    const latest = matching.length > 0 ? matching[matching.length - 1]! : null;
-    const isCurrent = item.stage === pipeline.stage;
-
-    const hasUnresolvedFailure =
-      latest !== null &&
-      (latest.status === "failed" ||
-        latest.status === "archived" ||
-        (latest.status === "completed" && latest.verdict !== "pass"));
-
-    let state: StepState = "pending";
-    if (pipeline.status === "completed" || (item.stage === "done" && pipeline.stage === "done")) {
-      state = "done";
-    } else if (isCurrent) {
-      if (pipeline.status === "failed") {
-        state = "blocked";
-      } else if (pipeline.status === "awaiting_human" || pipeline.status === "paused") {
-        state = "blocked";
-      } else {
-        state = "active";
-      }
-    } else if (currentIndex >= 0 && index < currentIndex) {
-      state = "done";
-    } else if (matching.some((record) => record.status === "running")) {
-      state = "active";
-    } else if (pipeline.status === "failed" && hasUnresolvedFailure) {
-      state = "blocked";
-    } else if (matching.some((record) => record.status === "completed")) {
-      state = "done";
-    }
-
+  return stagesOfRun(pipeline, stageThreads).map(({ stage, label, state, records: matching }) => {
+    const latest = matching.at(-1) ?? null;
     let detail: string | null = null;
     if (latest !== null) {
       if (latest.blockers.length > 0) {
         detail = "замечаний: " + String(latest.blockers.length);
-      } else if (matching.length > 1 && (item.stage === "content_voice_review" || item.stage === "content_revise" || item.stage === "fixer")) {
+      } else if (matching.length > 1 && (stage === "content_voice_review" || stage === "content_revise" || stage === "fixer")) {
         const rounds = new Set(matching.map((record) => /:[rc]\d+/.exec(record.stageKey)?.[0] ?? record.stageKey));
         detail = "круг " + String(rounds.size);
-      } else if (item.stage === "wave_exec" && pipeline.waveTasks.length > 0) {
-        detail = formatWaveExecutionDetail(pipeline, matching);
+      } else if (stage === "wave_exec" && pipeline.waveTasks.length > 0) {
+        detail = formatWaveExecutionDetail(pipeline, stageThreads);
       }
     }
 
@@ -376,8 +240,8 @@ function buildLiveStageRows(
     }));
 
     return {
-      stage: item.stage,
-      label: item.label,
+      stage,
+      label,
       state,
       modelEntries: resolveStageModelEntries(matching, providers),
       detail,
@@ -416,44 +280,6 @@ function activeStageThreadForPipeline(
   return null;
 }
 
-function legacyStepStates(
-  run: DagRunDetail | null,
-  brief: DiscoveryBriefRecord | null,
-  specArtifacts: SpecGetRunArtifactsOutput | null,
-): StepState[] {
-  const discoveryDone = brief?.status === "approved" || run !== null;
-  const discoveryState: StepState = discoveryDone ? "done" : brief !== null ? "active" : "pending";
-  const routeKind = run?.summary.routeKind ?? brief?.routeKind ?? null;
-  const gate = specArtifacts?.gateStatus;
-
-  if (routeKind !== "feature") {
-    const execState: StepState = run === null
-      ? "pending"
-      : run.summary.status === "completed"
-        ? "done"
-        : run.summary.status === "failed" || run.summary.status === "cancelled"
-          ? "blocked"
-          : "active";
-    const passthrough: StepState = run !== null ? "done" : "pending";
-    return [discoveryState, passthrough, passthrough, passthrough, passthrough, execState];
-  }
-
-  const specState: StepState = gate?.g2SpecReady ? "done" : discoveryDone ? "active" : "pending";
-  const dfaState: StepState = gate?.g3DfaPassed ? "done" : gate?.g2SpecReady ? "active" : "pending";
-  const criticState: StepState = gate?.g4CriticApproved
-    ? "done"
-    : gate?.g3DfaPassed
-      ? "active"
-      : "pending";
-  const tddState: StepState = gate?.tddRedConfirmed ? "done" : gate?.g4CriticApproved ? "active" : "pending";
-  const execState: StepState = run?.summary.status === "completed"
-    ? "done"
-    : gate?.executionUnlocked
-      ? "active"
-      : "pending";
-  return [discoveryState, specState, dfaState, criticState, tddState, execState];
-}
-
 function isRelevantRealtimeEvent(payload: unknown, runId: string | undefined, briefId: string | undefined): boolean {
   if (typeof payload !== "object" || payload === null) {
     return false;
@@ -462,9 +288,6 @@ function isRelevantRealtimeEvent(payload: unknown, runId: string | undefined, br
   const type = typeof record.type === "string" ? record.type : typeof record.kind === "string" ? record.kind : "";
   if (
     type.startsWith("handoff.") ||
-    type.startsWith("exec.") ||
-    type.startsWith("review.") ||
-    type.startsWith("spec.") ||
     type === "brief-updated" ||
     type === "g1-approved"
   ) {
@@ -481,6 +304,38 @@ function isRelevantRealtimeEvent(payload: unknown, runId: string | undefined, br
   return false;
 }
 
+interface CardData {
+  pipeline: HandoffPipelineRecord | null;
+  stageThreads: HandoffStageThreadRecord[];
+  brief: DiscoveryBriefRecord | null;
+}
+
+/**
+ * "There is no such run" and "nobody could tell" are different answers. Only the first one leads to the card of a
+ * proposal, so a failed lookup fails the whole reading.
+ */
+async function readCard(
+  rpc: ReturnType<typeof useRpc<typeof rpcContract>>, runId: string | undefined, briefId: string | undefined,
+): Promise<CardData> {
+  const { pipeline, stageThreads } = runId === undefined
+    ? { pipeline: null, stageThreads: [] } : await rpc.call("handoffGetStatus", { runId });
+  if (pipeline !== null || briefId === undefined) return { pipeline, stageThreads, brief: null };
+  const briefs = await rpc.call("pmListDiscoveryBriefs", {});
+  return { pipeline, stageThreads, brief: briefs.find((item) => item.briefId === briefId) ?? null };
+}
+
+/** Where a proposal stands as long as there is no run of it. */
+export function wordsForProposal(brief: Pick<DiscoveryBriefRecord, "status" | "startPending"> | null): { state: string; says: string } {
+  if (brief === null) {
+    return { state: "нет данных", says: "Работы с таким номером нет. Возможно, её вёл старый ручной конвейер, которого больше нет." };
+  }
+  if (brief.status === "awaiting_approval") return { state: "ждёт одобрения", says: "Прочитайте предложение и одобрите его, тогда работа начнётся." };
+  if (brief.status === "superseded") return { state: "заменено", says: "Вместо этого предложения есть новое." };
+  return brief.startPending === true
+    ? { state: "работа не началась", says: "Предложение одобрено, но работа не началась. Причина и кнопка запуска в панели." }
+    : { state: "одобрено", says: "Предложение одобрено, но работы по нему здесь нет. Если её вёл старый ручной конвейер, её историю больше не посмотреть." };
+}
+
 export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): React.JSX.Element {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useOptionalNavigate();
@@ -493,78 +348,12 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
   const briefId = parsedAttributes.success ? parsedAttributes.data.brief : undefined;
   const qualityAttr: QualityLoopMode | undefined = parsedAttributes.success ? parsedAttributes.data.quality : undefined;
 
-  const [handoffPipeline, setHandoffPipeline] = useState<HandoffPipelineRecord | null>(null);
-  const [stageThreads, setStageThreads] = useState<HandoffStageThreadRecord[]>([]);
-  const [dagRun, setDagRun] = useState<DagRunDetail | null>(null);
-  const [brief, setBrief] = useState<DiscoveryBriefRecord | null>(null);
-  const [specArtifacts, setSpecArtifacts] = useState<SpecGetRunArtifactsOutput | null>(null);
-  const [specArtifactsError, setSpecArtifactsError] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [busyAction, setBusyAction] = useState(false);
   const [expandedStages, setExpandedStages] = useState<Record<string, boolean>>({});
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-  const requestRef = useRef(0);
-  const mountedRef = useRef(false);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  const refresh = useCallback(async () => {
-    if (!parsedAttributes.success || (runId === undefined && briefId === undefined)) {
-      return;
-    }
-    const requestId = ++requestRef.current;
-    setLoading(true);
-    setError("");
-    setSpecArtifactsError("");
-    try {
-      let specErr = "";
-      const [handoffResult, runResult, briefResult, specResult] = await Promise.all([
-        runId === undefined
-          ? Promise.resolve(null)
-          : rpc.call("handoffGetStatus", { runId }).catch(() => null),
-        runId === undefined
-          ? Promise.resolve(null)
-          : rpc.call("getRun", { runId }).catch(() => null),
-        briefId === undefined
-          ? Promise.resolve(null)
-          : rpc.call("pmListDiscoveryBriefs", {}).then((list) => list.find((item) => item.briefId === briefId) ?? null).catch(() => null),
-        runId === undefined
-          ? Promise.resolve(null)
-          : rpc.call("specGetRunArtifacts", { runId, limit: 50 }).catch((err: unknown) => {
-            specErr = errorMessage(err, "Spec verification unavailable.");
-            return null;
-          }),
-      ]);
-
-      if (!mountedRef.current || requestId !== requestRef.current) {
-        return;
-      }
-      setHandoffPipeline(handoffResult?.pipeline ?? null);
-      setStageThreads(handoffResult?.stageThreads ?? []);
-      setDagRun(runResult);
-      setBrief(briefResult);
-      setSpecArtifacts(specResult);
-      setSpecArtifactsError(specErr);
-    } catch (err) {
-      if (mountedRef.current && requestId === requestRef.current) {
-        setError(errorMessage(err, "Не удалось обновить карточку оркестратора."));
-      }
-    } finally {
-      if (mountedRef.current && requestId === requestRef.current) {
-        setLoading(false);
-      }
-    }
-  }, [briefId, parsedAttributes.success, rpc, runId]);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
+  const targetKey = runId === undefined && briefId === undefined ? null : JSON.stringify([runId, briefId]);
+  const reading = useTargetData(targetKey, () => readCard(rpc, runId, briefId), "Не удалось узнать состояние работы");
+  const { refresh, loading, error: readingError } = reading;
+  const action = useAction(targetKey, "Не удалось выполнить действие");
+  const press = useRunControl(action, refresh);
 
   const handleRealtime = useCallback((payload: unknown) => {
     if (isRelevantRealtimeEvent(payload, runId, briefId)) {
@@ -572,41 +361,6 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
     }
   }, [briefId, refresh, runId]);
   useRealtime("graph-orchestrator", handleRealtime);
-
-  const runPipelineControl = useCallback(async (action: HandoffPauseOrResumeCallInput["action"]) => {
-    if (handoffPipeline === null || busyAction) {
-      return;
-    }
-    setBusyAction(true);
-    setError("");
-    setNotice("");
-    try {
-      const result = await rpc.call("handoffPauseOrResume", {
-        runId: handoffPipeline.runId,
-        action,
-      });
-      if (!result.ok) {
-        setError("Не удалось выполнить действие: " + (result.message ?? result.reasonCode));
-      } else {
-        setNotice(
-          action === "pause"
-            ? "Работа поставлена на паузу."
-            : action === "resume" || action === "continue"
-              ? "Работа продолжена."
-              : action === "retry"
-                ? "Этап перезапущен — работа продолжается."
-                : result.pipeline?.status === "completed"
-                  ? "Задача подтверждена и завершена."
-                  : "Работа продолжается.",
-        );
-      }
-      await refresh();
-    } catch (err) {
-      setError(errorMessage(err, "Ошибка управления пайплайном."));
-    } finally {
-      setBusyAction(false);
-    }
-  }, [busyAction, handoffPipeline, refresh, rpc]);
 
   if (!parsedAttributes.success || (runId === undefined && briefId === undefined)) {
     return (
@@ -618,43 +372,45 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
             </span>
             <div className="go-live-card-titles">
               <span className="go-live-card-kicker">Граф-оркестратор</span>
-              <strong className="go-live-card-title">Graph Orchestrator handoff unavailable</strong>
+              <strong className="go-live-card-title">Работа не найдена</strong>
             </div>
           </div>
         </div>
-        <p className="go-sidebar-muted">Директива не содержит корректного идентификатора запуска или брифа.</p>
+        <p className="go-sidebar-muted">В сообщении нет верного номера работы, поэтому показать её нельзя.</p>
       </div>
     );
   }
 
+  if (reading.data === null) {
+    return (
+      <div className="go-directive-card go-live-card" data-message-id={props.message.id} role="region" aria-label="Карточка граф-оркестратора">
+        <strong className="go-live-card-title">Граф-оркестратор</strong>
+        {readingError === ""
+          ? <p className="go-sidebar-muted">Узнаём состояние работы…</p>
+          : <div className="go-sidebar-error" role="alert">{readingError}</div>}
+        {readingError === "" ? null : (
+          <div className="go-live-card-actions">
+            <button type="button" className="go-live-btn" disabled={loading} onClick={() => void refresh()}>Проверить ещё раз</button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // A run that waits sends no further event, so the way to read again must not depend on one.
+  const staleNote = readingError === "" ? null : (
+    <div className="go-sidebar-error" role="alert">
+      {readingError}. Показано то, что было известно раньше.{" "}
+      <button type="button" className="go-live-btn" disabled={loading} onClick={() => void refresh()}>Проверить ещё раз</button>
+    </div>
+  );
+  const { pipeline: handoffPipeline, stageThreads, brief } = reading.data;
   if (handoffPipeline !== null) {
     const rows = buildLiveStageRows(handoffPipeline, stageThreads, providers);
     const activeThread = activeStageThreadForPipeline(handoffPipeline, stageThreads);
     const workType = handoffPipeline.workType ?? "backend";
-    const routeLabel = workType === "content-post"
-      ? WORK_TYPE_LABELS["content-post"]
-      : ROUTE_LABELS[handoffPipeline.routeKind] ?? handoffPipeline.routeKind;
-    const statusLabel = STATUS_LABELS[handoffPipeline.status];
-    const canPauseOrResume = handoffPipeline.status === "running" || handoffPipeline.status === "paused";
-    const canAdvance = handoffPipeline.status === "awaiting_human";
-    const canRetry = handoffPipeline.status === "failed";
-    const machineStopped = handoffPipeline.humanStopReason === "infrastructure_offline";
-    const checksStopped = machineStopped && handoffPipeline.stage === "stage0_verify";
-    // Such a stage has not done its work yet, so there is nothing to confirm or to improve: only to repeat.
-    const onlyRepeat = !checksStopped && (machineStopped ? STARTED_AGAIN_ON_THE_MACHINE.has(handoffPipeline.stage)
-      : REPEATED_AFTER_A_STOP.has(handoffPipeline.stage) && !textHasOnlyRemarksLeft(handoffPipeline, stageThreads));
-    const advanceLabel =
-      checksStopped
-        ? "Продолжить без этих проверок"
-        : handoffPipeline.stage === "plan_critic"
-        ? "Запустить план в работу"
-        : handoffPipeline.stage === "wave_exec"
-          ? "Продолжить к проверке"
-          : handoffPipeline.stage === "spec_architect"
-            ? "Повторить планирование"
-            : handoffPipeline.stage === "fixer" || handoffPipeline.stage === "recovery_architect"
-              ? "Продолжить к проверке"
-              : "Подтвердить и завершить";
+    const routeLabel = workType === "content-post" ? WORK_TYPE_WORDS[workType] : ROUTE_WORDS[handoffPipeline.routeKind];
+    const isWaiting = handoffPipeline.status === "awaiting_human" || handoffPipeline.status === "failed";
 
     return (
       <div className="go-directive-card go-live-card" data-message-id={props.message.id} role="region" aria-label="Живая карточка граф-оркестратора">
@@ -670,12 +426,13 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
           </div>
           <div className="go-live-card-pills">
             <span className="go-live-pill">{routeLabel}</span>
-            <span className={"go-live-pill go-live-pill-" + handoffPipeline.status}>{statusLabel}</span>
+            <span className={"go-live-pill go-live-pill-" + handoffPipeline.status}>{STATUS_WORDS[handoffPipeline.status]}</span>
           </div>
         </div>
 
-        {error !== "" ? <div className="go-sidebar-error" role="alert">{error}</div> : null}
-        {notice !== "" ? <div className="go-sidebar-notice" role="status">{notice}</div> : null}
+        {action.error !== "" ? <div className="go-sidebar-error" role="alert">{action.error}</div> : null}
+        {action.notice !== "" ? <div className="go-sidebar-notice" role="status">{action.notice}</div> : null}
+        {staleNote}
         {handoffPipeline.error !== null ? (
           handoffPipeline.error.length > 150 ? (
             <details className="go-live-error-details" role="alert">
@@ -698,13 +455,13 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
             const hasMultiThreads = hasThreads && row.threads.length > 1;
             const isExpanded =
               hasMultiThreads &&
-              (row.state === "active" || row.state === "blocked" || expandedStages[row.stage] === true);
+              (expandedStages[row.stage] ?? (row.state === "active" || row.state === "blocked"));
             const handleRowClick = () => {
               if (!hasThreads || navigate === null) {
                 return;
               }
               if (hasSingleThread) {
-                navigate.toThread(row.threads[0]!.threadId, { split: true });
+                navigate.toThread(chatOf(row.threads[0]!.threadId), { split: true });
                 return;
               }
               setExpandedStages((prev) => ({ ...prev, [row.stage]: !isExpanded }));
@@ -791,7 +548,7 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
                           key={thread.threadId}
                           type="button"
                           className={"go-live-thread-chip go-live-thread-chip-" + chipState}
-                          onClick={() => navigate.toThread(thread.threadId, { split: true })}
+                          onClick={() => navigate.toThread(chatOf(thread.threadId), { split: true })}
                           title={"Открыть чат: " + thread.label + modelTitle}
                         >
                           {thread.modelEntry !== null ? (
@@ -813,6 +570,8 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
             );
           })}
         </ol>
+
+        <RunPlan pipeline={handoffPipeline} stageThreads={stageThreads} />
 
         {(() => {
           const envId = handoffPipeline.environmentId;
@@ -840,62 +599,31 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
           );
         })()}
 
+        <RunStop
+          pipeline={handoffPipeline}
+          stageThreads={readingError === "" ? stageThreads : null}
+          busy={action.busy !== null}
+          onPress={press}
+          buttonClass="go-live-btn"
+          mainButtonClass="go-live-btn go-live-btn-primary"
+        />
+
         <div className="go-live-card-foot">
           <div className="go-live-card-actions">
-            {canAdvance && !onlyRepeat && (!machineStopped || checksStopped) ? (
-              <button
-                type="button"
-                className="go-live-btn go-live-btn-primary"
-                disabled={busyAction}
-                onClick={() => void runPipelineControl("advance")}
-              >
-                {busyAction ? "Переводим…" : advanceLabel}
-              </button>
-            ) : null}
-            {canAdvance ? (
-              <button
-                type="button"
-                className={onlyRepeat ? "go-live-btn go-live-btn-primary" : "go-live-btn"}
-                disabled={busyAction}
-                onClick={() => void runPipelineControl("continue")}
-              >
-                {checksStopped ? "Повторить проверки" : onlyRepeat ? "Продолжить этот этап" : "Доработать и проверить"}
-              </button>
-            ) : null}
-            {canRetry ? (
-              <button
-                type="button"
-                className="go-live-btn go-live-btn-primary"
-                disabled={busyAction}
-                onClick={() => void runPipelineControl("retry")}
-              >
-                {busyAction ? "Запускаем…" : "Повторить / Продолжить"}
-              </button>
-            ) : null}
             {activeThread !== null && navigate !== null ? (
               <button
                 type="button"
-                className={canAdvance || canRetry ? "go-live-btn" : "go-live-btn go-live-btn-primary"}
-                onClick={() => navigate.toThread(activeThread.threadId, { split: true })}
+                className={isWaiting ? "go-live-btn" : "go-live-btn go-live-btn-primary"}
+                onClick={() => navigate.toThread(chatOf(activeThread.threadId), { split: true })}
               >
                 Открыть чат этапа
-              </button>
-            ) : null}
-            {canPauseOrResume ? (
-              <button
-                type="button"
-                className="go-live-btn"
-                disabled={busyAction}
-                onClick={() => void runPipelineControl(handoffPipeline.status === "paused" ? "resume" : "pause")}
-              >
-                {handoffPipeline.status === "paused" ? "Продолжить" : "Пауза"}
               </button>
             ) : null}
             {navigate !== null ? (
               <button
                 type="button"
                 className="go-live-btn"
-                onClick={() => navigate.toPluginPanel("graph-orchestrator")}
+                onClick={() => navigate.toPluginPanel(MAIN_PAGE, { subPath: subPathOf({ tab: "runs", runId: handoffPipeline.runId }) })}
               >
                 Полная панель
               </button>
@@ -909,27 +637,7 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
     );
   }
 
-  // Fallback card for G1 discovery briefs or DAG runs without an autonomous handoff pipeline
-  const routeKind = dagRun?.summary.routeKind ?? brief?.routeKind ?? null;
-  const specVerificationUnavailable =
-    runId !== undefined &&
-    routeKind === "feature" &&
-    (specArtifactsError !== "" || specArtifacts?.gateStatus === undefined);
-  const legacyStates = legacyStepStates(dagRun, brief, specArtifacts);
-  if (specVerificationUnavailable) {
-    legacyStates[5] = "blocked";
-  }
-  const allCouncilSessions = specArtifacts === null
-    ? []
-    : [...(specArtifacts.latestCouncilSessions ?? []), ...specArtifacts.sessions];
-  const latestCouncil = allCouncilSessions.reduce<(typeof allCouncilSessions)[number] | null>(
-    (best, candidate) => (best === null || candidate.updatedAt > best.updatedAt || (candidate.updatedAt === best.updatedAt && candidate.sessionId > best.sessionId) ? candidate : best),
-    null,
-  );
-  const latestFork = specArtifacts?.latestFork ?? specArtifacts?.forks[specArtifacts.forks.length - 1] ?? null;
-  const totalSessions = specArtifacts?.totals?.sessions ?? specArtifacts?.sessions.length ?? 0;
-  const totalForks = specArtifacts?.totals?.forks ?? specArtifacts?.forks.length ?? 0;
-  const title = dagRun?.summary.title ?? brief?.title ?? "Запуск граф-оркестратора";
+  const proposal = wordsForProposal(brief);
   const qualityLabel = qualityAttr === "zero-bug-hunt" ? "Без багов" : "Только блокеры";
 
   return (
@@ -940,54 +648,20 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
             <BbIcon name="Layers" className="go-sidebar-inline-icon" />
           </span>
           <div className="go-live-card-titles">
-            <span className="go-live-card-kicker">Граф · Согласование и план</span>
-            <strong className="go-live-card-title">{title}</strong>
+            <span className="go-live-card-kicker">Граф · Предложение</span>
+            <strong className="go-live-card-title">{brief?.title ?? "Работа не найдена"}</strong>
           </div>
         </div>
         <div className="go-live-card-pills">
-          <span className="go-live-pill">{routeKind === null ? "Маршрут уточняется" : (ROUTE_LABELS[routeKind] ?? routeKind)}</span>
-          <span className="go-live-pill">{qualityLabel}</span>
-          {specVerificationUnavailable ? <span className="go-live-pill go-live-pill-failed">Verification unavailable</span> : null}
+          {brief === null ? null : <span className="go-live-pill">{ROUTE_WORDS[brief.routeKind]}</span>}
+          {brief === null ? null : <span className="go-live-pill">{qualityLabel}</span>}
+          <span className="go-live-pill">{proposal.state}</span>
         </div>
       </div>
 
-      {error !== "" ? <div className="go-sidebar-error" role="alert">{error}</div> : null}
+      {staleNote}
 
-      <ol className="go-live-steps" aria-label="Этапы подготовки">
-        {LEGACY_PIPELINE_STAGES.map((stage, index) => {
-          const state = legacyStates[index] ?? "pending";
-          return (
-            <li key={stage.id} className={"go-live-step go-pipeline-step go-live-step-" + state + " go-pipeline-step-" + state}>
-              <span className="go-live-step-dot" aria-hidden="true">
-                {state === "done" ? "✓" : state === "active" ? "●" : state === "blocked" ? "!" : String(index + 1)}
-              </span>
-              <div className="go-live-step-main">
-                <span className="go-live-step-label">{stage.label}</span>
-                <span className="go-live-step-meta">{stage.subtitle}</span>
-              </div>
-              <span className={"go-live-step-state go-live-step-state-" + state}>
-                {STEP_STATE_LABELS[state]}
-              </span>
-            </li>
-          );
-        })}
-      </ol>
-
-      {latestCouncil !== null || latestFork !== null ? (
-        <div className="go-sidebar-muted">
-          {latestCouncil !== null ? (
-            <span>
-              Council: {latestCouncil.sessionId} · {totalSessions} sessions
-            </span>
-          ) : null}
-          {latestCouncil !== null && latestFork !== null ? <span> · </span> : null}
-          {latestFork !== null ? (
-            <span>
-              Fork: {latestFork.forkId} · seq {latestFork.forkedAtSeq} · {totalForks} forks
-            </span>
-          ) : null}
-        </div>
-      ) : null}
+      <p className="go-sidebar-muted">{proposal.says}</p>
 
       <div className="go-live-card-foot">
         <div className="go-live-card-actions">
@@ -995,7 +669,10 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
             {loading ? "Обновляем…" : "Обновить"}
           </button>
           {navigate !== null ? (
-            <button type="button" className="go-live-btn go-live-btn-primary" onClick={() => navigate.toPluginPanel("graph-orchestrator")}>
+            <button
+              type="button" className="go-live-btn go-live-btn-primary"
+              onClick={() => navigate.toPluginPanel(MAIN_PAGE, { subPath: subPathOf({ tab: brief === null ? "runs" : "project" }) })}
+            >
               Открыть панель
             </button>
           ) : null}

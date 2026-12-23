@@ -1,6 +1,5 @@
-import type { CreateDagRunInput } from "@/src/contracts/dag-schemas";
-import type { DiscoveryBriefCore } from "@/src/contracts/pm-schemas";
-import { computeContractSha } from "@/src/modules/dag-engine";
+import type { DiscoveryBriefCore, DiscoveryBriefRecord } from "@/src/contracts/pm-schemas";
+import { shaOfContent } from "@/src/shared/content-sha";
 import { validateAbcBrainstorm } from "./brainstorm-abc";
 
 export const BRIEF_AUTHORITY_KEYS = [
@@ -30,8 +29,12 @@ export function stripBriefAuthorityFields(raw: Record<string, unknown>): {
   return { sanitized, strippedKeys };
 }
 
-export function computeDiscoveryBriefSha(brief: DiscoveryBriefCore): string {
-  return computeContractSha({
+/** Everything the owner decides on: the text, the screens and the place. One version stands for all of it. */
+export type DiscoveryBriefSnapshot = DiscoveryBriefCore &
+  Pick<DiscoveryBriefRecord, "screens" | "projectId" | "workspaceRoot" | "hostId">;
+
+export function computeDiscoveryBriefSha(brief: DiscoveryBriefSnapshot): string {
+  return shaOfContent({
     title: brief.title,
     problemStatement: brief.problemStatement,
     mode: brief.mode,
@@ -45,7 +48,37 @@ export function computeDiscoveryBriefSha(brief: DiscoveryBriefCore): string {
     sketchRelPath: brief.sketchRelPath,
     walkingSkeletonRequired: brief.walkingSkeletonRequired,
     targetPaths: brief.targetPaths,
+    screens: brief.screens,
+    projectId: brief.projectId,
+    workspaceRoot: brief.workspaceRoot,
+    hostId: brief.hostId,
+    // Left out when there are none, so that a proposal stored before they existed keeps its version.
+    ...(brief.ownerWords === undefined ? {} : { ownerWords: brief.ownerWords }),
   });
+}
+
+/**
+ * Why a stored brief may not be replaced by this draft, or null when it may. `seenBriefSha` is the version a change was
+ * made from, when it was made from one: a card can stay open while the brief goes on.
+ */
+export function refuseDraftChange(
+  stored: DiscoveryBriefRecord | null,
+  draft: { briefId: string; projectId: string },
+  seenBriefSha?: string,
+): string | null {
+  if (stored === null) {
+    return null;
+  }
+  if (stored.projectId !== draft.projectId) {
+    return "Brief " + draft.briefId + " belongs to project " + stored.projectId + ". Save a new brief: leave out briefId.";
+  }
+  if (stored.status !== "awaiting_approval") {
+    return "Brief " + draft.briefId + " is " + stored.status + " and stays as it is. Save the change as a new brief: leave out briefId.";
+  }
+  if (seenBriefSha !== undefined && seenBriefSha !== stored.briefSha) {
+    return "Brief " + draft.briefId + " changed while the choice was open. Show the owner the new version and ask again.";
+  }
+  return null;
 }
 
 export interface DiscoveryGateG1Evaluation {
@@ -56,7 +89,7 @@ export interface DiscoveryGateG1Evaluation {
 }
 
 export function evaluateDiscoveryGateG1(params: {
-  brief: DiscoveryBriefCore;
+  brief: DiscoveryBriefSnapshot;
   sketchExistsOnDisk: boolean;
   ownerApproval: { approvedByOwner: boolean; approvedBriefSha: string } | null;
   strippedAuthorityKeys?: readonly string[];
@@ -230,15 +263,4 @@ export function renderDiscoveryBriefMarkdown(
     sketchLine,
     "",
   ].join("\n");
-}
-
-export function buildDagRunHandoffFromBrief(
-  brief: DiscoveryBriefCore & { projectId: string },
-): CreateDagRunInput {
-  return {
-    projectId: brief.projectId,
-    title: brief.title,
-    routeKind: brief.routeKind,
-    projectMode: brief.mode,
-  };
 }

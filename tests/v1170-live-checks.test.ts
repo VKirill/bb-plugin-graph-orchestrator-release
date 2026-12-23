@@ -12,6 +12,7 @@ import {
   createAutonomyLedgerSqliteRepo, createHandoffDriverService, createHandoffSqliteRepo,
 } from "@/src/modules/execution-pool/server";
 import { readLivePageOnHost } from "@/src/modules/execution-pool/server/host";
+import { complete } from "./fixtures/forms";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
@@ -38,8 +39,7 @@ describe("what is looked at after delivery", () => {
   it("lets the program look only where that can prove something", () => {
     expect(states(true)).toEqual(["K1 waiting", "K2 for_owner"]);
     expect(states(false)).toEqual(["K1 for_owner", "K2 for_owner"]);
-    // A shop that is out of order does not prove that the price was missing.
-    for (const pages of [before("shown"), before("unknown"), before("absent", 503), before("absent", 403), new Map()]) expect(states(true, pages)).toEqual(["K1 for_owner", "K2 for_owner"]);
+    for (const pages of [before("shown"), before("unknown"), new Map()]) expect(states(true, pages)).toEqual(["K1 for_owner", "K2 for_owner"]);
   });
 
   it("waits for the rollout and does not blame the work for a page nobody could open", () => {
@@ -82,9 +82,15 @@ it("reads a real page as a visitor and tells an answer from no answer", async ()
     // A price that is only in the data of the page may not be the one a visitor sees.
     body = "<p>890 ₽ в месяц</p><script>const next = '990 ₽ в месяц';</script>";
     expect(await look()).toBe("unknown");
-    body = "<p>990 ₽ в месяц</p>";
-    status = 500;
-    expect(await look()).toBe("absent");
+    // A shop that is closed or out of order does not prove that the price is missing; an address without a page does.
+    body = "<p>Come back later</p>";
+    for (const [answer, result] of [[500, "unknown"], [503, "unknown"], [403, "unknown"], [404, "absent"], [410, "absent"]] as const) {
+      status = answer;
+      expect(await look()).toBe(result);
+    }
+    status = 200;
+    body = "<p>" + "long ".repeat(1_000_000) + "</p><p>990 ₽ в месяц</p>";
+    expect(await look()).toBe("unknown");
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
@@ -152,9 +158,9 @@ describe("a delivered run", () => {
       for (let done = 0; done < threads; done += 1) {
         const threadId = "thr-" + String(done + 1);
         const stage = handoffRepo.findStageThreadByThreadId(threadId)?.stage;
-        expect(driver.submitStageResult(threadId, {
-          status: "pass", summary: "Done.", ...(stage === "review_fanout" ? { findings: [] } : {}), ...(stage === "merge_judge" ? { lane: "green" } : {}),
-        })).toMatchObject({ ok: true });
+        expect(driver.submitStageResult(threadId, complete(handoffRepo, threadId, {
+          status: "pass", summary: "Done.", ...(stage === "review_fanout" ? { findings: [] } : {}), ...(stage === "merge_judge" ? { lane: "green" as const } : {}),
+        }))).toMatchObject({ ok: true });
         await driver.handleThreadIdle({ threadId, lastAssistantText: "Done." });
       }
       expect(handoffRepo.getPipelineByRunId("run-live")?.status).toBe("completed");

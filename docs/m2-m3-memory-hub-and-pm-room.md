@@ -8,7 +8,7 @@ tags: [memory-hub, pm-room, wiki-graph, g1, operations]
 
 # M2/M3: Federated Memory Hub, Project Wiki-Graph, AI-PM Room & G1 Discovery Gate
 
-Operational reference for the shipped M2 and M3 implementation. Every path, table, migration index, RPC method, host method, tool name, UI slot, failure code, environment variable, KV key, and secret name in this document is verified against the live codebase. For the M1 DAG/receipt substrate, see [m1-dag-engine-and-vk-bridge.md](m1-dag-engine-and-vk-bridge.md). For the pattern-level view, see [.ai-factory/ARCHITECTURE.md](../.ai-factory/ARCHITECTURE.md).
+The plan of the memory and the PM room as they were built first. Not today's state in every detail: the code is right where they differ. For the borders between the modules see [.ai-factory/ARCHITECTURE.md](../.ai-factory/ARCHITECTURE.md).
 
 ## 1. Overview and Runtime Boundary
 

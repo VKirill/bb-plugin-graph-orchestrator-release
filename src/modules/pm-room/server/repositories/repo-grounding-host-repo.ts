@@ -9,13 +9,13 @@ import {
   readSync,
   readdirSync,
   realpathSync,
-  renameSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { experimental_spawnPortableOutputProcess } from "@get-bb/plugin-sdk/host";
+import type { AiFactoryConfig } from "@/src/contracts/ai-factory-config";
 import type {
   InspectRepoGroundingHostInput,
   InspectRepoGroundingHostOutput,
@@ -25,10 +25,14 @@ import type {
   WritePmPlanningArtifactsHostOutput,
   WrittenPmPlanningArtifact,
 } from "@/src/contracts/pm-schemas";
-import { PAGES_CHANGED } from "@/src/contracts/pm-schemas";
-import { canonicalizeWorkspacePaths } from "@/src/modules/dag-engine/server/host";
+import { ARCHITECTURE_RULES_FILE } from "@/src/contracts/architecture-schemas";
+import { FOR_OWNER_FILE, type ForOwner, forOwnerSchema, PAGES_CHANGED } from "@/src/contracts/pm-schemas";
+import { canonicalizeWorkspacePaths } from "@/src/shared/workspace-paths";
 import { computeGitBlobSha1FromBytes } from "@/src/modules/memory-hub";
+import { readAiFactoryNotes } from "@/src/shared/ai-factory-notes";
+import { isPathWithinRoot, readContainedText, resolveContainedPath } from "@/src/shared/contained-file";
 import { createLogger } from "@/src/shared/logger";
+import { replaceFile } from "@/src/shared/replace-file";
 
 export const DEFAULT_AST_GREP_CANDIDATES = [
   "/opt/homebrew/bin/ast-grep",
@@ -109,18 +113,30 @@ const PACKAGE_STACK_KEYS = new Set([
 ]);
 
 const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".py", ".rs", ".go"]);
-const MANIFEST_BASENAMES = new Set([
-  "package.json",
-  "pyproject.toml",
-  "Cargo.toml",
-  "go.mod",
-  "tsconfig.json",
+/** What a file of this name or ending says about the technology. Only a hint for agents: whether there is code is decided apart. */
+const STACK_OF_NAME: Readonly<Record<string, string>> = {
+  "package.json": "node", "tsconfig.json": "typescript", "pyproject.toml": "python", "requirements.txt": "python", "Cargo.toml": "rust",
+  "go.mod": "go", "composer.json": "php", "Gemfile": "ruby", "Package.swift": "swift", "build.gradle": "gradle", "build.gradle.kts": "kotlin",
+  "pom.xml": "java", "pubspec.yaml": "dart", "project.godot": "godot", "default.project.json": "roblox", "CMakeLists.txt": "cmake",
+};
+const STACK_OF_EXTENSION: Readonly<Record<string, string>> = {
+  ".php": "php", ".luau": "luau", ".swift": "swift", ".cs": "csharp", ".csproj": "dotnet", ".sln": "dotnet", ".kt": "kotlin", ".java": "java",
+  ".gd": "godot", ".vue": "vue", ".svelte": "svelte", ".rb": "ruby", ".html": "html",
+};
+/**
+ * What may lie in a folder before anything is built: texts, pictures, tables, settings and archives. Everything else is
+ * taken for a project that exists. A list of languages would never be complete.
+ */
+const NOT_BUILT_YET = new Set([
+  "", ".md", ".mdx", ".txt", ".rst", ".adoc", ".rtf", ".pdf", ".doc", ".docx", ".odt", ".pages", ".xls", ".xlsx", ".ods", ".csv", ".tsv", ".ppt", ".pptx", ".key",
+  ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".heic", ".svg", ".ico", ".bmp", ".tif", ".tiff", ".psd", ".ai", ".fig", ".sketch", ".drawio", ".excalidraw",
+  ".mp3", ".wav", ".m4a", ".ogg", ".mp4", ".mov", ".webm", ".zip", ".rar", ".7z", ".gz", ".tar", ".url", ".webloc", ".lnk",
+  ".json", ".jsonc", ".json5", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".lock", ".lockb", ".log", ".env", ".example", ".code-workspace", ".mod", ".sum",
 ]);
 const PLANNING_PREFIXES = [
   ".orchestrator/wiki/",
   ".orchestrator/discovery/",
   ".orchestrator/patches/",
-  ".agents/skills/",
 ] as const;
 const PLANNING_EXTENSIONS = new Set([".md", ".html", ".json"]);
 
@@ -155,12 +171,13 @@ function canonicalizeRoot(workspaceRoot: string): string | null {
   }
 }
 
-function isPathWithinRoot(canonicalRoot: string, candidatePath: string): boolean {
-  const relative = path.relative(canonicalRoot, candidatePath);
-  return (
-    relative === "" ||
-    (relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative))
-  );
+function isReadableDirectory(directory: string): boolean {
+  try {
+    readdirSync(directory);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function resolveExistingWorkspacePath(canonicalRoot: string, relPath: string): ResolvedWorkspacePath {
@@ -347,6 +364,11 @@ function isSourceFile(relPath: string): boolean {
   return !isInsideOrchestrator(relPath) && SOURCE_EXTENSIONS.has(posixExtension(relPath));
 }
 
+/** Folders with a dot belong to tools, ours included. */
+function showsAProject(relPath: string): boolean {
+  return !relPath.split("/").some((part) => part.startsWith(".")) && !NOT_BUILT_YET.has(posixExtension(relPath)) || posixBasename(relPath) === "default.project.json";
+}
+
 function isEntryPoint(relPath: string): boolean {
   if (relPath === "server.ts" || relPath === "host.ts" || relPath === "app.tsx" || relPath === "index.ts") {
     return true;
@@ -386,64 +408,6 @@ function readWorkspaceBytes(canonicalRoot: string, relPath: string, maxBytes?: n
   }
 }
 
-function resolveContainedPath(canonicalRoot: string, relPath: string): {
-  fullPath: string;
-  isFile: boolean;
-  isDirectory: boolean;
-} | null {
-  const slashNormalized = relPath.replace(/\\/g, "/");
-  if (
-    slashNormalized.trim() === "" ||
-    path.isAbsolute(relPath) ||
-    path.isAbsolute(slashNormalized) ||
-    slashNormalized.startsWith("/") ||
-    /^[A-Za-z]:/.test(slashNormalized)
-  ) {
-    return null;
-  }
-  const segments = slashNormalized.split("/").filter((segment) => segment.length > 0);
-  if (segments.length === 0 || segments.some((segment) => segment === "." || segment === "..")) {
-    return null;
-  }
-  let currentPath = canonicalRoot;
-  let leafStat = null;
-  for (let index = 0; index < segments.length; index += 1) {
-    currentPath = path.join(currentPath, segments[index] as string);
-    try {
-      leafStat = lstatSync(currentPath);
-    } catch {
-      return null;
-    }
-    if (leafStat.isSymbolicLink()) {
-      return null;
-    }
-    const isLeaf = index === segments.length - 1;
-    if (!isLeaf && !leafStat.isDirectory()) {
-      return null;
-    }
-  }
-  if (leafStat === null || !isPathWithinRoot(canonicalRoot, currentPath)) {
-    return null;
-  }
-  return {
-    fullPath: currentPath,
-    isFile: leafStat.isFile(),
-    isDirectory: leafStat.isDirectory(),
-  };
-}
-
-function readContainedMarkdownFile(canonicalRoot: string, relPath: string): string | null {
-  const contained = resolveContainedPath(canonicalRoot, relPath);
-  if (contained === null || !contained.isFile) {
-    return null;
-  }
-  try {
-    return readFileSync(contained.fullPath, "utf8");
-  } catch {
-    return null;
-  }
-}
-
 function collectPackageStacks(canonicalRoot: string, file: WalkedRepoFile, stacks: Set<string>): void {
   const bytes = readWorkspaceBytes(canonicalRoot, file.relPath, 1024 * 1024);
   if (bytes === null) {
@@ -474,18 +438,10 @@ function detectStacks(canonicalRoot: string, files: readonly WalkedRepoFile[]): 
   const stacks = new Set<string>();
   for (const file of files) {
     const basename = posixBasename(file.relPath);
-    if (basename === "package.json") {
-      stacks.add("node");
-      collectPackageStacks(canonicalRoot, file, stacks);
-    } else if (basename === "tsconfig.json") {
-      stacks.add("typescript");
-    } else if (basename === "pyproject.toml") {
-      stacks.add("python");
-    } else if (basename === "Cargo.toml") {
-      stacks.add("rust");
-    } else if (basename === "go.mod") {
-      stacks.add("go");
+    for (const stack of [STACK_OF_NAME[basename], STACK_OF_EXTENSION[posixExtension(file.relPath)]]) {
+      if (stack !== undefined) stacks.add(stack);
     }
+    if (basename === "package.json") collectPackageStacks(canonicalRoot, file, stacks);
   }
   return [...stacks].sort(compareBinaryStrings);
 }
@@ -544,36 +500,6 @@ function extractSymbols(canonicalRoot: string, files: readonly WalkedRepoFile[],
   return [...symbols].sort(compareBinaryStrings).slice(0, MAX_SYMBOLS);
 }
 
-function listProjectLocalSkillNames(canonicalRoot: string): string[] {
-  const names = new Set<string>();
-  for (const relDir of [".agents/skills", ".claude/skills"]) {
-    const dir = resolveContainedPath(canonicalRoot, relDir);
-    if (dir === null || !dir.isDirectory) {
-      continue;
-    }
-    let entries: Array<{ name: string; isDirectory: () => boolean; isSymbolicLink: () => boolean }> = [];
-    try {
-      entries = readdirSync(dir.fullPath, { withFileTypes: true }).sort((a, b) =>
-        compareBinaryStrings(a.name, b.name),
-      );
-    } catch {
-      entries = [];
-    }
-    for (const entry of entries) {
-      if (entry.name.startsWith(".") || entry.isSymbolicLink()) {
-        continue;
-      }
-      if (entry.isDirectory()) {
-        const skillDoc = resolveContainedPath(canonicalRoot, relDir + "/" + entry.name + "/SKILL.md");
-        if (skillDoc !== null && skillDoc.isFile) {
-          names.add(entry.name);
-        }
-      }
-    }
-  }
-  return [...names].sort(compareBinaryStrings).slice(0, 60);
-}
-
 function readRootPackageJson(canonicalRoot: string): string | null {
   const bytes = readWorkspaceBytes(canonicalRoot, "package.json", 16384);
   if (bytes === null) {
@@ -619,6 +545,15 @@ function readOwnDecisionRecords(canonicalRoot: string): { records: RepoGrounding
   return { records: [], total: 0 };
 }
 
+function readForOwner(canonicalRoot: string): ForOwner | null {
+  try {
+    return forOwnerSchema.parse(JSON.parse(readContainedText(canonicalRoot, FOR_OWNER_FILE) ?? "null"));
+  } catch {
+    // Missing, or changed by hand into something else: the page shows the notes for agents then.
+    return null;
+  }
+}
+
 function readWikiGroundingFiles(canonicalRoot: string): {
   productMapMarkdown: string | null;
   architectureMarkdown: string | null;
@@ -626,25 +561,25 @@ function readWikiGroundingFiles(canonicalRoot: string): {
   roadmapMarkdown: string | null;
   ideasMarkdown: string | null;
   rulesMarkdown: string | null;
-  projectLocalSkills: string[];
   packageJsonRaw: string | null;
   aiFactoryDescriptionMarkdown: string | null;
   aiFactoryArchitectureMarkdown: string | null;
   aiFactoryRoadmapMarkdown: string | null;
+  aiFactoryConfig: AiFactoryConfig | null;
+  aiFactoryRules: InspectRepoGroundingHostOutput["aiFactoryRules"];
+  architectureRulesText: string | null;
+  forOwner: ForOwner | null;
   adrFiles: RepoGroundingAdrFile[];
   adrCount: number;
 } {
-  const productMapMarkdown = readContainedMarkdownFile(canonicalRoot, ".orchestrator/wiki/PRODUCT-MAP.md");
-  const architectureMarkdown = readContainedMarkdownFile(canonicalRoot, ".orchestrator/wiki/ARCHITECTURE.md");
-  const inFlightMarkdown = readContainedMarkdownFile(canonicalRoot, ".orchestrator/wiki/IN-FLIGHT.md");
-  const roadmapMarkdown = readContainedMarkdownFile(canonicalRoot, ".orchestrator/wiki/ROADMAP.md");
-  const ideasMarkdown = readContainedMarkdownFile(canonicalRoot, ".orchestrator/wiki/IDEAS.md");
-  const rulesMarkdown = readContainedMarkdownFile(canonicalRoot, ".orchestrator/wiki/RULES.md");
-  const projectLocalSkills = listProjectLocalSkillNames(canonicalRoot);
+  const productMapMarkdown = readContainedText(canonicalRoot, ".orchestrator/wiki/PRODUCT-MAP.md");
+  const architectureMarkdown = readContainedText(canonicalRoot, ".orchestrator/wiki/ARCHITECTURE.md");
+  const inFlightMarkdown = readContainedText(canonicalRoot, ".orchestrator/wiki/IN-FLIGHT.md");
+  const roadmapMarkdown = readContainedText(canonicalRoot, ".orchestrator/wiki/ROADMAP.md");
+  const ideasMarkdown = readContainedText(canonicalRoot, ".orchestrator/wiki/IDEAS.md");
+  const rulesMarkdown = readContainedText(canonicalRoot, ".orchestrator/wiki/RULES.md");
   const packageJsonRaw = readRootPackageJson(canonicalRoot);
-  const aiFactoryDescriptionMarkdown = readContainedMarkdownFile(canonicalRoot, ".ai-factory/DESCRIPTION.md");
-  const aiFactoryArchitectureMarkdown = readContainedMarkdownFile(canonicalRoot, ".ai-factory/ARCHITECTURE.md");
-  const aiFactoryRoadmapMarkdown = readContainedMarkdownFile(canonicalRoot, ".ai-factory/ROADMAP.md");
+  const aiFactory = readAiFactoryNotes(canonicalRoot);
   const own = readOwnDecisionRecords(canonicalRoot);
   const wikiRecords: RepoGroundingAdrFile[] = [];
   const decisionsPath = resolveContainedPath(canonicalRoot, ".orchestrator/wiki/DECISIONS");
@@ -662,7 +597,7 @@ function readWikiGroundingFiles(canonicalRoot: string): {
         continue;
       }
       const relPath = ".orchestrator/wiki/DECISIONS/" + entry.name;
-      const content = readContainedMarkdownFile(canonicalRoot, relPath);
+      const content = readContainedText(canonicalRoot, relPath);
       if (content !== null) {
         wikiRecords.push({ relPath, content });
       }
@@ -675,11 +610,14 @@ function readWikiGroundingFiles(canonicalRoot: string): {
     roadmapMarkdown,
     ideasMarkdown,
     rulesMarkdown,
-    projectLocalSkills,
     packageJsonRaw,
-    aiFactoryDescriptionMarkdown,
-    aiFactoryArchitectureMarkdown,
-    aiFactoryRoadmapMarkdown,
+    aiFactoryDescriptionMarkdown: aiFactory.descriptionMarkdown,
+    aiFactoryArchitectureMarkdown: aiFactory.architectureMarkdown,
+    aiFactoryRoadmapMarkdown: aiFactory.roadmapMarkdown,
+    aiFactoryConfig: aiFactory.config,
+    aiFactoryRules: aiFactory.rules,
+    architectureRulesText: readContainedText(canonicalRoot, ARCHITECTURE_RULES_FILE),
+    forOwner: readForOwner(canonicalRoot),
     adrFiles: [...own.records, ...wikiRecords],
     adrCount: own.total + wikiRecords.length,
   };
@@ -803,8 +741,9 @@ async function detectAstGrepAvailability(
   }
 }
 
-function emptyGroundingOutput(workspaceRoot: string): InspectRepoGroundingHostOutput {
+function unavailableGroundingOutput(workspaceRoot: string): InspectRepoGroundingHostOutput {
   return {
+    unavailable: "The folder " + workspaceRoot + " does not exist or cannot be read on this machine. Check the path and the machine.",
     canonicalWorkspaceRoot: path.resolve(workspaceRoot),
     hasSourceFiles: false,
     hasPackageOrBuildManifest: false,
@@ -820,11 +759,14 @@ function emptyGroundingOutput(workspaceRoot: string): InspectRepoGroundingHostOu
     roadmapMarkdown: null,
     ideasMarkdown: null,
     rulesMarkdown: null,
-    projectLocalSkills: [],
     packageJsonRaw: null,
     aiFactoryDescriptionMarkdown: null,
     aiFactoryArchitectureMarkdown: null,
     aiFactoryRoadmapMarkdown: null,
+    aiFactoryConfig: null,
+    aiFactoryRules: [],
+    architectureRulesText: null,
+    forOwner: null,
   };
 }
 
@@ -834,8 +776,8 @@ export async function inspectRepoGroundingOnHost(
 ): Promise<InspectRepoGroundingHostOutput> {
   const logger = createLogger("RepoGroundingHostRepo");
   const canonicalWorkspaceRoot = canonicalizeRoot(input.workspaceRoot);
-  if (canonicalWorkspaceRoot === null) {
-    return emptyGroundingOutput(input.workspaceRoot);
+  if (canonicalWorkspaceRoot === null || !isReadableDirectory(canonicalWorkspaceRoot)) {
+    return unavailableGroundingOutput(input.workspaceRoot);
   }
 
   const requestedMaxFiles = Number.isFinite(input.maxFiles) ? Math.floor(input.maxFiles) : MAX_REPOSITORY_FILES;
@@ -847,8 +789,8 @@ export async function inspectRepoGroundingOnHost(
   const astGrepAvailable = await detectAstGrepAvailability(input, canonicalWorkspaceRoot, deps);
   const output: InspectRepoGroundingHostOutput = {
     canonicalWorkspaceRoot,
-    hasSourceFiles: files.some((file) => isSourceFile(file.relPath)),
-    hasPackageOrBuildManifest: files.some((file) => MANIFEST_BASENAMES.has(posixBasename(file.relPath))),
+    hasSourceFiles: files.some((file) => showsAProject(file.relPath)),
+    hasPackageOrBuildManifest: files.some((file) => STACK_OF_NAME[posixBasename(file.relPath)] !== undefined),
     detectedStacks,
     entryPoints,
     symbols: extractSymbols(canonicalWorkspaceRoot, files, entryPoints),
@@ -913,6 +855,7 @@ function existingPlanningPathIsSymlinkFree(canonicalRoot: string, relPath: strin
 }
 
 function isAllowedPlanningPath(relPath: string): boolean {
+  if (relPath === ARCHITECTURE_RULES_FILE || relPath === FOR_OWNER_FILE) return true;
   if (!PLANNING_PREFIXES.some((prefix) => relPath.startsWith(prefix))) {
     return false;
   }
@@ -1019,26 +962,6 @@ function ensurePlanningParentDirectory(canonicalRoot: string, relPath: string): 
   return true;
 }
 
-function renameAtomically(tempPath: string, targetPath: string): void {
-  try {
-    renameSync(tempPath, targetPath);
-    return;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "EPERM" && code !== "EEXIST") {
-      throw error;
-    }
-  }
-  try {
-    unlinkSync(targetPath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      throw error;
-    }
-  }
-  renameSync(tempPath, targetPath);
-}
-
 export function writePmPlanningArtifactsOnHost(
   input: WritePmPlanningArtifactsHostInput,
 ): WritePmPlanningArtifactsHostOutput {
@@ -1074,7 +997,7 @@ export function writePmPlanningArtifactsOnHost(
       const bytes = Buffer.from(normalizedContent, "utf8");
       try {
         writeFileSync(tempPath, bytes, { flag: "wx" });
-        renameAtomically(tempPath, targetPath);
+        replaceFile(tempPath, targetPath);
       } finally {
         try {
           unlinkSync(tempPath);

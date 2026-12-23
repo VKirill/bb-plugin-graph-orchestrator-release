@@ -1,20 +1,28 @@
 import type { HandoffPipelineRecord, HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
-import type { GitDeliverySettings } from "@/src/contracts/pm-schemas";
-import { deliveredCommitRef } from "@/src/contracts/run-workspace-schemas";
+import { gitDeliverySettingsSchema, type GitDeliverySettings } from "@/src/contracts/pm-schemas";
+import { deliveredCommitRef, RUN_PASSPORT_DIR, uncheckedCommitRef } from "@/src/contracts/run-workspace-schemas";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import {
+  type CommittedCheck,
   buildConventionalCommitMessage,
   buildFeatureBranchName,
   buildPrBody,
   buildPrReviewComment,
   cardCommitsOf,
-  redactForProject,
+  endsInText,
+  needsBranchOfItsOwn,
+  planDelivery,
   reviewedTreeToKeep,
   shouldAutoCleanupWorktreeAfterDelivery,
+  HOOKED_COMMIT_FAILED_MARKER,
+  HOOKED_COMMIT_UNKNOWN_MARKER,
   TRANSIENT_GIT_STEP_MARKER,
+  UNSET_BASE_BRANCH,
   type GitDeliveryReceipt,
+  type MainBranch,
 } from "@/src/modules/execution-pool";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import { redactForProject } from "@/src/shared/redaction";
 import type { ExecutionHostCaller } from "../repositories/execution-host-client-repo";
 
 export interface DeliverPipelineInput {
@@ -22,12 +30,16 @@ export interface DeliverPipelineInput {
   stageThreads: readonly HandoffStageThreadRecord[];
   /** Goes into the commit of a run with its own copy, when the project keeps passports. */
   passport?: { path: string; text: string } | null;
+  /** Runs the checks on what was committed. Without it, content that commit hooks have changed is not sent. */
+  checkCommitted?: () => Promise<CommittedCheck>;
 }
+
+export type { CommittedCheck };
 
 export interface GitDeliveryServiceDeps {
   coreBridgeService: Partial<Pick<CoreBridgeService, "resolveEnvironmentWorkspace">>;
-  hostCaller: Pick<ExecutionHostCaller, "runZeroLeakWorker"> & Partial<Pick<ExecutionHostCaller, "scanAddedSecrets" | "addRunPassport" | "splitCommitByCards">>;
-  getGitDeliverySettings: () => Promise<GitDeliverySettings> | GitDeliverySettings;
+  hostCaller: Pick<ExecutionHostCaller, "runZeroLeakWorker" | "inspectRunSource"> & Partial<Pick<ExecutionHostCaller, "scanAddedSecrets" | "addRunPassport" | "splitCommitByCards">>;
+  getGitDeliverySettings: (projectId: string) => Promise<GitDeliverySettings> | GitDeliverySettings;
   /** Removes the run's own working copy after its work was delivered. */
   releaseRunWorkspace?: (pipeline: HandoffPipelineRecord) => Promise<{ released: boolean; reason: string | null }>;
   logger?: StructuredLogger;
@@ -169,7 +181,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
   }
 
   type StageAndCommitOutcome =
-    | { kind: "committed"; changedByHooks: string[]; passportMissing: boolean }
+    | { kind: "committed"; passportMissing: boolean }
     | { kind: "nothing-to-commit" }
     | { kind: "refused"; reason: string }
     | { kind: "commit-failed"; stderr: string; stdout: string };
@@ -259,17 +271,48 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
       }
       return { kind: "commit-failed", stderr: commitRes.stderr, stdout: commitRes.stdout };
     }
-    if (reviewedTree === null) return { kind: "committed", changedByHooks: [], passportMissing: false };
+    if (reviewedTree === null) return { kind: "committed", passportMissing: false };
+    // Written down first: a delivery that is repeated finds the commit by the second ref and must know that nobody checked it.
+    if ((await filesChangedByHooks(workspaceRoot, hostId, stagedTree)).length > 0) {
+      await requireGit(workspaceRoot, hostId, ["update-ref", uncheckedCommitRef(reviewedTree), "HEAD"]);
+    }
     // A second attempt after a failed push must find this commit instead of making another one.
-    await runCmd(workspaceRoot, hostId, ["git", "update-ref", deliveredCommitRef(reviewedTree), "HEAD"], 10000);
-    // The project's own commit hooks may format files or add some. That is their right, but it is said.
-    const hooks = await runCmd(workspaceRoot, hostId, ["git", "diff", "--name-only", stagedTree, "HEAD"], 15000);
+    await requireGit(workspaceRoot, hostId, ["update-ref", deliveredCommitRef(reviewedTree), "HEAD"]);
     const passportMissing = passport !== null &&
       (await runCmd(workspaceRoot, hostId, ["git", "cat-file", "-e", "HEAD:./" + passport.path], 10000)).exitCode !== 0;
-    return {
-      kind: "committed", passportMissing,
-      changedByHooks: hooks.exitCode === 0 ? hooks.stdout.split(/\r?\n/).filter(Boolean) : [],
-    };
+    return { kind: "committed", passportMissing };
+  }
+
+  /** Empty only when the commit surely holds the checked content. The passport of the run is no code. */
+  async function filesChangedByHooks(root: string, hostId: string, tree: string): Promise<string[]> {
+    if (await resolveOid(root, hostId, "HEAD^{tree}") === tree) return [];
+    const named = await runCmd(root, hostId, ["git", "diff", "--name-only", tree, "HEAD"], 15000);
+    return named.exitCode !== 0 ? ["files git could not name"]
+      : named.stdout.split(/\r?\n/).filter((file) => file !== "" && !("/" + file).includes("/" + RUN_PASSPORT_DIR + "/"));
+  }
+
+  /**
+   * The project's own commit hooks may format files or add some. That is their right, but then other content would be
+   * sent than was checked, so the checks run once more on the commit. Null when it may go out, otherwise why not.
+   */
+  async function faultOfHookedCommit(
+    root: string,
+    hostId: string,
+    reviewedTree: string,
+    checkCommitted: DeliverPipelineInput["checkCommitted"],
+    notes: string[],
+  ): Promise<string | null> {
+    const ref = uncheckedCommitRef(reviewedTree);
+    if (await resolveOid(root, hostId, ref + "^{commit}") === null) return null;
+    const files = await filesChangedByHooks(root, hostId, reviewedTree);
+    const named = files.slice(0, 5).join(", ") + (files.length > 5 ? " and " + String(files.length - 5) + " more" : "");
+    const result = await checkCommitted?.() ?? { kind: "unknown" as const, reason: "no checks are connected" };
+    if (result.kind !== "passed") {
+      return (result.kind === "failed" ? HOOKED_COMMIT_FAILED_MARKER : HOOKED_COMMIT_UNKNOWN_MARKER) + " (" + named + "): " + result.reason;
+    }
+    await requireGit(root, hostId, ["update-ref", "-d", ref]);
+    notes.push("the project's commit hooks changed " + named + " after the checks, and the checks passed on the result too");
+    return null;
   }
 
   /**
@@ -420,6 +463,19 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
   }
 
   /**
+   * The only way delivery moves a branch: `from` is where it was seen, null when it must not exist yet. Git refuses when
+   * somebody moved it meanwhile, so a commit of another agent or of the owner is never dropped from its branch.
+   */
+  async function moveBranch(root: string, hostId: string, branch: string, to: string, from: string | null): ReturnType<typeof runCmd> {
+    return runCmd(root, hostId, ["git", "update-ref", "refs/heads/" + branch, to, from ?? "0".repeat(to.length)], 15000);
+  }
+
+  async function requireMovedBranch(root: string, hostId: string, branch: string, to: string, from: string | null): Promise<void> {
+    const moved = await moveBranch(root, hostId, branch, to, from);
+    if (moved.exitCode !== 0) throw new Error("the branch " + branch + " was moved by somebody else, so it was left alone: " + gitStepFailure("git update-ref", moved));
+  }
+
+  /**
    * Puts the run's own branch at the commit the checks saw and stands on it. Whatever was committed later or
    * on another branch was never checked: it stays on this machine, on a branch that is named in `notes`.
    */
@@ -442,8 +498,12 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
     const ownAt = await resolveOid(root, hostId, ownRef + "^{commit}");
     const keep = async (commit: string): Promise<string> => {
       const side = ownBranch + "-unchecked-" + commit.slice(0, 12);
-      await requireGit(root, hostId, ["update-ref", "refs/heads/" + side, commit]);
-      return side;
+      const there = await resolveOid(root, hostId, "refs/heads/" + side + "^{commit}");
+      // An earlier attempt made it. Whoever works on it since may have added commits, and those stay.
+      if (there !== null && await isAncestor(root, hostId, commit, there)) return side;
+      const free = there === null ? side : side + "-" + String(Date.now());
+      await requireMovedBranch(root, hostId, free, commit, null);
+      return free;
     };
     const kept: string[] = [];
     if (ownAt !== null && !(await isAncestor(root, hostId, ownAt, start))) kept.push(await keep(ownAt));
@@ -451,7 +511,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
       kept.push(currentRef === null ? await keep(head) : currentRef.replace(/^refs\/heads\//, ""));
     }
     if (kept.length > 0) notes.push("commits that were not checked stay here on " + kept.join(" and "));
-    if (ownAt !== start) await requireGit(root, hostId, ["update-ref", ownRef, start]);
+    if (ownAt !== start) await requireMovedBranch(root, hostId, ownBranch, start, ownAt);
     if (currentRef !== ownRef) await requireGit(root, hostId, ["symbolic-ref", "HEAD", ownRef]);
     // The index still describes the other commit. The files stay as they are.
     if (head !== start) await requireGit(root, hostId, ["reset", "-q"], 30000);
@@ -474,12 +534,15 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
     if (base === null) {
       base = await resolveOid(root, hostId, "refs/remotes/origin/" + baseBranch + "^{commit}");
       if (base === null) return { kind: "failed", reason: "the base branch " + baseBranch + " does not exist" };
-      await requireGit(root, hostId, ["update-ref", baseRef, base, "0".repeat(base.length)]);
+      await requireMovedBranch(root, hostId, baseBranch, base, null);
     }
     if (await isAncestor(root, hostId, runCommit, base)) {
       // Merged by an earlier attempt. The commit that brought it in is sent, not what the owner added since.
       const since = await requireGit(root, hostId, ["rev-list", "--first-parent", "--ancestry-path", runCommit + ".." + base]);
-      return { kind: "merged", commit: since.split(/\r?\n/).filter(Boolean).at(-1) ?? runCommit };
+      const next = since.split(/\r?\n/).filter(Boolean).at(-1) ?? null;
+      // Without a merge the run's commit is itself part of the branch, and the next one is somebody else's.
+      const broughtInByMerge = next !== null && await resolveOid(root, hostId, next + "^1") !== runCommit;
+      return { kind: "merged", commit: broughtInByMerge ? next : runCommit };
     }
     const merged = await runCmd(root, hostId, ["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", base, runCommit], 60000);
     const [tree = "", ...conflicts] = merged.stdout.split(/\r?\n/).filter(Boolean);
@@ -491,7 +554,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
 
     const folder = await folderOfBranch(root, hostId, baseBranch);
     const moved = folder === null
-      ? await runCmd(root, hostId, ["git", "update-ref", baseRef, commit, base], 15000)
+      ? await moveBranch(root, hostId, baseBranch, commit, base)
       : await runCmd(folder, hostId, [
         "git", "merge", "--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore", commit,
       ], 30000);
@@ -610,13 +673,16 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
 
   async function deliverAndCleanup(input: DeliverPipelineInput): Promise<GitDeliveryReceipt> {
     const { pipeline, stageThreads, passport = null } = input;
-    const policy = await deps.getGitDeliverySettings();
+    const fixed = pipeline.runWorkspace?.delivery ?? null;
+    let policy = fixed === null ? await deps.getGitDeliverySettings(pipeline.projectId) : gitDeliverySettingsSchema.parse(fixed.settings);
+    // A run from before v1.20.0 only had the common settings, and the value they come with was meant for no project in particular.
+    const isBaseNamed = fixed?.isBaseNamed ?? policy.baseBranch !== UNSET_BASE_BRANCH;
     const own = pipeline.runWorkspace?.mode === "own" ? pipeline.runWorkspace : null;
     const reviewedTree = reviewedTreeToKeep(pipeline, stageThreads);
     let workspaceRoot = pipeline.workspaceRoot;
     let hostId = pipeline.hostId;
 
-    if (pipeline.routeKind === "research" || pipeline.workType === "content-post") {
+    if (endsInText(pipeline.routeKind, pipeline.workType)) {
       return {
         ok: true,
         skipped: true,
@@ -653,10 +719,15 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
         10000,
         { requireCompleteStdout: true },
       );
-      if (gitProbe.timedOut) {
+      if (gitProbe.exitCode === null) {
         throw new Error(gitStepFailure("git rev-parse --is-inside-work-tree", gitProbe));
       }
-      if (gitProbe.exitCode !== 0 || gitProbe.stdout !== "true") {
+      // Only git itself can say that there is no repository: here and in no folder above. A copy of the orchestrator always has one.
+      const isNoRepository = own === null && gitProbe.exitCode === 128 && /not a git repository \(or any/i.test(gitProbe.stderr);
+      if (!isNoRepository && (gitProbe.exitCode !== 0 || gitProbe.stdout !== "true")) {
+        throw new Error("git could not read " + workspaceRoot + ", so nothing was delivered: " + gitStepFailure("git rev-parse", gitProbe));
+      }
+      if (isNoRepository) {
         return {
           ok: true,
           skipped: true,
@@ -673,6 +744,14 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
         };
       }
 
+      // Asked again for every delivery: at the start the server may have been silent, or the branch had another name.
+      const found = await deps.hostCaller.inspectRunSource({ sourcePath: own?.sourcePath ?? workspaceRoot, branches: [policy.baseBranch] }, { hostId, timeoutMs: 60_000 }).catch(() => null);
+      const main: MainBranch = found?.kind === "repository"
+        ? { name: found.defaultBranch ?? fixed?.defaultBranch ?? null, isCertain: found.isDefaultBranchCertain }
+        : { name: fixed?.defaultBranch ?? null, isCertain: false };
+      const planFrom = (branch: string, startBranch: string | null) =>
+        planDelivery({ target: policy.deliveryTarget, branch, startBranch, baseBranch: policy.baseBranch, isBaseNamed, main });
+      policy = { ...policy, baseBranch: planFrom("", null).baseBranch };
       const notes: string[] = [];
       const deliveredCommit = reviewedTree === null
         ? null
@@ -686,7 +765,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
           10000,
           { requireCompleteStdout: true },
         );
-        if (branchRes.timedOut) {
+        if (branchRes.exitCode === null) {
           throw new Error(gitStepFailure("git rev-parse --abbrev-ref HEAD", branchRes));
         }
         activeBranch = branchRes.exitCode === 0 && branchRes.stdout !== "" && branchRes.stdout !== "HEAD"
@@ -730,11 +809,9 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
           activeBranch = rescueBranch;
         }
 
-        // Ensure feature branch if configured and still sitting on baseBranch inside a shared checkout.
-        if (
-          policy.branchStrategy === "feature-branch" &&
-          activeBranch === policy.baseBranch
-        ) {
+        if (needsBranchOfItsOwn({
+          strategy: policy.branchStrategy, target: policy.deliveryTarget, branch: activeBranch, baseBranch: policy.baseBranch, isBaseNamed, main,
+        })) {
           const desiredBranch = buildFeatureBranchName(
             policy.branchPrefix,
             pipeline.routeKind,
@@ -777,14 +854,14 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
           ["git", "status", "--porcelain"],
           15000,
         );
-        if (policy.autoCommit && statusRes.exitCode !== 0) {
+        if (statusRes.exitCode !== 0) {
           // Skipping the commit would report unsaved work as delivered.
           throw new Error(gitStepFailure("git status --porcelain", statusRes));
         }
         // Only presence matters here. Git enumerates the paths itself when staging.
-        hasUncommittedWork = statusRes.exitCode === 0 && (statusRes.stdoutTruncated || statusRes.stdout !== "");
+        hasUncommittedWork = statusRes.stdoutTruncated || statusRes.stdout !== "";
       }
-      if (own !== null && hasUncommittedWork && !policy.autoCommit) {
+      if (hasUncommittedWork && !policy.autoCommit) {
         return {
           ok: true,
           skipped: false,
@@ -867,15 +944,20 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
           if (committed.kind === "committed" && committed.passportMissing) {
             notes.push("the project's commit hooks took the run passport out, although the commit names it");
           }
-          if (committed.kind === "committed" && committed.changedByHooks.length > 0) {
-            notes.push("the project's commit hooks changed " + committed.changedByHooks.slice(0, 5).join(", ") +
-              (committed.changedByHooks.length > 5 ? " and " + String(committed.changedByHooks.length - 5) + " more" : "") +
-              " after the checks");
-          }
           if (committed.kind === "committed" && own !== null && reviewedTree !== null && !onlyPassport) {
             await divideByCards(workspaceRoot, hostId, pipeline, reviewedTree, commitMsg, added?.path ?? null);
           }
         }
+      }
+
+      const hookFault = reviewedTree === null ? null
+        : await faultOfHookedCommit(workspaceRoot, hostId, reviewedTree, input.checkCommitted, notes);
+      if (hookFault !== null) {
+        return {
+          ok: false, skipped: false, branchName: activeBranch, baseBranch: policy.baseBranch, commitSha: null, pushed: false, prUrl: null,
+          prCommented: false, mergedToBase: false, branchDeleted: false, worktreeCleaned: false,
+          summary: "Nothing was sent from " + activeBranch + ": " + hookFault, error: hookFault,
+        };
       }
 
       const headShaRes = await runCmd(
@@ -897,7 +979,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
         10000,
         { requireCompleteStdout: true },
       );
-      if (remoteRes.timedOut) {
+      if (remoteRes.exitCode === null) {
         throw new Error(gitStepFailure("git remote get-url origin", remoteRes));
       }
       const hasOriginRemote = remoteRes.exitCode === 0 && remoteRes.stdout !== "";
@@ -909,16 +991,13 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
       let branchDeleted = false;
       let worktreeCleaned = false;
 
-      const startBranch = own?.startBranch ?? null;
-      let deliveryTarget = policy.deliveryTarget;
+      const plan = planFrom(activeBranch, own?.startBranch ?? null);
+      let deliveryTarget = plan.target;
+      if (plan.note !== null) notes.push(plan.note);
       /** Set once the work went into a branch the owner works on too: only this commit is sent from it. */
       let joinedCommit: string | undefined;
-      if (own && startBranch !== null && startBranch !== policy.baseBranch && startBranch !== activeBranch) {
-        if (deliveryTarget === "merge-to-main-and-push") {
-          // That branch may hold unfinished work of the owner, and the base branch must not get it this way.
-          deliveryTarget = "push-branch";
-          notes.push(`not merged into ${policy.baseBranch}, because the run started from ${startBranch}`);
-        }
+      if (own !== null && plan.joinInto !== null) {
+        const startBranch = plan.joinInto;
         const runCommit = await resolveOid(workspaceRoot, hostId, "refs/heads/" + activeBranch + "^{commit}");
         if (runCommit === null) throw new Error("branch " + activeBranch + " does not point at a commit");
         const joined = await joinStartBranch(own, workspaceRoot, hostId, activeBranch, runCommit, startBranch);
@@ -931,7 +1010,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
         }
       }
 
-      if (own !== null && deliveryTarget === "merge-to-main-and-push") {
+      if (deliveryTarget === "merge-to-main-and-push" && activeBranch !== policy.baseBranch) {
         const runCommit = await resolveOid(workspaceRoot, hostId, "refs/heads/" + activeBranch + "^{commit}");
         if (runCommit === null) throw new Error("branch " + activeBranch + " does not point at a commit");
         const fail = (error: string): GitDeliveryReceipt => ({
@@ -966,6 +1045,12 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
             notes.push(`pushed origin/${policy.baseBranch}`);
           } else {
             notes.push("origin remote absent; merged cleanly locally");
+          }
+          if (own === null) {
+            // The folder is the owner's: back to the branch it is usually on, unless a file there would be written over.
+            const back = await runCmd(workspaceRoot, hostId, ["git", "checkout", "--no-overwrite-ignore", policy.baseBranch, "--"], 20000);
+            if (back.exitCode !== 0) notes.push(`${workspaceRoot} stays on ${activeBranch}: ${(back.stderr || back.stdout).split("\n")[0] ?? ""}`);
+            else if (policy.deleteBranchAfterMerge) branchDeleted = await deleteMergedBranch(workspaceRoot, hostId, activeBranch);
           }
         }
       }
@@ -1025,8 +1110,8 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
             "gh",
             "pr",
             "create",
-            "--base",
-            policy.baseBranch,
+            // GitHub knows its main branch itself. A guess would ask for a merge into another one.
+            ...(plan.isBaseKnown ? ["--base", policy.baseBranch] : []),
             "--head",
             activeBranch,
             "--title",
@@ -1059,123 +1144,22 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
             notes.push(`branch ${activeBranch} pushed (gh pr create note: ${(prRes.stderr || prRes.stdout).slice(0, 120)})`);
           }
         }
-      } else if (deliveryTarget === "merge-to-main-and-push" && own === null) {
-        const mergeTargetRoot = await folderOfBranch(workspaceRoot, hostId, policy.baseBranch) ?? workspaceRoot;
-        if (activeBranch !== policy.baseBranch) {
-          // Checked before the merge: a refused commit inside the local base branch would block every
-          // later delivery, and rewriting the feature branch could not remove it from there.
-          if (hasOriginRemote && deps.hostCaller.scanAddedSecrets !== undefined) {
-            const scanned = await scanOutgoingCommits(
-              workspaceRoot, hostId, activeBranch, policy.baseBranch, policy.baseBranch,
-            );
-            if (!scanned.ok) {
-              return {
-                ok: false,
-                skipped: false,
-                branchName: activeBranch,
-                baseBranch: policy.baseBranch,
-                commitSha,
-                pushed: false,
-                prUrl: null,
-                prCommented: false,
-                mergedToBase: false,
-                branchDeleted: false,
-                worktreeCleaned: false,
-                summary: `Not merged into ${policy.baseBranch}: ${scanned.error}`,
-                error: scanned.error,
-              };
-            }
-          }
-          // The dashes keep git from taking the name for a file and undoing the edits in it.
-          const checkoutRes = await runCmd(mergeTargetRoot, hostId, ["git", "checkout", policy.baseBranch, "--"], 20000);
-          if (checkoutRes.exitCode !== 0) {
-            return {
-              ok: false,
-              skipped: false,
-              branchName: activeBranch,
-              baseBranch: policy.baseBranch,
-              commitSha,
-              pushed: false,
-              prUrl: null,
-              prCommented: false,
-              mergedToBase: false,
-              branchDeleted: false,
-              worktreeCleaned: false,
-              summary: `Failed to checkout ${policy.baseBranch}: ${checkoutRes.stderr || checkoutRes.stdout}`,
-              error: checkoutRes.stderr || checkoutRes.stdout || "git checkout baseBranch failed",
-            };
-          }
-          const mergeRes = await runCmd(
-            mergeTargetRoot,
-            hostId,
-            ["git", "merge", "--no-ff", "--commit", "--no-squash", "--no-autostash", "refs/heads/" + activeBranch, "-m", `merge: ${pipeline.title.slice(0, 72)} (${pipeline.runId})`],
-            30000,
-          );
-          if (mergeRes.exitCode !== 0) {
-            await runCmd(mergeTargetRoot, hostId, ["git", "merge", "--abort"], 15000).catch(() => undefined);
-            return {
-              ok: false,
-              skipped: false,
-              branchName: activeBranch,
-              baseBranch: policy.baseBranch,
-              commitSha,
-              pushed: false,
-              prUrl: null,
-              prCommented: false,
-              mergedToBase: false,
-              branchDeleted: false,
-              worktreeCleaned: false,
-              summary: `Merge conflict merging ${activeBranch} into ${policy.baseBranch}; merge aborted safely.`,
-              error: mergeRes.stderr || mergeRes.stdout || "git merge conflict",
-            };
-          }
-          if (!(await isAncestor(mergeTargetRoot, hostId, "refs/heads/" + activeBranch, "refs/heads/" + policy.baseBranch))) {
-            throw new Error("git reported a merge, but " + policy.baseBranch + " does not hold the work of " + activeBranch);
-          }
-          mergedToBase = true;
-          const mergedSha = await runCmd(
-            mergeTargetRoot,
-            hostId,
-            ["git", "rev-parse", "--short", "HEAD"],
-            10000,
-            { requireCompleteStdout: true },
-          );
-          if (mergedSha.exitCode === 0 && mergedSha.stdout !== "") {
-            commitSha = mergedSha.stdout;
-          }
-          notes.push(`merged ${activeBranch} → ${policy.baseBranch} (${commitSha ?? "ok"})`);
+      } else if (activeBranch === policy.baseBranch) {
+        mergedToBase = true;
+        notes.push(`committed on ${policy.baseBranch} (${commitSha ?? "ok"})`);
+        if (!hasOriginRemote) {
+          notes.push("origin remote absent; merged cleanly locally");
         } else {
-          mergedToBase = true;
-          notes.push(`committed on ${policy.baseBranch} (${commitSha ?? "ok"})`);
-        }
-
-        if (hasOriginRemote) {
-          const pushMainRes = await pushScannedBranch(mergeTargetRoot, hostId, policy.baseBranch, policy.baseBranch);
-          if (!pushMainRes.ok) {
+          const sent = await pushScannedBranch(workspaceRoot, hostId, policy.baseBranch, policy.baseBranch);
+          if (!sent.ok) {
             return {
-              ok: false,
-              skipped: false,
-              branchName: activeBranch,
-              baseBranch: policy.baseBranch,
-              commitSha,
-              pushed: false,
-              prUrl: null,
-              prCommented: false,
-              mergedToBase,
-              branchDeleted: false,
-              worktreeCleaned: false,
-              summary: `Merged locally into ${policy.baseBranch}, but push to origin failed: ${pushMainRes.error}`,
-              error: pushMainRes.error,
+              ok: false, skipped: false, branchName: activeBranch, baseBranch: policy.baseBranch, commitSha, pushed: false, prUrl: null,
+              prCommented: false, mergedToBase, branchDeleted: false, worktreeCleaned: false,
+              summary: `Committed on ${policy.baseBranch}, but push to origin failed: ${sent.error}`, error: sent.error,
             };
           }
           pushed = true;
           notes.push(`pushed origin/${policy.baseBranch}`);
-        } else {
-          notes.push("origin remote absent; merged cleanly locally");
-        }
-
-        if (policy.deleteBranchAfterMerge && activeBranch !== policy.baseBranch) {
-          branchDeleted = await deleteMergedBranch(mergeTargetRoot, hostId, activeBranch);
         }
       }
 

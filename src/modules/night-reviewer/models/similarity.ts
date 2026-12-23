@@ -74,10 +74,3 @@ export function normalizeJudgeQuote(value: unknown): string {
     .trim();
 }
 
-export function isJudgeQuoteGrounded(quote: string, candidate: NightLessonTextual): boolean {
-  const normalizedQuote = normalizeJudgeQuote(quote);
-  return (
-    normalizedQuote.length > 8 &&
-    normalizeJudgeQuote(`${candidate.rule} ${candidate.title}`).includes(normalizedQuote)
-  );
-}

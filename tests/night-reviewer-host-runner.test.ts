@@ -79,9 +79,9 @@ function createHarness(entries: unknown[], nodeArgs: string[] = []): NightReview
     },
     env: {
       ...process.env,
-      FAKE_CLAUDE_SEQUENCE_FILE: sequencePath,
-      FAKE_CLAUDE_LOG_FILE: logPath,
-      FAKE_CLAUDE_HEARTBEAT_FILE: heartbeatPath,
+      CLAUDE_FAKE_SEQUENCE_FILE: sequencePath,
+      CLAUDE_FAKE_LOG_FILE: logPath,
+      CLAUDE_FAKE_HEARTBEAT_FILE: heartbeatPath,
       FAKE_SECRET_KEY: "classified-secret",
       HOME: home,
       USERPROFILE: userProfile,
@@ -358,11 +358,16 @@ describe("night reviewer host runner", () => {
 
   it("kills a slow child at the per-call timeout", async () => {
     const harness = createHarness([{ mode: "slow", delayMs: 10000 }]);
+    const restoreTimer = holdDeadlineUntil(150, () => harness.readLog().length === 1);
 
-    const result = await harness.handlers.runNightReviewModel(baseInput(150));
+    try {
+      const result = await harness.handlers.runNightReviewModel(baseInput(150));
 
-    expect(result).toMatchObject({ ok: false, code: "timeout" });
-    expect(harness.readLog()).toHaveLength(1);
+      expect(result).toMatchObject({ ok: false, code: "timeout" });
+      expect(harness.readLog()).toHaveLength(1);
+    } finally {
+      restoreTimer();
+    }
   });
 
   it("settles a timeout even when the child ignores SIGTERM", async () => {

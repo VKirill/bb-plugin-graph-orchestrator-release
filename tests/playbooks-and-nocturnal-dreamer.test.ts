@@ -9,9 +9,7 @@ import {
   MAX_TASTE_EXEMPLARS_PER_POLARITY,
   analyzeThreadTranscriptForDream,
   matchPlaybookForGoal,
-  parsePlaybookYaml,
   redactDreamerText,
-  serializePlaybookYaml,
   trimTasteWindow,
 } from "@/src/modules/memory-hub";
 import {
@@ -40,28 +38,6 @@ describe("v0.5.0 playbooks & nocturnal dreamer pure models", () => {
     expect(matchPlaybookForGoal(fakeRecords, "Запусти кампанию в Яндекс.Директ и проверь CPC")?.slug).toBe("yandex-direct-campaign");
     expect(matchPlaybookForGoal(fakeRecords, "Сделай ролик Reels с объяснением")?.slug).toBe("explainer-reels-video");
     expect(matchPlaybookForGoal(fakeRecords, "Поправь вёрстку на телефоне")?.slug).toBe("frontend-design-ui");
-  });
-
-  it("round-trips playbooks cleanly through YAML serialization and parsing", () => {
-    const starter = BUILTIN_STARTER_PLAYBOOKS[2]!;
-    const yaml = serializePlaybookYaml({
-      ...starter,
-      playbookId: "pb_yaml_1",
-      routeKind: starter.routeKind ?? "docs",
-      baseWorkType: starter.baseWorkType ?? "content-post",
-      triggerKeywords: starter.triggerKeywords ?? [],
-      source: "owner",
-      status: "active",
-      version: 1,
-      createdAt: 100,
-      updatedAt: 100,
-    });
-    const parsed = parsePlaybookYaml(yaml);
-    expect(parsed).not.toBeNull();
-    expect(parsed?.slug).toBe(starter.slug);
-    expect(parsed?.domain).toBe(starter.domain);
-    expect(parsed?.stages).toHaveLength(starter.stages.length);
-    expect(parsed?.stages[0]?.requiredSkills).toContain("writing-in-style");
   });
 
   it("redacts secrets from dreamer excerpts and enforces 15/15 taste window trimming", () => {
@@ -244,9 +220,9 @@ describe("v0.5.0 playbooks & nocturnal dreamer SQLite integration", () => {
       rows: [
         { kind: "conversation", role: "user", initiator: "system", text: "[bb system] child completed" },
         { kind: "conversation", role: "assistant", text: "Готово, добавил карточку." },
-        { kind: "conversation", role: "user", initiator: "user", text: "На телефоне криво, переделай пожалуйста!" },
+        { kind: "conversation", role: "user", initiator: "user", messageSeq: 3, text: "На телефоне криво, переделай пожалуйста!" },
         { kind: "conversation", role: "assistant", text: "Починил сетку и проверил на 390px." },
-        { kind: "conversation", role: "user", initiator: "user", text: "Круто, теперь идеально!" },
+        { kind: "conversation", role: "user", initiator: "user", messageSeq: 5, text: "Круто, теперь идеально!" },
       ],
     }));
 
@@ -258,6 +234,7 @@ describe("v0.5.0 playbooks & nocturnal dreamer SQLite integration", () => {
           ...host.bb.sdk.threads,
           list: listMock,
           timeline: timelineMock,
+          events: { list: async () => [3, 5].map((seq) => ({ seq, data: { initiator: "user", senderThreadId: null } })) },
         },
       },
     };

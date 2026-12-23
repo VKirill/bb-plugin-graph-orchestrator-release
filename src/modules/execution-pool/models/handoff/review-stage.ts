@@ -13,7 +13,7 @@ import {
 import { openCardGroups, repairByCardActions } from "./card-repairs";
 import { activeClosingRound } from "./closing-rounds";
 import { collectReviewEvidence, numberedBlockersOfRound } from "./findings";
-import { spawnBoundedStageRetryActions } from "./infrastructure";
+import { spawnBoundedRetries } from "./infrastructure";
 import { spawnMergeJudgeActions } from "./judge-start";
 import { reviewSetAsideActions } from "./leaving-cards";
 import { ownerOnlyStopActions } from "./owner-stops";
@@ -110,10 +110,7 @@ export function progressReviewFanout(
   // A reviewer that ended without a verdict is asked again, there is nothing to repair.
   const missing = records.filter(answerIsMissing);
   const silent = missing.filter(record => record.status === "completed");
-  const askedAgain = silent.flatMap(record => spawnBoundedStageRetryActions(
-    pipeline, stageThreads, record,
-    NO_VERDICT_RETRY_TEXT,
-  ) ?? []);
+  const askedAgain = spawnBoundedRetries(pipeline, stageThreads, silent, () => ({ error: NO_VERDICT_RETRY_TEXT }));
   if (askedAgain.length > 0) {
     return askedAgain;
   }

@@ -1,7 +1,6 @@
 export {
   PM_ROOM_MIGRATION_STATEMENTS,
   createPmSqliteRepo,
-  type PmInFlightLockRecord,
   type PmSqliteRepo,
   type PmSqliteRepoOptions,
   type RecordApprovedBriefHandoffParams,

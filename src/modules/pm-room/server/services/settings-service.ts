@@ -1,3 +1,4 @@
+import { MOST_PARALLEL_WORKERS } from "@/src/contracts/limits";
 import {
   composerPrefsSchema,
   gitDeliverySettingsSchema,
@@ -5,10 +6,19 @@ import {
   type ComposerPrefs,
   type GitDeliverySettings,
   type OrchestratorSettings,
+  type ProjectSettings,
+  type ProjectSettingsChanges,
+  projectSettingsChangesSchema,
+  type ProjectSettingsOutput,
+  projectSettingsSchema,
+  type ProjectSettingsUpdateInput,
+  projectSettingsUpdateInputSchema,
   type SettingsGetOutput,
+  settingsUpdateInputSchema,
+  type SettingsUpdateInput,
 } from "@/src/contracts/pm-schemas";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
-import { DEFAULT_SLOP_FREE_ZONES } from "@/src/modules/pm-room";
+import { DEFAULT_SLOP_FREE_ZONES, withChanges } from "@/src/modules/pm-room";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
 import type { SettingsKvRepo } from "../repositories/settings-kv-repo";
 
@@ -55,7 +65,6 @@ export const DEFAULT_ORCHESTRATOR_SETTINGS: OrchestratorSettings = {
     "security-critic": null,
     "visual-critic": null,
   },
-  freePoolGateways: [],
   autoEscalateFailures: 2,
   coderFixAttempts: 1,
   fixerEscalationAttempts: 1,
@@ -67,10 +76,8 @@ export const DEFAULT_ORCHESTRATOR_SETTINGS: OrchestratorSettings = {
   maxFixRoundsBlockers: 2,
   maxFixRoundsZeroBug: 5,
   maxParallelWorkers: 3,
-  maxActiveReviews: 2,
   allowGreenAutoAdvance: true,
   slopFreeZones: [...DEFAULT_SLOP_FREE_ZONES],
-  nodeMemoryTokenCap: 4500,
   nightlyDistillerEnabled: true,
   nightReviewerModel: "claude-haiku-5-5",
   shadowDecisionsEnabled: false,
@@ -86,14 +93,27 @@ export interface SettingsServiceOptions {
   logger?: StructuredLogger;
 }
 
+export interface ResolveComposerPrefsRequest {
+  /** Empty before the chat exists. */
+  threadId: string;
+  /** What BB keeps with the chat itself. */
+  metadataPrefs?: unknown;
+  /** Whether a chat nobody has asked about yet follows the default. */
+  allowDefault: boolean;
+}
+
 export interface SettingsService {
-  getSettings(): Promise<OrchestratorSettings>;
+  /** The common settings, or with a project what holds there. */
+  getSettings(projectId?: string): Promise<OrchestratorSettings>;
+  getProjectSettings(projectId: string): Promise<ProjectSettings>;
+  updateProjectSettings(update: ProjectSettingsUpdateInput): Promise<ProjectSettingsOutput>;
   getCachedSettings(): OrchestratorSettings;
   getSettingsWithEnvStatus(signal?: AbortSignal): Promise<SettingsGetOutput>;
-  updateSettings(input: OrchestratorSettings): Promise<OrchestratorSettings>;
+  /** Takes only what is to change. */
+  updateSettings(changes: SettingsUpdateInput): Promise<OrchestratorSettings>;
   getComposerPrefs(threadId: string | null): Promise<ComposerPrefs>;
-  getCachedThreadComposerPrefs(threadId: string): ComposerPrefs | null;
-  getCachedDefaultComposerPrefs(): ComposerPrefs;
+  /** The settings that hold for a chat right now, null when nothing is known about it. Reads only what is in memory. */
+  resolveComposerPrefs(request: ResolveComposerPrefsRequest): ComposerPrefs | null;
   setComposerPrefs(threadId: string | null, prefs: ComposerPrefs, signal?: AbortSignal): Promise<ComposerPrefs>;
 }
 
@@ -129,8 +149,9 @@ export function parseResilientOrchestratorSettings(raw: unknown): OrchestratorSe
 
   for (const field of ORCHESTRATOR_SETTINGS_FIELDS) {
     let candidate: unknown = source[field];
-    if (field === "nodeMemoryTokenCap" && typeof candidate === "number" && Number.isFinite(candidate)) {
-      candidate = Math.min(4500, Math.max(500, candidate));
+    if (field === "maxParallelWorkers" && typeof candidate === "number" && Number.isInteger(candidate)) {
+      // Older versions stored any number.
+      candidate = Math.min(MOST_PARALLEL_WORKERS, candidate);
     }
     const parsed = orchestratorSettingsSchema.shape[field].safeParse(candidate);
     if (field === "roleModels" && parsed.success) {
@@ -190,14 +211,15 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
   const logger = options.logger ?? createLogger("SettingsService");
   const settingsKvRepo = options.settingsKvRepo;
   const coreBridgeService = options.coreBridgeService;
-  const explicitThreadPrefs = new Map<string, ComposerPrefs>();
+  /** Null stands for a chat that was read and follows the default. The default itself is never copied in here. */
+  const threadPrefs = new Map<string, ComposerPrefs | null>();
   let cachedDefaultPrefs: ComposerPrefs = defaultComposerPrefs();
   let cachedSettings: OrchestratorSettings = defaultOrchestratorSettings();
 
   // Warm default composer prefs and settings from KV asynchronously so fresh threads use saved global defaults.
-  void settingsKvRepo.readRawComposerPrefs(null).then((raw) => {
-    if (raw !== null && raw !== undefined) {
-      cachedDefaultPrefs = parseResilientComposerPrefs(raw);
+  void settingsKvRepo.readRawComposerPrefs(null).then(({ value }) => {
+    if (value !== null && value !== undefined) {
+      cachedDefaultPrefs = parseResilientComposerPrefs(value);
     }
   }).catch(() => undefined);
   void settingsKvRepo.readRawSettings().then((raw) => {
@@ -206,10 +228,43 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
     }
   }).catch(() => undefined);
 
-  async function getSettings(): Promise<OrchestratorSettings> {
-    const resolved = parseResilientOrchestratorSettings(await settingsKvRepo.readRawSettings());
-    cachedSettings = resolved;
-    return resolved;
+  async function getSettings(projectId?: string): Promise<OrchestratorSettings> {
+    const common = parseResilientOrchestratorSettings(await settingsKvRepo.readRawSettings());
+    cachedSettings = common;
+    if (projectId === undefined) return common;
+    const { isOwn, changes } = await getProjectSettings(projectId);
+    return isOwn ? withChanges(common, changes) : common;
+  }
+
+  async function getProjectSettings(projectId: string): Promise<ProjectSettings> {
+    const raw = asFieldObject(await settingsKvRepo.readRawProjectSettings(projectId));
+    const stored = asFieldObject(raw["changes"]);
+    // Field by field: one that a newer version stored must not cost the project all the others.
+    const changes = Object.fromEntries(Object.entries(projectSettingsChangesSchema.shape).flatMap(([field, schema]) => {
+      const parsed = schema.safeParse(stored[field]);
+      return parsed.success && parsed.data !== undefined ? [[field, parsed.data]] : [];
+    })) as ProjectSettingsChanges;
+    return { isOwn: raw["isOwn"] === true, changes };
+  }
+
+  function updateProjectSettings(update: ProjectSettingsUpdateInput): Promise<ProjectSettingsOutput> {
+    return oneAfterAnother(async () => {
+      const { projectId, isOwn, changes, reset } = projectSettingsUpdateInputSchema.parse(update);
+      const current = await getProjectSettings(projectId);
+      const before = reset === true ? {} : current.changes;
+      const next = projectSettingsSchema.parse({
+        isOwn: isOwn ?? current.isOwn,
+        changes: {
+          ...before,
+          ...changes,
+          ...(changes?.roleModels === undefined ? {} : { roleModels: { ...before.roleModels, ...changes.roleModels } }),
+          ...(changes?.gitDelivery === undefined ? {} : { gitDelivery: { ...before.gitDelivery, ...changes.gitDelivery } }),
+        },
+      });
+      await settingsKvRepo.writeProjectSettings(projectId, next);
+      coreBridgeService.publishRealtime?.("graph-orchestrator", { type: "settings.updated", projectId, changedFields: Object.keys(changes ?? {}) });
+      return { ...next, settings: await getSettings(projectId) };
+    });
   }
 
   function getCachedSettings(): OrchestratorSettings {
@@ -228,9 +283,21 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
     };
   }
 
-  async function updateSettings(input: OrchestratorSettings): Promise<OrchestratorSettings> {
-    const validated = orchestratorSettingsSchema.parse(input);
+  /** One after another: two changes at the same time would each be put on top of the same old settings. */
+  let lastUpdate: Promise<unknown> = Promise.resolve();
+  function oneAfterAnother<T>(work: () => Promise<T>): Promise<T> {
+    const update = lastUpdate.then(work);
+    lastUpdate = update.catch(() => undefined);
+    return update;
+  }
+
+  function updateSettings(changes: SettingsUpdateInput): Promise<OrchestratorSettings> {
+    return oneAfterAnother(() => applyChanges(changes));
+  }
+
+  async function applyChanges(changes: SettingsUpdateInput): Promise<OrchestratorSettings> {
     const current = await getSettings();
+    const validated = orchestratorSettingsSchema.parse(withChanges(current, settingsUpdateInputSchema.parse(changes)));
     const changedFields = ORCHESTRATOR_SETTINGS_FIELDS.filter(
       (field) => !sameJsonValue(current[field], validated[field]),
     );
@@ -249,22 +316,27 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
   }
 
   async function getComposerPrefs(threadId: string | null): Promise<ComposerPrefs> {
-    const raw = await settingsKvRepo.readRawComposerPrefs(threadId);
-    const parsed = parseResilientComposerPrefs(raw);
-    if (threadId === null) {
+    const { own, value } = await settingsKvRepo.readRawComposerPrefs(threadId);
+    const parsed = parseResilientComposerPrefs(value);
+    if (!own) {
       cachedDefaultPrefs = parsed;
-    } else {
-      explicitThreadPrefs.set(threadId, parsed);
+    }
+    if (threadId !== null) {
+      threadPrefs.set(threadId, own ? parsed : null);
     }
     return parsed;
   }
 
-  function getCachedThreadComposerPrefs(threadId: string): ComposerPrefs | null {
-    return explicitThreadPrefs.get(threadId) ?? null;
-  }
-
-  function getCachedDefaultComposerPrefs(): ComposerPrefs {
-    return cachedDefaultPrefs;
+  function resolveComposerPrefs({ threadId, metadataPrefs, allowDefault }: ResolveComposerPrefsRequest): ComposerPrefs | null {
+    const stored = threadId === "" ? undefined : threadPrefs.get(threadId);
+    const own = stored ?? (stored === undefined && metadataPrefs !== undefined && metadataPrefs !== null
+      ? parseResilientComposerPrefs(metadataPrefs)
+      : null);
+    if (own === null && stored === undefined && !allowDefault) {
+      return null;
+    }
+    // The owner sets the quality loop in the settings and nowhere else. What a chat stored beside it is an old default.
+    return { ...(own ?? cachedDefaultPrefs), qualityLoopMode: cachedSettings.defaultQualityLoopMode };
   }
 
   async function setComposerPrefs(
@@ -277,7 +349,7 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
     if (threadId === null) {
       cachedDefaultPrefs = validated;
     } else {
-      explicitThreadPrefs.set(threadId, validated);
+      threadPrefs.set(threadId, validated);
     }
     logger.debug("setComposerPrefs", "Composer preferences updated", {
       threadScoped: threadId !== null,
@@ -287,12 +359,13 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
 
   return {
     getSettings,
+    getProjectSettings,
+    updateProjectSettings,
     getCachedSettings,
     getSettingsWithEnvStatus,
     updateSettings,
     getComposerPrefs,
-    getCachedThreadComposerPrefs,
-    getCachedDefaultComposerPrefs,
+    resolveComposerPrefs,
     setComposerPrefs,
   };
 }

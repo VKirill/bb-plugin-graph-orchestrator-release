@@ -90,7 +90,7 @@ export function createParentNotices(run: DriverParts): ParentNoticesPart {
       await executeMandatoryNotifyParent(pipeline, action, boundedBody, mandatoryEvent);
       return;
     }
-    const settings = await run.resolveSettings();
+    const settings = await run.resolveSettings(pipeline.projectId);
     const notifyMode = settings.parentChatNotifications;
     if (notifyMode === "off") {
       logger.debug("notifyParent", "Suppressed parent chat notice (notifications off)", {

@@ -136,7 +136,7 @@ describe("what a coder with a card reads", () => {
     };
     const text = buildHierarchicalStagePrompt("wave_exec", pipeline({ waveTasks: [task] }), { task });
     expect(text).toContain("api.1 It answers 200");
-    expect(text).toContain("write one line per point, by its number");
+    expect(text).toContain("answer each by its number");
   });
 });
 
@@ -204,7 +204,7 @@ describe("findings between rounds", () => {
   it("list every promised point for the reviewer of the goal", () => {
     const threads = threadsOf(planNextHandoffTransition(run({ stage: "stage0_verify" }), [], { type: "stage0.completed", ok: true, summary: "ok" }));
     expect(threads[0]!.prompt).toContain("Points that must be true (each one needs an answer):\n- K1.1 It works");
-    expect(threads[0]!.prompt).toContain("answer each one by its number");
+    expect(threads[0]!.prompt).toContain("Answer each number under Points that must be true in the field points");
   });
 
   it("do not include a missing verdict: that reviewer is asked again, twice at most", () => {

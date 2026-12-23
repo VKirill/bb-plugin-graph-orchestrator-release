@@ -62,13 +62,7 @@ export function createRunQueries(run: DriverParts): RunQueriesPart {
   }
 
   function listRunNotes({ projectId, limit }: { projectId?: string; limit: number }): RunNote[] {
-    // The repository orders by start, so a limit there would drop a run that started early and finished last.
-    const finished = (["completed", "failed"] as const)
-      .flatMap(status => handoffRepo.listPipelines({
-        ...(projectId === undefined ? {} : { projectId }), status, limit: Number.MAX_SAFE_INTEGER,
-      }))
-      .sort(byFinishDesc)
-      .slice(0, limit);
+    const finished = handoffRepo.listLastFinishedRuns({ ...(projectId === undefined ? {} : { projectId }), limit });
     return collectRunNotes(finished.map((pipeline) => ({
       pipeline,
       forms: [...run.formsOf(handoffRepo.listStageThreads(pipeline.pipelineId).filter(({ stage }) => stage === "review_fanout")).values()],

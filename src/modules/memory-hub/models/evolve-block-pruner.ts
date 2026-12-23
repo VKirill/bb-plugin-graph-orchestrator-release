@@ -8,6 +8,7 @@ import {
   type FactScoreQuadrant,
   type IdentityManifestCheckResult,
 } from "@/src/contracts/distiller-schemas";
+import { holdsCredential, redactForOutside } from "@/src/shared/redaction";
 import { scanAndSanitizeMemoryText } from "./injection-fence";
 
 export const EVOLVE_BLOCK_START = "<!-- EVOLVE-BLOCK-START -->";
@@ -54,8 +55,6 @@ interface MarkerLineMatch {
   lineEndOffset: number;
 }
 
-const SECRET_VALUE_PATTERN = /\b(?:sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z\-_]{20,})\b|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
-const SECRET_ASSIGNMENT_PATTERN = /(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|GITHUB_TOKEN|AWS_SECRET_ACCESS_KEY)\s*=\s*\S+/i;
 const EVOLVE_BLOCK_START_CORE = "EVOLVE-BLOCK-START";
 const EVOLVE_BLOCK_END_CORE = "EVOLVE-BLOCK-END";
 
@@ -206,7 +205,7 @@ function compactInline(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
-function renderClaimBullet(claim: AtomicFactScoreClaimInput): string {
+function renderClaimBullet(claim: AtomicFactScoreCell): string {
   return "- [" + compactInline(claim.claimId) + "] " + compactInline(claim.statement);
 }
 
@@ -220,60 +219,84 @@ function appendBullet(markdown: string, bullet: string): string {
   return markdown + "\n" + bullet;
 }
 
-function inspectKeptClaim(claim: AtomicFactScoreClaimInput): {
+interface BlockTextInspection {
   rejectionReasons: string[];
   markerInjection: boolean;
-} {
-  const claimText = claim.claimId + "\n" + claim.statement;
-  const injectionScan = scanAndSanitizeMemoryText(claimText);
+}
+
+/** What no part of a skill block may hold: the claims, the header, and the block as agents will read it. */
+function inspectBlockText(text: string): BlockTextInspection {
+  const injectionScan = scanAndSanitizeMemoryText(text);
   const reasons: string[] = [];
   if (injectionScan.quarantinedCount > 0 || injectionScan.quarantineEntry || injectionScan.matchedRuleIds.length > 0) {
     const matched = injectionScan.matchedRuleIds.length > 0 ? injectionScan.matchedRuleIds.join(", ") : "unknown";
     reasons.push("hostile prompt-injection pattern detected (" + matched + ")");
   }
-  if (SECRET_VALUE_PATTERN.test(claimText) || SECRET_ASSIGNMENT_PATTERN.test(claimText)) {
+  if (holdsCredential(text)) {
     reasons.push("secret-like credential material detected");
   }
-  const markerInjection = claimText.includes(EVOLVE_BLOCK_START_CORE) || claimText.includes(EVOLVE_BLOCK_END_CORE);
+  const markerInjection = text.includes(EVOLVE_BLOCK_START_CORE) || text.includes(EVOLVE_BLOCK_END_CORE);
   if (markerInjection) {
     reasons.push("EVOLVE-BLOCK marker injection detected");
   }
   return { rejectionReasons: reasons, markerInjection };
 }
 
-export function pruneEvolveBlockClaims(params: PruneEvolveBlockClaimsInput): EvolveBlockPruneResult {
-  const claimsEvaluated: AtomicFactScoreCell[] = params.claims.map(claim => ({
-    claimId: claim.claimId,
-    statement: claim.statement,
-    novel: claim.novel,
-    usefulOnHoldout: claim.usefulOnHoldout,
-    quadrant: classifyFactScoreQuadrant(claim.novel, claim.usefulOnHoldout),
-  }));
+interface InspectedClaim extends BlockTextInspection {
+  /** Everything after the inspection works with this cell: the record of a refused claim is stored as well. */
+  cell: AtomicFactScoreCell;
+}
 
+function inspectClaim(claim: AtomicFactScoreClaimInput, index: number): InspectedClaim {
+  const inspection = inspectBlockText(claim.claimId + "\n" + claim.statement);
+  const idIsSafe = inspectBlockText(claim.claimId).rejectionReasons.length === 0;
+  return {
+    ...inspection,
+    cell: {
+      claimId: idIsSafe ? claim.claimId : "claim-" + String(index + 1),
+      statement: inspection.rejectionReasons.length > 0
+        ? "[withheld: " + inspection.rejectionReasons.join("; ") + "]"
+        : redactForOutside(claim.statement),
+      novel: claim.novel,
+      usefulOnHoldout: claim.usefulOnHoldout,
+      quadrant: classifyFactScoreQuadrant(claim.novel, claim.usefulOnHoldout),
+    },
+  };
+}
+
+export function pruneEvolveBlockClaims(params: PruneEvolveBlockClaimsInput): EvolveBlockPruneResult {
+  const inspected = params.claims.map(inspectClaim);
   const rejectionReasons: string[] = [];
-  const safeKeptClaims: AtomicFactScoreClaimInput[] = [];
+  const safeKeptClaims: AtomicFactScoreCell[] = [];
   let secretScanClean = true;
   let markersValid = true;
 
-  for (let index = 0; index < params.claims.length; index += 1) {
-    const claim = params.claims[index] as AtomicFactScoreClaimInput;
-    const evaluated = claimsEvaluated[index] as AtomicFactScoreCell;
-    if (evaluated.quadrant !== "keep_novel_useful") {
+  const refuse = (what: string, inspection: BlockTextInspection): void => {
+    secretScanClean = false;
+    markersValid = markersValid && !inspection.markerInjection;
+    rejectionReasons.push(what + " rejected: " + inspection.rejectionReasons.join("; "));
+  };
+
+  for (const claim of inspected) {
+    if (claim.cell.quadrant !== "keep_novel_useful") {
       continue;
     }
-    const inspection = inspectKeptClaim(claim);
-    if (inspection.rejectionReasons.length > 0) {
-      secretScanClean = false;
-      markersValid = markersValid && !inspection.markerInjection;
-      rejectionReasons.push(
-        "claim " + JSON.stringify(claim.claimId) + " rejected: " + inspection.rejectionReasons.join("; "),
-      );
+    if (claim.rejectionReasons.length > 0) {
+      refuse("claim " + JSON.stringify(claim.cell.claimId), claim);
       continue;
     }
-    safeKeptClaims.push(claim);
+    safeKeptClaims.push(claim.cell);
   }
 
-  let prunedBlockMarkdown = params.existingBlockHeader === undefined ? "" : params.existingBlockHeader.trim() + "\n";
+  let prunedBlockMarkdown = "";
+  if (params.existingBlockHeader !== undefined) {
+    const header = inspectBlockText(params.existingBlockHeader);
+    if (header.rejectionReasons.length > 0) {
+      refuse("block header", header);
+    } else {
+      prunedBlockMarkdown = redactForOutside(params.existingBlockHeader).trim() + "\n";
+    }
+  }
   let keptClaimCount = 0;
   let firstOverflowProjectedChars: number | null = null;
 
@@ -293,6 +316,13 @@ export function pruneEvolveBlockClaims(params: PruneEvolveBlockClaimsInput): Evo
     );
   }
 
+  // Parts that are harmless one by one can still make up something together, so the whole is read once more.
+  const whole = inspectBlockText(prunedBlockMarkdown);
+  if (whole.rejectionReasons.length > 0) {
+    refuse("block", whole);
+    prunedBlockMarkdown = "";
+  }
+
   let totalChars = prunedBlockMarkdown.length;
   if (keptClaimCount === 0 && safeKeptClaims.length > 0 && firstOverflowProjectedChars !== null) {
     totalChars = firstOverflowProjectedChars;
@@ -304,7 +334,7 @@ export function pruneEvolveBlockClaims(params: PruneEvolveBlockClaimsInput): Evo
     maxChars: EVOLVE_BLOCK_MAX_CHARS,
     withinBudget: totalChars <= EVOLVE_BLOCK_MAX_CHARS,
     secretScanClean,
-    claimsEvaluated,
+    claimsEvaluated: inspected.map(({ cell }) => cell),
     keptClaimCount,
     prunedClaimCount: params.claims.length - keptClaimCount,
     prunedBlockMarkdown,
@@ -339,6 +369,11 @@ export function spliceEvolveBlock(skillMarkdown: string, newBlockBody: string): 
   }
   if (newBlockBody.includes(EVOLVE_BLOCK_START) || newBlockBody.includes(EVOLVE_BLOCK_END)) {
     return failedSplice(skillMarkdown, "new EVOLVE-BLOCK body must not contain EVOLVE-BLOCK markers");
+  }
+  // Every write of a skill goes through here, also one that did not come from the pruning above.
+  const { rejectionReasons } = inspectBlockText(newBlockBody);
+  if (rejectionReasons.length > 0) {
+    return failedSplice(skillMarkdown, "new EVOLVE-BLOCK body refused: " + rejectionReasons.join("; "));
   }
 
   const normalizedBody = normalizeSpliceBlockBody(newBlockBody);

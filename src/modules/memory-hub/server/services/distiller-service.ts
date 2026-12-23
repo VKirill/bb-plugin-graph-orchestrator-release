@@ -11,6 +11,7 @@ import {
   type DistillerGetOverviewCallInput,
   type DistillerGetOverviewOutput,
   type DistillerRecordEventCallInput,
+  type DistillerRecordEventInput,
   type DistillerRecordEventOutput,
   type DistillerRunCycleCallInput,
   type DistillerRunCycleOutput,
@@ -35,6 +36,7 @@ import {
   verifyIdentityManifestPin,
 } from "@/src/modules/memory-hub";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import { redactForOutside, redactValueForOutside } from "@/src/shared/redaction";
 import type { DistillerHostCaller } from "../repositories/distiller-host-client-repo";
 import type { DistillerSqliteRepo } from "../repositories/distiller-sqlite-repo";
 
@@ -63,6 +65,19 @@ export interface DistillerService {
 interface IdentityPinVerification {
   check: IdentityManifestCheckResult;
   missingPaths: string[];
+}
+
+interface Workspace {
+  readonly workspaceRoot: string;
+  readonly hostId: string;
+}
+
+/** The one place that is checked and written. The contract has refused an input that names two. */
+function targetWorkspace(input: DistillerEvaluateCandidateInput): Workspace | null {
+  if (input.identityPin !== undefined) {
+    return { workspaceRoot: input.identityPin.workspaceRoot, hostId: input.identityPin.hostId };
+  }
+  return input.workspaceRoot === undefined ? null : { workspaceRoot: input.workspaceRoot, hostId: input.hostId ?? "local" };
 }
 
 function errorCode(error: unknown): string {
@@ -95,6 +110,19 @@ function tightenEvaluateCandidateInputGuard(
       },
     },
   } as DistillerEvaluateCandidateCallInput;
+}
+
+/** Nothing of an event is stored as it came: it quotes chats, logs and reviews. */
+function cleanEvent(input: DistillerRecordEventInput): DistillerRecordEventInput {
+  const clean = (text: string | null | undefined): string | null => (text === null || text === undefined ? null : redactForOutside(text));
+  return {
+    ...input,
+    summary: redactForOutside(input.summary),
+    badExample: clean(input.badExample),
+    whyExplanation: clean(input.whyExplanation),
+    goodExample: clean(input.goodExample),
+    payload: redactValueForOutside(input.payload ?? {}) as Record<string, unknown>,
+  };
 }
 
 function tightenRunCycleInputGuard(input: DistillerRunCycleCallInput): DistillerRunCycleCallInput {
@@ -182,9 +210,7 @@ export function createDistillerService(deps: DistillerServiceDeps): DistillerSer
     };
   }
 
-  async function computeIdentityPinVerification(params: {
-    workspaceRoot: string;
-    hostId: string;
+  async function computeIdentityPinVerification(params: Workspace & {
     manifestRelPaths: readonly string[];
     baselineSha256: string;
     baselineFiles: Readonly<Record<string, string>>;
@@ -230,12 +256,13 @@ export function createDistillerService(deps: DistillerServiceDeps): DistillerSer
 
   return {
     recordEvent(input: DistillerRecordEventCallInput): DistillerRecordEventOutput {
-      const parsed = distillerRecordEventInputSchema.parse(input);
+      const parsed = cleanEvent(distillerRecordEventInputSchema.parse(input));
       try {
         const now = nowFn();
         const regime = classifyFailureRegime({
           sourceKind: parsed.sourceKind,
           failureSignature: parsed.failureSignature,
+          defectCategory: parsed.defectCategory,
           summary: parsed.summary,
           explicitRegime: parsed.explicitRegime,
         });
@@ -243,6 +270,7 @@ export function createDistillerService(deps: DistillerServiceDeps): DistillerSer
           projectId: parsed.projectId,
           routeKind: parsed.routeKind,
           regime,
+          sourceKind: parsed.sourceKind,
           signature: parsed.failureSignature ?? parsed.summary,
           timestampMs: now,
         });
@@ -260,6 +288,7 @@ export function createDistillerService(deps: DistillerServiceDeps): DistillerSer
           sourceKind: parsed.sourceKind,
           dedupeKey,
           failureRegime: regime,
+          summary: parsed.summary,
           badExample: parsed.badExample ?? null,
           whyExplanation: parsed.whyExplanation ?? null,
           goodExample: parsed.goodExample ?? null,
@@ -303,6 +332,7 @@ export function createDistillerService(deps: DistillerServiceDeps): DistillerSer
       callOptions?: { signal?: AbortSignal },
     ): Promise<DistillerEvaluateCandidateOutput> {
       const parsed = distillerEvaluateCandidateInputSchema.parse(tightenEvaluateCandidateInputGuard(input));
+      const target = targetWorkspace(parsed);
       try {
         logger.debug("evaluateAndPromoteCandidate", "Evaluating skill evolution candidate", {
           poolScope: parsed.poolScope,
@@ -429,10 +459,9 @@ export function createDistillerService(deps: DistillerServiceDeps): DistillerSer
         }
 
         let identityCheck: IdentityManifestCheckResult | null = null;
-        if (parsed.identityPin !== undefined) {
+        if (parsed.identityPin !== undefined && target !== null) {
           const identityVerification = await computeIdentityPinVerification({
-            workspaceRoot: parsed.identityPin.workspaceRoot,
-            hostId: parsed.identityPin.hostId,
+            ...target,
             manifestRelPaths: parsed.identityPin.manifestRelPaths,
             baselineSha256: parsed.identityPin.baselineSha256,
             baselineFiles: parsed.identityPin.baselineFiles,
@@ -472,7 +501,7 @@ export function createDistillerService(deps: DistillerServiceDeps): DistillerSer
 
         let skillWrite: WriteEvolveBlockSkillHostOutput | null = null;
         if (parsed.applyToSkillFile === true) {
-          if (parsed.workspaceRoot === undefined) {
+          if (target === null) {
             const rejectionReasons = ["workspace_root_required_for_skill_write"];
             const candidate = insertCandidate(parsed, pruneResult, {
               staticGatePassed: true,
@@ -500,18 +529,17 @@ export function createDistillerService(deps: DistillerServiceDeps): DistillerSer
           try {
             logger.debug("evaluateAndPromoteCandidate", "Writing pruned EVOLVE-BLOCK through the host", {
               targetSkillPath: parsed.targetSkillPath,
-              workspaceRoot: parsed.workspaceRoot,
-              hostId: parsed.hostId ?? "local",
+              ...target,
               blockChars: pruneResult.prunedBlockMarkdown.length,
             });
             skillWrite = await hostCaller.writeEvolveBlockSkill(
               {
-                workspaceRoot: parsed.workspaceRoot,
+                workspaceRoot: target.workspaceRoot,
                 skillRelPath: parsed.targetSkillPath,
                 newBlockBody: pruneResult.prunedBlockMarkdown,
               },
               {
-                hostId: parsed.hostId ?? "local",
+                hostId: target.hostId,
                 signal: callOptions?.signal,
               },
             );

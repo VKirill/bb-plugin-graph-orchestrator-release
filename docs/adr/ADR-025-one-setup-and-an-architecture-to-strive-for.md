@@ -1,0 +1,49 @@
+# ADR-025: One Setup With the Steps of AI Factory, and an Architecture the Program Holds
+
+- **Date:** 2026-12-23
+- **Release:** v1.20.0
+- **Builds on:** [ADR-014](ADR-014-why-a-line-exists.md), [ADR-020](ADR-020-prevention-at-the-earliest-stage.md)
+
+## Status
+
+Accepted. The owner asked for it on 2026-12-23: take the skills for setup and architecture from AI Factory with their steps and rules, and let every plan start from the pattern the project strives for.
+
+## Context
+
+**What we had.** A form asked the owner, who is no programmer, which of five architectures the code shall have. The setup wrote the name, three general sentences and a decision record "Adopt …" that nobody had decided. An agent of a run got the name and at most 220 characters. In 8 chats of real runs nobody opened the description, and 2 had lost even the name.
+
+**What AI Factory has.** 35 skills, read in full by five readers and checked by five others of another maker. Its setup and its architecture skill, with 256 KB of references, are far better than ours. Its skills for the work itself are texts one agent has to remember; our program holds the order, the independence of reviewers and the delivery.
+
+**What others found** (sources opened twice, `research-architecture.txt` in the notes of the chat):
+
+- Of 184 dependency rules in 3,602 files for agents, 18% were broken by the code on the day they were written, and nearly all stayed so (arXiv 2611.29916).
+- Rules compiled into checks were kept in 88% of 300 tasks, rules in words in 67% (arXiv 2603.00822).
+- Strict layers cost agents 9 points of passed tests (arXiv 2605.06445).
+- An exact move succeeds in 70% of the cases, "find what to refactor" in 8% (arXiv 2603.04177). Whole migrations in one go: 5% (arXiv 2608.23564).
+- *Building Evolutionary Architectures* (Ford, Parsons, Kua) puts such rules into automatic checks; Fowler, Feathers and the Mikado method move old code in small steps behind tests of what it does today.
+
+## Decision
+
+- **One skill sets a project up,** `graph-project-setup`. It carries the skills `aif`, `aif-architecture` and `aif-rules` unchanged; a test compares their hashes. Around them stands what differs here: at most two questions, one summary in plain words, one consent, no installs, nothing written before it.
+- **The owner answers by pressing.** Every question, the consent too, is a card with two to four options in everyday words, the advised one first. BB offers such cards to agents of every provider.
+- **What the owner agreed to is kept in their words,** in `.orchestrator/for-owner.json`. The project page shows it; the notes for agents stay in English.
+- **What somebody wrote is never replaced on the way.** A page that is left to a link, or a rule that changed during the setup, is named, and the owner decides.
+- **The agent chooses, the owner agrees.** It answers the technical questions of the skill itself, from imports, from what changes together and from what must succeed together, takes the simplest architecture that fits and shows it with an example from the project, its reason and its cost.
+- **`.ai-factory/ARCHITECTURE.md` is the one description.** Our page only leads there. The decision with its reason, cost, rejected choices and the event that reopens it is a record of its own, because the description is written over.
+- **Every stage that says, writes or judges where code goes gets the rules, the folders and the policy for old code,** with room of their own. The text is read from the owner's folder and laid into the copy of the run: 47 of 59 projects keep it out of git.
+- **The program holds the rules.** `.orchestrator/architecture.json` names areas, what each may import, forbidden packages and the entries of modules. Stage-0 reads the imports of the start and of the result with `git grep` and compares them. Only what is new holds the run, so the start is the list of exceptions and nobody has to keep one. The rules come from the start commit or the owner's folder, never from the change.
+- **A preview shows how many places break the rules today** before anything is agreed. Many mean that the rules are wrong for this code.
+- **Old code moves only when the owner asks,** in small steps that do not mix moving and changing.
+
+## Rejected
+
+- **Taking the whole `/aif`.** About ten technical questions, third-party skills and MCP servers, which are managed centrally here.
+- **Copying single rules out of the skills instead of the skills.** They would drift from the source, and the owner wanted the steps as they are.
+- **dependency-cruiser, import-linter, Deptrac in every project.** Good tools, but one per language, a dependency and a list of old violations in each project, and they do not read Astro. A project that has one keeps it; it runs as one of its checks.
+- **A list of known violations in a file.** An agent could write itself into it.
+
+## Known limits
+
+- Imports are read as text: what a framework imports on its own (Nuxt components), names put together at run time and languages other than TypeScript, JavaScript, Vue, Svelte, Astro and Python are not seen.
+- Rules that no import shows, such as "handlers stay thin", stay with the reviewers.
+- That better architecture leads to better code here is not measured yet.

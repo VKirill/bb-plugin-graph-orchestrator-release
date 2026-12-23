@@ -33,11 +33,13 @@ function makeInspection(workspaceRoot: string, onboarded: boolean): InspectRepoG
     roadmapMarkdown: onboarded ? "# Roadmap\n\n- [ ] M1 — Core\n" : null,
     ideasMarkdown: null,
     rulesMarkdown: null,
-    projectLocalSkills: [],
+    aiFactoryRules: [],
+    forOwner: null,
+    architectureRulesText: null,
     packageJsonRaw: JSON.stringify({ name: "feed-gen", scripts: { test: "vitest run" } }),
     aiFactoryDescriptionMarkdown: null,
     aiFactoryArchitectureMarkdown: null,
-    aiFactoryRoadmapMarkdown: null,
+    aiFactoryRoadmapMarkdown: null, aiFactoryConfig: null,
   };
 }
 
@@ -140,11 +142,11 @@ function createPmServiceFixture(params: {
   };
 
   const pmRoomService = createPmRoomService({
+    checkArchitecture: () => Promise.reject(new Error("nobody asked for the architecture")),
     pmSqliteRepo,
     settingsService,
     codeIntelRepo: { query: vi.fn(async () => ({ available: false, hits: [] })) } as never,
     memoryHubService: { syncProjectWiki: vi.fn(async () => undefined) } as never,
-    dagRunService: {} as never,
     coreBridgeService,
     callHost,
   });

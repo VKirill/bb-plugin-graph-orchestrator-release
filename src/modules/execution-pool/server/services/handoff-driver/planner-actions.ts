@@ -14,12 +14,19 @@ import {
   type HandoffPlannerAction,
   type HandoffPlannerEvent,
   missingDecisionRecord,
+  remindersAfterDelivery,
   notedFindings,
   numbersOfNoted,
+  outcomeOfFinishedRun,
   planNextHandoffTransition,
+  pointLines,
+  pointsNotShown,
   riskTierOfRun,
   tasksByFinding,
+  trustAfterLooking,
 } from "@/src/modules/execution-pool";
+import { answersThatCount } from "../../../models/handoff/owner-stops";
+import type { ProjectContext } from "../project-context-service";
 import type { DriverParts } from "./parts";
 import { normalizeError, shortened } from "./shared";
 
@@ -51,6 +58,10 @@ export function createPlannerActions(run: DriverParts): PlannerActionsPart {
   ): Promise<HandoffPipelineRecord> {
     const storedPipeline = handoffRepo.getPipelineById(pipeline.pipelineId);
     const storedStage = storedPipeline?.stage ?? pipeline.stage;
+    // Another question changes the run as well, and after it an answer that was cut off would look like one that was taken.
+    if (action.ownerNeed !== undefined && action.status === undefined && storedPipeline?.status === "awaiting_human") {
+      handoffRepo.saveOwnerAnswers(pipeline.pipelineId, answersThatCount(storedPipeline));
+    }
     const leavingStage = action.stage !== undefined && action.stage !== storedStage;
     if (
       action.status !== "failed" &&
@@ -99,10 +110,10 @@ export function createPlannerActions(run: DriverParts): PlannerActionsPart {
     pipeline: HandoffPipelineRecord,
     event: HandoffPlannerEvent,
   ): Promise<HandoffPlannerAction[]> {
-    let projectContextSummary: string | null = null;
+    let project: ProjectContext = { summary: null, structure: null };
     if (deps.resolveProjectContext !== undefined) {
       try {
-        projectContextSummary = await deps.resolveProjectContext(pipeline);
+        project = await deps.resolveProjectContext(pipeline);
       } catch (error) {
         logger.warn("projectContext", "Project context lookup failed; prompt continues without it", {
           pipelineId: pipeline.pipelineId,
@@ -110,7 +121,7 @@ export function createPlannerActions(run: DriverParts): PlannerActionsPart {
         });
       }
     }
-    const acceptedFindingIds = deps.autonomyLedgerRepo?.listActiveAcceptedFindingIds(pipeline.projectId);
+    const acceptedFindings = deps.autonomyLedgerRepo?.listAcceptedFindings(pipeline.projectId) ?? [];
     const directQuickLoopDelivery = (() => {
       if (pipeline.quickLoopEligible !== true || deps.autonomyLedgerRepo === undefined) {
         return false;
@@ -146,8 +157,11 @@ export function createPlannerActions(run: DriverParts): PlannerActionsPart {
       {
         ...(planCheckedByForm ? { planCheckedByForm } : {}),
         reviews,
-        ...(projectContextSummary === null ? {} : { projectContextSummary }),
-        ...(acceptedFindingIds !== undefined && acceptedFindingIds.size > 0 ? { acceptedFindingIds } : {}),
+        ...(project.summary === null ? {} : { projectContextSummary: project.summary }),
+        ...(project.structure === null ? {} : { projectStructure: project.structure }),
+        ...(acceptedFindings.length === 0 ? {} : {
+          acceptedFindings, acceptedFindingIds: new Set(acceptedFindings.map(({ findingId }) => findingId)),
+        }),
         ...(directQuickLoopDelivery ? { directQuickLoopDelivery: true } : {}),
       },
     );
@@ -168,7 +182,7 @@ export function createPlannerActions(run: DriverParts): PlannerActionsPart {
         projectId: pipeline.projectId,
         workType: pipeline.workType ?? "backend",
         riskTier: riskTierOfRun(pipeline),
-        outcome: ended === "completed" ? "clean_pass" : "failed",
+        outcome: ended === "completed" ? outcomeOfFinishedRun(handoffRepo.listStageThreads(pipeline.pipelineId)) : "failed",
       });
     } catch (error) {
       logger.warn("autonomyLedger", "Failed to record autonomy track record outcome", {
@@ -201,18 +215,27 @@ export function createPlannerActions(run: DriverParts): PlannerActionsPart {
           if (!delivery.canComplete) {
             return;
           }
-          if (delivery.receipt !== null && !delivery.receipt.skipped) {
-            const stageThreads = handoffRepo.listStageThreads(pipeline.pipelineId);
-            const missing = missingDecisionRecord(stageThreads, formsOf(stageThreads));
-            deliverySummarySuffix = " | " + delivery.receipt.summary +
-              (missing === null ? "" : " · a decision record is still missing: " + missing);
-          }
         }
-        pipeline = await executeMarkStatus(pipeline, action);
+        if (action.status === "completed") {
+          // What the reviewers left open does not depend on whether git had anything to deliver.
+          const stageThreads = handoffRepo.listStageThreads(pipeline.pipelineId);
+          const forms = formsOf(stageThreads);
+          const missing = missingDecisionRecord(stageThreads, forms);
+          const notShown = pointLines(pointsNotShown(pipeline, stageThreads, forms));
+          const parts = [
+            ...(latestDeliveryReceipt === null || latestDeliveryReceipt.skipped ? [] : [latestDeliveryReceipt.summary]),
+            ...(missing === null ? [] : ["a decision record is still missing: " + missing]),
+            ...(notShown.length === 0 ? [] : ["nobody could show these points, tell the owner: " + notShown.join("; ")]),
+          ];
+          deliverySummarySuffix = parts.length === 0 ? "" : " | " + parts.join(" · ");
+          deliverySummarySuffix += remindersAfterDelivery(handoffRepo.getPipelineById(pipeline.pipelineId) ?? pipeline);
+        }
+        // Stored before the end of the run: after it nothing would come back to a check that was never written down.
         if (action.status === "completed") liveChecks = run.startLiveChecks(pipeline, latestDeliveryReceipt, livePagesBefore);
-        if (action.status === "failed" || (action.status === "completed" && liveChecks.every(({ state }) => state !== "waiting"))) {
-          recordTrust(pipeline, action.status);
-        }
+        pipeline = await executeMarkStatus(pipeline, action);
+        const trust = action.status === "completed" ? trustAfterLooking(liveChecks, latestDeliveryReceipt?.mergedToBase === true)
+          : action.status === "failed" ? "failed" : null;
+        if (trust !== null) recordTrust(pipeline, trust);
         if (
           (action.status === "completed" || action.status === "failed") &&
           deps.onPipelineSettled !== undefined
@@ -243,12 +266,21 @@ export function createPlannerActions(run: DriverParts): PlannerActionsPart {
         );
       } else if (action.type === "run_content_ai_detect") {
         await run.executeRunContentAiDetect(pipeline, action);
-      } else {
+      } else if (action.type === "accept_findings") {
+        for (const blockerText of action.findings) {
+          deps.autonomyLedgerRepo?.recordFindingDecision({
+            projectId: pipeline.projectId, blockerText, disposition: "accepted_risk", reason: "taken as it is in run " + pipeline.runId,
+          });
+        }
+      } else if (action.type === "run_host_stage0") {
         await run.executeRunHostStage0(
           pipeline,
           action,
           infrastructureWaitStartedAtByKey.get(action.stageKey),
         );
+      } else {
+        // A new kind of action has to be carried out here before it compiles.
+        action satisfies never;
       }
     }
     await run.tellLiveChecks(pipeline, liveChecks);

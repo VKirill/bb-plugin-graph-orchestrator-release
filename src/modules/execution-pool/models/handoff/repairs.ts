@@ -15,8 +15,9 @@ import {
   findStageThread,
   singletonStageKey,
   waveWorkerModelRole,
+  waveWorkerRole,
 } from "./stage-keys";
-import { type HandoffPlannerAction, MAX_CLOSING_ROUNDS } from "./types";
+import { type HandoffPlannerAction, type HandoffSpawnThreadPlan, MAX_CLOSING_ROUNDS } from "./types";
 
 /** Which model makes the first, second, ... repair of the same thing. */
 export function fixerModelRole(pipeline: HandoffPipelineRecord, attempt: number): string {
@@ -49,6 +50,11 @@ function fixerStageTitle(pipeline: HandoffPipelineRecord, attempt: number, force
   return pipeline.title + " — fixer round " + String(attempt);
 }
 
+/** Whoever repairs may do no more than whoever did the work. */
+function repairRole({ routeKind }: Pick<HandoffPipelineRecord, "routeKind">): HandoffSpawnThreadPlan["role"] {
+  return routeKind === "research" ? waveWorkerRole(routeKind) : "code-worker";
+}
+
 export function spawnFixerActions(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
@@ -70,7 +76,7 @@ export function spawnFixerActions(
     },
     makeSpawnAction("fixer", { ...pipeline, fixRound: round, closingRound }, [{
       stageKey,
-      role: "code-worker",
+      role: repairRole(pipeline),
       modelRole: forceStrong ? "fixer-strong" : fixerModelRole(pipeline, attempt),
       title: closingRound > 0
         ? pipeline.title + " — closing round c" + String(closingRound) + "/" + String(MAX_CLOSING_ROUNDS)
@@ -107,7 +113,7 @@ export function spawnClosingFixerActions(
     },
     makeSpawnAction("fixer", closingPipeline, [{
       stageKey: singletonStageKey("fixer", closingPipeline.fixRound, round),
-      role: "code-worker",
+      role: repairRole(pipeline),
       modelRole: "fixer-strong",
       title: pipeline.title + " — closing round c" + String(round) + "/" + String(MAX_CLOSING_ROUNDS),
       waveIndex: null,
@@ -134,7 +140,7 @@ export function spawnRecoveryArchitectActions(
     },
     makeSpawnAction("recovery_architect", { ...pipeline, fixRound: recoveryRound }, [{
       stageKey: singletonStageKey("recovery_architect", recoveryRound),
-      role: "code-worker",
+      role: repairRole(pipeline),
       modelRole: "spec-architect",
       title: pipeline.title + " — recovery architect",
       waveIndex: origin?.waveIndex ?? null,

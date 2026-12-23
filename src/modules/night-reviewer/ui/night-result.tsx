@@ -20,6 +20,9 @@ export function NightResult({ night }: { night: NightReviewNightSummary }): Reac
     const reason = reasonText(skip.reason);
     reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
   }
+  // Only counted in the night itself; nights from before v1.20 have them in the list.
+  const unchanged = night.skipped - night.skippedRuns.length;
+  if (unchanged > 0) reasons.set(reasonText("unchanged evidence"), unchanged);
   const summary = night.skipReason ? reasonText(night.skipReason) : null;
   if (summary) reasons.delete(summary);
   return (

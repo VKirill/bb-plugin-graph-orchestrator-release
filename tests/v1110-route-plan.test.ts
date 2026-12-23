@@ -28,6 +28,7 @@ import {
   createHandoffDriverService,
   createHandoffSqliteRepo,
 } from "@/src/modules/execution-pool/server";
+import { complete } from "./fixtures/forms";
 
 const ZONES = ["migrations/**", "**/billing/**", "auth/**", "AGENTS.md"];
 
@@ -61,7 +62,7 @@ function pipeline(overrides: Partial<Record<keyof HandoffPipelineRecord, unknown
 }
 
 function task(nodeId: string, ownsPaths: string[]): HandoffWaveTask {
-  return { nodeId, title: nodeId, prompt: "Do " + nodeId, waveIndex: 0, ownsPaths, dependsOn: [] };
+  return { nodeId, title: nodeId, prompt: "Do " + nodeId, waveIndex: 0, ownsPaths, dependsOn: [], doneWhen: ["It works"] };
 }
 
 function spawned(actions: readonly HandoffPlannerAction[]): string[] {
@@ -221,11 +222,11 @@ describe("reviewers follow the real change", () => {
   it("makes the only reviewer answer for the goal", () => {
     const prompt = (routePlan: HandoffRoutePlan | null, criticKind: string) =>
       buildHierarchicalStagePrompt("review_fanout", pipeline({ stage: "review_fanout", routePlan }), { criticKind });
-    expect(prompt(plan(), "code-critic")).toContain("go through the goal point by point");
-    expect(prompt(plan({ reviewers: ["code-critic", "security-critic"] }), "security-critic")).not.toContain("go through the goal point by point");
-    expect(prompt(plan({ reviewers: ["spec-critic", "code-critic"] }), "code-critic")).not.toContain("go through the goal point by point");
-    expect(prompt(plan({ reviewers: ["visual-critic"] }), "visual-critic")).toContain("go through the goal point by point");
-    expect(prompt(null, "code-critic")).not.toContain("go through the goal point by point");
+    expect(prompt(plan(), "code-critic")).toContain("you also answer for the goal");
+    expect(prompt(plan({ reviewers: ["code-critic", "security-critic"] }), "security-critic")).not.toContain("you also answer for the goal");
+    expect(prompt(plan({ reviewers: ["spec-critic", "code-critic"] }), "code-critic")).not.toContain("you also answer for the goal");
+    expect(prompt(plan({ reviewers: ["visual-critic"] }), "visual-critic")).toContain("you also answer for the goal");
+    expect(prompt(null, "code-critic")).not.toContain("you also answer for the goal");
   });
 });
 
@@ -306,10 +307,11 @@ describe("a stored run", () => {
   it("keeps its route plan and walks the short route: coder, one reviewer", async () => {
     const env = setup();
     const started = await env.driver.startPipeline(start);
-    expect(started.pipeline?.routePlan).toEqual(plan());
-    expect(env.repo.getPipelineByRunId("run-tiny")?.routePlan).toEqual(plan());
+    expect(started.pipeline?.routePlan).toEqual(plan({ repair: true }));
+    expect(env.repo.getPipelineByRunId("run-tiny")?.routePlan).toEqual(plan({ repair: true }));
+    expect(env.driver.submitStageResult("thr-1", complete(env.repo, "thr-1", { status: "pass", summary: "Repaired." }))).toMatchObject({ ok: true });
     await env.idle(1);
-    expect(env.driver.submitStageResult("thr-2", { status: "pass", summary: "Read the change, found nothing.", findings: [] })).toMatchObject({ ok: true });
+    expect(env.driver.submitStageResult("thr-2", complete(env.repo, "thr-2", { status: "pass", summary: "Read the change, found nothing.", findings: [] }))).toMatchObject({ ok: true });
     await env.idle(2);
     expect(env.roles).toEqual(["code-worker", "code-critic"]);
     expect(env.repo.getPipelineByRunId("run-tiny")?.status).toBe("completed");

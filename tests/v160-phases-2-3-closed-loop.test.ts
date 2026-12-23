@@ -116,7 +116,7 @@ describe("v1.6.0 Phases 1-3: Finding Ledger, Quick-Loop, CI Classifier, Watchdog
       reason: "Needed to prevent 256 KiB Stage-0 stdout overflow",
     });
 
-    const acceptedIds = ledger.listActiveAcceptedFindingIds("proj_v160");
+    const acceptedIds = new Set(ledger.listAcceptedFindings("proj_v160").map(({ findingId }) => findingId));
     expect(acceptedIds.has(id1)).toBe(true);
     expect(filterAcceptedFindings(["Changed outside ownsPaths: vitest.config.ts", "Real bug"], acceptedIds)).toEqual({
       remaining: ["Real bug"],
@@ -310,6 +310,7 @@ describe("v1.6.0 Phases 1-3: Finding Ledger, Quick-Loop, CI Classifier, Watchdog
             waveIndex: 0,
             ownsPaths: ["src/math.ts"],
             dependsOn: [],
+            repairs: false,
           },
         ],
       });

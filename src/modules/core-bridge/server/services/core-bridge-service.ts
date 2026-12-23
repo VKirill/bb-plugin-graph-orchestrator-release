@@ -32,6 +32,7 @@ import {
   type SendSystemNoticeResult,
   type SpawnKeyedThreadResult,
   type ThreadCompletionSnapshot,
+  type ContinueThreadParams,
   type UpdateThreadPluginMetadataParams,
 } from "../repositories/bb-runtime-repo";
 
@@ -122,6 +123,7 @@ export interface CoreBridgeService {
   connectWorkingCopy(params: ConnectWorkingCopyParams): Promise<ConnectWorkingCopyResult>;
   disconnectWorkingCopy(params: DisconnectWorkingCopyParams): Promise<DisconnectWorkingCopyResult>;
   updateThreadPluginMetadata(params: UpdateThreadPluginMetadataParams): Promise<boolean>;
+  continueThread(params: ContinueThreadParams): Promise<boolean>;
   probeEnvCatalogKeys(params: ProbeEnvCatalogKeysParams): Promise<Record<string, EnvCatalogKeyStatus>>;
   getEnvCatalogSecret(name: string, signal?: AbortSignal): Promise<string | null>;
   beginOperation(label: string): () => void;
@@ -374,6 +376,9 @@ export function createCoreBridgeService(
       return runTrackedOperation("disconnectWorkingCopy", () => repo.disconnectWorkingCopy(params));
     },
 
+    continueThread(params: ContinueThreadParams): Promise<boolean> {
+      return runTrackedOperation("continueThread", () => repo.continueThread(params));
+    },
     updateThreadPluginMetadata(params: UpdateThreadPluginMetadataParams): Promise<boolean> {
       return runTrackedOperation("updateThreadPluginMetadata", () => repo.updateThreadPluginMetadata(params));
     },

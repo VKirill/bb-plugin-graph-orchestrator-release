@@ -41,7 +41,7 @@ async function renderPanel(extra: { setAside?: HandoffSetAside[] }): Promise<voi
     pipeline: {
       title: "Sample run", goal: "Sample goal", routeKind: "fix", stage: "review_fanout", status: "running",
       fixRound: 2, maxFixRounds: 3, autoEscalateFailures: 2, maxParallelWorkers: 3, pilotFirstRequired: false,
-      createdAt: 1000, updatedAt: 2000, error: null, ...extra,
+      createdAt: 1000, updatedAt: 2000, error: null, waveTasks: [], ...extra,
     },
     stageThreads: [],
   });
@@ -72,16 +72,16 @@ describe("cards left out of a run", () => {
   it("shows the section with the branch, or that the work is being taken out", async () => {
     await renderPanel({ setAside: [takenOut, stillInCopy] });
 
-    const section = within(screen.getByRole("region", { name: "Not delivered" }));
+    const section = within(screen.getByRole("region", { name: "Не сдано" }));
     const [first, second] = section.getAllByRole("listitem");
-    expect(first!.textContent).toContain("K1 Store the keystuck");
+    expect(first!.textContent).toContain("K1 Store the keyзастряла");
     expect(first!.textContent).toContain("K2 Show the key");
-    expect(first!.textContent).not.toContain("K2 Show the keystuck");
-    expect(first!.textContent).toContain("findings: 2");
-    expect(first!.textContent).toContain("branch graph-orch/left/run-1-K1");
-    expect(first!.textContent).not.toContain("being taken out");
+    expect(first!.textContent).not.toContain("K2 Show the keyзастряла");
+    expect(first!.textContent).toContain("замечаний: 2");
+    expect(first!.textContent).toContain("ветка graph-orch/left/run-1-K1");
+    expect(first!.textContent).not.toContain("убираем из работы");
     expect(second!.textContent).toContain("K3 Count the runs");
-    expect(second!.textContent).toContain("being taken out");
+    expect(second!.textContent).toContain("убираем из работы");
   });
 
   it.each([
@@ -90,7 +90,7 @@ describe("cards left out of a run", () => {
   ])("renders no section when %s", async (_case, extra) => {
     await renderPanel(extra);
 
-    expect(screen.queryByRole("region", { name: "Not delivered" })).toBeNull();
-    expect(screen.queryByText("Not delivered")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Не сдано" })).toBeNull();
+    expect(screen.queryByText("Не сдано")).toBeNull();
   });
 });

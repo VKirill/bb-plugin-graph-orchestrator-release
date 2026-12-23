@@ -1,9 +1,10 @@
 import { z } from "zod";
+import { MOST_POINTS_OF_A_TASK, MOST_TASKS } from "./limits";
 import {
   handoffMergeLaneSchema,
   handoffStageSchema,
   handoffVerdictStatusSchema,
-  handoffWaveTaskSchema,
+  plannedWaveTaskSchema,
 } from "./handoff-schemas";
 
 /** The only tool of the orchestrator an agent of a run gets. */
@@ -29,7 +30,7 @@ export const FINDING_EFFECT_MEANINGS: Record<FindingEffect, string> = {
 };
 
 export const reviewFindingSchema = z.strictObject({
-  number: z.string().regex(/^[FC][1-9]\d*$/).optional().describe("The number of the listed finding this one continues, for example F2. Leave it out for a new one"),
+  number: z.string().regex(/^[FCA][1-9]\d*$/).optional().describe("The number of the listed finding this one continues, for example F2, or A17 when the owner accepted it in an earlier run. Leave it out for a new one"),
   problem: z.string().trim().min(1).max(2500).describe("file:line and what is wrong there"),
   scenario: z.string().trim().min(1).max(1200).describe("Who does what, and what happens then"),
   effect: z.enum(FINDING_EFFECTS).describe(
@@ -40,6 +41,32 @@ export const reviewFindingSchema = z.strictObject({
   ),
 });
 export type ReviewFinding = z.infer<typeof reviewFindingSchema>;
+
+/**
+ * Raised when a form asks for more than before. BB shows a chat the form it began with, so an agent that was at work
+ * during an update is asked for no field it cannot see.
+ */
+export const STAGE_FORM_VERSION = 1;
+
+export const POINT_ANSWERS = ["met", "missing", "not_shown"] as const;
+
+export const pointAnswerSchema = z.strictObject({
+  number: z.string().trim().min(1).max(170).describe("The number of the point, for example K1.2"),
+  answer: z.enum(POINT_ANSWERS).describe("not_shown: nobody could show it here, for example without access. It holds nothing, the owner is told"),
+  proof: z.string().trim().min(1).max(600).describe("The command and its exit code, file:line, or what you saw; with not_shown the reason"),
+});
+export type PointAnswer = z.infer<typeof pointAnswerSchema>;
+
+export const reproductionSchema = z.strictObject({
+  result: z.enum(["shown", "not_shown", "no_check"]).describe(
+    "shown: the check failed before the change and passes after it. not_shown: it passed before the change already. no_check: nothing you can run or look at here shows the fault",
+  ),
+  check: z.string().trim().max(600).optional().describe("The smallest check that shows the fault as its user meets it: a command, a search or steps by hand"),
+  before: z.string().trim().max(600).optional().describe("What it gave before the change, with the exit code"),
+  after: z.string().trim().max(600).optional().describe("What the same check gave after the change"),
+  instead: z.string().trim().max(600).optional().describe("With no_check: why there is none, and what you saw instead"),
+});
+export type Reproduction = z.infer<typeof reproductionSchema>;
 
 /** Where a defect could have been stopped, the earliest place first. */
 export const PREVENTION_STAGES = ["structure", "check", "rule"] as const;
@@ -78,10 +105,14 @@ export const stageResultInputSchema = z.strictObject({
     "owner_input: only the owner can supply something. no_go: going on would break a limit of the goal. no_progress: repairs no longer help. Otherwise none",
   ),
   ownerNeed: z.string().trim().max(1000).optional().describe("With owner_input or no_go: one plain sentence naming exactly what is needed"),
-  waveTasks: z.array(handoffWaveTaskSchema).max(200).optional().describe("Only the architect: the tasks of the plan"),
+  waveTasks: z.array(plannedWaveTaskSchema).max(MOST_TASKS).optional().describe("Only the architect: the tasks of the plan"),
   why: z.string().trim().max(600).optional().describe(
     "Only when you had a real choice: what you chose, what you decided against and the reason, in one or two sentences. It is kept with the code for later readers",
   ),
+  points: z.array(pointAnswerSchema).max(MOST_TASKS * MOST_POINTS_OF_A_TASK).optional().describe(
+    "One entry for each numbered point that must be true at the end, when your instructions ask for them",
+  ),
+  reproduction: reproductionSchema.optional().describe("Only when your task repairs something that does not work: the proof that the fault was there and is gone"),
   prevention: preventionSchema.optional().describe(
     "Only a repair: how mistakes of this type are kept from happening again, at the earliest stage that works",
   ),

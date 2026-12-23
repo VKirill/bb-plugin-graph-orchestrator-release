@@ -2,7 +2,8 @@ import Database from "better-sqlite3";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ReviewFinding } from "@/src/contracts/stage-result-schemas";
-import { decisionInput, findingQuestions, redactForOutside, routeQuestions, type DecisionAnswers } from "@/src/modules/execution-pool";
+import { redactForOutside } from "@/src/shared/redaction";
+import { decisionInput, findingQuestions, routeQuestions, type DecisionAnswers } from "@/src/modules/execution-pool";
 import {
   createGeminiDecisionsRepo, createShadowDecisionsService, createShadowDecisionsSqliteRepo, SHADOW_DECISIONS_MIGRATION_STATEMENTS,
 } from "@/src/modules/execution-pool/server";

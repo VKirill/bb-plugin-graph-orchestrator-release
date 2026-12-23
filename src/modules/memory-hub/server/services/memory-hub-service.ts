@@ -20,15 +20,16 @@ import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import {
   compileContextPack,
   evaluateWikiPageDrift,
-  normalizeEntityAlias,
   parseWikiMarkdownPage,
   rankFederatedPitfalls,
   scanAndSanitizeMemoryText,
   serializeWikiMarkdownPage,
   WikiFrontmatterParseError,
   type WikiPageDraft,
+  type WikiPageParsed,
 } from "@/src/modules/memory-hub";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import { redactForOutside } from "@/src/shared/redaction";
 import type { MemoryHostCaller } from "../repositories/memory-host-client-repo";
 import type { MemorySqliteRepo } from "../repositories/memory-sqlite-repo";
 
@@ -72,30 +73,6 @@ function errorCode(error: unknown): string {
   return error instanceof Error ? error.name : "unknown";
 }
 
-function normalizedTagSet(values: readonly string[]): ReadonlySet<string> {
-  const output = new Set<string>();
-  for (const value of values) {
-    const normalized = normalizeEntityAlias(value);
-    if (normalized !== "") {
-      output.add(normalized);
-    }
-  }
-  return output;
-}
-
-function episodeMatchesStackTags(episode: MemoryEpisodeRecord, wantedTags: ReadonlySet<string>): boolean {
-  if (wantedTags.size === 0) {
-    return true;
-  }
-  for (const tag of episode.stackTags) {
-    const normalized = normalizeEntityAlias(tag);
-    if (wantedTags.has(normalized)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function wikiMatchesQuery(node: WikiNodeRecord, query: string): boolean {
   const tokens = query.toLowerCase().match(/[a-z0-9_\u0400-\u04ff-]+/g) ?? [];
   if (tokens.length === 0) {
@@ -116,6 +93,9 @@ function wikiMatchesQuery(node: WikiNodeRecord, query: string): boolean {
 function sanitizeEpisodeForRead(episode: MemoryEpisodeRecord): MemoryEpisodeRecord {
   return {
     ...episode,
+    failureSignature: episode.failureSignature === null
+      ? null
+      : scanAndSanitizeMemoryText(episode.failureSignature).sanitizedText,
     summary: scanAndSanitizeMemoryText(episode.summary).sanitizedText,
     deadEnds: episode.deadEnds.map((deadEnd) => scanAndSanitizeMemoryText(deadEnd).sanitizedText),
   };
@@ -124,6 +104,7 @@ function sanitizeEpisodeForRead(episode: MemoryEpisodeRecord): MemoryEpisodeReco
 function sanitizeWikiNodeForRead(node: WikiNodeRecord): WikiNodeRecord {
   return {
     ...node,
+    title: scanAndSanitizeMemoryText(node.title).sanitizedText,
     bodyMarkdown: scanAndSanitizeMemoryText(node.bodyMarkdown).sanitizedText,
   };
 }
@@ -152,11 +133,11 @@ export function createMemoryHubService(options: MemoryHubServiceOptions): Memory
         { workspaceRoot: parsedInput.workspaceRoot },
         { hostId: parsedInput.hostId, signal },
       );
-      const parsedPages = [];
+      const readPages: WikiPageParsed[] = [];
       const parseErrors: MemorySyncWikiOutput["parseErrors"] = [];
       for (const file of directory.files) {
         try {
-          parsedPages.push(parseWikiMarkdownPage(file.content, file.relPath));
+          readPages.push(parseWikiMarkdownPage(file.content, file.relPath));
         } catch (error) {
           if (error instanceof WikiFrontmatterParseError) {
             parseErrors.push({
@@ -175,6 +156,19 @@ export function createMemoryHubService(options: MemoryHubServiceOptions): Memory
           }
         }
       }
+
+      // Nobody but the authors can say which of them is right, so neither is taken and the page from before stays.
+      const parsedPages = readPages.filter((page) => {
+        const others = readPages.filter((other) => other !== page && other.canonicalId === page.canonicalId);
+        if (others.length === 0) return true;
+        parseErrors.push({
+          relPath: page.relPath,
+          code: "duplicate_canonical_id",
+          field: "canonical_id",
+          message: `The identifier ${JSON.stringify(page.canonicalId)} is also used by ${others.map(({ relPath }) => relPath).join(", ")}. Give each page its own.`,
+        });
+        return false;
+      });
 
       const groundingPaths = [...new Set(
         parsedPages.flatMap((page) => Object.keys(page.provenance.invalidationRule.gitBlobShas)),
@@ -200,14 +194,14 @@ export function createMemoryHubService(options: MemoryHubServiceOptions): Memory
           projectId: parsedInput.projectId,
           canonicalId: page.canonicalId,
           relPath: page.relPath,
-          title: page.title,
+          title: redactForOutside(page.title),
           entityType: page.entityType,
           scopePaths: [...page.scopePaths],
           supersedes: page.supersedes,
           provenance: page.provenance,
           driftStatus: drift.driftStatus,
           needsReverification: drift.needsReverification,
-          bodyMarkdown: page.bodyMarkdown,
+          bodyMarkdown: redactForOutside(page.bodyMarkdown),
           contentSha256: page.contentSha256,
           syncedAt,
         };
@@ -263,6 +257,7 @@ export function createMemoryHubService(options: MemoryHubServiceOptions): Memory
       return repo.listWikiNodes({
         projectId: parsedInput.projectId,
         freshOnly: parsedInput.freshOnly,
+        nowMs: nowFn(),
       });
     },
 
@@ -297,7 +292,13 @@ export function createMemoryHubService(options: MemoryHubServiceOptions): Memory
     },
 
     recordEpisode(input: MemoryEpisodeInput): MemoryEpisodeRecord {
-      const parsedInput = memoryEpisodeInputSchema.parse(input);
+      const parsed = memoryEpisodeInputSchema.parse(input);
+      const parsedInput = {
+        ...parsed,
+        summary: redactForOutside(parsed.summary),
+        failureSignature: parsed.failureSignature === null ? null : redactForOutside(parsed.failureSignature),
+        deadEnds: parsed.deadEnds.map((deadEnd) => redactForOutside(deadEnd)),
+      };
       try {
         const result = repo.recordEpisodeAndGraphEdges(parsedInput);
         options.coreBridgeService.publishRealtime("graph-orchestrator", {
@@ -324,20 +325,17 @@ export function createMemoryHubService(options: MemoryHubServiceOptions): Memory
     searchMemory(input: MemorySearchServiceInput): MemorySearchOutput {
       const parsedInput = memorySearchInputSchema.parse(input);
       try {
-        const wantedTags = normalizedTagSet(parsedInput.stackTags);
         const episodeResult = repo.searchEpisodesFts({
           query: parsedInput.query,
           projectId: parsedInput.projectId,
           outcome: parsedInput.outcome,
+          stackTags: parsedInput.stackTags,
           asOfValidMs: parsedInput.asOfValidMs,
           asOfTxMs: parsedInput.asOfTxMs,
           includeExpired: parsedInput.includeExpired,
           limit: parsedInput.limit,
         });
-        const episodes = episodeResult.episodes
-          .filter((episode) => episodeMatchesStackTags(episode, wantedTags))
-          .slice(0, parsedInput.limit)
-          .map(sanitizeEpisodeForRead);
+        const episodes = episodeResult.episodes.map(sanitizeEpisodeForRead);
         const wikiNodes = repo.listWikiNodes({
           projectId: parsedInput.projectId,
           freshOnly: !parsedInput.includeStaleWiki,
@@ -345,6 +343,7 @@ export function createMemoryHubService(options: MemoryHubServiceOptions): Memory
           includeExpired: parsedInput.includeExpired,
           asOfValidMs: parsedInput.asOfValidMs,
           asOfTxMs: parsedInput.asOfTxMs,
+          nowMs: nowFn(),
         })
           .filter((node) => wikiMatchesQuery(node, parsedInput.query))
           .slice(0, parsedInput.limit)
@@ -400,6 +399,7 @@ export function createMemoryHubService(options: MemoryHubServiceOptions): Memory
           projectId: parsedInput.projectId,
           freshOnly: false,
           includeExpired: true,
+          nowMs: nowFn(),
         });
         const episodeQuery = [parsedInput.taskArchetype, ...parsedInput.stackTags].join(" ");
         const episodeResult = repo.searchEpisodesFts({

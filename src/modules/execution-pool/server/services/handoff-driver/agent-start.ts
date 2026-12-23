@@ -1,5 +1,5 @@
 /** Starts agents, and starts those again whose start was lost. */
-import type { HandoffPipelineRecord } from "@/src/contracts/handoff-schemas";
+import type { HandoffPipelineRecord, HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
 import { baseStageKeyOf } from "@/src/contracts/stage-keys";
 import {
   type HandoffPlannerAction,
@@ -7,9 +7,13 @@ import {
   stableHandoffThreadKey,
   stageAgentAccess,
 } from "@/src/modules/execution-pool";
+import { STAGE_FORM_VERSION } from "@/src/contracts/stage-result-schemas";
+import { independentReader, JUDGING_ROLES, type RoleModel } from "@/src/shared/model-maker";
+import { authorsUnderReview, READERS_OF_CODE } from "../../../models/independent-review";
+import { chatOfTheAuthor, OWN_WORK_NOTE } from "../../../models/repair-in-own-chat";
 import { hasFilesToTakeOut } from "../../../models/set-aside";
 import type { DriverParts } from "./parts";
-import { boundedPrompt, boundedTitle } from "./shared";
+import { boundedPrompt, boundedTitle, normalizeError } from "./shared";
 
 type PendingSpawnPlan = Extract<HandoffPlannerAction, { type: "spawn_threads" }>["threads"][number];
 
@@ -24,6 +28,8 @@ export interface AgentStartPart {
     pipeline: HandoffPipelineRecord,
   ) => Array<{ stage: HandoffPipelineRecord["stage"]; plan: PendingSpawnPlan }>;
   replayPendingSpawns: (pipeline: HandoffPipelineRecord) => Promise<number>;
+  /** Stops agents whose work is no longer wanted. True once BB has confirmed that none of them still works. */
+  stopAgents: (records: readonly HandoffStageThreadRecord[]) => Promise<boolean>;
 }
 
 export function createAgentStart(run: DriverParts): AgentStartPart {
@@ -50,6 +56,88 @@ export function createAgentStart(run: DriverParts): AgentStartPart {
     run.publishPipelineUpdated(pipelineId);
   }
 
+  /**
+   * Agents that only read a finished change get a folder of their own. Whoever has to start the product, as the visual
+   * reviewer does, needs the run's copy with its dependencies. The planner knows only that one, so the task is told the
+   * other place here.
+   */
+  async function placesOfAgents(
+    pipelineId: string,
+    action: Extract<HandoffPlannerAction, { type: "spawn_threads" }>,
+  ): Promise<(modelRole: string) => { environmentId: string | null; told: (prompt: string) => string }> {
+    const pipeline = handoffRepo.getPipelineById(pipelineId);
+    const root = pipeline?.workspaceRoot ?? null;
+    const onlyReads = (modelRole: string): boolean => pipeline !== null && stageAgentAccess(action.stage, modelRole, pipeline) === "review";
+    const copy = pipeline !== null && root !== null && action.threads.some(({ modelRole }) => onlyReads(modelRole))
+      ? await deps.openReadingCopy?.(pipeline) ?? null : null;
+    return (modelRole) => copy === null || !onlyReads(modelRole)
+      ? { environmentId: pipeline?.environmentId ?? null, told: (prompt) => prompt }
+      : { environmentId: copy.environmentId, told: (prompt) => prompt.replaceAll(root!, copy.workspacePath) };
+  }
+
+  /** Gives a repair to the chat that wrote the card. False when it needs an agent of its own. */
+  async function repairInOwnChat(pipelineId: string, thread: PendingSpawnPlan): Promise<boolean> {
+    const records = handoffRepo.listStageThreads(pipelineId);
+    if (run.coreBridgeService.continueThread === undefined || records.some(({ stageKey }) => stageKey === thread.stageKey)) return false;
+    const projectId = handoffRepo.getPipelineById(pipelineId)?.projectId;
+    const wanted = projectId === undefined ? null : await deps.resolveRoleModel?.(thread.modelRole, projectId) ?? null;
+    const author = chatOfTheAuthor(thread, records, wanted);
+    if (author === null) return false;
+    // Written down first: a server that stops in between must not send the task a second time. A chat that never got it
+    // is replaced by the sweep.
+    const { createdAt } = handoffRepo.handChatOver(author.threadId, {
+      pipelineId, stage: "fixer", stageKey: thread.stageKey, threadId: author.threadId, role: thread.role, modelRole: thread.modelRole,
+      providerId: author.providerId, model: author.model, waveIndex: thread.waveIndex, nodeId: thread.nodeId,
+    });
+    const taken = await run.coreBridgeService.continueThread({
+      threadId: author.threadId, text: boundedPrompt(OWN_WORK_NOTE + "\n\n" + thread.prompt), metadata: { stage: "fixer" },
+    });
+    if (!taken) {
+      // Only the chat itself can tell whether the task or just the answer to it was lost.
+      const chat = await run.coreBridgeService.inspectThreadCompletion?.({ threadId: author.threadId }).catch(() => undefined);
+      const hasNotBegun = chat !== undefined && (chat.state === "archived" || chat.state === "failed" ||
+        (chat.state === "idle" && (chat.lastActivityAt ?? 0) < createdAt));
+      if (hasNotBegun) {
+        handoffRepo.takeChatBack(author.threadId, thread.stageKey);
+        return false;
+      }
+    }
+    handoffRepo.clearPendingSpawn(pipelineId, thread.stageKey);
+    run.publishPipelineUpdated(pipelineId);
+    logger.info("repairInOwnChat", "The author of the card repairs it", { pipelineId, stageKey: thread.stageKey, threadId: author.threadId });
+    return true;
+  }
+
+  async function stopAgents(records: readonly HandoffStageThreadRecord[]): Promise<boolean> {
+    const working = records.filter(({ status, role }) => status === "running" && role !== "host");
+    const ended = await Promise.all(working.map(async ({ pipelineId, stageKey, threadId }) => {
+      try {
+        const answer = await run.coreBridgeService.inspectThreadCompletion?.({ threadId, stopIfActive: true });
+        if (answer !== undefined && ["idle", "failed", "archived"].includes(answer.state)) return true;
+        logger.warn("stopAgents", "BB did not confirm that an agent stopped", { pipelineId, stageKey, threadId, state: answer?.state ?? "unknown" });
+      } catch (error) {
+        logger.warn("stopAgents", "An agent could not be stopped", { pipelineId, stageKey, threadId, error: normalizeError(error) });
+      }
+      return false;
+    }));
+    return ended.every(Boolean);
+  }
+
+  /** Another model for a reader of code whose own maker wrote the change, or null to keep the owner's choice. */
+  async function independentReaderFor(pipelineId: string, modelRole: string): Promise<RoleModel | null> {
+    const pipeline = handoffRepo.getPipelineById(pipelineId);
+    if (!READERS_OF_CODE.has(modelRole) || deps.resolveRoleModel === undefined || pipeline === null) return null;
+    const own = await deps.resolveRoleModel(modelRole, pipeline.projectId);
+    if (own === null) return null;
+    const authors = authorsUnderReview(pipeline, handoffRepo.listStageThreads(pipelineId));
+    const judges = await Promise.all(JUDGING_ROLES.map((role) => deps.resolveRoleModel!(role, pipeline.projectId)));
+    const reader = independentReader(own, judges.flatMap((judge) => judge ?? []), authors);
+    if (reader === null) {
+      logger.warn("independentReader", "Every judge in the settings is trained by the maker of the coder", { pipelineId, modelRole, authors });
+    }
+    return reader === own ? null : reader;
+  }
+
   async function executeSpawnThreads(
     pipeline: HandoffPipelineRecord,
     planned: Extract<HandoffPlannerAction, { type: "spawn_threads" }>,
@@ -74,6 +162,9 @@ export function createAgentStart(run: DriverParts): AgentStartPart {
         return { ...thread, threadKey: stableHandoffThreadKey(pipeline.pipelineId, key) };
       }),
     };
+    // The form a chat began with is known only by the start that may have made it. An older version wrote none down.
+    const saved = new Map(handoffRepo.listPendingSpawns(pipeline.pipelineId).map(({ stageKey, spec }) => [stageKey, formVersionIn(spec)]));
+    const formVersionOf = (stageKey: string): number | null => saved.has(stageKey) ? saved.get(stageKey)! : STAGE_FORM_VERSION;
     // Journal every intent first: if a spawn throws, the not-yet-recorded threads of this
     // action are replayed exactly (same threadKey, same prompt) by the next sweep.
     for (const thread of action.threads) {
@@ -83,6 +174,7 @@ export function createAgentStart(run: DriverParts): AgentStartPart {
         stageKey: thread.stageKey,
         spec: {
           stage: action.stage,
+          formVersion: formVersionOf(thread.stageKey),
           thread: {
             stageKey: thread.stageKey,
             threadKey: thread.threadKey,
@@ -98,16 +190,26 @@ export function createAgentStart(run: DriverParts): AgentStartPart {
     }
     await takeOutSetAside(pipeline.pipelineId);
     if (readsPlanFile(action.stage, pipeline)) await deps.writePlan?.(pipeline);
+    const placeOf = await placesOfAgents(pipeline.pipelineId, action);
     for (const thread of action.threads) {
+      // A start that was saved may have reached BB under its key, so it is asked for under that key again.
+      if (action.stage === "fixer" && !savedBefore && await repairInOwnChat(pipeline.pipelineId, thread)) continue;
+      const place = placeOf(thread.modelRole);
+      const reader = action.stage === "review_fanout" ? await independentReaderFor(pipeline.pipelineId, thread.modelRole) : null;
       const outcome = await executionPoolService.spawnRoleThread({
+        ...(reader === null ? {} : {
+          providerId: reader.providerId, model: reader.model,
+          ...(reader.reasoningLevel === undefined ? {} : { reasoningLevel: reader.reasoningLevel }),
+          ...(reader.serviceTier === undefined ? {} : { serviceTier: reader.serviceTier }),
+        }),
         projectId: pipeline.projectId,
-        ...(pipeline.environmentId === null ? {} : { environmentId: pipeline.environmentId }),
+        ...(place.environmentId === null ? {} : { environmentId: place.environmentId }),
         ...(pipeline.parentThreadId === null ? {} : { parentThreadId: pipeline.parentThreadId }),
         role: thread.role,
         modelRole: thread.modelRole,
         threadKey: thread.threadKey,
         title: boundedTitle(thread.title),
-        prompt: boundedPrompt(thread.prompt),
+        prompt: boundedPrompt(place.told(thread.prompt)),
         access: stageAgentAccess(action.stage, thread.modelRole, pipeline),
         stage: action.stage,
         runId: pipeline.runId,
@@ -124,6 +226,8 @@ export function createAgentStart(run: DriverParts): AgentStartPart {
         model: outcome.model ?? null,
         waveIndex: thread.waveIndex,
         nodeId: thread.nodeId,
+        // Its chat was there already: a start whose confirmation was lost, maybe before an update.
+        ...(outcome.reused ? { formVersion: formVersionOf(thread.stageKey) } : {}),
       };
       const existingSameStageKey = handoffRepo
         .listStageThreads(pipeline.pipelineId)
@@ -144,6 +248,11 @@ export function createAgentStart(run: DriverParts): AgentStartPart {
         reused: outcome.reused,
       });
     }
+  }
+
+  function formVersionIn(spec: unknown): number | null {
+    const version = (spec as { formVersion?: unknown } | null)?.formVersion;
+    return typeof version === "number" ? version : null;
   }
 
   function pendingSpawnPlanFrom(spec: unknown): PendingSpawnPlan | null {
@@ -241,5 +350,6 @@ export function createAgentStart(run: DriverParts): AgentStartPart {
     executeSpawnThreads,
     replayablePendingSpawns,
     replayPendingSpawns,
+    stopAgents,
   };
 }

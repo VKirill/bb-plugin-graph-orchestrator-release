@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { PLUGIN_VERSION } from "@/src/modules/dag-engine/server";
+import { PLUGIN_VERSION } from "@/src/modules/core-bridge/server";
 
 const readJson = (name: string) => JSON.parse(readFileSync(new URL("../" + name, import.meta.url), "utf8")) as {
   version: string;

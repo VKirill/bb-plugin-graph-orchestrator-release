@@ -202,13 +202,10 @@ export const nightReviewerCliLessonsInputSchema = nightReviewerListLessonsInputS
 });
 export type NightReviewerCliLessonsInput = z.infer<typeof nightReviewerCliLessonsInputSchema>;
 export type NightReviewerCliLessonsCallInput = z.input<typeof nightReviewerCliLessonsInputSchema>;
-export const nightReviewerCliLessonsOutputSchema = nightReviewerListLessonsOutputSchema;
 export type NightReviewerCliLessonsOutput = NightReviewerListLessonsOutput;
 
-export const nightReviewerCliNightReviewInputSchema = nightReviewerRunInputSchema;
 export type NightReviewerCliNightReviewInput = NightReviewerRunInput;
 export type NightReviewerCliNightReviewCallInput = NightReviewerRunCallInput;
-export const nightReviewerCliNightReviewOutputSchema = nightReviewerRunOutputSchema;
 export type NightReviewerCliNightReviewOutput = NightReviewerRunOutput;
 
 export const nightReviewerExtractSkippedSchema = z.looseObject({

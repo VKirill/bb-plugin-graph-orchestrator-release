@@ -26,14 +26,35 @@ import {
   type RunNightReviewModelHostOutput,
 } from "@/src/contracts/host";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import { excerptForOutside } from "@/src/shared/redaction";
 
 const OUTPUT_CAPTURE_LIMIT_BYTES = 512 * 1024;
 const SIGKILL_ESCALATION_MS = 150;
 const KILL_SETTLE_GRACE_MS = 150;
 const MESSAGE_LIMIT = 500;
 const PROBE_SYSTEM_PROMPT = "You are a CLI authentication probe. Return exactly {\"ok\":true} and nothing else.";
-const SENSITIVE_ENV_KEY_PATTERN = /credential|token|key|secret|password|authorization/i;
-const CLAUDE_AUTH_ENV_PREFIXES = ["ANTHROPIC_", "CLAUDE_"];
+/**
+ * All that Claude Code needs of the machine's environment, in capitals: Windows does not tell cases apart, and proxies
+ * are named in either. A name that is not here does not reach the model's process, because nobody can list every name
+ * that may hold a secret (`DATABASE_URL`, `PGPASSFILE`).
+ */
+const NEEDED_ENV_NAMES: ReadonlySet<string> = new Set([
+  // Finding programs and folders
+  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TMP", "TEMP",
+  "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
+  // The same on Windows, where a process without SYSTEMROOT does not even start
+  "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "PATHEXT", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS",
+  "USERPROFILE", "USERNAME", "USERDOMAIN", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "ALLUSERSPROFILE",
+  "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES",
+  // Language and time
+  "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "TZ",
+  // The way to the network
+  "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+  // Which account and region Claude Code uses through Bedrock or Vertex; the keys themselves were never passed on
+  "AWS_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_CONFIG_FILE", "CLOUD_ML_REGION",
+]);
+/** The settings and the sign-in of Claude Code itself. */
+const CLAUDE_ENV_PREFIXES = ["ANTHROPIC_", "CLAUDE_"];
 
 export interface NightModelExecutable {
   command: string;
@@ -63,10 +84,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function shouldCopyEnvKey(key: string): boolean {
-  if (CLAUDE_AUTH_ENV_PREFIXES.some((prefix) => key.startsWith(prefix))) {
-    return true;
-  }
-  return !SENSITIVE_ENV_KEY_PATTERN.test(key);
+  return NEEDED_ENV_NAMES.has(key.toUpperCase()) || CLAUDE_ENV_PREFIXES.some((prefix) => key.startsWith(prefix));
 }
 
 export function projectNightReviewModelEnv(source: NodeJS.ProcessEnv): Record<string, string> {
@@ -406,13 +424,7 @@ function captureNightModelProcess(
 }
 
 function boundedRedactedMessage(raw: unknown): string {
-  const input = typeof raw === "string" ? raw : String(raw);
-  const compacted = input.replace(/\s+/g, " ").trim();
-  const redacted = compacted
-    .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, "$1[REDACTED]")
-    .replace(/((?:api[_-]?key|token|secret|password)\s*[:=]\s*)[^\s,;]+/gi, "$1[REDACTED]")
-    .replace(/\bsk-(?:ant-)?[A-Za-z0-9_-]{8,}\b/gi, "[REDACTED]");
-  return redacted.slice(0, MESSAGE_LIMIT);
+  return excerptForOutside(String(raw), MESSAGE_LIMIT, "[REDACTED]");
 }
 
 function parseJsonObjectText(text: string): Record<string, unknown> | null {

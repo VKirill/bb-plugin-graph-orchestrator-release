@@ -1,5 +1,6 @@
 /** Gives every agent about to start what earlier stages found. */
 import type { HandoffPipelineRecord, HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
+import { acceptedOnFiles } from "../autonomy-and-feedback";
 import { buildStagePrompt } from "../handoff-state-machine";
 import { cardRepairContext } from "./card-repairs";
 import { activeClosingRound } from "./closing-rounds";
@@ -76,15 +77,23 @@ export function enrichSpawnActionsWithUpstreamContext(
                 ),
               }
             : {}),
+          ...(action.stage !== "review_fanout" && action.stage !== "merge_judge" ? {} : {
+            acceptedFindings: acceptedOnFiles(runtimeContext.acceptedFindings ?? [], [
+              ...(promptPipeline.reviewChange?.files ?? []).map(({ path }) => path), ...(promptPipeline.reviewChange?.otherPaths ?? []),
+              ...promptPipeline.waveTasks.flatMap(({ ownsPaths }) => ownsPaths),
+            ]),
+          }),
           notedFindings: notedFindingsFor(action.stage, thread.modelRole, promptPipeline, upstreamStageThreads, runtimeContext.reviews),
           ...(action.stage !== "fixer" ? {} : {
             repairAttempt: repairAttemptOf(promptPipeline, upstreamStageThreads, thread.stageKey, thread.nodeId),
           }),
+          ...(thread.nodeId === null ? {} : { repairedNodeId: thread.nodeId }),
           ...(ofCards === null ? {} : { cardRepair: ofCards.cardRepair }),
           ...(earlier === null ? {} : { closedFindings: earlier.closed, unconfirmedFindings: earlier.unconfirmed }),
           ...(runtimeContext.projectContextSummary === undefined
             ? {}
             : { projectContextSummary: runtimeContext.projectContextSummary }),
+          ...(runtimeContext.projectStructure === undefined ? {} : { projectStructure: runtimeContext.projectStructure }),
         };
         return {
           ...stripInternalPromptMetadata(thread),

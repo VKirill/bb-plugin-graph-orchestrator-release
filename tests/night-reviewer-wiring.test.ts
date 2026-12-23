@@ -119,7 +119,7 @@ describe("night-reviewer server wiring", () => {
         .prepare("SELECT id FROM _bb_migrations ORDER BY id ASC")
         .all() as Array<{ id: number }>;
       expect(migrationRows.map((row) => row.id)).toEqual(Array.from({ length: ALL_MIGRATION_STATEMENTS.length }, (_unused, index) => index));
-      const finalStatements = ALL_MIGRATION_STATEMENTS.slice(-13).join("\n");
+      const finalStatements = ALL_MIGRATION_STATEMENTS.slice(-14).join("\n");
       expect(finalStatements).toContain("night_review_nights");
       expect(finalStatements).toContain("night_review_lessons");
       expect(finalStatements).toContain("night_review_run_states");
@@ -259,6 +259,7 @@ describe("night-reviewer server wiring", () => {
         evidence: ["s1.b1"],
       };
       registerHandoffCli(host.bb, {
+        autonomyLedgerRepo: {} as never,
         handoffDriverService: {} as unknown as HandoffCliDeps["handoffDriverService"],
         coreBridgeService: {
           beginOperation: () => () => undefined,

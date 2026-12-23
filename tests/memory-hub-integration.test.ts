@@ -23,16 +23,13 @@ import type {
   MemorySyncWikiOutput,
   WikiNodeRecord,
 } from "@/src/contracts/memory-schemas";
-import { m4RpcContract, rpcContract } from "@/src/contracts/rpc";
+import { rpcContract } from "@/src/contracts/rpc";
 import {
   CORE_BRIDGE_MIGRATION_STATEMENTS,
   createCoreBridgeService,
   type CoreBridgeService,
 } from "@/src/modules/core-bridge/server";
-import {
-  DAG_SQLITE_MIGRATION_STATEMENTS,
-  createDagSqliteRepo,
-} from "@/src/modules/dag-engine/server";
+import { DAG_SQLITE_MIGRATION_STATEMENTS } from "@/src/shared/earlier-tables";
 import {
   computeGitBlobSha1FromBytes,
   serializeWikiMarkdownPage,
@@ -41,7 +38,6 @@ import {
 import {
   MEMORY_HUB_MIGRATION_STATEMENTS,
   MEMORY_TOOL_NAMES,
-  createBitemporalMemoryRepo,
   createMemoryHostClientRepo,
   createMemoryHubService,
   createMemoryRpcHandlers,
@@ -51,10 +47,9 @@ import {
   type MemoryHubService,
   type MemorySqliteRepo,
 } from "@/src/modules/memory-hub/server";
+import { migrateMemoryTables } from "./fixtures/memory-tables";
 import { createMemoryHostHandlers } from "@/src/modules/memory-hub/server/host";
 import { createExecutionHostHandlers } from "@/src/modules/execution-pool/server/host";
-import { createReviewHostHandlers } from "@/src/modules/review-gate/server/host";
-import { createSpecHostHandlers } from "@/src/modules/spec-planner/server/host";
 
 type FakeHost = ReturnType<typeof createFakePluginHost>;
 type HostHarness = ReturnType<typeof experimental_createHostEntryHarness>;
@@ -68,7 +63,7 @@ const memoryOnlyRpcContract = defineRpcContract({
   memoryRecordEpisode: rpcContract.memoryRecordEpisode,
   memorySearch: rpcContract.memorySearch,
   memoryCompileContextPack: rpcContract.memoryCompileContextPack,
-  memoryListDeadEnds: m4RpcContract.memoryListDeadEnds,
+  memoryListDeadEnds: rpcContract.memoryListDeadEnds,
 });
 
 function notImplemented(): never {
@@ -79,19 +74,9 @@ const memoryHostHandlers = createMemoryHostHandlers();
 const memoryIntegrationHostWorker = experimental_defineHostEntry({
   contract: hostContract,
   handlers: {
-    async probe() {
-      return notImplemented();
-    },
-    async canonicalizePaths() {
-      return notImplemented();
-    },
-    async verifyArtifactReceipt() {
-      return notImplemented();
-    },
     readWikiDirectory: memoryHostHandlers.readWikiDirectory,
     computeGitBlobShas: memoryHostHandlers.computeGitBlobShas,
     writeWikiPage: memoryHostHandlers.writeWikiPage,
-    readEvolveBlockSkill: memoryHostHandlers.readEvolveBlockSkill,
     writeEvolveBlockSkill: memoryHostHandlers.writeEvolveBlockSkill,
     computeIdentityManifestSha: memoryHostHandlers.computeIdentityManifestSha,
     async inspectRepoGrounding() {
@@ -109,9 +94,7 @@ const memoryIntegrationHostWorker = experimental_defineHostEntry({
     async probeNightReviewModel() {
       return notImplemented();
     },
-    ...createSpecHostHandlers(),
     ...createExecutionHostHandlers(),
-    ...createReviewHostHandlers(),
   },
 });
 
@@ -311,11 +294,6 @@ describe("memory-hub SQLite migrations and durability", () => {
       expect(CORE_BRIDGE_MIGRATION_STATEMENTS.length).toBe(1);
       expect(DAG_SQLITE_MIGRATION_STATEMENTS.length).toBe(13);
       expect(MEMORY_HUB_MIGRATION_STATEMENTS.length).toBe(7);
-      createDagSqliteRepo(env.host.bb).migrate();
-      const rowsAfterM1 = env.host.bb.storage.database()
-        .prepare("SELECT id FROM _bb_migrations ORDER BY id ASC")
-        .all() as Array<{ id: number }>;
-      expect(rowsAfterM1.map((row) => row.id)).toEqual(Array.from({ length: 14 }, (_unused, index) => index));
       env.memorySqliteRepo.migrate();
       const rows = env.host.bb.storage.database()
         .prepare("SELECT id FROM _bb_migrations ORDER BY id ASC")
@@ -531,7 +509,7 @@ describe("memory-hub project wiki sync and context compilation", () => {
     const env = createMemoryIntegrationEnv();
     const workspaceRoot = makeWorkspace();
     try {
-      createBitemporalMemoryRepo(env.host.bb).migrate();
+      migrateMemoryTables(env.host.bb);
       writeWikiFixture(workspaceRoot, makeWikiDraft({ canonicalId: "legacy-preserved-page" }));
       const first = await env.memoryHubService.syncProjectWiki({
         projectId: "proj-test",
@@ -585,7 +563,7 @@ describe("memory-hub project wiki sync and context compilation", () => {
     const env = createMemoryIntegrationEnv();
     const workspaceRoot = makeWorkspace();
     try {
-      createBitemporalMemoryRepo(env.host.bb).migrate();
+      migrateMemoryTables(env.host.bb);
       writeWikiFixture(workspaceRoot, makeWikiDraft({
         canonicalId: "old-decision",
         entityType: "decision",
@@ -892,7 +870,7 @@ describe("memory-hub typed RPC and agent tools", () => {
         freshOnly: true,
       }) as WikiNodeRecord[];
       expect(listed.map((node) => node.canonicalId)).toEqual(["rpc-wiki"]);
-      createBitemporalMemoryRepo(env.host.bb).migrate();
+      migrateMemoryTables(env.host.bb);
       const episode = await env.host.harness.behavior.callRpc("memoryRecordEpisode", makeEpisodeInput({
         episodeId: "ep-rpc",
         projectId: "proj-rpc",

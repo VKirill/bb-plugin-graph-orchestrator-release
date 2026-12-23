@@ -10,6 +10,7 @@ import {
 import type { ReviewChange } from "@/src/contracts/run-workspace-schemas";
 import { planNextHandoffTransition } from "@/src/modules/execution-pool";
 import { createHandoffDriverService, createHandoffSqliteRepo } from "@/src/modules/execution-pool/server";
+import { complete } from "./fixtures/forms";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -69,6 +70,7 @@ const red = (tree: string, blocker: string): Check => ({ stageKey }) =>
 
 interface Start {
   kind: string;
+  environmentId: string | undefined;
   threadId: string;
   threadKey: string;
   prompt: string;
@@ -95,14 +97,15 @@ function setUp(checks: Check[], overrides: Partial<HandoffPipelineRecord> = {}) 
   const calls: CheckInput[] = [];
   let ended = 0;
   const failing = new Set<string>();
+  const reading = { ready: true };
   const newDriver = () => createHandoffDriverService({
     handoffRepo: repo,
     executionPoolService: {
-      spawnRoleThread: async ({ role, modelRole, threadKey, prompt }) => {
+      spawnRoleThread: async ({ role, modelRole, threadKey, prompt, environmentId }) => {
         const kind = String(modelRole);
         if (failing.has(kind)) throw new Error("BB did not start " + kind);
         const threadId = "thr-" + String(starts.length + 1);
-        starts.push({ kind, threadId, threadKey: String(threadKey), prompt, checksEnded: ended });
+        starts.push({ kind, environmentId, threadId, threadKey: String(threadKey), prompt, checksEnded: ended });
         events.push("start " + kind);
         return { ok: true, role, threadId, reused: false, policyEnforcement: "stock-advisory", via: "stock-sqlite-key" };
       },
@@ -123,6 +126,8 @@ function setUp(checks: Check[], overrides: Partial<HandoffPipelineRecord> = {}) 
       events.push("check ended");
       return result;
     },
+    openReadingCopy: async ({ reviewChange }) => reading.ready
+      ? { environmentId: "env-reading", worktreePath: "/copies/run-reading", workspacePath: "/copies/run-reading", tree: reviewChange!.tree } : null,
     restoreReviewedFiles: async (_pipeline, tree) => {
       events.push("restore " + tree.slice(0, 1));
       return { files: [], savedAs: null };
@@ -137,12 +142,12 @@ function setUp(checks: Check[], overrides: Partial<HandoffPipelineRecord> = {}) 
     providerId: null, model: null, waveIndex: 0, nodeId: "K1",
   });
   const handIn = async (threadId: string, form: object): Promise<void> => {
-    expect(driver.submitStageResult(threadId, { status: "pass", summary: "Done.", ...form })).toMatchObject({ ok: true });
+    expect(driver.submitStageResult(threadId, complete(repo, threadId, { status: "pass", summary: "Done.", ...form }))).toMatchObject({ ok: true });
     await driver.handleThreadIdle({ threadId, lastAssistantText: "Done." });
   };
   const latest = (kind: string): Start => starts.filter((start) => start.kind === kind).at(-1)!;
   return {
-    starts, events, calls, repo, handIn, latest, failing,
+    starts, events, calls, repo, handIn, latest, failing, reading,
     pipeline: () => repo.getPipelineById(pipelineId)!,
     records: () => repo.listStageThreads(pipelineId),
     reviewers: () => starts.filter(({ kind }) => kind.endsWith("-critic")).map(({ kind }) => kind),
@@ -159,6 +164,29 @@ function setUp(checks: Check[], overrides: Partial<HandoffPipelineRecord> = {}) 
 const FINDING = { findings: [{ problem: "src/K1.ts:4 loses the last line", scenario: "saving a file loses text", effect: "ordinary_use" }] };
 
 describe("reviewers beside the checks", () => {
+  it("read in a folder of their own, and only the run's copy is left when there is none", async () => {
+    const env = setUp([checksOn(FIRST, green(FIRST))]);
+    await env.coderDone();
+    expect(env.starts.map(({ environmentId }) => environmentId)).toEqual(["env-reading", "env-reading"]);
+    for (const { prompt } of env.starts) {
+      expect(prompt).toContain("/copies/run-reading/" + changeOf(FIRST).patchPath);
+      // Without the other folder's name nobody can write there by its path.
+      expect(prompt.replaceAll("/copies/run-reading", "")).not.toContain("/copies/run");
+    }
+    const without = setUp([checksOn(FIRST, green(FIRST))]);
+    without.reading.ready = false;
+    await without.coderDone();
+    expect(without.starts.map(({ environmentId }) => environmentId)).toEqual([undefined, undefined]);
+    expect(without.starts[0]!.prompt).toContain("/copies/run/" + changeOf(FIRST).patchPath);
+  });
+
+  it("keep that folder also beside one that has to start the product and needs the run's copy for it", async () => {
+    const env = setUp([checksOn(FIRST, green(FIRST))], { routePlan: { version: 1, size: "normal", researchRays: [], reviewers: ["code-critic", "visual-critic"], riskZones: [] } } as never);
+    await env.coderDone();
+    expect(Object.fromEntries(env.starts.map(({ kind, environmentId }) => [kind, environmentId]))).toEqual({ "code-critic": "env-reading", "visual-critic": undefined });
+    expect(env.starts.find(({ kind }) => kind === "visual-critic")!.prompt).toContain("/copies/run/" + changeOf(FIRST).patchPath);
+  });
+
   it("read the change while the checks still run, and are not asked again when these pass", async () => {
     const gate = deferred<void>();
     const env = setUp([checksOn(FIRST, async (input) => { await gate.promise; return green(FIRST)(input); })]);

@@ -289,7 +289,7 @@ function expectRegimeCycle(
 }
 
 describe("m7 sleep-distiller composed server and host end-to-end", () => {
-  it("boots with 64 append-only migrations, 14 tools, 50 RPCs, 28 host methods, and a SQLite-free host bundle", async () => {
+  it("boots with every migration, the tools and calls of the night review, and a SQLite-free host bundle", async () => {
     const env = createComposedEnv();
     try {
       const database = env.host.bb.storage.database();
@@ -316,7 +316,6 @@ describe("m7 sleep-distiller composed server and host end-to-end", () => {
         "distiller_regime_runs",
       ]));
 
-      expect(ALL_PLUGIN_TOOL_NAMES).toHaveLength(26);
       expect(env.host.harness.inspection.registrations.agentTools.map(tool => tool.name).sort()).toEqual([
         ...ALL_PLUGIN_TOOL_NAMES, STAGE_RESULT_TOOL_NAME,
       ].sort());
@@ -332,7 +331,6 @@ describe("m7 sleep-distiller composed server and host end-to-end", () => {
         "distillerGetOverview",
       ]));
       expect(Object.keys(hostContract)).toEqual(expect.arrayContaining([
-        "readEvolveBlockSkill",
         "writeEvolveBlockSkill",
         "computeIdentityManifestSha",
       ]));

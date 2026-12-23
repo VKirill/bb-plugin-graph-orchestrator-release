@@ -11,6 +11,7 @@ import type { ThreadCompletionSnapshot } from "@/src/modules/core-bridge/server"
 import {
   cardProblems,
   cardsToWaveTasks,
+  endsInText,
   type HandoffPlannerAction,
   INFRASTRUCTURE_WAIT_TIMEOUT_MS,
   MAX_STAGE_PROMPT_CHARS,
@@ -75,19 +76,6 @@ export function boundedPrompt(value: string, maxChars = MAX_STAGE_PROMPT_CHARS):
 
 export function normalizeError(error: unknown): string {
   return error instanceof Error && error.message !== "" ? error.message : String(error);
-}
-
-export function evidencePreservingReportSummary(reportText: string, verdictSummary: string | null): string | null {
-  const evidence = reportText.trim();
-  if (evidence === "") {
-    return verdictSummary;
-  }
-  if (verdictSummary === null || verdictSummary.trim() === "") {
-    return evidence;
-  }
-  return evidence.includes(verdictSummary)
-    ? evidence
-    : evidence + "\nStructured summary: " + verdictSummary;
 }
 
 export function isTerminalPipeline(pipeline: HandoffPipelineRecord): boolean {
@@ -230,7 +218,7 @@ export function refuseCards(input: HandoffStartPipelineInput): { reasonCode: str
   if (input.waveTasks !== undefined && input.waveTasks.length > 0) {
     return { reasonCode: "cards_or_wave_tasks", message: "Send either cards or waveTasks, not both. Nothing was started." };
   }
-  if (input.routeKind === "research" || input.workType === "content-post") {
+  if (endsInText(input.routeKind, input.workType)) {
     return {
       reasonCode: "cards_not_for_this_route",
       message: "Research and posts are not split into cards. Leave cards out and describe the task in goal. Nothing was started.",

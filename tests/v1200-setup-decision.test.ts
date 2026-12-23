@@ -1,0 +1,157 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { architectureRulesSchema } from "@/src/contracts/architecture-schemas";
+import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
+import { checkArchitectureOnHost } from "@/src/modules/execution-pool/server/host";
+import { createPmRoomService, DEFAULT_ORCHESTRATOR_SETTINGS, type PmHostCaller } from "@/src/modules/pm-room/server";
+import { inspectProjectRulesOnHost, inspectRepoGroundingOnHost, writePmPlanningArtifactsOnHost } from "@/src/modules/pm-room/server/host";
+
+let root: string;
+const write = (file: string, text: string): void => {
+  mkdirSync(dirname(join(root, file)), { recursive: true });
+  writeFileSync(join(root, file), text);
+};
+const read = (file: string): string => readFileSync(join(root, file), "utf8");
+const git = (...args: string[]): string => execFileSync("git", args, { cwd: root, stdio: "pipe" }).toString();
+
+beforeEach(() => {
+  root = realpathSync(mkdtempSync(join(tmpdir(), "go-")));
+  git("init", "-q", "-b", "main");
+  git("config", "user.email", "invented@example.invalid");
+  git("config", "user.name", "Invented");
+  write("src/models/a.ts", 'import { b } from "../services/b";\n');
+  write("src/services/b.ts", "export const b = 1;\n");
+  git("add", "-A");
+  git("commit", "-q", "-m", "init");
+});
+afterEach(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+
+const rules = architectureRulesSchema.parse({ areas: [{ name: "models", files: ["src/models/**"], mayImport: [] }, { name: "services", files: ["src/services/**"], mayImport: ["models"] }] });
+const decision = (choice: string) => ({ choice, because: "Orders and billing change apart", cost: "One more folder per area", rejected: ["Microservices: one owner, one release"], reconsiderWhen: "A part has to be released on its own" });
+
+/** What somebody else does while the setup looks at the imports. */
+let checkMeanwhile = (): void => undefined;
+afterEach(() => { checkMeanwhile = () => undefined; });
+
+function setup() {
+  const kvSet = vi.fn(async () => undefined);
+  const service = createPmRoomService({
+    pmSqliteRepo: {} as never, codeIntelRepo: {} as never, nowFn: () => 1_700_000_000_000,
+    memoryHubService: { syncProjectWiki: async () => ({}) } as never,
+    settingsService: { getSettings: async () => DEFAULT_ORCHESTRATOR_SETTINGS } as never,
+    coreBridgeService: { kvSet, kvGet: async () => undefined, publishRealtime: () => undefined } as unknown as CoreBridgeService,
+    callHost: { inspectRepoGrounding: inspectRepoGroundingOnHost, inspectProjectRules: inspectProjectRulesOnHost, writePmPlanningArtifacts: writePmPlanningArtifactsOnHost } as unknown as PmHostCaller,
+    checkArchitecture: async (input) => { checkMeanwhile(); return checkArchitectureOnHost(input); },
+  });
+  const ask = (extra: object) => service.onboardProject({ projectId: "P", workspaceRoot: root, hostId: "h", primaryGoal: "Sell tickets", ...extra } as Parameters<typeof service.onboardProject>[0]);
+  return { ask, kvSet };
+}
+
+describe("the architecture a project strives for", () => {
+  it("is looked at first: nothing is written, and the rules say how many places break them today", async () => {
+    const { ask, kvSet } = setup();
+    const seen = await ask({ preview: true, architecture: { rules, decision: decision("Layered") } });
+    expect(seen).toMatchObject({ preview: true, architecture: { state: "checked", count: 1, added: [{ file: "src/models/a.ts", rule: "models must not import services; it may import no other area" }] } });
+    expect(seen.writtenFiles).toEqual(expect.arrayContaining([".orchestrator/architecture.json", ".orchestrator/wiki/DECISIONS/ADR-0001-architecture.md"]));
+    expect(existsSync(join(root, ".orchestrator"))).toBe(false);
+    expect(kvSet).not.toHaveBeenCalled();
+  });
+
+  it("is written with its reason, and a later choice replaces it without losing the first", async () => {
+    const { ask } = setup();
+    write(".ai-factory/ARCHITECTURE.md", "# Architecture: Layered Architecture\n");
+    const first = await ask({ architecture: { rules, decision: decision("Layered") } });
+    expect(first.passport.structure).toEqual({ name: "Layered Architecture", file: ".ai-factory/ARCHITECTURE.md" });
+    expect(JSON.parse(read(".orchestrator/architecture.json"))).toEqual(rules);
+    expect(await checkArchitectureOnHost({ workspacePath: root })).toMatchObject({ state: "checked", count: 1 });
+    const record = read(".orchestrator/wiki/DECISIONS/ADR-0001-architecture.md");
+    for (const part of ["- Status: accepted", "Layered", "Orders and billing change apart", "One more folder per area", "- Microservices: one owner", "A part has to be released"]) expect(record).toContain(part);
+
+    await ask({ architecture: { rules, decision: decision("Structured Modules") } });
+    expect(read(".orchestrator/wiki/DECISIONS/ADR-0001-architecture.md")).toContain("- Status: superseded by ADR-0002");
+    expect(read(".orchestrator/wiki/DECISIONS/ADR-0002-architecture.md")).toContain("Structured Modules");
+  });
+
+  it.each([["a folder git has just begun with", true], ["a folder without git", false]])("is agreed before there is any code: %s", async (_name, hasGit) => {
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+    mkdirSync(root);
+    if (hasGit) git("init", "-q");
+    const { ask } = setup();
+    expect((await ask({ preview: true, architecture: { rules, decision: decision("Layered") } })).architecture).toMatchObject({ state: "none", count: 0 });
+    expect((await ask({ architecture: { rules, decision: decision("Layered") } })).writtenFiles).toContain(".orchestrator/architecture.json");
+  });
+
+  it("can be looked at with its rules alone, but is written only with the decision", async () => {
+    const { ask } = setup();
+    const seen = await ask({ preview: true, architecture: { rules } });
+    expect(seen.architecture).toMatchObject({ state: "checked", count: 1 });
+    // The owner is told every file, also those that come with the consent.
+    expect(seen.writtenFiles).toEqual(expect.arrayContaining([".orchestrator/wiki/DECISIONS/ADR-0001-architecture.md", ".orchestrator/for-owner.json"]));
+    await expect(ask({ architecture: { rules } })).rejects.toThrow(/what the owner chose/);
+    expect(existsSync(join(root, ".orchestrator"))).toBe(false);
+  });
+
+  it("leaves a page somebody wrote, and says so the same before and after the description is there", async () => {
+    const { ask } = setup();
+    const page = "# Architecture\n\nWritten by the owner.\n";
+    write(".orchestrator/wiki/ARCHITECTURE.md", page);
+    const input = { architecture: { rules, decision: decision("Layered") } };
+    const promised = await ask({ preview: true, ...input });
+    write(".ai-factory/ARCHITECTURE.md", "# Architecture: Layered\n");
+    const done = await ask(input);
+    for (const answer of [promised, done]) {
+      expect(answer.keptFiles).toContain(".orchestrator/wiki/ARCHITECTURE.md");
+      expect(answer.notApplied.join()).toContain("Offer to keep only a link to .ai-factory/ARCHITECTURE.md");
+    }
+    expect(read(".orchestrator/wiki/ARCHITECTURE.md")).toBe(page);
+  });
+
+  it.each([true, false])("does not undo a rule that somebody added meanwhile (rules were there: %s)", async (wereThere) => {
+    if (wereThere) write(".orchestrator/architecture.json", JSON.stringify(rules));
+    const { ask } = setup();
+    const added = JSON.stringify({ areas: [...rules.areas, { name: "admin", files: ["src/admin/**"], mayImport: [] }] });
+    checkMeanwhile = () => write(".orchestrator/architecture.json", added);
+    await expect(ask({ architecture: { rules, decision: decision("Layered") } })).rejects.toThrow(/changed during the setup/);
+    expect(read(".orchestrator/architecture.json")).toBe(added);
+  });
+
+  it("links to where AI Factory keeps its notes in this project", async () => {
+    write(".ai-factory/config.yaml", "paths:\n  architecture: docs/structure.md\n  roadmap: docs/plan.md\n");
+    write("docs/structure.md", "# Architecture: Layered\n");
+    write("docs/plan.md", "## Milestones\n\n- [ ] Shop\n");
+    const { passport } = await setup().ask({ architecture: { rules, decision: decision("Layered") }, initialMilestones: ["Blog"] });
+    expect(passport.structure?.file).toBe("docs/structure.md");
+    expect(passport.roadmapMilestones.map(({ title }) => title)).toEqual(["Shop", "Blog"]);
+    expect(read(".orchestrator/wiki/ARCHITECTURE.md")).toContain("](../../docs/structure.md)");
+    expect(read(".orchestrator/wiki/ROADMAP.md")).toContain("](../../docs/plan.md)");
+    expect(read(".orchestrator/wiki/DECISIONS/ADR-0001-architecture.md")).toContain("](../../../docs/structure.md)");
+  });
+
+  it("keeps the words the owner agreed to, and a second setup replaces them", async () => {
+    const { ask } = setup();
+    const forOwner = (goal: string) => ({ goal, noGos: ["Не удалять заказы."], architecture: "У каждого дела своя папка." });
+    expect((await ask({ preview: true, forOwner: forOwner("Продавать билеты.") })).writtenFiles).toContain(".orchestrator/for-owner.json");
+    expect((await ask({ forOwner: forOwner("Продавать билеты.") })).passport.forOwner).toEqual(forOwner("Продавать билеты."));
+    expect((await ask({ forOwner: forOwner("Продавать билеты и мерч.") })).passport.forOwner?.goal).toBe("Продавать билеты и мерч.");
+    expect((await ask({})).passport.forOwner?.goal).toBe("Продавать билеты и мерч.");
+    // The product map is kept, so the owner must not read what it does not say.
+    const refused = await ask({ noGos: ["Never delete orders"], forOwner: forOwner("Не терять заказы.") });
+    expect(refused.passport.forOwner?.goal).toBe("Продавать билеты и мерч.");
+    expect(refused.writtenFiles).not.toContain(".orchestrator/for-owner.json");
+    expect(refused.notApplied).toEqual([expect.stringContaining("noGo: Never delete orders"), expect.stringContaining("forOwner: not written")]);
+    write(".orchestrator/for-owner.json", "{ broken");
+    expect((await ask({})).passport.forOwner).toBeNull();
+  });
+
+  it("is recorded only when somebody decided it", async () => {
+    const { ask } = setup();
+    const { writtenFiles, architecture } = await ask({});
+    expect(writtenFiles.filter((file) => /DECISIONS|architecture\.json/.test(file))).toEqual([]);
+    expect(architecture).toBeNull();
+    expect(read(".orchestrator/wiki/ARCHITECTURE.md")).toContain("Nobody has described yet how the code is laid out.");
+  });
+});

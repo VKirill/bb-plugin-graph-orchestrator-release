@@ -174,3 +174,31 @@ export function describeAgentsFile(rules: InspectProjectRulesHostOutput | null):
     ].join(" "),
   };
 }
+
+/** For a project that has no rules yet. The No-Gos of the setup are the only ones the owner gave. */
+export function buildDefaultProjectRulesMarkdown(input: {
+  productTitle: string;
+  detectedStacks: readonly string[];
+  noGos: readonly string[];
+  targetArchitecture?: string | null;
+}): string {
+  const stackLine = input.detectedStacks.length > 0 ? input.detectedStacks.join(", ") : "unspecified";
+  const archLine = input.targetArchitecture ?? "preserve existing module boundaries";
+  const noGoLines = input.noGos.length > 0
+    ? input.noGos.map((item) => `- NEVER: ${item}`)
+    : ["- NEVER commit secrets, API keys, or unverified speculative changes."];
+
+  return [
+    `# Project Engineering Rules — ${input.productTitle}`,
+    "",
+    `> Standing project-local rules loaded automatically before every Graph Orchestrator stage.`,
+    `> Detected stack: \`${stackLine}\` · Target architecture: \`${archLine}\`.`,
+    "",
+    "## Standing Boundaries",
+    "",
+    ...noGoLines,
+    "- Keep all system docs (AGENTS.md, .orchestrator/wiki/*, .orchestrator/patches/*, .agents/skills/*, specs, ADRs) and code comments in concise English to minimize token spend; reply to the owner in their configured chat language.",
+    "- Keep project-specific skills inside `.agents/skills/` of this repository, never in the global BB hub.",
+    "",
+  ].join("\n");
+}

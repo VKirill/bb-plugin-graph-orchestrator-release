@@ -4,6 +4,7 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { checksOf } from "@/tests/fixtures/project-checks";
 import registerPluginServer from "@/server";
 import { runZeroLeakWorkerHostInputSchema } from "@/src/contracts/execution-schemas";
 import {
@@ -34,10 +35,10 @@ describe("v1.9.0 Stage-0 workspace evidence and timeout reruns", () => {
       workspaceRoot: "/repo/worktree",
       hostId: "host_test",
       workspaceSource: "environment-worktree",
-      readPackageJsonRaw: async () => packageJsonWithScripts({
+      findChecks: async () => checksOf(packageJsonWithScripts({
         typecheck: "tsc --noEmit",
         test: "vitest run",
-      }),
+      })),
       runCommand: async ({ argv }) => {
         const cmd = argv.join(" ");
         if (cmd === "git merge-base HEAD main") return commandResult({ stdoutSnippet: "d4e5f67" });
@@ -67,7 +68,7 @@ describe("v1.9.0 Stage-0 workspace evidence and timeout reruns", () => {
       workspaceRoot: "/repo/worktree",
       hostId: "host_test",
       workspaceSource: "environment-worktree",
-      readPackageJsonRaw: async () => packageJsonWithScripts({ test: "vitest run" }),
+      findChecks: async () => checksOf(packageJsonWithScripts({ test: "vitest run" })),
       runCommand: async (input) => {
         const cmd = input.argv.join(" ");
         if (cmd === "git merge-base HEAD main") return commandResult({ stdoutSnippet: "d4e5f67" });
@@ -99,7 +100,7 @@ describe("v1.9.0 Stage-0 workspace evidence and timeout reruns", () => {
       workspaceRoot: "/repo/worktree",
       hostId: "host_test",
       workspaceSource: "environment-worktree",
-      readPackageJsonRaw: async () => packageJsonWithScripts({ test: "vitest run" }),
+      findChecks: async () => checksOf(packageJsonWithScripts({ test: "vitest run" })),
       runCommand: async ({ argv }) => {
         const cmd = argv.join(" ");
         if (cmd === "npm test") {
@@ -122,7 +123,7 @@ describe("v1.9.0 Stage-0 workspace evidence and timeout reruns", () => {
       workspaceRoot: "/repo/worktree",
       hostId: "host_test",
       workspaceSource: "environment-worktree",
-      readPackageJsonRaw: async () => packageJsonWithScripts({ test: "vitest run" }),
+      findChecks: async () => checksOf(packageJsonWithScripts({ test: "vitest run" })),
       runCommand: async ({ argv }) => {
         const cmd = argv.join(" ");
         if (cmd === "npm test") {
@@ -146,7 +147,7 @@ describe("v1.9.0 Stage-0 workspace evidence and timeout reruns", () => {
       workspaceRoot: "/legacy/pipeline-root",
       hostId: "host_test",
       workspaceSource: "pipeline-workspace-fallback",
-      readPackageJsonRaw: async () => null,
+      findChecks: async () => checksOf(null),
       runCommand: async ({ argv }) => {
         if (argv.join(" ") === "git rev-parse --short HEAD") {
           return commandResult({ stdoutSnippet: "def5678\n" });
@@ -241,12 +242,14 @@ describe("v1.9.0 Stage-0 workspace evidence and timeout reruns", () => {
                 roadmapMarkdown: null,
                 ideasMarkdown: null,
                 rulesMarkdown: null,
-                projectLocalSkills: [],
                 packageJsonRaw: packageJsonWithScripts({ typecheck: "tsc --noEmit" }),
                 aiFactoryDescriptionMarkdown: null,
                 aiFactoryArchitectureMarkdown: null,
                 aiFactoryRoadmapMarkdown: null,
               };
+            }
+            if (method === "inspectProjectChecks") {
+              return { isUnderGit: true, hasCommits: true, ...checksOf(packageJsonWithScripts({ typecheck: "tsc --noEmit" })) };
             }
             if (method === "runZeroLeakWorker") {
               const workerInput = input as {

@@ -24,7 +24,6 @@ import {
   type PreparedRunWorkspace,
 } from "@/src/modules/execution-pool/server";
 import { runWorkspaceSchema } from "@/src/contracts/run-workspace-schemas";
-import { DEFAULT_INVERSION_CRITICS, inferReviewModelFamily } from "@/src/modules/review-gate";
 
 function makePipeline(overrides: Partial<HandoffPipelineRecord> = {}): HandoffPipelineRecord {
   const now = 1_700_000_000_000;
@@ -350,8 +349,6 @@ describe("v1.5.0 autonomy, trust, review filtering, transient retries, and Opus 
       knownPaths: decision.knownPaths ?? [], riskTags: decision.signals.highRiskHits, riskZones: [], researchRays: [],
     })?.reviewers).toEqual(["code-critic", "security-critic"]);
 
-    expect(DEFAULT_INVERSION_CRITICS.some((c) => c.model === "claude-opus-5-6" && c.family === "anthropic")).toBe(true);
-    expect(inferReviewModelFamily("claude-opus-5-6")).toBe("anthropic");
   });
 
   it.each(["host_target", null])("asks the project for its machine when the chat belongs to another one, and finds %s", async (projectHost) => {

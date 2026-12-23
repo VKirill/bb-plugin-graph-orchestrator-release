@@ -1,6 +1,9 @@
 // Pure v1.6.0 models: Finding Decision Ledger IDs (Aviator), CI failure classifier (Sonar Gitar),
 // Earned Autonomy Track Record (Anthropic Machine Trust), and Friction Log parser (Kent C. Dodds).
 
+import type { HandoffStage, HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
+import { namesUncheckedParts } from "./stage0-checks";
+
 export type Stage0FailureKind = "infra_ci" | "flaky_test" | "code_regression";
 
 export type FindingDisposition = "accepted_risk" | "deferred" | "resolved" | "suppressed";
@@ -32,9 +35,12 @@ export interface AutonomyEnvelopeEvaluation {
 export const ENVIRONMENT_BLOCKER_PREFIX = "[environment] ";
 export const CAUSED_BY_CHANGE_BLOCKER_PREFIX = "[caused-by-change] ";
 
+/** Stands in the line of a check that gave no answer when the owner has let the run go on without it. */
+export const OWNER_ACCEPTED_CHECK = "accepted-by-owner";
+
 /** The machine itself: nothing an agent changes in the project repairs it. */
 const MACHINE_FAULT_RE =
-  /could not read package\.json on host|secret scan could not run|ENOSPC|ENOMEM|stage0_unavailable/i;
+  /could not read (?:package\.json|the project's checks) on host|secret scan could not run|ENOSPC|ENOMEM|stage0_unavailable/i;
 
 /** A blocker that quotes the output of a project check: a failing test can name any of these faults. */
 const PROJECT_CHECK_BLOCKER_RE = /^(?:\[infra-ci\] )?Stage-0 [^\n]{1,80}? (?:failed \(exit|timed out after) /;
@@ -127,6 +133,22 @@ export function computeFindingId(labelledBlocker: string): string {
   return "fnd_" + fnv1aHex(canonical);
 }
 
+/** Something the owner took as it is. A reviewer names it by its number, so nobody has to recognise it by its words. */
+export interface AcceptedFinding {
+  /** For example A17. It stays the same as long as the decision is kept. */
+  number: string;
+  findingId: string;
+  text: string;
+}
+
+const NAMED_FILE = /[\w@./-]+\.[a-z0-9]{1,8}\b/gi;
+
+/** The accepted findings that name one of these files. */
+export function acceptedOnFiles(accepted: readonly AcceptedFinding[], paths: readonly string[]): AcceptedFinding[] {
+  return accepted.filter(({ text }) => (text.match(NAMED_FILE) ?? []).some((named) =>
+    paths.some((path) => path === named || path.endsWith("/" + named))));
+}
+
 export function filterAcceptedFindings(
   blockers: readonly string[],
   acceptedIds: ReadonlySet<string> | undefined,
@@ -217,4 +239,20 @@ export function extractHandoffFrictionEntries(assistantText: string | null | und
     }
   }
   return [raw.slice(0, 300)];
+}
+
+const DECIDING_STAGES: ReadonlySet<HandoffStage> = new Set([
+  "plan_critic", "stage0_verify", "review_fanout", "merge_judge", "content_voice_review", "content_ai_detect",
+]);
+
+/**
+ * How a finished run counts for trust. Only work that everybody passed earns it; what the owner took although somebody
+ * had not passed it says something about the owner, not about the work.
+ */
+export function outcomeOfFinishedRun(
+  stageThreads: ReadonlyArray<Pick<HandoffStageThreadRecord, "stage" | "modelRole" | "status" | "verdict" | "summary">>,
+): Extract<AutonomyRunOutcome, "clean_pass" | "human_override"> {
+  const last = new Map(stageThreads.filter(({ stage }) => DECIDING_STAGES.has(stage)).map((record) => [record.stage + " " + record.modelRole, record]));
+  return [...last.values()].every(({ stage, status, verdict, summary }) =>
+    status === "completed" && verdict === "pass" && !(stage === "stage0_verify" && namesUncheckedParts(summary))) ? "clean_pass" : "human_override";
 }

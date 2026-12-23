@@ -584,7 +584,7 @@ describe("own working copy of a run", () => {
     const run = await create();
     write(run.workspacePath!, "src/work.txt", "work\n");
     expect(await removeRunWorkspaceOnHost({ repoRoot: root, worktreePath: run.worktreePath!, discard: true }))
-      .toEqual({ removed: false, reason: "only a copy of the starting code can be discarded" });
+      .toEqual({ removed: false, reason: "only a copy of the starting code or of the files under review can be discarded" });
     expect(read(run.workspacePath!, "src/work.txt")).toBe("work\n");
 
     const base = await create({
@@ -595,6 +595,16 @@ describe("own working copy of a run", () => {
       .toEqual({ removed: true, reason: null });
     expect(existsSync(base.worktreePath!)).toBe(false);
     expect(git("branch", "--list", "graph-orchestrator/*")).toBe("");
+  });
+
+  it("does not call a copy removed that git still knows", async () => {
+    const { root, git, create } = makeRepo();
+    const run = await create();
+    git("worktree", "lock", run.worktreePath!);
+    renameSync(run.worktreePath!, join(tempFolder("away"), "copy"));
+    expect(await removeRunWorkspaceOnHost({ repoRoot: root, worktreePath: run.worktreePath! })).toMatchObject({ removed: false });
+    git("worktree", "unlock", run.worktreePath!);
+    expect(await removeRunWorkspaceOnHost({ repoRoot: root, worktreePath: run.worktreePath! })).toEqual({ removed: true, reason: null });
   });
 
   it("never removes a folder the orchestrator did not create", async () => {

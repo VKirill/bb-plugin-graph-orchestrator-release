@@ -1,11 +1,15 @@
-/** What the buttons "connect" and "audit" write into the chat. */
-const RULES_FILE_STEP =
-  "AGENTS.md сам не создавай и не правь: покажи мне черновик или список правок простыми словами и дождись моего «да».";
-
-export const PROJECT_AUDIT_PROMPT =
-  "Проведи аудит этого проекта через Graph Orchestrator: проверь AGENTS.md, .ai-factory/, package.json и структуру кода, исправь устаревшее в .orchestrator/wiki/ на лаконичном английском. " +
-  RULES_FILE_STEP + " Затем ответь мне на русском с главным риском и следующим шагом.";
+/** What the setup buttons write into the chat. The way itself is in skills/graph-project-setup. */
+const SKILL = "по навыку graph-project-setup";
 
 export const PROJECT_CONNECT_PROMPT =
-  "Подключи этот проект к Graph Orchestrator. Сначала изучи структуру репозитория, команды сборки и тестов, существующий AGENTS.md и .ai-factory/. Системную документацию (.orchestrator/wiki/*, primaryGoal, noGos, initialMilestones, RULES.md, локальные навыки в .agents/skills/) пиши на лаконичном английском. " +
-  RULES_FILE_STEP + " Мне в чат отвечай на русском.";
+  `Подключи этот проект к Graph Orchestrator ${SKILL}. Изучи его сам и задай не больше двух вопросов, карточкой с вариантами ответа. ` +
+  "Потом покажи одну сводку простыми словами: цель, запреты, к какому устройству кода стремимся и почему, что проверяется само. " +
+  "Согласие спроси такой же карточкой и до моего ответа ничего не записывай.";
+
+export const PROJECT_AUDIT_PROMPT =
+  `Проверь настройку этого проекта в Graph Orchestrator ${SKILL}. Скажи простыми словами, что устарело, чего не хватает ` +
+  "и сколько мест в коде не подходит под выбранную схему. Что исправлять, спроси карточкой с вариантами и до ответа ничего не меняй.";
+
+export const PROJECT_ALIGN_PROMPT =
+  `Помоги привести старый код этого проекта к выбранной схеме ${SKILL}. Предложи не больше трёх частей кода, с которых стоит начать, ` +
+  "и скажи про каждую: что станет проще и что может сломаться. Дай мне выбрать на карточке и начинай только с выбранной.";

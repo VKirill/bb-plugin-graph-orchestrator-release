@@ -274,7 +274,7 @@ describe("who answers for the goal", () => {
       files: [{ path: "src/login.css", added: 1, deleted: 0, omitted: false }],
     };
     const { threads } = plan(run({ routeKind: "fix", workType: "frontend-design", reviewChange: change }, ["security-critic", "visual-critic"]), [checks("r0")]);
-    const answers = threads.filter((thread) => thread.prompt.includes("answer each one by its number")).map((thread) => thread.modelRole);
+    const answers = threads.filter((thread) => thread.prompt.includes("Answer each number under Points that must be true in the field points")).map((thread) => thread.modelRole);
     expect(answers).toEqual(["visual-critic"]);
   });
 });

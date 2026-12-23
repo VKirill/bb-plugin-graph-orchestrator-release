@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { plateauOverPromotionGuardSchema } from "@/src/contracts/distiller-schemas";
+import { SEAMS_OF_REGIME, plateauOverPromotionGuardSchema } from "@/src/contracts/distiller-schemas";
 import type {
   CandidateStatus,
   DistillerFailureRegime,
@@ -12,14 +12,7 @@ import type {
   RepairSeamKind,
 } from "@/src/contracts/distiller-schemas";
 
-export const REGIME_TO_SEAMS: Readonly<Record<DistillerFailureRegime, readonly RepairSeamKind[]>> = {
-  skill_gap: ["evolve_block_skill"],
-  prompt_ambiguity: ["evolve_block_skill"],
-  context_crowding: ["context_packer_rule"],
-  judge_wrong: ["critic_rubric"],
-  rubric_wrong: ["critic_rubric"],
-  env_wall: [],
-};
+export const REGIME_TO_SEAMS = SEAMS_OF_REGIME;
 
 export const ALL_FAILURE_REGIMES: readonly DistillerFailureRegime[] = [
   "skill_gap",
@@ -48,6 +41,7 @@ export function createEmptyRegimeHistogram(): DistillerRegimeHistogram {
 export interface ClassifyFailureRegimeInput {
   sourceKind: DistillerSourceKind;
   failureSignature?: string;
+  defectCategory?: string;
   summary: string;
   explicitRegime?: DistillerFailureRegime;
 }
@@ -63,7 +57,7 @@ export function classifyFailureRegime(input: ClassifyFailureRegimeInput): Distil
     return input.explicitRegime;
   }
 
-  const combined = `${input.failureSignature ?? ""} ${input.summary}`.toLowerCase();
+  const combined = `${input.failureSignature ?? ""} ${input.defectCategory ?? ""} ${input.summary}`.toLowerCase();
   if (ENV_WALL_PATTERN.test(combined)) {
     return "env_wall";
   }
@@ -92,6 +86,9 @@ export function computeSixHourDedupeKey(params: {
   projectId: string;
   routeKind: string;
   regime: DistillerFailureRegime;
+  /** A finished run and a returned review are two events, also when they are told in the same words. */
+  sourceKind: DistillerSourceKind;
+  /** What makes this defect this one, never only its kind. */
   signature: string;
   timestampMs: number;
 }): string {
@@ -100,7 +97,8 @@ export function computeSixHourDedupeKey(params: {
     params.projectId.trim(),
     params.routeKind.trim(),
     params.regime,
-    params.signature.trim().toLowerCase(),
+    params.sourceKind,
+    params.signature.replace(/\s+/g, " ").trim().toLowerCase(),
     String(bucket),
   ].join("|")).digest("hex").slice(0, 24);
 }
@@ -152,8 +150,6 @@ export const DEFAULT_PLATEAU_OVER_PROMOTION_GUARD: PlateauOverPromotionGuard = {
   minMarginalGainDelta: 0.015,
   saturatedEvalThreshold: 0.98,
 };
-
-export const DEFAULT_PLATEAU_GUARD: PlateauOverPromotionGuard = DEFAULT_PLATEAU_OVER_PROMOTION_GUARD;
 
 export function tightenPlateauGuardOverride(
   override?: Partial<PlateauOverPromotionGuard>,

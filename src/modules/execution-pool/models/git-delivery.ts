@@ -6,10 +6,10 @@ import type {
   HandoffWorkType,
 } from "@/src/contracts/handoff-schemas";
 import type { GitDeliverySettings } from "@/src/contracts/pm-schemas";
+import { redactForProject } from "@/src/shared/redaction";
 import { joinRelated } from "./join-related";
 import { handoffOwnsPathsOverlap } from "./route-plan";
 import { pathRootsOf } from "./set-aside";
-import { redactForProject } from "./stage0-checks";
 
 export interface GitDeliveryReceipt {
   ok: boolean;
@@ -127,6 +127,11 @@ export function cardCommitsOf(
   return commits.length < 2 ? [] : commits;
 }
 
+/** Research and posts end in a text. Nothing of them is committed or sent. */
+export function endsInText(routeKind: HandoffRouteKind, workType: HandoffWorkType | undefined): boolean {
+  return routeKind === "research" || workType === "content-post";
+}
+
 export function shouldIsolateWorktree(
   routeKind: HandoffRouteKind,
   workType: HandoffWorkType | undefined,
@@ -135,13 +140,9 @@ export function shouldIsolateWorktree(
   if (policy === undefined || policy.worktreeIsolation !== "managed-worktree") {
     return false;
   }
-  if (routeKind === "research") {
-    return false;
-  }
-  if (workType === "content-post" || workType === "research-docs") {
-    return false;
-  }
-  return true;
+  // Asked before the plan exists, so it goes by what the route may write, not by what the request sounds like.
+  if (endsInText(routeKind, workType)) return false;
+  return workType !== "research-docs" || routeKind !== "docs";
 }
 
 export function shouldAutoCleanupWorktreeAfterDelivery(

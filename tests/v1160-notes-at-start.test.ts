@@ -5,6 +5,7 @@ import { handoffTaskCardSchema } from "@/src/contracts/handoff-schemas";
 import type { StageResultInput } from "@/src/contracts/stage-result-schemas";
 import { notesOnFiles, type RunNote } from "../src/modules/execution-pool/models/run-notes";
 import { createHandoffDriverService, createHandoffSqliteRepo } from "@/src/modules/execution-pool/server";
+import { complete } from "./fixtures/forms";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -49,7 +50,7 @@ function setup() {
   });
   async function handIn(value: StageResultInput) {
     const threadId = "thr-" + String(chats);
-    expect(driver.submitStageResult(threadId, value)).toMatchObject({ ok: true });
+    expect(driver.submitStageResult(threadId, complete(repo, threadId, value))).toMatchObject({ ok: true });
     await driver.handleThreadIdle({ threadId, lastAssistantText: "Handed in." });
   }
   const startWithCard = (runId: string, file: string, projectId = "proj-invented") => driver.startPipeline({
@@ -119,7 +120,7 @@ describe("the answer to a start with cards", () => {
     expect(withoutCards).toMatchObject({ ok: true });
     expect(withoutCards.message).not.toContain("Earlier reviews");
 
-    env.repo.listPipelines = () => { throw new Error("the database is busy"); };
+    env.repo.listLastFinishedRuns = () => { throw new Error("the database is busy"); };
     const unreadable = await env.startWithCard("run-broken", "src/a.ts");
     expect(unreadable).toMatchObject({ ok: true, reasonCode: "started" });
     expect(unreadable.message).toBe(plain.message);

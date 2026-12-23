@@ -1,3 +1,5 @@
+import type { CheckArchitectureHostInput, CheckArchitectureHostOutput } from "@/src/contracts/architecture-schemas";
+import { checkArchitectureOnHost } from "../repositories/architecture-host-repo";
 import type {
   ProbeWorkerProcessHostCallInput,
   ProbeWorkerProcessHostOutput,
@@ -25,9 +27,12 @@ import type {
   SplitCommitByCardsHostOutput,
   TakeOutTaskFilesHostInput,
   TakeOutTaskFilesHostOutput,
+  OpenReadingCopyHostInput,
+  OpenReadingCopyHostOutput,
   WriteRunPlanHostInput,
   WriteRunPlanHostOutput,
 } from "@/src/contracts/run-workspace-schemas";
+import type { InspectProjectChecksHostInput, InspectProjectChecksHostOutput } from "@/src/contracts/project-checks-schemas";
 import type { StructuredLogger } from "@/src/shared/logger";
 import {
   probeWorkerProcessOnHost,
@@ -42,8 +47,10 @@ import {
   addRunPassportOnHost,
   splitCommitByCardsOnHost,
   takeOutTaskFilesOnHost,
+  openReadingCopyOnHost,
   writeRunPlanOnHost,
 } from "../repositories/run-workspace-host-repo";
+import { inspectProjectChecksOnHost } from "../repositories/project-checks-host-repo";
 import { findRevertedRunsOnHost } from "../repositories/run-reverts-host-repo";
 import { readLivePageOnHost } from "../repositories/live-page-host-repo";
 
@@ -83,6 +90,12 @@ export interface ExecutionHostHandlers {
     input: WriteReviewChangeHostInput,
     context?: ExecutionHostHandlerContext,
   ): Promise<WriteReviewChangeHostOutput>;
+  checkArchitecture(input: CheckArchitectureHostInput, context?: ExecutionHostHandlerContext): Promise<CheckArchitectureHostOutput>;
+  inspectProjectChecks(input: InspectProjectChecksHostInput, context?: ExecutionHostHandlerContext): Promise<InspectProjectChecksHostOutput>;
+  openReadingCopy(
+    input: OpenReadingCopyHostInput,
+    context?: ExecutionHostHandlerContext,
+  ): Promise<OpenReadingCopyHostOutput>;
   writeRunPlan(
     input: WriteRunPlanHostInput,
     context?: ExecutionHostHandlerContext,
@@ -136,6 +149,15 @@ export function createExecutionHostHandlers(
     },
     async writeReviewChange(input, context) {
       return writeReviewChangeOnHost(input, { logger: options?.logger, signal: context?.signal });
+    },
+    async checkArchitecture(input, context) {
+      return checkArchitectureOnHost(input, { signal: context?.signal });
+    },
+    async inspectProjectChecks(input, context) {
+      return inspectProjectChecksOnHost(input, { signal: context?.signal });
+    },
+    async openReadingCopy(input, context) {
+      return openReadingCopyOnHost(input, { logger: options?.logger, signal: context?.signal });
     },
     async writeRunPlan(input, context) {
       return writeRunPlanOnHost(input, { logger: options?.logger, signal: context?.signal });

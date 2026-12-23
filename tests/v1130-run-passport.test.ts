@@ -274,7 +274,7 @@ async function makeRun(options: {
       return createGitDeliveryService({
         coreBridgeService: {},
         hostCaller: {
-          scanAddedSecrets: caller.scanAddedSecrets,
+          scanAddedSecrets: caller.scanAddedSecrets, inspectRunSource: caller.inspectRunSource,
           addRunPassport,
           runZeroLeakWorker: async (input, route) => onCommand?.(input.argv) === true
             ? {

@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { checksOf } from "@/tests/fixtures/project-checks";
 import type { HandoffPipelineRecord } from "@/src/contracts/handoff-schemas";
 import {
   runStage0DeterministicChecks,
@@ -81,7 +82,7 @@ describe("v1.9.0 bounded worker output", () => {
       workspaceRoot: "/repo/worktree",
       hostId: "host_test",
       workspaceSource: "environment-worktree",
-      readPackageJsonRaw: async () => null,
+      findChecks: async () => checksOf(null),
       scanSecrets: async () => ({
         findings: [],
         scanErrors: [],
@@ -158,6 +159,7 @@ describe("v1.9.0 bounded worker output", () => {
     const service = createGitDeliveryService({
       coreBridgeService: {},
       hostCaller: {
+        inspectRunSource: () => Promise.reject(new Error("no machine here")),
         runZeroLeakWorker: async ({ argv }) => {
           commands.push(argv.join(" "));
           const cut = truncated === "probe" || argv[1] === "status";

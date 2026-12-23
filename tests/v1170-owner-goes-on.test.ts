@@ -137,7 +137,8 @@ describe("the owner lets a stopped run go on", () => {
   });
 
   it("does not give a repaired task to a coder again", () => {
-    const waveTasks = [task("K1"), task("K2", 1, ["K1"]), task("K3", 2, ["K2"])];
+    // K3 needs only the repaired one. What builds on the stopped K2 waits for its repair, see v1180-planner-recovery.
+    const waveTasks = [task("K1"), task("K2", 1, ["K1"]), task("K3", 2, ["K1"])];
     const records = [
       coder("K1", { verdict: "fail", blockers: ["broken"] }), record("fixer", "fixer:r1", { nodeId: "K1", waveIndex: 0 }), coder("K2", { waveIndex: 1, ...ASKS }),
     ];
@@ -167,7 +168,9 @@ it("names what else a reviewer found beside its question", () => {
 });
 
 describe("a run that was not told where to work", () => {
-  const start = async (given: { workspaceRoot?: string; hostId?: string; environmentId?: string }, known: { workspacePath: string; hostId: string } | null) => {
+  const start = async (
+    given: { workspaceRoot?: string; hostId?: string; environmentId?: string }, known: { workspacePath: string; hostId: string } | null, chatProject = "proj-other",
+  ) => {
     const prepareRunWorkspace = vi.fn(async (_input: { sourcePath: string | null; hostId: string | null }) =>
       ({ kind: "refused" as const, reasonCode: "stop_here", message: "enough" }));
     const locateProjectFolder = vi.fn(async ({ projectId }: { projectId: string; folder: string | null; environmentId?: string | null }) =>
@@ -175,7 +178,7 @@ describe("a run that was not told where to work", () => {
     const driver = createHandoffDriverService({
       handoffRepo: { getPipelineByRunId: () => null } as never, executionPoolService: {} as never, prepareRunWorkspace,
       coreBridgeService: {
-        resolveThreadWorkspace: async () => ({ threadId: "thr-other", projectId: "proj-other", environmentId: "env-other", workspacePath: "/other", hostId: "host-of-the-chat", isGitRepo: true, branchName: null }),
+        resolveThreadWorkspace: async () => ({ threadId: "thr-other", projectId: chatProject, environmentId: "env-other", workspacePath: "/other", hostId: "host-of-the-chat", isGitRepo: true, branchName: null }),
         locateProjectFolder,
       } as never,
     });
@@ -196,6 +199,17 @@ describe("a run that was not told where to work", () => {
     expect(await start({ environmentId: "env-own", workspaceRoot: "/apps/web" }, { workspacePath: "/apps/shop", hostId: "linux" })).toMatchObject({ place: ["/apps/shop", "linux"] });
     // Both named: nobody is asked.
     expect(await start({ workspaceRoot: "/work/x", hostId: "h" }, null)).toEqual({ place: ["/work/x", "h"], asked: undefined });
+  });
+
+  it("never puts a folder of one machine together with another machine", async () => {
+    const project = { workspacePath: "/work/project", hostId: "host-own" };
+    expect(await start({}, project, "proj")).toEqual({ place: ["/other", "host-of-the-chat"], asked: undefined });
+    expect(await start({ workspaceRoot: "/other" }, project, "proj")).toEqual({ place: ["/other", "host-of-the-chat"], asked: undefined });
+    // The chat of the same project sits elsewhere: its machine says nothing about a folder the caller named, nor its folder about a machine.
+    expect(await start({ workspaceRoot: "/work/project" }, project, "proj")).toMatchObject({ place: ["/work/project", "host-own"] });
+    expect(await start({ workspaceRoot: "/work/project" }, null, "proj")).toMatchObject({ place: ["/work/project", null] });
+    expect(await start({ hostId: "host-own" }, project, "proj")).toMatchObject({ place: ["/work/project", "host-own"] });
+    expect(await start({ hostId: "host-own" }, null, "proj")).toMatchObject({ place: [null, "host-own"] });
   });
 
   it("takes the place of a project only when it is certain", async () => {
@@ -224,5 +238,27 @@ describe("a run that was not told where to work", () => {
     expect(await service.prepare({
       runId: "run", projectId: "proj", routeKind: "fix", workType: "backend", title: "Fix", taskText: "Fix", sourcePath: null, hostId: "host",
     } as never)).toMatchObject({ kind: "refused", reasonCode: "source_folder_unknown" });
+  });
+
+  it("says how many files wait for a decision, not only those it lists", async () => {
+    const service = createRunWorkspaceService({
+      getGitDeliverySettings: async () => ({ worktreeIsolation: "managed-worktree" }), coreBridgeService: {},
+      hostCaller: { inspectRunSource: async () => ({ kind: "repository", repoRoot: "/work/project", branch: "main", headCommit: "a".repeat(40), changedFiles: ["src/a.ts"], changedFileCount: 312, unfinishedOperation: null, defaultBranch: "main", existingBranches: ["main"] }) },
+    } as never);
+    expect(await service.prepare({
+      runId: "run", projectId: "proj", routeKind: "fix", workType: "backend", title: "Fix", taskText: "Fix", sourcePath: "/work/project", hostId: "host",
+    } as never)).toMatchObject({ kind: "refused", reasonCode: "uncommitted_changes", uncommittedFiles: ["src/a.ts"], uncommittedFileCount: 312 });
+  });
+
+  it.each(["no-commits", "not-a-repository"])("does not begin elsewhere than it was told to when the folder is %s", async (kind) => {
+    const service = createRunWorkspaceService({
+      getGitDeliverySettings: async () => ({ worktreeIsolation: "managed-worktree" }), coreBridgeService: {},
+      hostCaller: { inspectRunSource: async () => ({ kind, repoRoot: null, branch: null, changedFiles: [], unfinishedOperation: null }) },
+    } as never);
+    const prepare = (startRef?: string) => service.prepare({
+      runId: "run", projectId: "proj", routeKind: "fix", workType: "backend", title: "Fix", taskText: "Fix", sourcePath: "/work/project", hostId: "host", startRef,
+    } as never);
+    expect(await prepare("release")).toMatchObject({ kind: "refused", reasonCode: "start_ref_needs_own_copy" });
+    expect(await prepare()).toMatchObject({ kind: "ready", runWorkspace: { mode: "shared" } });
   });
 });

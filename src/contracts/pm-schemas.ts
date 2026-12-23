@@ -1,16 +1,15 @@
+import { aiFactoryConfigSchema } from "./ai-factory-config";
+import { architectureDecisionSchema, architectureRulesSchema, checkArchitectureHostOutputSchema } from "./architecture-schemas";
 import { z } from "zod";
-import {
-  dagRunSummarySchema,
-  projectModeSchema,
-  routeKindSchema,
-} from "./dag-schemas";
+import { ownerWordsSchema, parallelWorkersSchema } from "./limits";
+import { projectModeSchema, routeKindSchema } from "./common-schemas";
+import { projectCheckKindSchema } from "./project-checks-schemas";
 
 const sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/);
 const gitBlobShaSchema = z.string().regex(/^[0-9a-f]{40}$/);
 
+/** What grounding did, not which tools are at hand: it lists files and reads notes, and asks no code index. */
 export const groundingTierSchema = z.enum([
-  "code-intel-mcp",
-  "ast-grep-outline",
   "filesystem-fallback",
   "no-workspace",
 ]);
@@ -90,7 +89,11 @@ export const groundingReportSchema = z.strictObject({
   projectId: z.string().min(1),
   mode: z.enum(["greenfield", "brownfield"]),
   groundingTier: groundingTierSchema,
+  /** No code index was asked about the request. */
   degraded: z.boolean(),
+  /** In plain words what was looked at and what was not. */
+  checked: z.string().min(1),
+  /** These answer. Whether they know this project was not asked. */
   repowiseAvailable: z.boolean(),
   gitnexusAvailable: z.boolean(),
   astGrepAvailable: z.boolean(),
@@ -101,6 +104,8 @@ export const groundingReportSchema = z.strictObject({
   slopFreeHits: z.array(z.string()),
   walkingSkeletonRequired: z.boolean(),
   inspectedFileCount: z.number().int().nonnegative(),
+  /** Why the project could not be read. The other fields say nothing about it then. */
+  problem: z.string().min(1).optional(),
 });
 export type GroundingReport = z.infer<typeof groundingReportSchema>;
 
@@ -127,16 +132,19 @@ export const discoveryBriefCoreSchema = z.strictObject({
   selectedOptionId: abcOptionIdSchema.nullable().default(null),
   rollbackStrategy: z.string(),
   touchesUi: z.boolean(),
+  /** Set by the program from the ID of the brief. What a draft says here is not used. */
   sketchRelPath: z.string().min(1).nullable().default(null),
   walkingSkeletonRequired: z.boolean(),
   targetPaths: z.array(z.string().min(1)),
+  ownerWords: ownerWordsSchema.optional(),
 });
 export type DiscoveryBriefCore = z.infer<typeof discoveryBriefCoreSchema>;
 
 export const discoveryBriefDraftInputSchema = z.strictObject({
   ...discoveryBriefCoreSchema.shape,
   screens: z.array(screenSketchSectionSchema).default([]),
-  briefId: z.string().min(1).optional(),
+  /** Also the name of the folder that holds the files of the brief, so it has no separators. */
+  briefId: z.string().max(120).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/).optional(),
   projectId: z.string().min(1),
   threadId: z.string().min(1).nullable().optional(),
   workspaceRoot: z.string().min(1).nullable().optional(),
@@ -157,6 +165,10 @@ export const discoveryBriefRecordSchema = z.strictObject({
   workspaceRoot: z.string().min(1).nullable(),
   hostId: z.string().min(1).nullable(),
   briefRelPath: z.string().min(1).nullable(),
+  /** The owner has approved, but the files and the message of the approval are still to come. Gone when they are done. */
+  approvalUnfinished: z.literal(true).optional(),
+  /** The owner wants a run from this approval and there is none yet. It waits for the owner like an open proposal. */
+  startPending: z.literal(true).optional(),
   createdAt: z.number().int().nonnegative(),
   updatedAt: z.number().int().nonnegative(),
 });
@@ -168,6 +180,8 @@ export const approveDiscoveryBriefInputSchema = z.strictObject({
   approvedBriefSha: sha256HexSchema,
   workspaceRoot: z.string().min(1).optional(),
   hostId: z.string().min(1).optional(),
+  /** Whether a run is to follow. False takes back an earlier wish; left out, nothing changes. */
+  start: z.boolean().optional(),
 });
 export type ApproveDiscoveryBriefInput = z.infer<typeof approveDiscoveryBriefInputSchema>;
 
@@ -176,7 +190,6 @@ export const approveDiscoveryBriefOutputSchema = z.strictObject({
   reasonCode: z.string().min(1).nullable(),
   blockingReasons: z.array(z.string()),
   brief: discoveryBriefRecordSchema.nullable(),
-  handoffRun: dagRunSummarySchema.nullable(),
   directiveText: z.string().nullable(),
 });
 export type ApproveDiscoveryBriefOutput = z.infer<typeof approveDiscoveryBriefOutputSchema>;
@@ -204,18 +217,6 @@ export const roleModelBindingSchema = z.strictObject({
   serviceTier: z.string().min(1).optional(),
 });
 export type RoleModelBinding = z.infer<typeof roleModelBindingSchema>;
-
-export const freePoolGatewaySchema = z.strictObject({
-  gatewayId: z.string().min(1),
-  label: z.string().min(1),
-  providerId: z.string().min(1).nullable().default(null),
-  baseUrl: z.string().min(1).nullable().default(null),
-  envCatalogKeyName: z.string().min(1).nullable().default(null),
-  priority: z.number().int().positive(),
-  enabled: z.boolean(),
-  untrustedExternal: z.boolean(),
-});
-export type FreePoolGateway = z.infer<typeof freePoolGatewaySchema>;
 
 export const worktreeIsolationModeSchema = z.enum(["managed-worktree", "shared-checkout"]);
 export type WorktreeIsolationMode = z.infer<typeof worktreeIsolationModeSchema>;
@@ -253,7 +254,6 @@ export type OrchestratorLanguageMode = z.infer<typeof orchestratorLanguageModeSc
 
 export const orchestratorSettingsSchema = z.strictObject({
   roleModels: z.record(z.string().min(1), roleModelBindingSchema.nullable()),
-  freePoolGateways: z.array(freePoolGatewaySchema),
   autoEscalateFailures: z.number().int().positive(),
   coderFixAttempts: z.number().int().min(0).max(10).optional(),
   fixerEscalationAttempts: z.number().int().min(0).max(10).optional(),
@@ -264,11 +264,9 @@ export const orchestratorSettingsSchema = z.strictObject({
   defaultQualityLoopMode: qualityLoopModeSchema,
   maxFixRoundsBlockers: z.number().int().positive(),
   maxFixRoundsZeroBug: z.number().int().positive(),
-  maxParallelWorkers: z.number().int().positive(),
-  maxActiveReviews: z.number().int().positive(),
+  maxParallelWorkers: parallelWorkersSchema,
   allowGreenAutoAdvance: z.boolean(),
   slopFreeZones: z.array(z.string().min(1)),
-  nodeMemoryTokenCap: z.number().int().min(500).max(4500),
   nightlyDistillerEnabled: z.boolean(),
   nightReviewerModel: z.string().min(1).max(120).default("claude-haiku-5-5"),
   /** Sends requests and findings to Google to compare its answers with today's rules. */
@@ -301,7 +299,6 @@ export const pmGroundProjectInputSchema = z.strictObject({
   candidateTitle: z.string().min(1),
   candidateKeywords: z.array(z.string().min(1)).default([]),
   candidatePaths: z.array(z.string().min(1)).default([]),
-  seedWorldModel: z.boolean().default(false),
 });
 export type PmGroundProjectInput = z.infer<typeof pmGroundProjectInputSchema>;
 
@@ -384,8 +381,60 @@ export const settingsGetOutputSchema = z.strictObject({
 });
 export type SettingsGetOutput = z.infer<typeof settingsGetOutputSchema>;
 
-export const settingsUpdateInputSchema = orchestratorSettingsSchema;
-export type SettingsUpdateInput = OrchestratorSettings;
+type WithoutDefault<T> = T extends z.ZodDefault<infer Inner> ? Inner : T;
+
+/**
+ * Any part of a shape. The defaults are taken out: Zod fills them in for a field that was left out, and a change of one
+ * setting would then set others back.
+ */
+function changesOf<Shape extends Record<string, z.ZodType>>(shape: Shape) {
+  return z.strictObject(Object.fromEntries(Object.entries(shape).map(([name, field]) =>
+    [name, (field instanceof z.ZodDefault ? field.unwrap() as z.ZodType : field).optional()],
+  )) as { [Name in keyof Shape]: z.ZodOptional<WithoutDefault<Shape[Name]> & z.ZodType> });
+}
+
+/** Only what is to change. Everything else keeps the value it has by then, also when this screen has not seen it. */
+export const settingsUpdateInputSchema = z.strictObject({
+  ...changesOf(orchestratorSettingsSchema.shape).shape,
+  /** Role by role: the others stay. */
+  roleModels: orchestratorSettingsSchema.shape.roleModels.optional(),
+  /** Field by field. */
+  gitDelivery: changesOf(gitDeliverySettingsSchema.shape).optional(),
+});
+export type SettingsUpdateInput = z.infer<typeof settingsUpdateInputSchema>;
+
+/** What may differ from project to project. The rest belongs to the owner or to the machine, whatever the project. */
+export const projectSettingsChangesSchema = settingsUpdateInputSchema.pick({
+  roleModels: true, gitDelivery: true, slopFreeZones: true, docsLanguage: true, parallelResearchEnabled: true, maxParallelWorkers: true,
+  allowGreenAutoAdvance: true, autoEscalateFailures: true, coderFixAttempts: true, fixerEscalationAttempts: true,
+  maxFixRoundsBlockers: true, maxFixRoundsZeroBug: true,
+});
+export type ProjectSettingsChanges = z.infer<typeof projectSettingsChangesSchema>;
+
+/** Only what differs is kept, so a change of the common settings still reaches everything the project left alone. */
+export const projectSettingsSchema = z.strictObject({
+  /** False: the common settings hold. The project's own ones are kept for the next time. */
+  isOwn: z.boolean(),
+  changes: projectSettingsChangesSchema,
+});
+export type ProjectSettings = z.infer<typeof projectSettingsSchema>;
+
+export const projectSettingsGetInputSchema = z.strictObject({ projectId: z.string().min(1) });
+export const projectSettingsUpdateInputSchema = z.strictObject({
+  projectId: z.string().min(1),
+  isOwn: z.boolean().optional(),
+  /** Put on top of what the project has already. */
+  changes: projectSettingsChangesSchema.optional(),
+  /** Forgets everything the project had of its own. */
+  reset: z.literal(true).optional(),
+});
+export type ProjectSettingsUpdateInput = z.infer<typeof projectSettingsUpdateInputSchema>;
+export const projectSettingsOutputSchema = z.strictObject({
+  ...projectSettingsSchema.shape,
+  /** What holds for the project right now. */
+  settings: orchestratorSettingsSchema,
+});
+export type ProjectSettingsOutput = z.infer<typeof projectSettingsOutputSchema>;
 
 export const settingsUpdateOutputSchema = orchestratorSettingsSchema;
 export type SettingsUpdateOutput = OrchestratorSettings;
@@ -404,7 +453,19 @@ export const repoGroundingAdrFileSchema = z.strictObject({
 });
 export type RepoGroundingAdrFile = z.infer<typeof repoGroundingAdrFileSchema>;
 
+export const FOR_OWNER_FILE = ".orchestrator/for-owner.json";
+
+/** What the owner agreed to, in the words they read. The notes for agents say it in English and in more detail. */
+export const forOwnerSchema = z.strictObject({
+  goal: z.string().trim().min(1).max(400),
+  noGos: z.array(z.string().trim().min(1).max(300)).max(15),
+  architecture: z.string().trim().min(1).max(500),
+});
+export type ForOwner = z.infer<typeof forOwnerSchema>;
+
 export const inspectRepoGroundingHostOutputSchema = z.strictObject({
+  /** Why the folder could not be read. Everything else is empty then and says nothing about the project. */
+  unavailable: z.string().min(1).optional(),
   canonicalWorkspaceRoot: z.string(),
   hasSourceFiles: z.boolean(),
   hasPackageOrBuildManifest: z.boolean(),
@@ -422,11 +483,16 @@ export const inspectRepoGroundingHostOutputSchema = z.strictObject({
   roadmapMarkdown: z.string().nullable().default(null),
   ideasMarkdown: z.string().nullable().default(null),
   rulesMarkdown: z.string().nullable().default(null),
-  projectLocalSkills: z.array(z.string()).default([]),
   packageJsonRaw: z.string().nullable().default(null),
   aiFactoryDescriptionMarkdown: z.string().nullable().default(null),
   aiFactoryArchitectureMarkdown: z.string().nullable().default(null),
   aiFactoryRoadmapMarkdown: z.string().nullable().default(null),
+  aiFactoryConfig: aiFactoryConfigSchema.nullable().default(null),
+  /** Rules that stand in the files of AI Factory. Beside them this plugin writes no page of its own. */
+  aiFactoryRules: z.array(z.strictObject({ file: z.string().min(1), markdown: z.string() })).default([]),
+  /** The rules of the architecture as they are in the file, so that a setup replaces only what it has seen. */
+  architectureRulesText: z.string().nullable().default(null),
+  forOwner: forOwnerSchema.nullable().default(null),
 });
 export type InspectRepoGroundingHostOutput = z.infer<typeof inspectRepoGroundingHostOutputSchema>;
 
@@ -454,15 +520,6 @@ export const inspectProjectRulesHostOutputSchema = z.strictObject({
 });
 export type InspectProjectRulesHostOutput = z.infer<typeof inspectProjectRulesHostOutputSchema>;
 
-
-export const targetArchitecturePatternSchema = z.enum([
-  "structured-modules",
-  "feature-sliced",
-  "clean-hexagonal",
-  "modular-monolith",
-  "keep-existing",
-]);
-export type TargetArchitecturePattern = z.infer<typeof targetArchitecturePatternSchema>;
 
 export const roadmapMilestoneSummarySchema = z.strictObject({
   id: z.string().min(1),
@@ -499,6 +556,29 @@ export const pmGetProjectPassportInputSchema = z.strictObject({
 });
 export type PmGetProjectPassportInput = z.infer<typeof pmGetProjectPassportInputSchema>;
 
+/** What a run can rely on here. Said at the setup, not only in the notes of the judge. */
+export const projectReadinessSchema = z.strictObject({
+  isUnderGit: z.boolean(),
+  hasCommits: z.boolean(),
+  /** Commands the program runs by itself after every change. */
+  checks: z.array(z.strictObject({
+    name: z.string().min(1),
+    kind: projectCheckKindSchema,
+    /** Relative to the project, "." for its top. */
+    folder: z.string().min(1),
+    command: z.string().min(1),
+    /** The file that declares it. */
+    source: z.string().min(1),
+  })),
+  /** What is declared and will not run, each with its reason. */
+  notChecked: z.array(z.string()),
+});
+export type ProjectReadiness = z.infer<typeof projectReadinessSchema>;
+
+/** The architecture the project strives for, and where it is written. */
+export const projectStructureSummarySchema = z.strictObject({ name: z.string().min(1), file: z.string().min(1) });
+export type ProjectStructureSummary = z.infer<typeof projectStructureSummarySchema>;
+
 export const pmGetProjectPassportOutputSchema = z.strictObject({
   projectId: z.string().min(1),
   connected: z.boolean(),
@@ -510,13 +590,20 @@ export const pmGetProjectPassportOutputSchema = z.strictObject({
   entryPoints: z.array(z.string()),
   productSummary: z.string(),
   architectureSummary: z.string(),
-  targetArchitecture: z.string().nullable(),
   noGos: z.array(z.string()),
   adrCount: z.number().int().nonnegative(),
   roadmapMilestones: z.array(roadmapMilestoneSummarySchema),
   ideasCount: z.number().int().nonnegative(),
   hasAiFactory: z.boolean(),
   wikiPaths: pmWikiPathsSchema,
+  /** Null when the project was not read, or by a machine that does not know the question yet. */
+  readiness: projectReadinessSchema.nullable().default(null),
+  /** Null when nobody has described the layout of the code. */
+  structure: projectStructureSummarySchema.nullable().default(null),
+  /** Null for a project that was set up before v1.20.0. */
+  forOwner: forOwnerSchema.nullable().default(null),
+  /** Why the project is not connected. */
+  problem: z.string().min(1).optional(),
 });
 export type PmGetProjectPassportOutput = z.infer<typeof pmGetProjectPassportOutputSchema>;
 
@@ -529,11 +616,18 @@ export const pmOnboardProjectInputSchema = z.strictObject({
   hostId: z.string().min(1).optional(),
   productTitle: z.string().min(1).optional(),
   primaryGoal: z.string().min(1),
-  targetArchitecture: targetArchitecturePatternSchema.optional(),
-  stranglerRules: z.array(z.string().min(1)).optional(),
   noGos: z.array(z.string().min(1)).optional(),
   importAiFactory: z.boolean().default(true),
   initialMilestones: z.array(z.string().min(1)).optional(),
+  /** Only after the owner's yes: the rules the program holds from now on, and why this architecture. */
+  architecture: z.strictObject({ rules: architectureRulesSchema, decision: architectureDecisionSchema.optional() }).optional(),
+  forOwner: forOwnerSchema.optional().describe(
+    "Goal, No-Gos and the architecture as the owner read them in the summary: their language, everyday words. The project page shows this instead of the notes for agents",
+  ),
+  /** Writes nothing and says what would be written, which checks the project has and how many places break the rules today. */
+  preview: z.boolean().default(false),
+}).refine(({ architecture, preview }) => preview || architecture === undefined || architecture.decision !== undefined, {
+  path: ["architecture", "decision"], message: "is needed to write: what the owner chose, why, what it costs and what was rejected. Only a preview goes without it",
 });
 export type PmOnboardProjectInput = z.infer<typeof pmOnboardProjectInputSchema>;
 
@@ -554,7 +648,11 @@ export const pmOnboardProjectOutputSchema = z.strictObject({
   importedFromAiFactory: z.boolean(),
   workspaceRoot: z.string(),
   hostId: z.string(),
+  /** With `preview` the files that would be written. */
   writtenFiles: z.array(z.string()),
+  preview: z.boolean(),
+  /** What the rules say about the code as it is. Null when no rules were given. */
+  architecture: checkArchitectureHostOutputSchema.nullable(),
   /** Notes that were there before and were left as they are. */
   keptFiles: z.array(z.string()),
   /** What was asked for and what a kept note does not say. */

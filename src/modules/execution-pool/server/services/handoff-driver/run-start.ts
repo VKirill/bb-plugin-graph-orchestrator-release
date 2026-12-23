@@ -15,9 +15,12 @@ import {
   explainRoutePlan,
   initialHandoffStageForRoute,
   pathsCardsRelyOn,
+  pointsOfRequest,
   RESEARCH_FANOUT_RAYS,
   riskTierOfRun,
+  WHOLE_REQUEST,
 } from "@/src/modules/execution-pool";
+import { redactForProject } from "@/src/shared/redaction";
 import type { DriverParts } from "./parts";
 import {
   DEFAULT_AUTO_ESCALATE_FAILURES,
@@ -31,6 +34,12 @@ import {
 /** What the other parts and the service use of this one. */
 export interface RunStartPart {
   startPipeline: (input: HandoffStartPipelineCallInput) => Promise<HandoffStartPipelineOutput>;
+}
+
+interface PlaceOfRun {
+  environmentId: string | null;
+  workspaceRoot: string | null;
+  hostId: string | null;
 }
 
 export function createRunStart(run: DriverParts): RunStartPart {
@@ -53,6 +62,50 @@ export function createRunStart(run: DriverParts): RunStartPart {
     } finally {
       startingRunIds.delete(parsed.runId);
     }
+  }
+
+  /**
+   * Where a run works. Machine, folder and environment name one place, so they are taken together from one source: what the
+   * caller named, the environment it named, its chat, or the project. Two sources are never mixed: a folder of one machine
+   * may exist on another one and hold something else there.
+   */
+  async function placeOfRun(
+    given: Pick<HandoffStartPipelineInput, "projectId" | "environmentId" | "workspaceRoot" | "hostId" | "parentThreadId">,
+  ): Promise<PlaceOfRun> {
+    const named: PlaceOfRun = { environmentId: given.environmentId ?? null, workspaceRoot: given.workspaceRoot ?? null, hostId: given.hostId ?? null };
+    /** The source as a whole, when it says everything and contradicts nothing the caller named. */
+    const fits = (source: PlaceOfRun): boolean => source.workspaceRoot !== null && source.hostId !== null &&
+      (named.workspaceRoot === null || named.workspaceRoot === source.workspaceRoot) && (named.hostId === null || named.hostId === source.hostId);
+    const ask = async <T>(what: string, question: () => Promise<T> | undefined): Promise<T | null> => {
+      try {
+        return await question() ?? null;
+      } catch (error) {
+        logger.warn("placeOfRun", what + " could not be asked for its place", { projectId: given.projectId, error: normalizeError(error) });
+        return null;
+      }
+    };
+    if (given.environmentId !== undefined) {
+      const target = await ask("The environment", () => coreBridgeService.resolveEnvironmentWorkspace?.({ environmentId: given.environmentId! }));
+      if (target !== null && (target.projectId === null || target.projectId === given.projectId) && target.workspacePath !== null && target.hostId !== null) {
+        return { environmentId: given.environmentId, workspaceRoot: target.workspacePath, hostId: target.hostId };
+      }
+    } else if (given.parentThreadId !== undefined) {
+      const chat = await ask("The chat", () => coreBridgeService.resolveThreadWorkspace?.({ threadId: given.parentThreadId! }));
+      if (chat !== null && (chat.projectId === null || chat.projectId === given.projectId)) {
+        const source = { environmentId: chat.environmentId, workspaceRoot: chat.workspacePath, hostId: chat.hostId };
+        if (fits(source)) return source;
+      }
+    }
+    if (named.workspaceRoot !== null && named.hostId !== null) return named;
+    // The project knows it, and says nothing as soon as that is not certain.
+    const known = await ask("The project", () => coreBridgeService.locateProjectFolder?.({
+      projectId: given.projectId, folder: named.workspaceRoot, hostId: named.hostId, environmentId: given.environmentId ?? null,
+    }));
+    if (known === null) return named;
+    const isNamed = given.environmentId !== undefined && known.environmentId === given.environmentId;
+    // A folder inside the one BB knows is still the one the caller meant.
+    const folder = isNamed ? known.workspacePath : named.workspaceRoot ?? known.workspacePath;
+    return { environmentId: named.environmentId ?? (folder === known.workspacePath ? known.environmentId : null), workspaceRoot: folder, hostId: known.hostId };
   }
 
   /** Trust in this project is read right after this, so work that was undone since the last run has to count by then. */
@@ -91,65 +144,13 @@ export function createRunStart(run: DriverParts): RunStartPart {
       return { ok: false, pipeline: null, ...cardRefusal };
     }
     const fromCards = cards.length > 0;
-    const startTasks = fromCards ? cardsToWaveTasks(cards) : parsed.waveTasks ?? [];
-    const settings = await run.resolveSettings();
-    const qualityLoopMode = parsed.qualityLoopMode ?? "blockers-only";
-    let resolvedEnvironmentId = parsed.environmentId ?? null;
-    let resolvedWorkspaceRoot = parsed.workspaceRoot ?? null;
-    let resolvedHostId = parsed.hostId ?? null;
-    if (parsed.environmentId !== undefined) {
-      try {
-        const target = await coreBridgeService.resolveEnvironmentWorkspace?.({ environmentId: parsed.environmentId });
-        if (target && (target.projectId === null || target.projectId === parsed.projectId)) {
-          resolvedHostId = target.hostId ?? resolvedHostId;
-          resolvedWorkspaceRoot = target.workspacePath ?? resolvedWorkspaceRoot;
-        }
-      } catch (error) {
-        logger.warn("startPipeline", "[FIX:B4] Explicit environment lookup deferred to Stage-0", {
-          environmentId: parsed.environmentId, error: normalizeError(error),
-        });
-      }
-    } else if (
-      parsed.parentThreadId !== undefined &&
-      typeof coreBridgeService.resolveThreadWorkspace === "function"
-    ) {
-      try {
-        const ws = await coreBridgeService.resolveThreadWorkspace({ threadId: parsed.parentThreadId });
-        const sameProject = ws.projectId === null || ws.projectId === parsed.projectId;
-        if (sameProject) {
-          resolvedEnvironmentId = resolvedEnvironmentId ?? ws.environmentId;
-          resolvedWorkspaceRoot = resolvedWorkspaceRoot ?? ws.workspacePath;
-          resolvedHostId = resolvedHostId ?? ws.hostId;
-        } else {
-          logger.info("startPipeline", "Skipped inheriting parent thread workspace from a different project", {
-            parentThreadId: parsed.parentThreadId,
-            parentProjectId: ws.projectId,
-            targetProjectId: parsed.projectId,
-          });
-        }
-      } catch (error) {
-        logger.warn("startPipeline", "Failed to resolve parent thread workspace; proceeding with explicit inputs", {
-          parentThreadId: parsed.parentThreadId,
-          error: normalizeError(error),
-        });
-      }
-    }
-    if (resolvedWorkspaceRoot === null || resolvedHostId === null) {
-      // Nobody named the place. The project knows it; the chat may sit on another machine with a folder of the same name.
-      const known = await coreBridgeService.locateProjectFolder?.({
-        projectId: parsed.projectId, folder: resolvedWorkspaceRoot, hostId: resolvedHostId, environmentId: parsed.environmentId ?? null,
-      }).catch((error: unknown) => {
-        logger.warn("startPipeline", "The folder of the project could not be looked up", { projectId: parsed.projectId, error: normalizeError(error) });
-        return null;
-      });
-      if (known) {
-        if (resolvedWorkspaceRoot === null || resolvedWorkspaceRoot === known.workspacePath || known.environmentId === parsed.environmentId) {
-          resolvedWorkspaceRoot = known.workspacePath;
-          resolvedEnvironmentId = resolvedEnvironmentId ?? known.environmentId;
-        }
-        resolvedHostId = known.hostId;
-      }
-    }
+    const givenTasks = fromCards ? cardsToWaveTasks(cards) : parsed.waveTasks ?? [];
+    const points = pointsOfRequest(parsed.doneWhen ?? []);
+    const wholeGoal = points.length === 0 ? parsed.goal
+      : parsed.goal + "\n\nDone when:\n" + points.map((point, index) => String(index + 1) + ". " + point).join("\n");
+    const settings = await run.resolveSettings(parsed.projectId);
+    const qualityLoopMode = parsed.qualityLoopMode ?? settings.defaultQualityLoopMode ?? "blockers-only";
+    const place = await placeOfRun(parsed);
     const useTwoTierFixer =
       parsed.coderFixAttempts !== undefined ||
       parsed.fixerEscalationAttempts !== undefined ||
@@ -172,8 +173,8 @@ export function createRunStart(run: DriverParts): RunStartPart {
       requestedRouteKind: parsed.routeKind,
       requestedWorkType: parsed.workType,
       title: parsed.title,
-      goal: parsed.goal,
-      waveTasks: startTasks,
+      goal: wholeGoal,
+      waveTasks: givenTasks,
       fromCards,
       slopFreeZones: settings.slopFreeZones ?? [],
       ...(parsed.parallelResearchEnabled !== undefined
@@ -186,6 +187,13 @@ export function createRunStart(run: DriverParts): RunStartPart {
     const effectiveRouteKind = triage.effectiveRouteKind;
     const effectiveWorkType = triage.effectiveWorkType;
     const resolvedParallelResearch = triage.effectiveParallelResearch;
+    const firstStage = fromCards ? "wave_exec" as const
+      : initialHandoffStageForRoute(effectiveRouteKind, effectiveWorkType, resolvedParallelResearch === true);
+    // One agent takes the request as it is, so its points are those of its only task. An architect divides them among several.
+    const isOneTask = points.length > 0 && givenTasks.length === 0 && firstStage === "wave_exec" && (effectiveRouteKind === "fix" || effectiveRouteKind === "docs");
+    const startTasks = !isOneTask ? givenTasks : [{
+      nodeId: WHOLE_REQUEST, title: parsed.title, prompt: "The goal is the whole task.", waveIndex: 0, ownsPaths: [], dependsOn: [], isPilot: true, doneWhen: points,
+    }];
     if (triage.upgraded) {
       logger.info("startPipeline", "Auto-triage escalated pipeline route before start", {
         runId: parsed.runId,
@@ -204,9 +212,9 @@ export function createRunStart(run: DriverParts): RunStartPart {
       routeKind: effectiveRouteKind,
       workType: effectiveWorkType,
       title: parsed.title,
-      taskText: parsed.goal,
-      sourcePath: resolvedWorkspaceRoot,
-      hostId: resolvedHostId,
+      taskText: wholeGoal,
+      sourcePath: place.workspaceRoot,
+      hostId: place.hostId,
       uncommittedChanges: parsed.uncommittedChanges,
       startRef: parsed.startRef,
       expectedPaths: pathsCardsRelyOn(cards),
@@ -218,21 +226,24 @@ export function createRunStart(run: DriverParts): RunStartPart {
         pipeline: null,
         message: prepared.message,
         ...(prepared.uncommittedFiles === undefined ? {} : { uncommittedFiles: prepared.uncommittedFiles }),
+        ...(prepared.uncommittedFileCount === undefined ? {} : { uncommittedFileCount: prepared.uncommittedFileCount }),
       };
     }
-    await noteReverts(parsed.projectId, prepared?.own?.workspacePath ?? resolvedWorkspaceRoot, prepared?.own?.hostId ?? resolvedHostId);
+    await noteReverts(parsed.projectId, prepared?.own?.workspacePath ?? place.workspaceRoot, prepared?.own?.hostId ?? place.hostId);
     const pipeline = handoffRepo.createPipeline({
       runId: parsed.runId,
       projectId: parsed.projectId,
-      environmentId: prepared?.own?.environmentId ?? resolvedEnvironmentId,
-      workspaceRoot: prepared?.own?.workspacePath ?? resolvedWorkspaceRoot,
-      hostId: prepared?.own?.hostId ?? resolvedHostId,
+      environmentId: prepared?.own?.environmentId ?? place.environmentId,
+      workspaceRoot: prepared?.own?.workspacePath ?? place.workspaceRoot,
+      hostId: prepared?.own?.hostId ?? place.hostId,
       runWorkspace: prepared?.runWorkspace ?? null,
       parentThreadId: parsed.parentThreadId ?? null,
       routeKind: effectiveRouteKind,
       workType: effectiveWorkType,
       title: parsed.title,
-      goal: parsed.goal,
+      goal: isOneTask ? parsed.goal : wholeGoal,
+      ownerWords: parsed.ownerWords === undefined ? null : redactForProject(parsed.ownerWords),
+      milestone: parsed.milestone ?? null,
       qualityLoopMode,
       maxFixRounds: resolvedMaxFixRounds,
       ...(resolvedCoderFixAttempts !== undefined ? { coderFixAttempts: resolvedCoderFixAttempts } : {}),
@@ -259,6 +270,7 @@ export function createRunStart(run: DriverParts): RunStartPart {
           ? []
           : parsed.parallelResearchEnabled === true ? RESEARCH_FANOUT_RAYS : [DEFAULT_RESEARCH_RAY],
         fromCards,
+        repair: parsed.routeKind === "fix",
       }),
       quickLoopEligible: (() => {
         if (triage.quickLoopEligible !== true || deps.autonomyLedgerRepo === undefined) {
@@ -281,9 +293,7 @@ export function createRunStart(run: DriverParts): RunStartPart {
         }).autoMergeEligible;
       })(),
       allowGreenAutoAdvance: settings.allowGreenAutoAdvance ?? true,
-      stage: fromCards
-        ? "wave_exec"
-        : initialHandoffStageForRoute(effectiveRouteKind, effectiveWorkType, resolvedParallelResearch === true),
+      stage: firstStage,
       waveTasks: startTasks,
     });
     if (triage.routeSize !== undefined) deps.shadowDecisions?.route(pipeline, { size: triage.routeSize, risk: triage.riskTier });

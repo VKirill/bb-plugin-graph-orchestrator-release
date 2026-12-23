@@ -13,7 +13,6 @@ export {
   type UpsertWikiNodesSnapshotResult,
 } from "./repositories/memory-sqlite-repo";
 export {
-  createMemoryHostCaller,
   createMemoryHostClientRepo,
   type MemoryHostCallOptions,
   type MemoryHostCaller,
@@ -40,20 +39,10 @@ export {
   type MemoryToolName,
   type MemoryToolsOptions,
 } from "./handlers/memory-tools";
-export {
-  MEMORY_HUB_BITEMPORAL_MIGRATION_STATEMENTS,
-  createBitemporalMemoryRepo,
-  type BitemporalEdgeRecord,
-  type BitemporalMemoryRepo,
-  type BitemporalMemoryRepoOptions,
-  type CheckWikiNonRevivalResult,
-  type MemoryDeadEndRecord,
-  type RecordBitemporalEdgeInput,
-  type RecordBitemporalEdgeResult,
-  type RetractMissingWikiNodesResult,
-} from "./repositories/bitemporal-memory-repo";
+export { MEMORY_HUB_BITEMPORAL_MIGRATION_STATEMENTS } from "./repositories/bitemporal-tables";
 export {
   DISTILLER_MIGRATION_STATEMENTS,
+  DISTILLER_SUMMARY_MIGRATION_STATEMENTS,
   createDistillerSqliteRepo,
   type DistillerFilterParams,
   type DistillerGetOverviewParams,
@@ -63,10 +52,8 @@ export {
   type InsertSkillCandidateInput,
   type RecordTrainingEventInput,
   type RecordTrainingEventResult,
-  type UpdateSkillCandidateEvaluationInput,
 } from "./repositories/distiller-sqlite-repo";
 export {
-  createDistillerHostCaller,
   createDistillerHostClientRepo,
   type DistillerHostCallOptions,
   type DistillerHostCaller,
@@ -89,6 +76,7 @@ export {
   type DistillerToolsDeps,
 } from "./handlers/distiller-tools";
 export {
+  PLAYBOOK_DREAMER_AUTHOR_MIGRATION_STATEMENTS,
   PLAYBOOK_DREAMER_MIGRATION_STATEMENTS,
   createPlaybookDreamerSqliteRepo,
   type PlaybookDreamerSqliteRepo,

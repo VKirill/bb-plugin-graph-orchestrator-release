@@ -1,6 +1,7 @@
 /** Pause, continue, and the closing rounds after an answer of the owner. */
 import {
   type HandoffPauseOrResumeCallInput,
+  type HandoffPauseOrResumeInput,
   handoffPauseOrResumeInputSchema,
   type HandoffPauseOrResumeOutput,
   type HandoffPipelineRecord,
@@ -12,11 +13,13 @@ import {
   formatNotCheckedLine,
   MAX_CLOSING_ROUNDS,
   numberClosingItems,
+  OWNER_ACCEPTED_CHECK,
   startClosingRound,
 } from "@/src/modules/execution-pool";
 import { questionNobodyShowed, unfinishedOfStage } from "../../../models/handoff/owner-goes-on";
-import { openOwnerNeeds } from "../../../models/handoff/owner-stops";
+import { answersThatCount, openOwnerNeeds } from "../../../models/handoff/owner-stops";
 import { openWork, type OpenWork, stoppedWork } from "../../../models/open-work";
+import { redactForProject } from "@/src/shared/redaction";
 import type { DriverParts } from "./parts";
 import { uniqueOpenItems } from "./shared";
 
@@ -28,7 +31,13 @@ export interface ClosingPart {
     origin?: { stage: HandoffPipelineRecord["stage"]; nodeId?: string | null },
   ) => Promise<HandoffPipelineRecord>;
   pauseOrResume: (input: HandoffPauseOrResumeCallInput) => Promise<HandoffPauseOrResumeOutput>;
-  continuePipeline: (input: { runId: string }) => Promise<HandoffPauseOrResumeOutput>;
+  continuePipeline: (input: ContinueInput) => Promise<HandoffPauseOrResumeOutput>;
+}
+
+interface ContinueInput {
+  runId: string;
+  seenUpdatedAt?: number | undefined;
+  answer?: string | undefined;
 }
 
 export function createClosing(run: DriverParts): ClosingPart {
@@ -153,7 +162,7 @@ export function createClosing(run: DriverParts): ClosingPart {
     const summary = [
       record.summary ?? "",
       ...record.blockers.map((item) => formatNotCheckedLine(
-        "accepted-by-owner", item.slice(ENVIRONMENT_BLOCKER_PREFIX.length).slice(0, 400),
+        OWNER_ACCEPTED_CHECK, item.slice(ENVIRONMENT_BLOCKER_PREFIX.length).slice(0, 400),
       )),
     ].join("\n");
     const { pipelineId, stage, stageKey, threadId, role, modelRole, providerId, model, waveIndex, nodeId } = record;
@@ -175,7 +184,7 @@ export function createClosing(run: DriverParts): ClosingPart {
     reasonCode: "advanced" | "continued",
     moreWork: boolean,
   ): Promise<HandoffPauseOrResumeOutput> {
-    const unseen = questionNobodyShowed(pipeline, handoffRepo.listStageThreads(pipeline.pipelineId), deps.autonomyLedgerRepo?.listActiveAcceptedFindingIds(pipeline.projectId));
+    const unseen = questionNobodyShowed(pipeline, handoffRepo.listStageThreads(pipeline.pipelineId), new Set(deps.autonomyLedgerRepo?.listAcceptedFindings(pipeline.projectId).map(({ findingId }) => findingId)));
     if (unseen.length > 0) {
       await run.executeActions(pipeline, unseen);
       const waiting = handoffRepo.getPipelineById(pipeline.pipelineId);
@@ -195,9 +204,39 @@ export function createClosing(run: DriverParts): ClosingPart {
     return { ok: true, reasonCode, pipeline: handoffRepo.getPipelineById(pipeline.pipelineId) };
   }
 
+  /**
+   * A button that lets a stopped run go on is an answer to what stood beside it. When the run has moved on since, for
+   * example to another question, that answer was not meant for it.
+   */
+  function movedOn(pipeline: HandoffPipelineRecord, seenUpdatedAt: number | undefined): HandoffPauseOrResumeOutput | null {
+    return seenUpdatedAt === undefined || seenUpdatedAt === pipeline.updatedAt ? null : {
+      ok: false, reasonCode: "run_moved_on", pipeline, message: "The run has changed since these buttons were shown. Look at it again.",
+    };
+  }
+
+  /**
+   * The answer of the owner is stored before anything is planned, because that is when the text of the next agent is
+   * written. When the run does not go on, it is taken back: the owner still has it on the screen and sends it again.
+   */
+  async function withAnswer(
+    pipeline: HandoffPipelineRecord,
+    answer: string | undefined,
+    goOn: () => Promise<HandoffPauseOrResumeOutput>,
+  ): Promise<HandoffPauseOrResumeOutput> {
+    const before = answersThatCount(pipeline);
+    if (answer === undefined && before.length === (pipeline.ownerAnswers ?? []).length) return goOn();
+    handoffRepo.saveOwnerAnswers(pipeline.pipelineId, [...before, ...(answer === undefined ? [] : [{
+      question: pipeline.ownerNeed ?? null, answer: redactForProject(answer), stage: pipeline.stage === "failed" ? pipeline.failedStage ?? pipeline.stage : pipeline.stage, answeredAt: nowFn(),
+    }])]);
+    const result = await goOn();
+    if (result.ok) return result;
+    handoffRepo.saveOwnerAnswers(pipeline.pipelineId, before);
+    return { ...result, pipeline: result.pipeline === null ? null : { ...result.pipeline, ownerAnswers: before } };
+  }
+
   async function pauseOrResume(input: HandoffPauseOrResumeCallInput): Promise<HandoffPauseOrResumeOutput> {
     const parsed = handoffPauseOrResumeInputSchema.parse(input);
-    if (parsed.action === "continue") return continuePipeline({ runId: parsed.runId });
+    if (parsed.action === "continue") return continuePipeline(parsed);
     const initialPipeline = handoffRepo.getPipelineByRunId(parsed.runId);
     if (initialPipeline === null) {
       return { ok: false, reasonCode: "pipeline_not_found", pipeline: null };
@@ -248,34 +287,47 @@ export function createClosing(run: DriverParts): ClosingPart {
           pipeline: handoffRepo.getPipelineById(pipeline.pipelineId),
         };
       }
-      if (parsed.action === "retry") {
-        if (pipeline.status !== "failed") {
-          return { ok: false, reasonCode: "pipeline_not_failed", pipeline };
-        }
-        const work = await run.planOwedWork(pipeline.pipelineId, { type: "manual.retry" });
-        if (work === null || (!work.servedStored && work.actions.length === 0)) {
-          return { ok: false, reasonCode: "retry_not_available", pipeline };
-        }
-        await run.executeActions(work.pipeline, work.actions);
-        return {
-          ok: true,
-          reasonCode: "retried",
-          pipeline: handoffRepo.getPipelineById(pipeline.pipelineId),
-        };
-      }
-      if (pipeline.status !== "awaiting_human") {
-        return { ok: false, reasonCode: "pipeline_not_awaiting_human", pipeline };
-      }
-      const refusal = await run.refuseUncheckedEdits(pipeline);
-      if (refusal !== null) return refusal;
-      if (await goOnWithoutStoppedChecks(pipeline)) {
-        return { ok: true, reasonCode: "advanced", pipeline: handoffRepo.getPipelineById(pipeline.pipelineId) };
-      }
-      return goOnFromStop(pipeline, "advanced", false);
+      const stale = movedOn(pipeline, parsed.seenUpdatedAt);
+      if (stale !== null) return stale;
+      return withAnswer(pipeline, parsed.answer, () => goOnAs(pipeline, parsed.action));
     });
   }
 
-  async function continuePipeline(input: { runId: string }): Promise<HandoffPauseOrResumeOutput> {
+  /** `retry` repeats what failed, everything else accepts the state as it is. */
+  async function goOnAs(pipeline: HandoffPipelineRecord, action: HandoffPauseOrResumeInput["action"]): Promise<HandoffPauseOrResumeOutput> {
+    if (action === "retry") {
+      if (pipeline.status !== "failed") {
+        return { ok: false, reasonCode: "pipeline_not_failed", pipeline };
+      }
+      if (pipeline.runWorkspace?.mode === "own" && (pipeline.runWorkspace.removedAt ?? null) !== null) {
+        return {
+          ok: false, reasonCode: "working_copy_removed", pipeline,
+          message: "The working copy of this run is gone, its commits are on the branch " + String(pipeline.runWorkspace.branchName) + ". Start a new run from there.",
+        };
+      }
+      const work = await run.planOwedWork(pipeline.pipelineId, { type: "manual.retry" });
+      if (work === null || (!work.servedStored && work.actions.length === 0)) {
+        return { ok: false, reasonCode: "retry_not_available", pipeline };
+      }
+      await run.executeActions(work.pipeline, work.actions);
+      return {
+        ok: true,
+        reasonCode: "retried",
+        pipeline: handoffRepo.getPipelineById(pipeline.pipelineId),
+      };
+    }
+    if (pipeline.status !== "awaiting_human") {
+      return { ok: false, reasonCode: "pipeline_not_awaiting_human", pipeline };
+    }
+    const refusal = await run.refuseUncheckedEdits(pipeline);
+    if (refusal !== null) return refusal;
+    if (await goOnWithoutStoppedChecks(pipeline)) {
+      return { ok: true, reasonCode: "advanced", pipeline: handoffRepo.getPipelineById(pipeline.pipelineId) };
+    }
+    return goOnFromStop(pipeline, "advanced", false);
+  }
+
+  async function continuePipeline(input: ContinueInput): Promise<HandoffPauseOrResumeOutput> {
     const runId = input.runId.trim();
     const initialPipeline = runId === "" ? null : handoffRepo.getPipelineByRunId(runId);
     if (initialPipeline === null) {
@@ -286,48 +338,64 @@ export function createClosing(run: DriverParts): ClosingPart {
       if (pipeline === null) {
         return { ok: false, reasonCode: "pipeline_not_found", pipeline: null };
       }
+      const stale = movedOn(pipeline, input.seenUpdatedAt);
+      if (stale !== null) return stale;
       if (pipeline.status !== "awaiting_human") {
         return { ok: false, reasonCode: "pipeline_not_awaiting_human", pipeline };
       }
-      const stageThreads = handoffRepo.listStageThreads(pipeline.pipelineId);
-      if (pipeline.humanStopReason === "infrastructure_offline" && STARTED_AGAIN_ON_THE_MACHINE.has(pipeline.stage)) {
-        // The machine was repaired, the work was never at fault: the next sweep repeats what broke off.
-        const stoppedChecks = stoppedChecksOf(pipeline);
-        const brokenOff = stoppedChecks !== undefined ? [stoppedChecks]
-          // An agent that answered did not break off, and what it asked comes up again.
-          : unfinishedOfStage(pipeline, stageThreads).filter(({ status }) => status !== "completed");
-        const repeated = handoffRepo.updatePipelineState({
-          pipelineId: pipeline.pipelineId,
-          status: "running",
-          humanStopReason: null,
-          ownerNeed: null,
-          infrastructureWaits: Object.fromEntries(brokenOff.map(({ stageKey: attemptKey, stage }) => {
-            const stageKey = baseStageKeyOf(attemptKey);
-            return [stageKey, { stageKey, stage, kind: "host_offline" as const, startedAt: nowFn() }];
-          })),
-          error: null,
-        });
-        run.publishPipelineUpdated(pipeline.pipelineId);
-        return { ok: true, reasonCode: "continued", pipeline: repeated ?? pipeline };
-      }
-      if (REPEATED_AFTER_A_STOP.has(pipeline.stage)) {
-        // There is nothing to repair yet: the stage itself has to be done.
-        return goOnFromStop(pipeline, "continued", true);
-      }
-      const stopped = stoppedWork(pipeline, stageThreads);
-      const openItems = collectContinueOpenItems(pipeline, stopped);
-      handoffRepo.settleOwnerStops(pipeline.pipelineId);
-      const continued = await startClosingRoundAndSpawnFixer(
-        pipeline,
-        openItems,
-        collectContinueOrigin(pipeline, stopped),
-      );
-      return {
-        ok: true,
-        reasonCode: "continued",
-        pipeline: continued,
-      };
+      return withAnswer(pipeline, input.answer, () => continueStopped(pipeline));
     });
+  }
+
+  async function continueStopped(pipeline: HandoffPipelineRecord): Promise<HandoffPauseOrResumeOutput> {
+    const stageThreads = handoffRepo.listStageThreads(pipeline.pipelineId);
+    if (pipeline.humanStopReason === "infrastructure_offline" && STARTED_AGAIN_ON_THE_MACHINE.has(pipeline.stage)) {
+      // The machine was repaired, the work was never at fault: the next sweep repeats what broke off.
+      const stoppedChecks = stoppedChecksOf(pipeline);
+      const brokenOff = stoppedChecks !== undefined ? [stoppedChecks]
+        // An agent that answered did not break off, and what it asked comes up again.
+        : unfinishedOfStage(pipeline, stageThreads).filter(({ status }) => status !== "completed");
+      const repeated = handoffRepo.updatePipelineState({
+        pipelineId: pipeline.pipelineId,
+        status: "running",
+        humanStopReason: null,
+        ownerNeed: null,
+        infrastructureWaits: Object.fromEntries(brokenOff.map(({ stageKey: attemptKey, stage }) => {
+          const stageKey = baseStageKeyOf(attemptKey);
+          return [stageKey, { stageKey, stage, kind: "host_offline" as const, startedAt: nowFn() }];
+        })),
+        error: null,
+      });
+      run.publishPipelineUpdated(pipeline.pipelineId);
+      return { ok: true, reasonCode: "continued", pipeline: repeated ?? pipeline };
+    }
+    if (REPEATED_AFTER_A_STOP.has(pipeline.stage)) {
+      // There is nothing to repair yet: the stage itself has to be done.
+      return goOnFromStop(pipeline, "continued", true);
+    }
+    if (pipeline.stage === "wave_exec" && pipeline.humanStopReason !== "infrastructure_offline" &&
+      stageThreads.some(({ stage, status }) => stage === "wave_exec" && status === "running")) {
+      // Other coders still write in the same folder. The repair starts by itself once the last of them has ended.
+      handoffRepo.settleOwnerStops(pipeline.pipelineId);
+      const waiting = handoffRepo.updatePipelineState({
+        pipelineId: pipeline.pipelineId, status: "running", humanStopReason: null, ownerNeed: null, error: null,
+      });
+      run.publishPipelineUpdated(pipeline.pipelineId);
+      return { ok: true, reasonCode: "continued", pipeline: waiting ?? pipeline };
+    }
+    const stopped = stoppedWork(pipeline, stageThreads);
+    const openItems = collectContinueOpenItems(pipeline, stopped);
+    handoffRepo.settleOwnerStops(pipeline.pipelineId);
+    const continued = await startClosingRoundAndSpawnFixer(
+      pipeline,
+      openItems,
+      collectContinueOrigin(pipeline, stopped),
+    );
+    return {
+      ok: true,
+      reasonCode: "continued",
+      pipeline: continued,
+    };
   }
 
   return {

@@ -1,28 +1,30 @@
 /** Takes what an agent handed in, and notices when its chat ended or broke off. */
+import type { HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
 import { stageResultInputSchema, type StageResultOutput } from "@/src/contracts/stage-result-schemas";
 import {
-  boundResearchReport,
   classifyInfrastructureInterruption,
   extractHandoffFrictionEntries,
   extractStructuredHandoffVerdict,
   type HandoffPlannerEvent,
+  outcomeOfAnswer,
   ownerStopOfVerdict,
-  RESEARCH_REPORT_STORED_CHARS,
+  pointsAskedOf,
   stageResultAccepted,
   stageResultProblems,
   stageResultShapeProblems,
-  textBeforeHandoffStatus,
   verdictOfStageResult,
+  withAskedPoints,
 } from "@/src/modules/execution-pool";
+import type { ThreadEnd } from "./contract";
 import type { DriverParts } from "./parts";
-import { evidencePreservingReportSummary, hasLaterRetryThread, normalizeError } from "./shared";
+import { hasLaterRetryThread, normalizeError } from "./shared";
 
 /** What the other parts and the service use of this one. */
 export interface AgentResultsPart {
   submitStageResult: (threadId: string, form: unknown) => StageResultOutput;
-  handleThreadIdle: (input: { threadId: string; lastAssistantText: string | null }) => Promise<void>;
-  handleThreadFailed: (input: { threadId: string; error: string | null }) => Promise<void>;
-  handleThreadArchived: (input: { threadId: string }) => Promise<void>;
+  handleThreadIdle: (input: ThreadEnd & { lastAssistantText: string | null }) => Promise<void>;
+  handleThreadFailed: (input: ThreadEnd & { error: string | null }) => Promise<void>;
+  handleThreadArchived: (input: ThreadEnd) => Promise<void>;
   handleParentThreadDeleted: (input: { threadId: string }) => Promise<{ cleanedPipelines: number }>;
 }
 
@@ -42,8 +44,13 @@ export function createAgentResults(run: DriverParts): AgentResultsPart {
       return { ok: false, stage: record.stage, message: "This stage is already closed or was given to another agent. Nothing more to do: end here." };
     }
     const parsed = stageResultInputSchema.safeParse(form);
+    const stageThreads = handoffRepo.listStageThreads(pipeline.pipelineId);
     const problems = parsed.success
-      ? stageResultProblems(record.stage, parsed.data, pipeline, handoffRepo.readStageResult(threadId).refusals)
+      ? stageResultProblems(
+          record.stage, parsed.data, pipeline, handoffRepo.readStageResult(threadId).refusals,
+          new Set(deps.autonomyLedgerRepo?.listAcceptedFindings(pipeline.projectId).map(({ number }) => number)),
+          { record, stageThreads },
+        )
       : stageResultShapeProblems(parsed.error);
     if (!parsed.success || problems.length > 0) {
       handoffRepo.saveStageResult({ threadId, pipelineId: record.pipelineId, result: null, misshapen: !parsed.success });
@@ -53,20 +60,26 @@ export function createAgentResults(run: DriverParts): AgentResultsPart {
         message: "Not taken. Correct this and call again:\n" + problems.map((problem) => "- " + problem).join("\n"),
       };
     }
-    handoffRepo.saveStageResult({ threadId, pipelineId: record.pipelineId, result: parsed.data });
+    handoffRepo.saveStageResult({ threadId, pipelineId: record.pipelineId, result: withAskedPoints(parsed.data, pointsAskedOf(pipeline, record, stageThreads)) });
     if (record.stage === "review_fanout") deps.shadowDecisions?.findings(pipeline, threadId, parsed.data.findings ?? []);
     return { ok: true, stage: record.stage, message: stageResultAccepted(record.stage) };
   }
 
-  async function handleThreadIdle(input: { threadId: string; lastAssistantText: string | null }): Promise<void> {
-    const existing = handoffRepo.findStageThreadByThreadId(input.threadId);
+  /** The work this end belongs to. Null when the chat was given other work since its end was looked at. */
+  function workOf({ threadId, stageKey }: ThreadEnd): HandoffStageThreadRecord | null {
+    const record = handoffRepo.findStageThreadByThreadId(threadId);
+    return stageKey === undefined || record?.stageKey === stageKey ? record : null;
+  }
+
+  async function handleThreadIdle(input: ThreadEnd & { lastAssistantText: string | null }): Promise<void> {
+    const existing = workOf(input);
     if (existing === null || (existing.status !== "running" && existing.status !== "failed")) {
       return;
     }
     pendingLateResultThreadIds.add(input.threadId);
     await run.enqueuePipelineOp(existing.pipelineId, async () => {
       try {
-      const current = handoffRepo.findStageThreadByThreadId(input.threadId);
+      const current = workOf(input);
       if (current === null) {
         return;
       }
@@ -80,34 +93,15 @@ export function createAgentResults(run: DriverParts): AgentResultsPart {
         return;
       }
       const submitted = handoffRepo.readStageResult(input.threadId).result;
-      const verdict = submitted === null
+      const verdict = outcomeOfAnswer(current.stage, input.lastAssistantText, submitted === null
         ? extractStructuredHandoffVerdict(input.lastAssistantText, current.stage)
-        : verdictOfStageResult(current.stage, submitted);
-      const reportText = textBeforeHandoffStatus(input.lastAssistantText);
-      const draftText =
-        current.stage === "content_draft" ||
-        current.stage === "content_revise" ||
-        current.stage === "research_fanout"
-          ? reportText
-          : "";
-      const preservesReportEvidence =
-        current.stage === "wave_exec" ||
-        current.stage === "fixer" ||
-        current.stage === "recovery_architect";
-      const summaryText =
-        draftText !== ""
-          ? current.stage === "research_fanout"
-            ? boundResearchReport(draftText, RESEARCH_REPORT_STORED_CHARS)
-            : draftText
-          : preservesReportEvidence
-            ? evidencePreservingReportSummary(reportText, verdict.summary)
-            : verdict.summary;
+        : verdictOfStageResult(current.stage, submitted));
       const stored = handoffRepo.completeStageThread({
         threadId: input.threadId,
         status: "completed",
         verdict: verdict.status,
         mergeLane: verdict.mergeLane,
-        summary: summaryText,
+        summary: verdict.summary,
         blockers: verdict.blockers,
         waveTasks: verdict.waveTasks,
         ownerStop: ownerStopOfVerdict(verdict),
@@ -159,13 +153,13 @@ export function createAgentResults(run: DriverParts): AgentResultsPart {
     });
   }
 
-  async function handleThreadFailed(input: { threadId: string; error: string | null }): Promise<void> {
-    const existing = handoffRepo.findStageThreadByThreadId(input.threadId);
+  async function handleThreadFailed(input: ThreadEnd & { error: string | null }): Promise<void> {
+    const existing = workOf(input);
     if (existing === null || existing.status !== "running") {
       return;
     }
     await run.enqueuePipelineOp(existing.pipelineId, async () => {
-      const current = handoffRepo.findStageThreadByThreadId(input.threadId);
+      const current = workOf(input);
       if (current === null || current.status !== "running") {
         return;
       }
@@ -222,13 +216,13 @@ export function createAgentResults(run: DriverParts): AgentResultsPart {
     });
   }
 
-  async function handleThreadArchived(input: { threadId: string }): Promise<void> {
-    const existing = handoffRepo.findStageThreadByThreadId(input.threadId);
+  async function handleThreadArchived(input: ThreadEnd): Promise<void> {
+    const existing = workOf(input);
     if (existing === null || existing.status !== "running") {
       return;
     }
     await run.enqueuePipelineOp(existing.pipelineId, async () => {
-      const current = handoffRepo.findStageThreadByThreadId(input.threadId);
+      const current = workOf(input);
       if (current === null || current.status !== "running") {
         return;
       }
@@ -247,13 +241,7 @@ export function createAgentResults(run: DriverParts): AgentResultsPart {
   }
 
   async function handleParentThreadDeleted(input: { threadId: string }): Promise<{ cleanedPipelines: number }> {
-    const candidates = handoffRepo
-      .listPipelines({ limit: 200 })
-      .filter(
-        (p) =>
-          p.parentThreadId === input.threadId &&
-          (p.status === "running" || p.status === "paused" || p.status === "awaiting_human"),
-      );
+    const candidates = handoffRepo.listUnfinishedRuns({ parentThreadId: input.threadId });
     let cleanedPipelines = 0;
     for (const pipeline of candidates) {
       await run.enqueuePipelineOp(pipeline.pipelineId, async () => {
@@ -268,7 +256,9 @@ export function createAgentResults(run: DriverParts): AgentResultsPart {
           error: "Parent thread was deleted; pipeline stopped.",
         });
         run.publishPipelineUpdated(latest.pipelineId);
-        if (deps.releaseRunWorkspace !== undefined) {
+        // An agent that still works would write into a folder that is being taken away. The copy goes with the next cleanup then.
+        const stopped = await run.stopAgents(handoffRepo.listStageThreads(latest.pipelineId));
+        if (deps.releaseRunWorkspace !== undefined && stopped) {
           try {
             await deps.releaseRunWorkspace(latest);
           } catch (error) {

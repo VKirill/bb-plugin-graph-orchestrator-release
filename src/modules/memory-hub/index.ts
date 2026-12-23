@@ -3,9 +3,7 @@ export {
   MAX_TASTE_EXEMPLARS_PER_POLARITY,
   analyzeThreadTranscriptForDream,
   matchPlaybookForGoal,
-  parsePlaybookYaml,
   redactDreamerText,
-  serializePlaybookYaml,
   trimTasteWindow,
   type DreamSignalDraft,
   type DreamThreadAnalysis,
@@ -15,6 +13,7 @@ export {
   WikiFrontmatterParseError,
   computeGitBlobSha1FromBytes,
   evaluateWikiPageDrift,
+  isWikiPageTooOld,
   parseWikiMarkdownPage,
   serializeWikiMarkdownPage,
   type EvaluateWikiPageDriftParams,
@@ -56,28 +55,10 @@ export {
   type CompileContextPackModelInput,
 } from "./models/context-pack";
 
-export {
-  BITEMPORAL_CLOSURE_THRESHOLDS,
-  ENTITY_FUZZY_THRESHOLDS,
-  classifyFuzzyEntityMatch,
-  computeShannonEntropy,
-  computeTrigramJaccard,
-  evaluateBitemporalInvalidation,
-  evaluateNonRevivalAdmission,
-  extractCharacterTrigrams,
-  isActiveAtPointInTime,
-  type BitemporalEdgeSnapshot,
-  type BitemporalInvalidationDecision,
-  type EdgeEvidenceRelationType,
-  type EdgeInvalidationReason,
-  type EvaluateBitemporalInvalidationInput,
-  type FuzzyEntityMatchBand,
-  type NonRevivalDecision,
-} from "./models/bitemporal";
+export { evaluateNonRevivalAdmission, type NonRevivalDecision } from "./models/bitemporal";
 
 export {
   ALL_FAILURE_REGIMES,
-  DEFAULT_PLATEAU_GUARD,
   DEFAULT_PLATEAU_OVER_PROMOTION_GUARD,
   REGIME_TO_SEAMS,
   SKILL_COVERAGE_THRESHOLD,

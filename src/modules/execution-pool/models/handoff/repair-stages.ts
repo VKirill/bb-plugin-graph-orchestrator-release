@@ -1,5 +1,6 @@
 /** Takes the result of a repair. */
 import type { HandoffPipelineRecord, HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
+import { repairedWaveNodeIds } from "@/src/contracts/task-progress";
 import { idsOfSetAside, SET_ASIDE_AFTER_REPAIRS } from "../set-aside";
 import { humanStopActions, recordFailureReason, spawnSingletonActions } from "./actions";
 import { cardRepairsOfRound, progressCardRepairs, repairByCardActions } from "./card-repairs";
@@ -20,7 +21,6 @@ import { uniqueStrings } from "./verdict-text";
 import {
   latestWaveRecordsByNode,
   progressWaveExecution,
-  repairedWaveNodeIds,
   waveClosingRecoveryActions,
   waveSetAsideActions,
 } from "./wave-stage";

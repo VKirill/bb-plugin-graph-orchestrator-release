@@ -104,9 +104,9 @@ const systemPrompt = systemPromptFile && fs.existsSync(systemPromptFile)
   ? fs.readFileSync(systemPromptFile, "utf8")
   : "";
 const type = promptType(systemPrompt);
-const scenario = readScenario(process.env.NIGHT_REVIEW_SCENARIO_FILE);
+const scenario = readScenario(process.env.CLAUDE_FAKE_SCENARIO_FILE);
 const rules = Array.isArray(scenario.rules) ? scenario.rules : [];
-const logPath = process.env.NIGHT_REVIEW_MODEL_LOG_FILE;
+const logPath = process.env.CLAUDE_FAKE_LOG_FILE;
 // Several of these run at once: the last line may still be half written by another one.
 const logText = logPath && fs.existsSync(logPath) ? fs.readFileSync(logPath, "utf8") : "";
 const priorEntries = logText.slice(0, logText.lastIndexOf("\n") + 1)

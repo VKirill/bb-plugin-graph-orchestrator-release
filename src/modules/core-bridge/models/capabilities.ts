@@ -80,23 +80,6 @@ export interface CapabilityProbeSummary {
   runtimeMode: RuntimeMode;
 }
 
-export function summarizeCapabilityProbe(flags: VkCapabilityFlags): CapabilityProbeSummary {
-  const detectedFlags: string[] = [];
-  const missingFlags: string[] = [];
-  for (const key of CAPABILITY_FLAG_KEYS) {
-    if (flags[key]) {
-      detectedFlags.push(key);
-    } else {
-      missingFlags.push(key);
-    }
-  }
-  return {
-    detectedFlags,
-    missingFlags,
-    runtimeMode: resolveRuntimeMode(flags),
-  };
-}
-
 export interface VkCallerInfo {
   kind: string;
   role?: string;
@@ -147,6 +130,14 @@ export function isTrustedOperatorCaller(caller: VkCallerInfo): boolean {
   return TRUSTED_OPERATOR_CALLER_KINDS.has(caller.kind.trim().toLowerCase());
 }
 
+/**
+ * Before every decision that belongs to the owner. Stock BB names agents, the app and the command line alike "client", so
+ * there it only keeps other plugins out; the VK build also tells an agent from the owner.
+ */
+export function requireOperator(ctx: unknown): void {
+  if (!isTrustedOperatorCaller(extractVkCaller(ctx))) throw new Error("operator_caller_forbidden");
+}
+
 export function extractVkCaller(ctx: unknown): VkCallerInfo {
   if (!isRecord(ctx)) {
     return { kind: "unknown", source: "unknown" };
@@ -176,36 +167,3 @@ export interface VkLastTurnInfo {
   source: "vk" | "none";
 }
 
-export function extractVkLastTurn(eventOrThread: unknown): VkLastTurnInfo | null {
-  if (!isRecord(eventOrThread)) {
-    return null;
-  }
-  const lastTurn = eventOrThread["experimental_vkLastTurn"];
-  if (lastTurn === undefined || lastTurn === null) {
-    return null;
-  }
-  if (typeof lastTurn === "string") {
-    return lastTurn.length > 0 ? { text: lastTurn, source: "vk" } : { source: "vk" };
-  }
-  if (!isRecord(lastTurn)) {
-    return null;
-  }
-  const info: VkLastTurnInfo = { source: "vk" };
-  const turnId = toOptionalString(lastTurn["turnId"]);
-  const status = toOptionalString(lastTurn["status"]);
-  const finishReason = toOptionalString(lastTurn["finishReason"]);
-  const text = toOptionalString(lastTurn["text"]);
-  if (turnId !== undefined) {
-    info.turnId = turnId;
-  }
-  if (status !== undefined) {
-    info.status = status;
-  }
-  if (finishReason !== undefined) {
-    info.finishReason = finishReason;
-  }
-  if (text !== undefined) {
-    info.text = text;
-  }
-  return info;
-}

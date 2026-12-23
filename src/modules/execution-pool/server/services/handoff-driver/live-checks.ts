@@ -1,7 +1,7 @@
 /** Looks at the running product after delivery. The run is over by then, so nothing here holds it. */
 import type { HandoffLiveCheck, HandoffPipelineRecord } from "@/src/contracts/handoff-schemas";
 import type { LivePageAnswer } from "@/src/contracts/run-workspace-schemas";
-import { afterLook, type GitDeliveryReceipt, liveCheckNotice, newLiveChecks } from "@/src/modules/execution-pool";
+import { afterLook, type GitDeliveryReceipt, liveCheckNotice, newLiveChecks, trustAfterLooking } from "@/src/modules/execution-pool";
 import type { DriverParts } from "./parts";
 import { normalizeError } from "./shared";
 
@@ -24,6 +24,8 @@ export interface LiveChecksPart {
 export function createLiveChecks(run: DriverParts): LiveChecksPart {
   const { deps, handoffRepo, logger, nowFn } = run;
   let sweeping = false;
+  /** When each waiting run had its last turn, so that many of them share the sweeps. */
+  const lastTurn = new Map<string, number>();
 
   async function look(pipeline: HandoffPipelineRecord, page: { url: string; expect: string }): Promise<LivePageAnswer> {
     if (deps.readLivePage === undefined || pipeline.hostId === null) {
@@ -71,15 +73,15 @@ export function createLiveChecks(run: DriverParts): LiveChecksPart {
     const before = pipeline.liveChecks ?? [];
     const after = await Promise.all(before.map(async (check) =>
       check.state !== "waiting" || check.page === undefined ? check : afterLook(check, await look(pipeline, check.page), waitedMs)));
-    handoffRepo.saveLiveChecks(pipeline.pipelineId, after);
     const ended = after.filter(({ state }, index) => state !== before[index]!.state);
+    // Told first and saved after it: when the server stops in between, the next sweep tells it again instead of never.
+    await tellLiveChecks(pipeline, ended);
+    handoffRepo.saveLiveChecks(pipeline.pipelineId, after);
     if (ended.length === 0) return;
     run.publishPipelineUpdated(pipeline.pipelineId);
-    if (after.every(({ state }) => state !== "waiting")) {
-      // Until now nobody knew whether the work had reached anybody, so it had not counted for trust.
-      run.recordTrust(pipeline, after.some(({ state }) => state === "not_seen") ? "failed" : "completed");
-    }
-    await tellLiveChecks(pipeline, ended);
+    // Until now nobody knew whether the work had reached anybody, so it had not counted for trust. Only merged work is waited for.
+    const trust = trustAfterLooking(after, true);
+    if (trust !== null) run.recordTrust(pipeline, trust);
   }
 
   /** One at a time: the sweep after a restart may meet the one of the clock, and both would tell the owner. */
@@ -87,7 +89,13 @@ export function createLiveChecks(run: DriverParts): LiveChecksPart {
     if (sweeping || signal?.aborted === true) return;
     sweeping = true;
     try {
-      await Promise.all(handoffRepo.listRunsWaitingForLiveChecks().slice(0, RUNS_PER_SWEEP).map(lookAgain));
+      const waiting = handoffRepo.listRunsWaitingForLiveChecks();
+      const ids = new Set(waiting.map(({ pipelineId }) => pipelineId));
+      for (const id of lastTurn.keys()) if (!ids.has(id)) lastTurn.delete(id);
+      const turnOf = ({ pipelineId }: HandoffPipelineRecord): number => lastTurn.get(pipelineId) ?? 0;
+      const next = [...waiting].sort((a, b) => turnOf(a) - turnOf(b)).slice(0, RUNS_PER_SWEEP);
+      for (const { pipelineId } of next) lastTurn.set(pipelineId, nowFn());
+      await Promise.all(next.map(lookAgain));
     } finally {
       sweeping = false;
     }

@@ -1,10 +1,9 @@
 export {
   detectVkCapabilities,
   extractVkCaller,
-  extractVkLastTurn,
   isTrustedOperatorCaller,
+  requireOperator,
   resolveRuntimeMode,
-  summarizeCapabilityProbe,
   type CapabilityProbeSummary,
   type RuntimeMode,
   type RuntimeProbeShape,

@@ -2,19 +2,32 @@
 import type { HandoffPipelineRecord, HandoffStage, HandoffStageThreadRecord } from "./handoff-schemas";
 
 const RETRY = /:retry(\d+)$/;
+/** What stands before the id of a card. A card may be called "retry1", and then its name is no number of an attempt. */
+const BEFORE_A_CARD = /^(?:wave_exec:w\d+|fixer:r\d+:card)$/;
 const CARD_REPAIR = /^fixer:r(\d+):card:(.+)$/;
 /** The key names its cards, so an id has to be readable in it. */
 const READABLE_ID = /^[\w.-]+$/;
 const LONGEST_CARD_KEY = 200;
 
+function readAttempt(stageKey: string): { work: string; attempt: number } {
+  const match = RETRY.exec(stageKey);
+  const work = match === null ? stageKey : stageKey.slice(0, match.index);
+  return match === null || BEFORE_A_CARD.test(work) ? { work: stageKey, attempt: 0 } : { work, attempt: Number(match[1]) };
+}
+
 /** The key without the number of the attempt. */
 export function baseStageKeyOf(stageKey: string): string {
-  return stageKey.replace(RETRY, "");
+  return readAttempt(stageKey).work;
 }
 
 /** 0 for the first attempt, then 1, 2, ... */
 export function retryNumberOf(stageKey: string): number {
-  return Number(RETRY.exec(stageKey)?.[1] ?? 0);
+  return readAttempt(stageKey).attempt;
+}
+
+/** An id that ends like the number of an attempt could not be told from one. */
+export function readsAsAttempt(nodeId: string): boolean {
+  return RETRY.test(nodeId);
 }
 
 /** Whether both keys are attempts at the same work. */
@@ -56,3 +69,18 @@ export function textHasOnlyRemarksLeft(
 export const STARTED_AGAIN_ON_THE_MACHINE: ReadonlySet<HandoffStage> = new Set([
   ...REPEATED_AFTER_A_STOP, "stage0_verify", "spec_architect", "plan_critic", "review_fanout", "merge_judge",
 ]);
+
+/** Agents of these stages change the files of the project. */
+export const STAGES_THAT_CHANGE_FILES: ReadonlySet<HandoffStage> = new Set(["wave_exec", "fixer", "recovery_architect"]);
+
+/**
+ * A coder repairs in its own chat, so one chat of BB may serve two stages of a run. It belongs to the later one; the row
+ * of the earlier one keeps an id made of both. Everything that opens a chat goes through `chatOf`.
+ */
+export function idOfEarlierStage(threadId: string, stageKey: string): string {
+  return threadId + "#" + stageKey;
+}
+
+export function chatOf(threadId: string): string {
+  return threadId.split("#", 1)[0]!;
+}

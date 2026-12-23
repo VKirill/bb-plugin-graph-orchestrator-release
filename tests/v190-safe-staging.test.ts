@@ -90,6 +90,7 @@ async function deliverScripted(
   const service = createGitDeliveryService({
     coreBridgeService: {},
     hostCaller: {
+      inspectRunSource: () => Promise.reject(new Error("no machine here")),
       runZeroLeakWorker: async ({ argv }) => {
         const command = argv.join(" ");
         commands.push(command);

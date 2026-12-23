@@ -8,8 +8,6 @@ import {
   playbookUpsertInputSchema,
   tasteExemplarSchema,
   type DreamRunRecord,
-  type DreamRunTrigger,
-  type MorningDigestProposalKind,
   type MorningDigestProposalRecord,
   type MorningDigestProposalStatus,
   type PlaybookRecord,
@@ -22,6 +20,7 @@ import {
   BUILTIN_STARTER_PLAYBOOKS,
   MAX_TASTE_EXEMPLARS_PER_POLARITY,
   trimTasteWindow,
+  type DreamSignalDraft,
 } from "../../models/playbooks-and-dreamer";
 
 export const PLAYBOOK_DREAMER_MIGRATION_STATEMENTS: readonly string[] = [
@@ -34,10 +33,19 @@ export const PLAYBOOK_DREAMER_MIGRATION_STATEMENTS: readonly string[] = [
   "CREATE INDEX IF NOT EXISTS idx_morning_digest_status ON morning_digest_proposals (status, created_at DESC)",
 ];
 
+/** What was stored before v1.20.0 also came from automations and other agents, so nobody can say it was the owner. */
+export const PLAYBOOK_DREAMER_AUTHOR_MIGRATION_STATEMENTS: readonly string[] = [
+  "ALTER TABLE taste_exemplars ADD COLUMN from_owner INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE morning_digest_proposals ADD COLUMN from_owner INTEGER NOT NULL DEFAULT 0",
+];
+
 export interface PlaybookDreamerSqliteRepoOptions {
   db?: Database.Database;
   nowFn?: () => number;
 }
+
+/** The number of suggestions is no input: only the storing itself knows it. */
+export type NewDreamRun = Omit<DreamRunRecord, "dreamRunId" | "proposalsCreated">;
 
 export interface PlaybookDreamerSqliteRepo {
   ensureSeeded(): void;
@@ -58,29 +66,12 @@ export interface PlaybookDreamerSqliteRepo {
     domain?: string;
     polarity?: TastePolarity;
   }): TasteExemplarRecord[];
-  insertDreamRun(input: {
-    trigger: DreamRunTrigger;
-    scannedThreadCount: number;
-    pushbackCount: number;
-    goldenCount: number;
-    proposalsCreated: number;
-    tasteAdded: number;
-    status: "completed" | "failed";
-    summary: string;
-    startedAt: number;
-    completedAt: number;
-  }): DreamRunRecord;
+  /**
+   * Stores a night with its suggestions as one step. At most `maxNew` of them, counted after those that are known
+   * already, so a suggestion that did not fit comes the next night.
+   */
+  recordDream(run: NewDreamRun, drafts: readonly DreamSignalDraft[]): { run: DreamRunRecord; proposals: MorningDigestProposalRecord[] };
   getLatestDreamRun(): DreamRunRecord | null;
-  insertProposalIfNew(input: {
-    dreamRunId: string;
-    projectId: string;
-    kind: MorningDigestProposalKind;
-    dedupeKey: string;
-    title: string;
-    summary: string;
-    evidenceThreadIds: string[];
-    payload: Record<string, unknown>;
-  }): MorningDigestProposalRecord | null;
   getProposalById(proposalId: string): MorningDigestProposalRecord | null;
   listProposals(filter?: {
     projectId?: string;
@@ -366,18 +357,21 @@ export function createPlaybookDreamerSqliteRepo(
   }): TasteExemplarRecord {
     const database = ensureDb();
     const existing = database
-      .prepare("SELECT * FROM taste_exemplars WHERE domain = ? AND polarity = ? AND excerpt = ? LIMIT 1")
-      .get(input.domain, input.polarity, input.excerpt) as TasteRow | undefined;
+      .prepare("SELECT * FROM taste_exemplars WHERE project_id = ? AND domain = ? AND polarity = ? AND excerpt = ? LIMIT 1")
+      .get(input.projectId, input.domain, input.polarity, input.excerpt) as TasteRow | undefined;
     if (existing !== undefined) {
-      return toTasteRecord(existing);
+      // One that was nobody's becomes the owner's, with what the owner said and not what an automation did.
+      database.prepare("UPDATE taste_exemplars SET from_owner = 1, reason = ?, source_thread_id = ? WHERE exemplar_id = ? AND from_owner = 0")
+        .run(input.reason, input.sourceThreadId, existing.exemplar_id);
+      return toTasteRecord(database.prepare("SELECT * FROM taste_exemplars WHERE exemplar_id = ?").get(existing.exemplar_id) as TasteRow);
     }
     const now = nowFn();
     const exemplarId = "tx_" + randomUUID();
     const tx = database.transaction(() => {
       database
         .prepare(
-          "INSERT INTO taste_exemplars (exemplar_id, project_id, domain, polarity, excerpt, reason, source_thread_id, created_at) " +
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO taste_exemplars (exemplar_id, project_id, domain, polarity, excerpt, reason, source_thread_id, created_at, from_owner) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)",
         )
         .run(
           exemplarId,
@@ -391,7 +385,7 @@ export function createPlaybookDreamerSqliteRepo(
         );
 
       const domainRows = database
-        .prepare("SELECT * FROM taste_exemplars WHERE domain = ? ORDER BY created_at DESC")
+        .prepare("SELECT * FROM taste_exemplars WHERE domain = ? AND from_owner = 1 ORDER BY created_at DESC")
         .all(input.domain) as TasteRow[];
       const { dropIds } = trimTasteWindow(domainRows.map(toTasteRecord), MAX_TASTE_EXEMPLARS_PER_POLARITY);
       if (dropIds.length > 0) {
@@ -426,48 +420,48 @@ export function createPlaybookDreamerSqliteRepo(
       where.push("polarity = ?");
       params.push(filter.polarity);
     }
-    const sql = "SELECT * FROM taste_exemplars" +
-      (where.length > 0 ? " WHERE " + where.join(" AND ") : "") +
+    const sql = "SELECT * FROM taste_exemplars WHERE " + ["from_owner = 1", ...where].join(" AND ") +
       " ORDER BY created_at DESC LIMIT 120";
     return (database.prepare(sql).all(...params) as TasteRow[]).map(toTasteRecord);
   }
 
-  function insertDreamRun(input: {
-    trigger: DreamRunTrigger;
-    scannedThreadCount: number;
-    pushbackCount: number;
-    goldenCount: number;
-    proposalsCreated: number;
-    tasteAdded: number;
-    status: "completed" | "failed";
-    summary: string;
-    startedAt: number;
-    completedAt: number;
-  }): DreamRunRecord {
+  function recordDream(
+    input: NewDreamRun,
+    drafts: readonly DreamSignalDraft[],
+  ): { run: DreamRunRecord; proposals: MorningDigestProposalRecord[] } {
     const database = ensureDb();
     const dreamRunId = "drm_" + randomUUID();
-    database
-      .prepare(
-        "INSERT INTO dream_runs (dream_run_id, trigger_kind, scanned_thread_count, pushback_count, golden_count, " +
-          "proposals_created, taste_added, status, summary, started_at, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      )
-      .run(
-        dreamRunId,
-        input.trigger,
-        input.scannedThreadCount,
-        input.pushbackCount,
-        input.goldenCount,
-        input.proposalsCreated,
-        input.tasteAdded,
-        input.status,
-        input.summary,
-        input.startedAt,
-        input.completedAt,
-      );
-    const row = database
-      .prepare("SELECT * FROM dream_runs WHERE dream_run_id = ?")
-      .get(dreamRunId) as DreamRunRow;
-    return toDreamRunRecord(row);
+    return database
+      .transaction(() => {
+        const proposals: MorningDigestProposalRecord[] = [];
+        for (const draft of drafts) {
+          const inserted = insertProposalIfNew(database, dreamRunId, draft);
+          if (inserted !== null) proposals.push(inserted);
+        }
+        database
+          .prepare(
+            "INSERT INTO dream_runs (dream_run_id, trigger_kind, scanned_thread_count, pushback_count, golden_count, " +
+              "proposals_created, taste_added, status, summary, started_at, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          )
+          .run(
+            dreamRunId,
+            input.trigger,
+            input.scannedThreadCount,
+            input.pushbackCount,
+            input.goldenCount,
+            proposals.length,
+            input.tasteAdded,
+            input.status,
+            input.summary,
+            input.startedAt,
+            input.completedAt,
+          );
+        const row = database
+          .prepare("SELECT * FROM dream_runs WHERE dream_run_id = ?")
+          .get(dreamRunId) as DreamRunRow;
+        return { run: toDreamRunRecord(row), proposals };
+      })
+      .immediate();
   }
 
   function getLatestDreamRun(): DreamRunRecord | null {
@@ -477,21 +471,23 @@ export function createPlaybookDreamerSqliteRepo(
     return row === undefined ? null : toDreamRunRecord(row);
   }
 
-  function insertProposalIfNew(input: {
-    dreamRunId: string;
-    projectId: string;
-    kind: MorningDigestProposalKind;
-    dedupeKey: string;
-    title: string;
-    summary: string;
-    evidenceThreadIds: string[];
-    payload: Record<string, unknown>;
-  }): MorningDigestProposalRecord | null {
-    const database = ensureDb();
+  function insertProposalIfNew(
+    database: Database.Database,
+    dreamRunId: string,
+    draft: DreamSignalDraft,
+  ): MorningDigestProposalRecord | null {
+    // The column is unique over all projects, and a suggestion belongs to one. Rows from before v1.20 have the bare key.
+    const dedupeKey = draft.projectId + ":" + draft.dedupeKey;
     const existing = database
-      .prepare("SELECT proposal_id FROM morning_digest_proposals WHERE dedupe_key = ?")
-      .get(input.dedupeKey);
+      .prepare("SELECT proposal_id FROM morning_digest_proposals WHERE project_id = ? AND dedupe_key IN (?, ?)")
+      .get(draft.projectId, dedupeKey, draft.dedupeKey);
     if (existing !== undefined) {
+      database
+        .prepare(
+          "UPDATE morning_digest_proposals SET from_owner = 1, title = ?, summary = ?, evidence_thread_ids_json = ?, payload_json = ? " +
+            "WHERE proposal_id = ? AND from_owner = 0",
+        )
+        .run(draft.title, draft.summary, JSON.stringify(draft.evidenceThreadIds), JSON.stringify(draft.payload), (existing as { proposal_id: string }).proposal_id);
       return null;
     }
     const proposalId = "mdp_" + randomUUID();
@@ -499,18 +495,18 @@ export function createPlaybookDreamerSqliteRepo(
     database
       .prepare(
         "INSERT INTO morning_digest_proposals (proposal_id, dream_run_id, project_id, kind, dedupe_key, title, summary, " +
-          "evidence_thread_ids_json, payload_json, status, created_at, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL)",
+          "evidence_thread_ids_json, payload_json, status, created_at, decided_at, from_owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL, 1)",
       )
       .run(
         proposalId,
-        input.dreamRunId,
-        input.projectId,
-        input.kind,
-        input.dedupeKey,
-        input.title,
-        input.summary,
-        JSON.stringify(input.evidenceThreadIds),
-        JSON.stringify(input.payload),
+        dreamRunId,
+        draft.projectId,
+        draft.kind,
+        dedupeKey,
+        draft.title,
+        draft.summary,
+        JSON.stringify(draft.evidenceThreadIds),
+        JSON.stringify(draft.payload),
         now,
       );
     const row = database
@@ -543,8 +539,7 @@ export function createPlaybookDreamerSqliteRepo(
       params.push(filter.status);
     }
     const limit = Math.max(1, Math.min(100, filter?.limit ?? 20));
-    const sql = "SELECT * FROM morning_digest_proposals" +
-      (where.length > 0 ? " WHERE " + where.join(" AND ") : "") +
+    const sql = "SELECT * FROM morning_digest_proposals WHERE " + ["from_owner = 1", ...where].join(" AND ") +
       " ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END ASC, created_at DESC LIMIT ?";
     return (database.prepare(sql).all(...params, limit) as ProposalRow[]).map(toProposalRecord);
   }
@@ -552,8 +547,8 @@ export function createPlaybookDreamerSqliteRepo(
   function countPendingProposals(projectId?: string): number {
     const database = ensureDb();
     const row = (projectId === undefined
-      ? database.prepare("SELECT COUNT(*) AS cnt FROM morning_digest_proposals WHERE status = 'pending'").get()
-      : database.prepare("SELECT COUNT(*) AS cnt FROM morning_digest_proposals WHERE status = 'pending' AND project_id = ?").get(projectId)) as { cnt: number };
+      ? database.prepare("SELECT COUNT(*) AS cnt FROM morning_digest_proposals WHERE from_owner = 1 AND status = 'pending'").get()
+      : database.prepare("SELECT COUNT(*) AS cnt FROM morning_digest_proposals WHERE from_owner = 1 AND status = 'pending' AND project_id = ?").get(projectId)) as { cnt: number };
     return row?.cnt ?? 0;
   }
 
@@ -580,9 +575,8 @@ export function createPlaybookDreamerSqliteRepo(
     setPlaybookStatus,
     addTasteExemplar,
     listTasteExemplars,
-    insertDreamRun,
+    recordDream,
     getLatestDreamRun,
-    insertProposalIfNew,
     getProposalById,
     listProposals,
     countPendingProposals,

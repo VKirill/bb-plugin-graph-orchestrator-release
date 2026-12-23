@@ -12,6 +12,7 @@ import {
 } from "@/src/modules/execution-pool";
 import { boundedPrompt } from "@/src/modules/execution-pool/server";
 
+const FILE = ".orchestrator/wiki/RULES.md";
 const HEADING = "Project Standing Rules (.orchestrator/wiki/RULES.md):";
 const NOTE = "(The rest of the rules is in .orchestrator/wiki/RULES.md.)";
 
@@ -19,7 +20,10 @@ const NOTE = "(The rest of the rules is in .orchestrator/wiki/RULES.md.)";
 const section = (name: string, length: number) => `${name}:`.padEnd(length, "x");
 
 const compose = (rulesMarkdown: string | null, sections: Array<string | null> = []) =>
-  composeProjectContext({ rulesMarkdown, sections });
+  composeProjectContext({
+    rules: rulesMarkdown === null ? [] : [{ file: FILE, markdown: rulesMarkdown }], sections: sections.map((text, index) => ({ title: `part ${index + 1}`, text })),
+  });
+const leftOut = (...titles: string[]) => `\n\nNot shown for lack of room: ${titles.join(", ")}.`;
 
 describe("the project context puts the standing rules first", () => {
   it("has the rules before every other section, which keep their order", () => {
@@ -39,21 +43,21 @@ describe("the project context puts the standing rules first", () => {
     const rules = "- rule";
     const room = PROJECT_CONTEXT_CHAR_LIMIT - `${HEADING}\n${rules}\n\n`.length;
     expect(compose(rules, [section("fits", room)])).toHaveLength(PROJECT_CONTEXT_CHAR_LIMIT);
-    expect(compose(rules, [section("too long", room + 1)])).toBe(`${HEADING}\n${rules}`);
+    expect(compose(rules, [section("too long", room + 1)])).toBe(`${HEADING}\n${rules}${leftOut("part 1")}`);
   });
 });
 
 describe("what does not fit in the project context", () => {
-  it("leaves a later section out as a whole, and a shorter one after it still gets in", () => {
+  it("leaves a later section out as a whole and names it, and a shorter one after it still gets in", () => {
     const first = section("first", 1500);
     const tooLong = section("second", 1500);
     const last = section("third", 100);
-    expect(compose("- rule", [first, tooLong, last])).toBe(`${HEADING}\n- rule\n\n${first}\n\n${last}`);
+    expect(compose("- rule", [first, tooLong, last])).toBe(`${HEADING}\n- rule\n\n${first}\n\n${last}${leftOut("part 2")}`);
   });
 
   it("ends too long rules after a whole line and says where the rest is", () => {
     const lines = Array.from({ length: 100 }, (_, index) => `- rule ${index} ${"abcde ".repeat(8)}end`);
-    const context = compose(lines.join("\n"), ["Project mode: brownfield".padEnd(500, "x")])!;
+    const context = compose(lines.join("\n"))!;
     const out = context.split("\n");
     expect(context.length).toBeLessThanOrEqual(PROJECT_CONTEXT_CHAR_LIMIT);
     expect(out[0]).toBe(HEADING);
@@ -93,7 +97,7 @@ describe("what RULES.md does not show takes up no room", () => {
   });
 
   it("ends a comment at its own mark, not at the mark of a later one", () => {
-    expect(composeProjectContext({ rulesMarkdown: "<!-- note --> Keep all edits.\n- Second\n<!-- end -->\n- Third", sections: [] }))
+    expect(compose("<!-- note --> Keep all edits.\n- Second\n<!-- end -->\n- Third"))
       .toContain("Keep all edits.\n- Second\n- Third");
   });
 

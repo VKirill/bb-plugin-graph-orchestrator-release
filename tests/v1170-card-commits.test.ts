@@ -109,7 +109,7 @@ async function makeRun(options: { start?: Record<string, string>; folder?: strin
       const receipt = await createGitDeliveryService({
         coreBridgeService: {},
         hostCaller: {
-          scanAddedSecrets: caller.scanAddedSecrets, addRunPassport: caller.addRunPassport, splitCommitByCards: caller.splitCommitByCards,
+          scanAddedSecrets: caller.scanAddedSecrets, inspectRunSource: caller.inspectRunSource, addRunPassport: caller.addRunPassport, splitCommitByCards: caller.splitCommitByCards,
           runZeroLeakWorker: async (input, route) => {
             const refusal = extra.onCommand?.(input.argv);
             return refusal === undefined ? caller.runZeroLeakWorker(input, route) : {

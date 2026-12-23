@@ -7,7 +7,7 @@ import {
   NIGHT_LESSON_FIELD_MAX_LENGTHS,
   type NightLessonDraft,
 } from "@/src/contracts/night-reviewer-schemas";
-import { redactDreamerText } from "@/src/modules/memory-hub";
+import { excerptForOutside, shorten } from "@/src/shared/redaction";
 
 const EVIDENCE_LINE_MAX_CHARS = 1200;
 export const NIGHT_REVIEW_EVIDENCE_MAX_CHARS = 150000;
@@ -39,26 +39,19 @@ export type NightLessonValidationCandidate = Pick<
   mistake?: string;
 };
 
+function withoutColours(value: unknown): string {
+  return String(value ?? "").replace(/\u001b?\[\d+m/g, "");
+}
+
 function compactWhitespace(value: unknown): string {
-  return String(value ?? "")
-    .replace(/\u001b?\[\d+m/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  return withoutColours(value).replace(/\s+/g, " ").trim();
 }
 
+const MARK = "[REDACTED]";
+
+/** The raw text goes in, with its lines: joined first, a secret would no longer end where its line ends. */
 function redactValue(value: unknown, maxChars = EVIDENCE_LINE_MAX_CHARS): string {
-  return redactDreamerText(compactWhitespace(value), maxChars);
-}
-
-function redactFullValue(value: unknown): string {
-  return redactDreamerText(compactWhitespace(value), Number.MAX_SAFE_INTEGER);
-}
-
-export function redactEvidenceLines(text: string, maxCharsPerLine = EVIDENCE_LINE_MAX_CHARS): string {
-  return text
-    .split("\n")
-    .map((line) => redactDreamerText(line, maxCharsPerLine))
-    .join("\n");
+  return excerptForOutside(withoutColours(value), maxChars, MARK);
 }
 
 const KEY_VALUE_LINE_PATTERN = /^("?)([A-Za-z_$][\w$]*)\1\s*:\s*(.*)$/;
@@ -86,25 +79,35 @@ function isJsonPropertyLine(text: string): boolean {
   return isJsonValueText(value);
 }
 
+/** A text in quotes as a line of JSON has it, or the beginning of one. `"Save" does nothing` is a remark. */
+const JSON_TEXT_LINE_PATTERN = /^"[^"]*(?:$|"\s*(?:$|[:,\]}]))/;
+
+/** What a reviewer writes who has nothing to say. */
+const NO_REMARK = /^(?:none|nothing|n\/a|no (?:blockers?|issues?|findings?|remarks?|problems?)|нет|нет (?:замечаний|проблем|ошибок|блокеров))[.!]?$/i;
+
+/** Short words of a reviewer are a remark too. Left out is only what is known to be something else. */
 export function isRealRemark(text: unknown): boolean {
   const normalized = compactWhitespace(text);
-  if (normalized.length < 25) return false;
   if (
-    /^[\]{}",]/.test(normalized) ||
+    !/\p{L}/u.test(normalized) ||
+    NO_REMARK.test(normalized) ||
+    normalized.startsWith("```") ||
+    isJsonValueText(normalized.replace(/,$/, "")) ||
+    /^[\]{},]/.test(normalized) ||
+    JSON_TEXT_LINE_PATTERN.test(normalized) ||
     JSON_ARRAY_LINE_PATTERN.test(normalized) ||
     isJsonPropertyLine(normalized) ||
     /^HANDOFF_[A-Z_]+/.test(normalized)
   ) {
     return false;
   }
-  return normalized.split(" ").length >= 4;
+  return true;
 }
 
 interface StageEvidenceEntry {
   id: string;
   value: string;
   line: string;
-  hashValue?: string;
 }
 
 interface StageEvidenceBlock {
@@ -118,7 +121,7 @@ interface StageEvidenceBlock {
 }
 
 function redactSingleLine(line: string): string {
-  return redactDreamerText(line, EVIDENCE_LINE_MAX_CHARS);
+  return excerptForOutside(line, EVIDENCE_LINE_MAX_CHARS, MARK);
 }
 
 function joinedLength(lines: readonly string[]): number {
@@ -235,47 +238,28 @@ function fitStagesWithinBudget(
   return { lines, keptBlockerCounts };
 }
 
-function redactedEvidenceFingerprint(runErrorHashText: string | null, stages: readonly StageEvidenceBlock[]): string {
-  return JSON.stringify({
-    version: 1,
-    runError: runErrorHashText,
-    stages: stages.map((stage) => ({
-      stageId: stage.stageId,
-      error: stage.errorEntry === null ? null : (stage.errorEntry.hashValue ?? stage.errorEntry.value),
-      remarks: stage.blockerEntries.map((entry) => ({ id: entry.id, value: entry.hashValue ?? entry.value })),
-    })),
-  });
-}
-
-function entryIsFullyVisible(entry: StageEvidenceEntry): boolean {
-  return (entry.hashValue ?? entry.value) === entry.value;
-}
-
-function textCoversAllRedactedRemarksAndErrors(
-  fullEvidenceFits: boolean,
-  runErrorText: string | null,
-  runErrorHashText: string | null,
-  stages: readonly StageEvidenceBlock[],
-): boolean {
-  if (!fullEvidenceFits) {
-    return false;
-  }
-  if (runErrorText !== null && runErrorText !== runErrorHashText) {
-    return false;
-  }
-  return stages.every((stage) =>
-    (stage.errorEntry === null || entryIsFullyVisible(stage.errorEntry)) &&
-    stage.blockerEntries.every(entryIsFullyVisible));
-}
-
-function hashEvidenceText(text: string, fullEvidenceFingerprint: string | null): string {
-  const hash = createHash("sha256");
-  hash.update(text);
-  if (fullEvidenceFingerprint !== null) {
-    hash.update("\n[night-review-full-redacted-evidence-v1]\n");
-    hash.update(fullEvidenceFingerprint);
-  }
+/**
+ * What a run is recognised by. The text for the model says it while nothing was cut out of it; otherwise the full texts
+ * go in as well, because a change in the part that was cut is a change too.
+ */
+function hashEvidence(text: string, textIsWhole: boolean, everything: readonly string[]): string {
+  const hash = createHash("sha256").update(text);
+  if (!textIsWhole) hash.update("\n[night-review-full-redacted-evidence-v2]\n" + JSON.stringify(everything));
   return hash.digest("hex").slice(0, 16);
+}
+
+/**
+ * Whether a review that began at that time still stands without comparing hashes: nothing was written to the run since.
+ * So new rules for the text above do not send the whole history to the model again. What comes after the delivery
+ * leaves the time of the run alone, so a run that has it is always compared.
+ */
+export function reviewStillCounts({ pipeline, stageThreads }: NightReviewEvidenceInput, beganAt: number): boolean {
+  return unseenLive(pipeline).length === 0 && !pipeline.revert
+    && [pipeline, ...stageThreads].every(({ updatedAt }) => updatedAt < beganAt);
+}
+
+function unseenLive(pipeline: HandoffPipelineRecord): string[] {
+  return (pipeline.liveChecks ?? []).filter(({ state }) => state === "not_seen").map(({ look, note }) => `${look} ${note ?? ""}`.trim());
 }
 
 function collectStageIds(
@@ -308,27 +292,35 @@ export function buildEvidence(
   const pipeline = inspect.pipeline;
   const maxChars = Math.max(256, options?.maxChars ?? NIGHT_REVIEW_EVIDENCE_MAX_CHARS);
   const ids = new Map<string, string>();
+  const everything: string[] = [];
+  let somethingWasCut = false;
+  /** The only way for a text of the run into the evidence: the model gets it cut, the hash gets it whole. */
+  const take = (value: unknown, maxLength: number): string => {
+    const whole = redactValue(value, Number.MAX_SAFE_INTEGER);
+    const shown = shorten(whole, maxLength);
+    everything.push(whole);
+    somethingWasCut ||= shown !== whole;
+    return shown;
+  };
   const headerLines: string[] = [
     redactSingleLine(
       `RUN ${pipeline.runId} | route ${pipeline.routeKind}/${pipeline.workType ?? "backend"} | status ${pipeline.status}`,
     ),
-    redactSingleLine(`TITLE ${compactWhitespace(pipeline.title)}`),
-    redactSingleLine(`GOAL ${redactValue(pipeline.goal, 700)}`),
+    redactSingleLine(`TITLE ${take(pipeline.title, 1000)}`),
+    redactSingleLine(`GOAL ${take(pipeline.goal, 700)}`),
   ];
 
   let runErrorText: string | null = null;
-  let runErrorHashText: string | null = null;
   if (pipeline.error) {
-    runErrorText = redactValue(pipeline.error, 500);
-    runErrorHashText = redactFullValue(pipeline.error);
+    runErrorText = take(pipeline.error, 500);
     headerLines.push(redactSingleLine(`[run.error] ${runErrorText}`));
   }
 
   // What came out after the run had ended: the strongest sign that something was missed.
-  const unseen = (pipeline.liveChecks ?? []).filter(({ state }) => state === "not_seen").map(({ look, note }) => `${look} ${note ?? ""}`.trim());
+  const unseen = unseenLive(pipeline);
   const afterwards: Array<[id: string, text: string]> = [
-    ...(pipeline.revert ? [["run.undone", redactValue(`This work was undone later: ${pipeline.revert.message}`, 500)] as [string, string]] : []),
-    ...(unseen.length === 0 ? [] : [["run.live", redactValue(`Delivered, but never seen live (${String(unseen.length)}): ` + unseen.join(" | "), 1500)] as [string, string]]),
+    ...(pipeline.revert ? [["run.undone", take(`This work was undone later: ${pipeline.revert.message}`, 500)] as [string, string]] : []),
+    ...(unseen.length === 0 ? [] : [["run.live", take(`Delivered, but never seen live (${String(unseen.length)}): ` + unseen.map((text) => redactValue(text, Number.MAX_SAFE_INTEGER)).join(" | "), 1100)] as [string, string]]),
   ];
   for (const [id, text] of afterwards) {
     ids.set(id, text);
@@ -347,23 +339,22 @@ export function buildEvidence(
     const verdict = stage.verdict ?? stage.status;
 
     const headerLine = redactSingleLine(`[${stageId}] ${stage.stageKey} verdict=${verdict}`);
-    const summary = compactWhitespace(stage.summary);
-    const summaryValue = redactValue(summary, 600);
     const interesting =
       realBlockers.length > 0 ||
       stage.verdict !== "pass" ||
       /fixer|recovery|judge|spec_architect/.test(stage.stageKey);
-    const summaryLine = summary && interesting ? redactSingleLine(`  summary: ${summaryValue}`) : null;
+    // A summary the model does not get cannot change what it would say.
+    const summaryValue = interesting ? take(stage.summary, 600) : redactValue(stage.summary, 600);
+    const summaryLine = summaryValue && interesting ? redactSingleLine(`  summary: ${summaryValue}`) : null;
 
     let errorEntry: StageEvidenceEntry | null = null;
     if (stage.error) {
       hasStageError = true;
-      const errorText = redactValue(stage.error, 300);
+      const errorText = take(stage.error, 300);
       errorEntry = {
         id: `${stageId}.error`,
         value: errorText,
         line: redactSingleLine(`  [${stageId}.error] ${errorText}`),
-        hashValue: redactFullValue(stage.error),
       };
     }
 
@@ -371,12 +362,11 @@ export function buildEvidence(
     realRemarks += realBlockers.length;
     realBlockers.forEach((blocker, blockerIndex) => {
       const evidenceId = `${stageId}.b${blockerIndex + 1}`;
-      const blockerText = redactValue(blocker, 480);
+      const blockerText = take(blocker, 480);
       blockerEntries.push({
         id: evidenceId,
         value: blockerText,
         line: redactSingleLine(`  [${evidenceId}] ${blockerText}`),
-        hashValue: redactFullValue(blocker),
       });
     });
 
@@ -489,20 +479,11 @@ export function buildEvidence(
     }
   }
 
-  const textHashCoversEveryRemarkAndError = textCoversAllRedactedRemarksAndErrors(
-    fullEvidenceFits,
-    runErrorText,
-    runErrorHashText,
-    stageBlocks,
-  );
-  const fullEvidenceFingerprint = textHashCoversEveryRemarkAndError
-    ? null
-    : redactedEvidenceFingerprint(runErrorHashText, stageBlocks);
   return {
     text,
     ids,
     realRemarks,
-    hash: hashEvidenceText(text, fullEvidenceFingerprint),
+    hash: hashEvidence(text, fullEvidenceFits && !somethingWasCut, everything),
     needsReview: realRemarks > 0 || Boolean(pipeline.error) || hasStageError || afterwards.length > 0,
   };
 }
@@ -596,4 +577,3 @@ export function validateLesson(
   return errors;
 }
 
-export const validateNightLesson = validateLesson;

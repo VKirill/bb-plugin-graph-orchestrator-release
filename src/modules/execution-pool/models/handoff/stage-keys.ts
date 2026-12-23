@@ -164,6 +164,12 @@ export function isCodeRun(pipeline: HandoffPipelineRecord): boolean {
   return (pipeline.routePlan ?? null) !== null;
 }
 
+/** Whether a task of a code run changes code; a plan may hold a text or a document beside it. */
+export function isCodeTask(pipeline: HandoffPipelineRecord, task?: Pick<HandoffWaveTask, "workType">): boolean {
+  const workType = task?.workType ?? effectivePipelineWorkType(pipeline);
+  return isCodeRun(pipeline) && (workType === "backend" || workType === "frontend-design");
+}
+
 export function requiresStage0Verification(pipeline: HandoffPipelineRecord): boolean {
   return pipeline.routeKind !== "research" &&
     pipeline.routeKind !== "docs" &&

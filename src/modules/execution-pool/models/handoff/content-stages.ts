@@ -12,6 +12,7 @@ import { latestContentDraftText } from "./content-drafts";
 import { spawnBoundedStageRetryActions } from "./infrastructure";
 import { ownerOnlyStopActions } from "./owner-stops";
 import { closingItemsProgress } from "./repairs";
+import { answerIsMissing, NO_VERDICT_RETRY_TEXT } from "./reviewers";
 import { findStageThread, singletonStageKey } from "./stage-keys";
 import { type HandoffPlannerAction, type HandoffPlannerEvent, MAX_CLOSING_ROUNDS } from "./types";
 
@@ -152,8 +153,10 @@ export function progressContentVoiceReview(
   if (record.status === "running") {
     return [];
   }
-  if (record.status !== "completed") {
-    return failPipelineActions(pipeline, "content voice review ended abnormally: " + recordFailureReason(record));
+  if (answerIsMissing(record)) {
+    // Nobody has read the text yet, so there is nothing to revise.
+    return spawnBoundedStageRetryActions(pipeline, stageThreads, record, NO_VERDICT_RETRY_TEXT) ??
+      failPipelineActions(pipeline, "content voice review ended without a verdict every time: " + recordFailureReason(record));
   }
   const blockers = contentVoiceBlockers(record);
   if (blockers.length > 0) {
@@ -176,7 +179,7 @@ function latestContentFeedbackBlockers(
     const record = stageThreads[index]!;
     if (
       (record.stage === "content_voice_review" || record.stage === "content_ai_detect") &&
-      record.blockers.length > 0
+      record.blockers.length > 0 && !answerIsMissing(record)
     ) {
       return record.blockers;
     }

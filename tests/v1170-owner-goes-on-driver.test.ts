@@ -27,15 +27,18 @@ function setUp(overrides: Partial<Record<keyof HandoffPipelineRecord, unknown>>,
   const starts: string[] = [];
   const keys: string[] = [];
   const prompts: string[] = [];
+  const remembered: string[] = [];
+  const models: (string | undefined)[] = [];
   const notices: { body: string; level: string }[] = [];
   const machine = { connected: true };
   const driver = createHandoffDriverService({
     handoffRepo: repo,
     executionPoolService: {
-      spawnRoleThread: async ({ role, modelRole, threadKey, prompt }) => {
+      spawnRoleThread: async ({ role, modelRole, threadKey, prompt, model }) => {
         starts.push(String(modelRole));
         keys.push(String(threadKey));
         prompts.push(prompt);
+        models.push(model);
         return { ok: true, role, threadId: "thr-new-" + String(starts.length), reused: false, policyEnforcement: "stock-advisory", via: "stock-sqlite-key" };
       },
     },
@@ -45,7 +48,9 @@ function setUp(overrides: Partial<Record<keyof HandoffPipelineRecord, unknown>>,
       inspectThreadCompletion: async () => ({ state: "active", output: null, error: null, lastActivityAt: now }),
     } as never,
     isHostConnected: () => machine.connected,
-    autonomyLedgerRepo: { listActiveAcceptedFindingIds: () => accepted, getTrackRecord: () => null, recordFrictionEntries: () => undefined, recordOutcome: () => undefined } as never,
+    resolveRoleModel: async (role) => role === "code-critic" ? { providerId: "codex", model: "gpt-6.3-astra" } : { providerId: "claude-code", model: "claude-opus-5-5" },
+    runStage0Check: async () => ({ ok: true, summary: "green" }),
+    autonomyLedgerRepo: { listAcceptedFindings: () => [...accepted].map((findingId, index) => ({ number: "A" + String(index + 1), findingId, text: "src/export.ts:7" })), recordFindingDecision: ({ blockerText }: { blockerText: string }) => { remembered.push(blockerText); }, getTrackRecord: () => null, recordFrictionEntries: () => undefined, recordOutcome: () => undefined } as never,
     ...(receipt === undefined ? {} : { deliverAndCleanup: async () => ({ ok: true, skipped: false, summary: receipt }) as never }),
     nowFn: () => (now += 1),
   });
@@ -64,7 +69,7 @@ function setUp(overrides: Partial<Record<keyof HandoffPipelineRecord, unknown>>,
     return threadId;
   };
   return {
-    repo, driver, starts, keys, prompts, notices, machine, add, pipelineId,
+    repo, driver, starts, keys, prompts, remembered, models, notices, machine, add, pipelineId,
     pipeline: () => repo.getPipelineById(pipelineId)!,
     press: (action: "advance" | "continue") => driver.pauseOrResume({ runId: "run-stop", action }),
     handIn: async (threadId: string, form: object) => {
@@ -127,8 +132,10 @@ describe("a second question while the run waits for the owner", () => {
     expect(env.pipeline()).toMatchObject({ status: "awaiting_human", humanStopReason: "no_go", ownerNeed: danger + "\n" + colour });
     expect(env.notices.at(-1)).toMatchObject({ level: "error" });
     expect(env.notices.at(-1)!.body).toContain(danger);
-    // Both were heard, so the yes counts for both.
+    // Both were heard, so the yes counts for both, also in later runs.
     expect(await env.press("advance")).toMatchObject({ ok: true, pipeline: { status: "completed" } });
+    expect(env.remembered).toHaveLength(2);
+    expect(env.notices.at(-1)!.body).toContain("with 2 open findings");
   });
 
   it("does not warn of a finding the owner accepted earlier, and has the others repaired", async () => {
@@ -236,4 +243,21 @@ it("repeats a saved start under the key it was saved with, also one an older ver
   });
   await env.driver.reconcileRunningPipelines();
   expect(env.keys).toEqual([threadKey]);
+});
+
+it("gives the code to a model of another company than the one that repaired it", async () => {
+  const env = setUp({ stage: "fixer" });
+  env.repo.updatePipelineState({ pipelineId: env.pipelineId, fixRound: 1 });
+  const write = (stage: HandoffStage, stageKey: string, modelRole: string, providerId: string, model: string, role: "code-worker" | "critic" = "code-worker") => {
+    const threadId = "thr-" + stageKey;
+    env.repo.insertStageThreadSync({ pipelineId: env.pipelineId, stage, stageKey, threadId, role, modelRole, providerId, model, waveIndex: null, nodeId: null });
+    return threadId;
+  };
+  env.repo.completeStageThread({ threadId: write("wave_exec", "wave_exec:w0:K1", "code-worker", "claude-code", "claude-sonnet-5-6"), status: "completed", verdict: "pass" });
+  env.repo.completeStageThread({
+    threadId: write("review_fanout", "review_fanout:r0:code-critic", "code-critic", "codex", "gpt-6.3-astra", "critic"), status: "completed", verdict: "fail", blockers: ["src/a.ts:1 broken"],
+  });
+  await env.handIn(write("fixer", "fixer:r1", "fixer-strong", "codex", "gpt-6.3-astra"), { prevention: { stage: "structure", how: "The type forbids it." } });
+  expect(env.starts).toEqual(["spec-critic", "code-critic"]);
+  expect(env.models).toEqual([undefined, "claude-opus-5-5"]);
 });

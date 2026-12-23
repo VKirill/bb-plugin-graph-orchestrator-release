@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { afterEach, describe, expect, it } from "vitest";
+import { checksOf } from "@/tests/fixtures/project-checks";
 import {
   handoffPipelineRecordSchema,
   type HandoffPipelineRecord,
@@ -21,6 +22,7 @@ import {
   verdictOfStageResult,
 } from "@/src/modules/execution-pool";
 import { createHandoffDriverService, createHandoffSqliteRepo } from "@/src/modules/execution-pool/server";
+import { complete } from "./fixtures/forms";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -162,10 +164,10 @@ describe("the end of a run without open findings", () => {
     expect(roles(next(pipeline, [checked(), ...reviews]))).toEqual(["merge-judge"]);
   });
 
-  it("takes a judge when the project has nothing that could run its code", async () => {
+  it("needs a reviewer but no judge when the project declares no checks: the owner heard that at the setup", async () => {
     const summaryOf = async (packageJson: string | null) => (await runStage0DeterministicChecks({
       workspaceRoot: "/copies/run", hostId: "host-invented", routeKind: "feature", workspaceSource: "pipeline",
-      readPackageJsonRaw: async () => packageJson,
+      findChecks: async () => checksOf(packageJson),
       scanSecrets: async () => ({ ok: true, findings: [], scanErrors: [], scannedFiles: 1 }) as never,
       runCommand: async ({ argv }: { argv: readonly string[] }) => ({
         exitCode: 0, timedOut: false, stderrSnippet: "", stdoutTruncated: false, stderrTruncated: false, durationMs: 1,
@@ -174,8 +176,8 @@ describe("the end of a run without open findings", () => {
     } as unknown as Parameters<typeof runStage0DeterministicChecks>[0])).summary;
     for (const packageJson of [null, '{"name":"x"}']) {
       const summary = await summaryOf(packageJson);
-      expect(summary).toContain("STAGE0 not-checked=project-checks");
-      expect(roles(next(run(), [checked({ summary }), review()]))).toEqual(["merge-judge"]);
+      expect(summary).toContain("STAGE0 project-checks=none");
+      expect(roles(next(run(), [checked({ summary }), review()]))).toEqual([]);
     }
     expect(await summaryOf('{"scripts":{"test":"vitest run"}}')).not.toContain("not-checked");
   });
@@ -303,7 +305,7 @@ describe("a run with the driver", () => {
       driver, chats, pipeline,
       async handIn(value: StageResultInput) {
         const threadId = "thr-" + String(chats.length);
-        expect(driver.submitStageResult(threadId, value)).toMatchObject({ ok: true });
+        expect(driver.submitStageResult(threadId, complete(repo, threadId, value))).toMatchObject({ ok: true });
         await driver.handleThreadIdle({ threadId, lastAssistantText: "Handed in." });
       },
       passport() {

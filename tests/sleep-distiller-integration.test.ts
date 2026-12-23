@@ -51,7 +51,6 @@ import {
 } from "@/src/modules/memory-hub/server";
 import {
   computeIdentityManifestShaOnHost,
-  readEvolveBlockSkillOnHost,
   writeEvolveBlockSkillOnHost,
 } from "@/src/modules/memory-hub/server/host";
 
@@ -794,10 +793,6 @@ describe("sleep-distiller SQLite persistence and service integration", () => {
     const env = createDistillerIntegrationEnv();
     try {
       for (const hostilePath of ["../outside.md", "sub/../../outside.md", "/etc/passwd"]) {
-        expect(() => readEvolveBlockSkillOnHost({
-          workspaceRoot: env.workspaceRoot,
-          skillRelPath: hostilePath,
-        })).toThrow(/workspace-relative|traversing/);
         expect(() => writeEvolveBlockSkillOnHost({
           workspaceRoot: env.workspaceRoot,
           skillRelPath: hostilePath,
@@ -818,10 +813,6 @@ describe("sleep-distiller SQLite persistence and service integration", () => {
     try {
       const nonMarkdownRelPath = ".orchestrator/skills/not-markdown.txt";
       writeWorkspaceFile(env.workspaceRoot, nonMarkdownRelPath, "not a skill\n");
-      expect(() => readEvolveBlockSkillOnHost({
-        workspaceRoot: env.workspaceRoot,
-        skillRelPath: nonMarkdownRelPath,
-      })).toThrow(/must end in \.md/);
       expect(() => writeEvolveBlockSkillOnHost({
         workspaceRoot: env.workspaceRoot,
         skillRelPath: nonMarkdownRelPath,
@@ -870,10 +861,6 @@ describe("sleep-distiller SQLite persistence and service integration", () => {
         ".orchestrator/skills/linked-file.md",
         ".orchestrator/skills/linked-dir/nested.md",
       ]) {
-        expect(() => readEvolveBlockSkillOnHost({
-          workspaceRoot: env.workspaceRoot,
-          skillRelPath,
-        })).toThrow(/symlink/);
         expect(() => writeEvolveBlockSkillOnHost({
           workspaceRoot: env.workspaceRoot,
           skillRelPath,

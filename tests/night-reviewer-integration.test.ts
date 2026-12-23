@@ -9,6 +9,7 @@ import type { HandoffPipelineStatus } from "@/src/contracts/handoff-schemas";
 import type { NightLessonProposal } from "@/src/contracts/night-reviewer-schemas";
 import { createHandoffSqliteRepo, type HandoffSqliteRepo } from "@/src/modules/execution-pool/server";
 import {
+  DEFAULT_MAX_NEW_LESSONS_PER_NIGHT,
   createNightLessonsSqliteRepo,
   createNightModelClientRepo,
   createNightReviewerService,
@@ -60,6 +61,7 @@ function makeHarness(serviceOptions: {
   pipelineScanLimit?: number;
   pipelineScanPageSize?: number;
   staleRunningMs?: number;
+  maxNewLessonsPerNight?: number;
 } = {}): NightIntegrationHarness {
   const root = mkdtempSync(join(tmpdir(), "night-reviewer-integration-"));
   const dataDir = join(root, "bb-data");
@@ -88,8 +90,8 @@ function makeHarness(serviceOptions: {
       },
       env: {
         ...process.env,
-        NIGHT_REVIEW_SCENARIO_FILE: scenarioPath,
-        NIGHT_REVIEW_MODEL_LOG_FILE: logPath,
+        CLAUDE_FAKE_SCENARIO_FILE: scenarioPath,
+        CLAUDE_FAKE_LOG_FILE: logPath,
         HOME: join(root, "home"),
         USERPROFILE: join(root, "user-profile"),
       },
@@ -946,10 +948,12 @@ describe("night-reviewer service flow with a fake model executable", () => {
     }
   });
 
-  it("stops after ten new lessons and leaves the remaining runs for the next night", async () => {
-    const harness = makeHarness();
+  it("stops at its limit of new lessons and leaves the remaining runs for the next night", async () => {
+    expect(DEFAULT_MAX_NEW_LESSONS_PER_NIGHT).toBe(10);
+    // Every run starts several processes; the limit is the same rule with three lessons as with ten.
+    const harness = makeHarness({ maxNewLessonsPerNight: 3 });
     try {
-      for (let index = 1; index <= 12; index += 1) {
+      for (let index = 1; index <= 5; index += 1) {
         harness.seedRun({ runId: `run-cap-${String(index).padStart(2, "0")}` });
       }
       harness.writeScenario([
@@ -966,9 +970,9 @@ describe("night-reviewer service flow with a fake model executable", () => {
 
       expect(first.night?.skippedRuns.filter((entry) => entry.reason.startsWith("review failed"))).toEqual([]);
       expect(first).toMatchObject({ ok: true, reasonCode: "lesson_cap_reached" });
-      expect(first.night?.newLessons).toBe(10);
-      expect(harness.lessonsRepo.listLessons({ includeHidden: true })).toHaveLength(10);
-      expect(harness.lessonsRepo.listRunReviewStates()).toHaveLength(10);
+      expect(first.night?.newLessons).toBe(3);
+      expect(harness.lessonsRepo.listLessons({ includeHidden: true })).toHaveLength(3);
+      expect(harness.lessonsRepo.listRunReviewStates()).toHaveLength(3);
       const capSkips = first.night?.skippedRuns.filter((entry) => entry.reason.includes("new-lesson limit")) ?? [];
       expect(capSkips).toHaveLength(2);
       const leftRunIds = capSkips.map((entry) => entry.runId);
@@ -980,7 +984,7 @@ describe("night-reviewer service flow with a fake model executable", () => {
       expect(backfill.ok).toBe(true);
       // One faulty model call leaves its run for the next night; this names the fault.
       expect(backfill.night?.skippedRuns.filter((entry) => entry.reason.startsWith("review failed"))).toEqual([]);
-      expect(harness.lessonsRepo.listRunReviewStates()).toHaveLength(12);
+      expect(harness.lessonsRepo.listRunReviewStates()).toHaveLength(5);
     } finally {
       await expectHarnessCleanup(harness);
     }

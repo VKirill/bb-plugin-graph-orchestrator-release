@@ -19,7 +19,6 @@ import {
   HANDOFF_TOOL_NAMES,
   createExecutionHostClientRepo,
   createExecutionPoolService,
-  createExecutionPoolSqliteRepo,
   createHandoffDriverService,
   createHandoffRpcHandlers,
   createHandoffSqliteRepo,
@@ -152,18 +151,12 @@ function createHandoffIntegrationEnv(): HandoffIntegrationEnv {
     nowFn: () => currentNow,
   });
   handoffRepo.migrate();
-  const executionSqliteRepo = createExecutionPoolSqliteRepo(host.bb, {
-    nowFn: () => currentNow,
-  });
   const executionPoolService = createExecutionPoolService({
-    sqliteRepo: executionSqliteRepo,
-    hostCaller: createExecutionHostClientRepo(host.bb, { allowLocalHostFallback: true }),
     coreBridgeService,
     resolveRoleModelBinding: async roleKey => ({
       providerId: "provider-" + roleKey,
       model: "model-" + roleKey,
     }),
-    nowFn: () => currentNow,
   });
   const handoffDriverService = createHandoffDriverService({
     handoffRepo,
@@ -669,6 +662,7 @@ describe("handoff driver SQLite, RPC, and tool integration", () => {
           dependsOn: [],
           isPilot: true,
           prompt: "Add anti-spam core guard.",
+          doneWhen: ["Spam is refused"],
         },
       ];
       env.host.harness.sdk.stub("threads.output", async () => ({

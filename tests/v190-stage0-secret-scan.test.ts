@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { checksOf } from "@/tests/fixtures/project-checks";
 import {
   runStage0DeterministicChecks,
   type Stage0CommandExecutionResult,
@@ -176,7 +177,7 @@ describe("v1.9.0 Stage-0 full secret scan", () => {
       workspaceRoot: "/repo/worktree",
       hostId: "host_test",
       workspaceSource: "environment-worktree",
-      readPackageJsonRaw: async () => null,
+      findChecks: async () => checksOf(null),
       scanSecrets: async () => ({
         findings: [{ file: "src/config.ts", line: 17, rule: "AWS access key" }],
         scanErrors: [],
@@ -204,7 +205,7 @@ describe("v1.9.0 Stage-0 full secret scan", () => {
       workspaceRoot: "/repo/worktree",
       hostId: "host_test",
       workspaceSource: "environment-worktree",
-      readPackageJsonRaw: async () => null,
+      findChecks: async () => checksOf(null),
       scanSecrets: async (input) => {
         scanTargets.push({
           target: input.target,
@@ -255,7 +256,7 @@ describe("v1.9.0 Stage-0 full secret scan", () => {
       workspaceRoot: "/repo/worktree",
       hostId: "host_test",
       workspaceSource: "environment-worktree",
-      readPackageJsonRaw: async () => null,
+      findChecks: async () => checksOf(null),
       scanSecrets: async () => ({
         findings: [],
         scanErrors: ["git diff --unified=0 --no-color HEAD timed out; the secret scan is incomplete"],

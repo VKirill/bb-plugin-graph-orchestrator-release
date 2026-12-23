@@ -7,9 +7,10 @@ import {
   type DiscoveryBriefStatus,
 } from "@/src/contracts/pm-schemas";
 import { CORE_BRIDGE_MIGRATION_STATEMENTS } from "@/src/modules/core-bridge/server";
-import { DAG_SQLITE_MIGRATION_STATEMENTS } from "@/src/modules/dag-engine/server";
 import { MEMORY_HUB_MIGRATION_STATEMENTS } from "@/src/modules/memory-hub/server";
+import { refuseDraftChange } from "@/src/modules/pm-room";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import { DAG_SQLITE_MIGRATION_STATEMENTS } from "@/src/shared/earlier-tables";
 
 export const PM_ROOM_MIGRATION_STATEMENTS: readonly string[] = [
   "CREATE TABLE IF NOT EXISTS pm_discovery_briefs (brief_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, thread_id TEXT, title TEXT NOT NULL, mode TEXT NOT NULL, route_kind TEXT NOT NULL, status TEXT NOT NULL, brief_sha TEXT NOT NULL, approved_brief_sha TEXT, handoff_run_id TEXT REFERENCES dag_runs(run_id) ON DELETE SET NULL, workspace_root TEXT, host_id TEXT, brief_json TEXT NOT NULL, sketch_rel_path TEXT, brief_rel_path TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
@@ -22,22 +23,10 @@ export interface PmSqliteRepoOptions {
   logger?: StructuredLogger;
 }
 
-export interface PmInFlightLockRecord {
-  lockId: string;
-  projectId: string;
-  runId: string;
-  briefId: string | null;
-  claimedPaths: string[];
-  status: string;
-  createdAt: number;
-  updatedAt: number;
-}
-
 export interface RecordApprovedBriefHandoffParams {
   briefId: string;
   expectedBriefSha: string;
   handoffRunId: string;
-  claimedPaths: readonly string[];
   updatedBrief: DiscoveryBriefRecord;
   nowMs?: number;
 }
@@ -51,13 +40,21 @@ export interface RecordApprovedBriefHandoffResult {
 
 export interface PmSqliteRepo {
   migrate(): void;
-  saveBriefDraft(record: DiscoveryBriefRecord): DiscoveryBriefRecord;
+  /** Throws when the stored brief may not be replaced. `seenBriefSha` is the version this one was made from. */
+  saveBriefDraft(record: DiscoveryBriefRecord, seenBriefSha?: string): DiscoveryBriefRecord;
   getBrief(briefId: string): DiscoveryBriefRecord | null;
   listBriefs(filter?: { projectId?: string; status?: DiscoveryBriefStatus }): DiscoveryBriefRecord[];
   countPendingDecisions(): number;
-  listActiveInFlightLocks(projectId: string): PmInFlightLockRecord[];
   recordApprovedBriefHandoff(params: RecordApprovedBriefHandoffParams): RecordApprovedBriefHandoffResult;
+  /** The files of an approval are written. The finished brief for the one caller that ends it, null for a second one. */
+  finishApproval(briefId: string): DiscoveryBriefRecord | null;
+  setStartPending(briefId: string, isPending: boolean): void;
 }
+
+/** An approval that is not finished still needs the owner, and so does one whose run has not started. */
+const WAITS_FOR_OWNER =
+  "(status = 'awaiting_approval' OR (status = 'approved' AND " +
+  "(json_extract(brief_json, '$.approvalUnfinished') = 1 OR json_extract(brief_json, '$.startPending') = 1)))";
 
 interface PmDiscoveryBriefRow {
   brief_id: string;
@@ -75,17 +72,6 @@ interface PmDiscoveryBriefRow {
   brief_json: string;
   sketch_rel_path: string | null;
   brief_rel_path: string | null;
-  created_at: number;
-  updated_at: number;
-}
-
-interface PmInFlightLockRow {
-  lock_id: string;
-  project_id: string;
-  run_id: string;
-  brief_id: string | null;
-  claimed_paths_json: string;
-  status: string;
   created_at: number;
   updated_at: number;
 }
@@ -125,19 +111,6 @@ function parseStringArray(value: string): string[] {
 
 function toBriefRecord(row: PmDiscoveryBriefRow): DiscoveryBriefRecord {
   return discoveryBriefRecordSchema.parse(JSON.parse(row.brief_json));
-}
-
-function toInFlightLockRecord(row: PmInFlightLockRow): PmInFlightLockRecord {
-  return {
-    lockId: row.lock_id,
-    projectId: row.project_id,
-    runId: row.run_id,
-    briefId: row.brief_id,
-    claimedPaths: parseStringArray(row.claimed_paths_json),
-    status: row.status,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  };
 }
 
 function readBriefRow(database: Database.Database, briefId: string): PmDiscoveryBriefRow | null {
@@ -228,11 +201,18 @@ export function createPmSqliteRepo(bb: BbPluginApi, options?: PmSqliteRepoOption
     }
   }
 
-  function saveBriefDraft(record: DiscoveryBriefRecord): DiscoveryBriefRecord {
+  function saveBriefDraft(record: DiscoveryBriefRecord, seenBriefSha?: string): DiscoveryBriefRecord {
     try {
       const database = ensureDb();
       const saved = database
-        .transaction((): DiscoveryBriefRecord => upsertBriefRow(database, record))
+        .transaction((): DiscoveryBriefRecord => {
+          const row = readBriefRow(database, record.briefId);
+          const refusal = refuseDraftChange(row === null ? null : toBriefRecord(row), record, seenBriefSha);
+          if (refusal !== null) {
+            throw new Error(refusal);
+          }
+          return upsertBriefRow(database, record);
+        })
         .immediate();
       logger.debug("saveBriefDraft", "Discovery brief draft saved", {
         briefId: saved.briefId,
@@ -271,7 +251,9 @@ export function createPmSqliteRepo(bb: BbPluginApi, options?: PmSqliteRepoOption
         conditions.push("project_id = ?");
         queryParams.push(filter.projectId);
       }
-      if (filter?.status !== undefined) {
+      if (filter?.status === "awaiting_approval") {
+        conditions.push(WAITS_FOR_OWNER);
+      } else if (filter?.status !== undefined) {
         conditions.push("status = ?");
         queryParams.push(filter.status);
       }
@@ -298,30 +280,11 @@ export function createPmSqliteRepo(bb: BbPluginApi, options?: PmSqliteRepoOption
   function countPendingDecisions(): number {
     try {
       const row = ensureDb()
-        .prepare("SELECT COUNT(*) AS value FROM pm_discovery_briefs WHERE status = 'awaiting_approval'")
+        .prepare("SELECT COUNT(*) AS value FROM pm_discovery_briefs WHERE " + WAITS_FOR_OWNER)
         .get() as { value: number };
       return row.value;
     } catch (error) {
       logger.error("error", "Failed to count pending PM decisions", sqliteErrorContext(error));
-      throw error;
-    }
-  }
-
-  function listActiveInFlightLocks(projectId: string): PmInFlightLockRecord[] {
-    try {
-      const rows = ensureDb()
-        .prepare(
-          "SELECT lock_id, project_id, run_id, brief_id, claimed_paths_json, status, created_at, updated_at " +
-            "FROM pm_in_flight_locks WHERE project_id = ? AND status = 'active' " +
-            "ORDER BY created_at ASC, lock_id ASC",
-        )
-        .all(projectId) as PmInFlightLockRow[];
-      return rows.map(toInFlightLockRecord);
-    } catch (error) {
-      logger.error("error", "Failed to list active PM in-flight locks", {
-        ...sqliteErrorContext(error),
-        projectId,
-      });
       throw error;
     }
   }
@@ -346,7 +309,7 @@ export function createPmSqliteRepo(bb: BbPluginApi, options?: PmSqliteRepoOption
           if (
             row.status === "approved" &&
             row.approved_brief_sha === params.expectedBriefSha &&
-            row.handoff_run_id !== null
+            liveBrief.handoffRunId !== null
           ) {
             return {
               applied: false,
@@ -373,31 +336,17 @@ export function createPmSqliteRepo(bb: BbPluginApi, options?: PmSqliteRepoOption
             createdAt: row.created_at,
             updatedAt: nowMs,
           };
+          // The column handoff_run_id points to a table nobody writes any more, so the run stands in the brief itself.
           database
             .prepare(
               "UPDATE pm_discovery_briefs SET status = 'approved', approved_brief_sha = ?, " +
-                "handoff_run_id = ?, brief_json = ?, updated_at = ? WHERE brief_id = ?",
+                "brief_json = ?, updated_at = ? WHERE brief_id = ?",
             )
             .run(
               params.expectedBriefSha,
-              params.handoffRunId,
               JSON.stringify(nextBrief),
               nowMs,
               params.briefId,
-            );
-          database
-            .prepare(
-              "INSERT INTO pm_in_flight_locks (lock_id, project_id, run_id, brief_id, claimed_paths_json, " +
-                "status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'active', ?, ?)",
-            )
-            .run(
-              "lock_" + randomUUID(),
-              row.project_id,
-              params.handoffRunId,
-              params.briefId,
-              JSON.stringify([...params.claimedPaths]),
-              nowMs,
-              nowMs,
             );
           return {
             applied: true,
@@ -423,13 +372,43 @@ export function createPmSqliteRepo(bb: BbPluginApi, options?: PmSqliteRepoOption
     }
   }
 
+  function finishApproval(briefId: string): DiscoveryBriefRecord | null {
+    const database = ensureDb();
+    return database.transaction((): DiscoveryBriefRecord | null => {
+      const row = readBriefRow(database, briefId);
+      if (row === null) {
+        return null;
+      }
+      const { approvalUnfinished, ...finished } = toBriefRecord(row);
+      if (approvalUnfinished !== true) {
+        return null;
+      }
+      database.prepare("UPDATE pm_discovery_briefs SET brief_json = ? WHERE brief_id = ?").run(JSON.stringify(finished), briefId);
+      return finished;
+    }).immediate();
+  }
+
+  function setStartPending(briefId: string, isPending: boolean): void {
+    const database = ensureDb();
+    database.transaction(() => {
+      const row = readBriefRow(database, briefId);
+      if (row === null) {
+        return;
+      }
+      const { startPending: _wish, ...brief } = toBriefRecord(row);
+      database.prepare("UPDATE pm_discovery_briefs SET brief_json = ? WHERE brief_id = ?")
+        .run(JSON.stringify(isPending ? { ...brief, startPending: true } : brief), briefId);
+    }).immediate();
+  }
+
   return {
     migrate,
     saveBriefDraft,
     getBrief,
     listBriefs,
     countPendingDecisions,
-    listActiveInFlightLocks,
     recordApprovedBriefHandoff,
+    finishApproval,
+    setStartPending,
   };
 }

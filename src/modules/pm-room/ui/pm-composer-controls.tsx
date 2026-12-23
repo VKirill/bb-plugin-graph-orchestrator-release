@@ -2,82 +2,25 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   experimental_useAppPanel,
   useBbContext,
-  useBbNavigate,
   useComposer,
-  useRealtime,
-  useRpc,
 } from "@get-bb/plugin-sdk/app";
 import type { ExperimentalPanelController } from "@get-bb/plugin-sdk/app";
-import type {
-  ComposerPrefs,
-  DialogMode,
-  PmGetProjectPassportOutput,
-} from "@/src/contracts/pm-schemas";
-import type { rpcContract } from "@/src/contracts/rpc";
+import type { ComposerPrefs, DialogMode } from "@/src/contracts/pm-schemas";
 import {
   GRAPH_ORCHESTRATOR_NEW_THREAD_ACTION_ID,
   GRAPH_ORCHESTRATOR_SIDEBAR_TAB_ID,
 } from "./right-sidebar-panel";
-import {
-  extractComposerWorkspaceTarget,
-  type ExtractedComposerWorkspaceTarget,
-} from "./composer-target";
-import { PROJECT_AUDIT_PROMPT, PROJECT_CONNECT_PROMPT } from "./project-setup-prompts";
+import { useComposerPrefs } from "./composer-prefs";
+import { targetOfComposer } from "./composer-target";
+import { MAIN_PAGE } from "./main-page-links";
+import { useOptionalNavigate } from "./optional-bb";
+import { CONNECTION_WORDS, setupOf, useProjectPassport } from "./project-passport";
+import { useReadyText, useUnsentReason, writeToChat } from "./write-to-chat";
 
 export const PM_COMPOSER_POPUP_ID = "pm-controls-popup";
 
-const DEFAULT_PREFS: ComposerPrefs = {
-  participationMode: "pm-and-graph",
-  routeOverride: "auto",
-  qualityLoopMode: "blockers-only",
-  appetitePreset: "small",
-  dialogMode: "standard",
-  grillMeEnabled: false,
-  ideasEnabled: false,
-};
-
-interface SharedPrefsEntry {
-  prefs: ComposerPrefs;
-  loaded: boolean;
-}
-
-const prefsStore = new Map<string, SharedPrefsEntry>();
-const prefsListeners = new Map<string, Set<() => void>>();
 const openPopupKeys = new Set<string>();
 const popupListeners = new Map<string, Set<() => void>>();
-
-function prefsKeyForThread(threadId: string | null): string {
-  return threadId ?? "__new-thread__";
-}
-
-function getStoredPrefs(key: string): SharedPrefsEntry {
-  return prefsStore.get(key) ?? { prefs: DEFAULT_PREFS, loaded: false };
-}
-
-function setStoredPrefs(key: string, prefs: ComposerPrefs, loaded: boolean): void {
-  prefsStore.set(key, { prefs, loaded });
-  const listeners = prefsListeners.get(key);
-  if (listeners !== undefined) {
-    for (const listener of listeners) {
-      listener();
-    }
-  }
-}
-
-function subscribePrefs(key: string, listener: () => void): () => void {
-  let set = prefsListeners.get(key);
-  if (set === undefined) {
-    set = new Set();
-    prefsListeners.set(key, set);
-  }
-  set.add(listener);
-  return () => {
-    set.delete(listener);
-    if (set.size === 0) {
-      prefsListeners.delete(key);
-    }
-  };
-}
 
 function setHostPopupOpen(composerKey: string, open: boolean): void {
   if (open) {
@@ -108,10 +51,6 @@ function subscribePopupOpen(composerKey: string, listener: () => void): () => vo
   };
 }
 
-function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message !== "" ? error.message : fallback;
-}
-
 function grillMeActive(prefs: ComposerPrefs): boolean {
   return prefs.grillMeEnabled === true || prefs.dialogMode === "grill-me";
 }
@@ -133,190 +72,20 @@ function dialogModeForToggles(grillMe: boolean, ideas: boolean, current: DialogM
   return "standard";
 }
 
-function summarizeTrigger(prefs: ComposerPrefs): { badge: string; title: string; active: boolean } {
+type TriggerState = "on" | "off" | "unknown";
+
+/** What the icon says. Before the settings of this chat are here it claims nothing: the default would often be wrong. */
+function summarizeTrigger(prefs: ComposerPrefs, known: boolean): { state: TriggerState; title: string } {
+  if (!known) {
+    return { state: "unknown", title: "Граф-оркестратор: узнаём, включён ли он в этом чате" };
+  }
   if (prefs.participationMode === "plain-chat") {
-    return {
-      badge: "Граф: Выкл",
-      title: "Граф-оркестратор выключен: обычный чат",
-      active: false,
-    };
+    return { state: "off", title: "Граф-оркестратор выключен: обычный чат" };
   }
   const grillMe = grillMeActive(prefs);
   const ideas = ideasActive(prefs);
   const suffix = grillMe && ideas ? " · Прожарка + Идеи" : grillMe ? " · Прожарка" : ideas ? " · Идеи" : "";
-  return {
-    badge: "Граф" + suffix,
-    title: "Граф-оркестратор включён" + suffix,
-    active: true,
-  };
-}
-
-function useComposerPrefsState(threadId: string | null): {
-  prefs: ComposerPrefs;
-  loading: boolean;
-  saving: boolean;
-  error: string;
-  updatePrefs(patch: Partial<ComposerPrefs>): void;
-} {
-  const rpc = useRpc<typeof rpcContract>();
-  const storeKey = prefsKeyForThread(threadId);
-  const initial = getStoredPrefs(storeKey);
-  const [prefs, setPrefs] = useState<ComposerPrefs>(initial.prefs);
-  const [loading, setLoading] = useState(!initial.loaded);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  const loadRequestRef = useRef(0);
-  const saveRequestRef = useRef(0);
-
-  useEffect(() => {
-    const sync = () => {
-      const current = getStoredPrefs(storeKey);
-      setPrefs(current.prefs);
-    };
-    sync();
-    return subscribePrefs(storeKey, sync);
-  }, [storeKey]);
-
-  useEffect(() => {
-    const requestId = ++loadRequestRef.current;
-    let cancelled = false;
-    const cached = getStoredPrefs(storeKey);
-    setLoading(!cached.loaded);
-    setError("");
-    rpc
-      .call("pmGetComposerPrefs", { threadId })
-      .then((loaded) => {
-        if (!cancelled && requestId === loadRequestRef.current) {
-          setStoredPrefs(storeKey, loaded, true);
-        }
-      })
-      .catch((err: unknown) => {
-        if (!cancelled && requestId === loadRequestRef.current) {
-          const message = errorMessage(err, "Failed to load PM composer preferences.");
-          setError(message);
-          console.warn("[PmComposerControls.rpc]", { action: "pmGetComposerPrefs", message });
-        }
-      })
-      .finally(() => {
-        if (!cancelled && requestId === loadRequestRef.current) {
-          setLoading(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [rpc, storeKey, threadId]);
-
-  const updatePrefs = useCallback(
-    (patch: Partial<ComposerPrefs>) => {
-      const current = getStoredPrefs(storeKey).prefs;
-      const next: ComposerPrefs = { ...current, ...patch };
-      const requestId = ++saveRequestRef.current;
-      setStoredPrefs(storeKey, next, true);
-      setSaving(true);
-      setError("");
-      rpc
-        .call("pmSetComposerPrefs", { threadId, prefs: next })
-        .then((saved) => {
-          if (requestId === saveRequestRef.current) {
-            setStoredPrefs(storeKey, saved, true);
-          }
-        })
-        .catch((err: unknown) => {
-          if (requestId === saveRequestRef.current) {
-            const message = errorMessage(err, "Failed to save PM composer preferences.");
-            setError(message);
-            console.warn("[PmComposerControls.rpc]", { action: "pmSetComposerPrefs", message });
-          }
-        })
-        .finally(() => {
-          if (requestId === saveRequestRef.current) {
-            setSaving(false);
-          }
-        });
-    },
-    [rpc, storeKey, threadId],
-  );
-
-  return { prefs, loading, saving, error, updatePrefs };
-}
-
-interface UntypedRpcCaller {
-  call(method: string, input: unknown): Promise<unknown>;
-}
-
-async function callPmCockpitRpc<T>(rpc: unknown, method: string, input: unknown): Promise<T> {
-  return await (rpc as UntypedRpcCaller).call(method, input) as T;
-}
-
-function useProjectPassportState(target: ExtractedComposerWorkspaceTarget): {
-  passport: PmGetProjectPassportOutput | null;
-  loading: boolean;
-  error: string;
-} {
-  const rpc = useRpc<typeof rpcContract>();
-  const [passport, setPassport] = useState<PmGetProjectPassportOutput | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const [refreshTick, setRefreshTick] = useState(0);
-  const requestRef = useRef(0);
-
-  const handleRealtime = useCallback((payload: unknown) => {
-    if (typeof payload !== "object" || payload === null) {
-      return;
-    }
-    const kind = (payload as { kind?: unknown }).kind;
-    if (kind === "project-onboarded" || kind === "wiki-synced") {
-      setRefreshTick((n) => n + 1);
-    }
-  }, []);
-  useRealtime("graph-orchestrator", handleRealtime);
-
-  const { projectId, threadId, environmentId, sectionFolderId, workspaceRoot, hostId } = target;
-
-  useEffect(() => {
-    const trimmedProjectId = projectId?.trim() ?? "";
-    if (trimmedProjectId === "") {
-      setPassport(null);
-      setError("");
-      setLoading(false);
-      return;
-    }
-    const requestId = ++requestRef.current;
-    let cancelled = false;
-    setLoading(true);
-    setError("");
-    callPmCockpitRpc<PmGetProjectPassportOutput>(rpc, "pmGetProjectPassport", {
-      projectId: trimmedProjectId,
-      ...(threadId === null ? {} : { threadId }),
-      ...(environmentId === null ? {} : { environmentId }),
-      ...(sectionFolderId === null ? {} : { sectionFolderId }),
-      ...(workspaceRoot === null ? {} : { workspaceRoot }),
-      ...(hostId === null ? {} : { hostId }),
-    })
-      .then((loaded) => {
-        if (!cancelled && requestId === requestRef.current) {
-          setPassport(loaded);
-        }
-      })
-      .catch((err: unknown) => {
-        if (!cancelled && requestId === requestRef.current) {
-          const message = errorMessage(err, "Failed to load the project passport.");
-          setError(message);
-          console.warn("[PmComposerControls.rpc]", { action: "pmGetProjectPassport", message });
-        }
-      })
-      .finally(() => {
-        if (!cancelled && requestId === requestRef.current) {
-          setLoading(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [environmentId, hostId, projectId, refreshTick, rpc, sectionFolderId, threadId, workspaceRoot]);
-
-  return { passport, loading, error };
+  return { state: "on", title: "Граф-оркестратор включён" + suffix };
 }
 
 function useOptionalAppPanel(): ExperimentalPanelController | null {
@@ -327,17 +96,9 @@ function useOptionalAppPanel(): ExperimentalPanelController | null {
   }
 }
 
-function useOptionalNavigate(): ReturnType<typeof useBbNavigate> | null {
-  try {
-    return useBbNavigate();
-  } catch {
-    return null;
-  }
-}
-
 function openGraphOrchestratorPanel(
   panel: ExperimentalPanelController | null,
-  navigate: ReturnType<typeof useBbNavigate> | null,
+  navigate: ReturnType<typeof useOptionalNavigate>,
   threadId: string | null,
 ): boolean {
   if (panel !== null) {
@@ -371,7 +132,7 @@ function openGraphOrchestratorPanel(
   }
   if (navigate !== null) {
     try {
-      navigate.toPluginPanel("graph-orchestrator");
+      navigate.toPluginPanel(MAIN_PAGE);
       return true;
     } catch {
       return false;
@@ -386,97 +147,69 @@ interface ControlsPanelProps {
 }
 
 function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
-  const { prefs, loading, saving, error, updatePrefs } = useComposerPrefsState(props.threadId);
+  const { prefs, known, loading, saving, error, updatePrefs } = useComposerPrefs(props.threadId);
   const composer = useComposer();
   const context = useBbContext();
   const panel = useOptionalAppPanel();
   const navigate = useOptionalNavigate();
-  const effectiveThreadId = props.threadId ?? context.threadId;
-  const workspaceTarget = extractComposerWorkspaceTarget({
-    composer,
-    projectId: context.projectId,
-    threadId: effectiveThreadId,
-  });
-  const effectiveProjectId = workspaceTarget.projectId;
-  const passportState = useProjectPassportState(workspaceTarget);
+  const passport = useProjectPassport(targetOfComposer(composer, context.projectId));
+  const { connection } = passport;
+  const unsent = useUnsentReason(composer);
   const [panelError, setPanelError] = useState("");
-  const disabled = loading || saving;
-  const masterEnabled = prefs.participationMode !== "plain-chat";
+  const disabled = !known || saving;
+  const masterEnabled = known && prefs.participationMode !== "plain-chat";
   const grillMe = grillMeActive(prefs);
   const ideas = ideasActive(prefs);
 
   const updateGrillMe = useCallback((enabled: boolean) => {
-    const currentPrefs = getStoredPrefs(prefsKeyForThread(props.threadId)).prefs;
-    const nextIdeas = ideasActive(currentPrefs);
-    updatePrefs({
+    updatePrefs((current) => ({
       grillMeEnabled: enabled,
-      ideasEnabled: nextIdeas,
-      dialogMode: dialogModeForToggles(enabled, nextIdeas, currentPrefs.dialogMode),
-    });
-  }, [props.threadId, updatePrefs]);
+      ideasEnabled: ideasActive(current),
+      dialogMode: dialogModeForToggles(enabled, ideasActive(current), current.dialogMode),
+    }));
+  }, [updatePrefs]);
 
   const updateIdeas = useCallback((enabled: boolean) => {
-    const currentPrefs = getStoredPrefs(prefsKeyForThread(props.threadId)).prefs;
-    const nextGrillMe = grillMeActive(currentPrefs);
-    updatePrefs({
-      grillMeEnabled: nextGrillMe,
+    updatePrefs((current) => ({
+      grillMeEnabled: grillMeActive(current),
       ideasEnabled: enabled,
-      dialogMode: dialogModeForToggles(nextGrillMe, enabled, currentPrefs.dialogMode),
-    });
-  }, [props.threadId, updatePrefs]);
+      dialogMode: dialogModeForToggles(grillMeActive(current), enabled, current.dialogMode),
+    }));
+  }, [updatePrefs]);
 
   const openRightPanel = useCallback(() => {
     setPanelError("");
     // Close composer popup BEFORE opening the side panel so mobile full-screen drawers never trap popup state.
     setHostPopupOpen(composer.key, false);
     props.onClose?.();
-    if (!openGraphOrchestratorPanel(panel, navigate, effectiveThreadId)) {
+    if (!openGraphOrchestratorPanel(panel, navigate, props.threadId)) {
       setPanelError("Не удалось открыть панель на этом экране.");
     }
-  }, [composer.key, effectiveThreadId, navigate, panel, props]);
+  }, [composer.key, navigate, panel, props]);
 
-  const startProjectAudit = useCallback(() => {
+  const isProjectOnboarded = connection === "connected";
+  const setup = setupOf(connection);
+  const askAboutProject = useCallback(() => {
     setPanelError("");
-    const connected = passportState.passport?.connected === true && passportState.passport.onboarded !== false;
-    const auditPrompt = connected ? PROJECT_AUDIT_PROMPT : PROJECT_CONNECT_PROMPT;
-    const wasEmpty = composer.isEmpty;
     setHostPopupOpen(composer.key, false);
     props.onClose?.();
-    try {
-      if (wasEmpty) {
-        composer.replace({ text: auditPrompt, mentions: [] });
-      } else {
-        composer.insert(auditPrompt, { at: "end", block: true });
-      }
-      composer.focus();
-      if (wasEmpty) {
-        setTimeout(() => {
-          void composer.submit().catch(() => undefined);
-        }, 60);
-      }
-    } catch {
-      setPanelError("Не удалось отправить запрос в поле ввода.");
-    }
-  }, [composer, passportState.passport?.connected, props]);
-
-  const isProjectOnboarded =
-    passportState.passport?.connected === true && passportState.passport.onboarded !== false;
-
-  const projectStatus = effectiveProjectId === null
-    ? "Нет проекта"
-    : passportState.loading && passportState.passport === null
-      ? "Проверяем…"
-      : isProjectOnboarded
-        ? "Подключён"
-        : "Не подключён";
+    // This window is closed by now. A refusal is shown beside the message field and here once it is opened again.
+    void writeToChat(composer, setup.prompt, { send: true })
+      .then((result) => { if (!result.ok) setPanelError(result.error); });
+  }, [composer, setup.prompt, props]);
 
   return (
-    <div className="go-composer-popup go-composer-mini-popover" aria-label="Управление граф-оркестратором">
+    // Nothing in this window is typed into, so no tap may take the focus from the message field: see the icon below.
+    <div
+      className="go-composer-popup go-composer-mini-popover"
+      aria-label="Управление граф-оркестратором"
+      onMouseDown={(event) => event.preventDefault()}
+    >
       <div className="go-composer-popup-head">
         <div className="go-mini-head-left">
           <span className="go-composer-popup-title">Граф-оркестратор</span>
           <span className={isProjectOnboarded ? "go-mini-status-pill go-mini-status-pill-on" : "go-mini-status-pill"}>
-            {projectStatus}
+            {CONNECTION_WORDS[connection]}
           </span>
         </div>
         {props.onClose === undefined ? null : (
@@ -494,16 +227,18 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
       <div className="go-mini-master-row">
         <div className="go-mini-copy">
           <strong>Граф-менеджер</strong>
-          <span>{masterEnabled ? "Вкл: чат с AI-PM и запуск работ" : "Выкл: обычный чат"}</span>
+          <span>{!known ? "Узнаём, включён ли он в этом чате…" : masterEnabled ? "Вкл: чат с AI-PM и запуск работ" : "Выкл: обычный чат"}</span>
         </div>
         <button
           type="button"
           className={masterEnabled ? "go-mini-switch go-mini-switch-on" : "go-mini-switch"}
-          aria-pressed={masterEnabled}
+          role="switch"
+          aria-label="Граф-менеджер в этом чате"
+          aria-checked={masterEnabled}
           disabled={disabled}
-          onClick={() => updatePrefs({ participationMode: masterEnabled ? "plain-chat" : "pm-and-graph" })}
+          onClick={() => updatePrefs(() => ({ participationMode: masterEnabled ? "plain-chat" : "pm-and-graph" }))}
         >
-          {masterEnabled ? "Вкл" : "Выкл"}
+          {!known ? "…" : masterEnabled ? "Вкл" : "Выкл"}
         </button>
       </div>
 
@@ -535,16 +270,20 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
       </div>
 
       <div className="go-mini-actions-row">
-        {effectiveProjectId !== null ? (
+        {connection === "no-project" ? null : connection === "unknown" ? (
+          <button type="button" className="go-mini-primary-btn" onClick={() => void passport.refresh()}>
+            Проверить проект ещё раз
+          </button>
+        ) : (
           <button
             type="button"
             className="go-mini-primary-btn"
-            disabled={disabled}
-            onClick={startProjectAudit}
+            disabled={disabled || connection === "checking"}
+            onClick={askAboutProject}
           >
-            {isProjectOnboarded ? "Обновить аудит проекта" : "Подключить проект"}
+            {connection === "checking" ? "Проверяем проект…" : setup.label}
           </button>
-        ) : null}
+        )}
         <button type="button" className="go-mini-panel-btn" onClick={openRightPanel}>
           <span>Открыть панель</span>
           <svg
@@ -565,13 +304,13 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
         </button>
       </div>
 
-      {loading || saving || error !== "" || panelError !== "" || passportState.error !== "" ? (
+      {loading || saving || [error, unsent, panelError, passport.error, passport.problem].some((text) => text !== "") ? (
         <div className="go-composer-status" aria-live="polite">
           {loading ? <span className="go-muted">Загружаем…</span> : null}
           {saving ? <span className="go-muted">Сохраняем…</span> : null}
-          {error !== "" ? <span className="go-inline-error" role="alert">{error}</span> : null}
-          {passportState.error !== "" ? <span className="go-inline-error" role="alert">{passportState.error}</span> : null}
-          {panelError !== "" ? <span className="go-inline-error" role="alert">{panelError}</span> : null}
+          {[...new Set([error, unsent, panelError, passport.error, passport.problem])].filter((text) => text !== "").map((text) => (
+            <span key={text} className="go-inline-error" role="alert">{text}</span>
+          ))}
         </div>
       ) : null}
     </div>
@@ -602,7 +341,9 @@ export function PmComposerControls(): React.JSX.Element {
   const composer = useComposer();
   const threadId = composer.scope.kind === "thread" ? composer.scope.threadId : null;
   const composerKey = composer.key;
-  const { prefs, loading, saving } = useComposerPrefsState(threadId);
+  const { prefs, known, saving } = useComposerPrefs(threadId);
+  const unsent = useUnsentReason(composer);
+  useReadyText(composer);
   const [hostPopupOpen, setLocalHostPopupOpen] = useState(() => openPopupKeys.has(composerKey));
   const [fallbackOpen, setFallbackOpen] = useState(false);
   const fallbackPopoverId = useId();
@@ -681,31 +422,34 @@ export function PmComposerControls(): React.JSX.Element {
     setFallbackOpen((prev) => !prev);
   }, [composer, composerKey, fallbackOpen]);
 
-  const summary = summarizeTrigger(prefs);
+  const summary = summarizeTrigger(prefs, known);
   const isOpen = hostPopupOpen || fallbackOpen;
   const grillMe = grillMeActive(prefs);
   const ideas = ideasActive(prefs);
-  const hasModeBoost = summary.active && (grillMe || ideas);
   const triggerAriaLabel = saving ? "Сохраняем настройки граф-оркестратора…" : summary.title;
 
   return (
     <div className="go-composer-controls">
+      {/*
+        Three things make a tap work on an iPhone while the keyboard is open:
+        - The finger must not take the focus from the message field. Safari would put the keyboard away before the finger
+          is up, the page would move, and the click would land on whatever is under the finger by then.
+        - BB folds the message field once nothing in it has the focus, except for a button with aria-haspopup and
+          aria-expanded="true".
+        - The button is never disabled: a tap on it would only fold the field.
+      */}
       <button
         type="button"
-        className={
-          isOpen
-            ? "go-composer-trigger go-composer-trigger-open"
-            : summary.active
-              ? "go-composer-trigger go-composer-trigger-active"
-              : "go-composer-trigger"
-        }
+        className={"go-composer-trigger go-composer-trigger-" + summary.state + (isOpen ? " go-composer-trigger-open" : "")}
+        aria-haspopup="dialog"
         aria-expanded={isOpen}
         aria-label={triggerAriaLabel}
         title={summary.title}
+        data-state-of-graph={summary.state}
         data-participation-mode={prefs.participationMode}
         data-grill-me={grillMe ? "true" : "false"}
         data-ideas={ideas ? "true" : "false"}
-        disabled={loading && !isOpen}
+        onMouseDown={(event) => event.preventDefault()}
         onClick={handleToggle}
       >
         <svg
@@ -723,18 +467,16 @@ export function PmComposerControls(): React.JSX.Element {
           <path d="M12 2 2 7l10 5 10-5-10-5Z" />
           <path d="m2 12 10 5 10-5" />
           <path d="m2 17 10 5 10-5" />
+          {summary.state === "off" ? (
+            <>
+              <path className="go-composer-slash-gap" d="M3 3 21 21" />
+              <path className="go-composer-slash" d="M3 3 21 21" />
+            </>
+          ) : null}
         </svg>
-        <span
-          className={
-            hasModeBoost
-              ? "go-composer-dot go-composer-dot-boost"
-              : summary.active
-                ? "go-composer-dot go-composer-dot-on"
-                : "go-composer-dot"
-          }
-          aria-hidden="true"
-        />
+        {summary.state === "on" && (grillMe || ideas) ? <span className="go-composer-dot" aria-hidden="true" /> : null}
       </button>
+      {unsent === "" ? null : <span className="go-composer-unsent" role="alert" title={unsent}>Не отправлено</span>}
       <div
         id={fallbackPopoverId}
         ref={fallbackPopoverRef}

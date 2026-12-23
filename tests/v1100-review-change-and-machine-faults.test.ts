@@ -1,6 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import Database from "better-sqlite3";
 import { describe, expect, it, vi } from "vitest";
+import { checksOf } from "@/tests/fixtures/project-checks";
 import {
   handoffPipelineRecordSchema,
   type HandoffPipelineRecord,
@@ -186,7 +187,7 @@ function runChecks(testResult: Stage0CommandExecutionResult, onStartingCode: Sta
         if (command.startsWith("git merge-base")) return { ...OK, stdoutSnippet: "def5678\n" };
         return OK;
       },
-      readPackageJsonRaw: async () => JSON.stringify({ scripts: { test: "vitest run" } }),
+      findChecks: async () => checksOf(JSON.stringify({ scripts: { test: "vitest run" } })),
       runOnStartingCode: startingCode,
     }),
   };
@@ -291,6 +292,8 @@ describe("what follows a failed check", () => {
     );
     expect(after("STAGE0 invented")[0]).toMatchObject({ type: "mark_status", status: "completed" });
     expect(spawnsOf(after("STAGE0 invented\nSTAGE0 not-checked=test reason=too slow")).length).toBeGreaterThan(0);
+    // Nor when the project has no checks at all: then nobody would have looked at the change.
+    expect(spawnsOf(after("STAGE0 invented\nSTAGE0 project-checks=none reason=the project declares none")).length).toBeGreaterThan(0);
   });
 
   it("does not let a fault of the machine hide a defect beside it", () => {

@@ -7,7 +7,7 @@ import type {
 } from "@/src/contracts/handoff-schemas";
 import { baseStageKeyOf, isSameStageWork, retryNumberOf } from "@/src/contracts/stage-keys";
 import { actionsForOrdinaryThreadEnd } from "../handoff-state-machine";
-import { humanStopActions, makeSpawnAction, mayStartAnotherAgent, recordFailureReason } from "./actions";
+import { agentsLeft, humanStopActions, makeSpawnAction, mayStartAnotherAgent, recordFailureReason } from "./actions";
 import { activeClosingRound, closingRoundOpenItems } from "./closing-rounds";
 import { latestContentDraftText } from "./content-drafts";
 import { findStageThread, parsePlanStageRound, stableHandoffThreadKey } from "./stage-keys";
@@ -141,6 +141,21 @@ export function spawnBoundedStageRetryActions(
       },
     }]),
   ];
+}
+
+/** Several at once. Each of them counts for the next one, so together they stay within the limit of the run. */
+export function spawnBoundedRetries(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  records: readonly HandoffStageThreadRecord[],
+  retryOf: (record: HandoffStageThreadRecord) => { error: string; blockers?: readonly string[] },
+  mostRetries?: number,
+): HandoffPlannerAction[] {
+  const room = Math.max(0, agentsLeft(pipeline, stageThreads));
+  return records.flatMap((record) => {
+    const { error, blockers } = retryOf(record);
+    return spawnBoundedStageRetryActions(pipeline, stageThreads, record, error, blockers, mostRetries) ?? [];
+  }).slice(0, room);
 }
 
 function infrastructureRetryErrorMessage(
@@ -289,7 +304,10 @@ export function progressInfrastructureWaitCheck(
   const remainingWaits = { ...waits };
   const restartActions: HandoffPlannerAction[] = [];
   for (const [logicalStageKey, wait] of entries) {
-    const record = findStageThread(stageThreads, logicalStageKey);
+    // Up to v1.17.0 the wait of a card called "retry1" was stored without its name.
+    const record = findStageThread(stageThreads, logicalStageKey) ??
+      stageThreads.filter(({ stage, stageKey, status }) => stage === wait.stage && status === "failed" &&
+        stageKey.startsWith(logicalStageKey + ":") && /^retry\d+$/.test(stageKey.slice(logicalStageKey.length + 1))).at(-1) ?? null;
     if (record === null || record.stage !== wait.stage || record.status === "running") {
       continue;
     }

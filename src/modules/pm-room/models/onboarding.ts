@@ -1,13 +1,16 @@
+import type { AiFactoryConfig } from "@/src/contracts/ai-factory-config";
+import type { ArchitectureDecision } from "@/src/contracts/architecture-schemas";
 import type {
   ComposerPrefs,
   IdeaEntrySummary,
   InspectRepoGroundingHostOutput,
   PmGetProjectPassportOutput,
+  RepoGroundingAdrFile,
   RoadmapMilestoneSummary,
-  TargetArchitecturePattern,
 } from "@/src/contracts/pm-schemas";
 import type { WikiProvenance } from "@/src/contracts/memory-schemas";
 import { serializeWikiMarkdownPage } from "@/src/modules/memory-hub";
+import { declaredProjectMode, resolveProjectMode } from "./grounding";
 import {
   WORLD_MODEL_PATHS,
   parseProductMapMarkdown,
@@ -33,8 +36,8 @@ export interface GenerateOnboardingArtifactsParams {
   mode: "greenfield" | "brownfield";
   detectedStacks?: readonly string[];
   entryPoints?: readonly string[];
-  targetArchitecture?: TargetArchitecturePattern | string | null;
-  stranglerRules?: readonly string[];
+  /** What the owner agreed to. Without it no decision is recorded. */
+  architectureDecision?: ArchitectureDecision;
   noGos?: readonly string[];
   importAiFactory?: boolean;
   initialMilestones?: readonly string[];
@@ -45,8 +48,6 @@ export interface GenerateOnboardingArtifactsParams {
   aiFactoryArchitectureMarkdown?: string | null;
   aiFactoryRoadmapMarkdown?: string | null;
   inspection?: InspectRepoGroundingHostOutput;
-  /** AI Factory describes the structure: the page only names the mode and leads there. */
-  structureDescribedByAiFactory?: boolean;
   nowMs?: number;
 }
 
@@ -57,7 +58,6 @@ export interface GeneratedOnboardingArtifacts {
   roadmapMarkdown: string;
   ideasMarkdown: string;
   inFlightMarkdown: string;
-  adrMarkdown: string;
   importedFromAiFactory: boolean;
   /** A roadmap of ours existed, so `roadmapMarkdown` is that page unchanged. */
   roadmapKept: boolean;
@@ -83,6 +83,9 @@ export interface BuildProjectPassportParams {
   aiFactoryRoadmapMarkdown?: string | null;
   adrCount?: number;
   inspection?: InspectRepoGroundingHostOutput;
+  readiness?: PmGetProjectPassportOutput["readiness"];
+  forOwner?: PmGetProjectPassportOutput["forOwner"];
+  aiFactoryPaths?: AiFactoryPlaces | undefined;
 }
 
 export interface IdeaAppendInput {
@@ -95,6 +98,7 @@ export interface IdeaAppendInput {
 }
 
 export interface MilestoneAppendInput {
+  aiFactoryPaths?: AiFactoryPlaces | undefined;
   title: string;
   summary?: string;
   status?: RoadmapMilestoneSummary["status"];
@@ -125,12 +129,42 @@ function stripLeadingFrontmatter(markdown: string): string {
   return normalized;
 }
 
+const OPENS = "(^|[\\s([{\"'«—–:])";
+const CLOSES = "(?=$|[\\s.,:;!?)\\]}\"'»—–])";
+const BOLD = new RegExp(OPENS + "\\*\\*(?=[^\\s*/.])(.+?)(?<=[^\\s*])\\*\\*" + CLOSES, "g");
+const EMPHASIS = [
+  BOLD,
+  new RegExp(OPENS + "\\*(?=[^\\s*/.])([^*]+?)(?<=\\S)\\*" + CLOSES, "g"),
+  // Underscores around a single word belong to a name such as __init__, around several words they are emphasis.
+  new RegExp(OPENS + "__(?=[^\\s_])([^_]+)(?<=\\S)__" + CLOSES, "g"),
+  new RegExp(OPENS + "_(?=[^\\s_])([^_]+)(?<=\\S)_" + CLOSES, "g"),
+];
+
+/** Takes the marks off that stand around words. Those inside a name or a path, as in user_id or src/*.ts, are its text. */
+function withoutMarks(text: string, patterns: readonly RegExp[], code: "bare" | "marked"): string {
+  const spans: string[] = [];
+  let out = text.replace(/`([^`]*)`/g, (marked: string, bare: string) => {
+    spans.push(code === "bare" ? bare : marked);
+    return "\u0000" + String(spans.length - 1) + "\u0000";
+  });
+  for (const pattern of patterns) {
+    out = out.replace(pattern, (marked: string, before: string, inner: string) =>
+      pattern.source.includes("_") && !/\s/.test(inner) ? marked : before + inner);
+  }
+  return out.replace(/\u0000(\d+)\u0000/g, (_mark, index: string) => spans[Number(index)] ?? "").replace(/\s+/g, " ").trim();
+}
+
 function stripMarkdownInline(text: string): string {
-  return text
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/[`*_]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  return withoutMarks(text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1"), EMPHASIS, "bare");
+}
+
+/**
+ * One line of plain text for a page. Only bold goes, because the line sets its own. A word that Markdown would read as
+ * emphasis is set as code, so no other character is lost.
+ */
+function inlineForPage(text: string): string {
+  return withoutMarks(text, [BOLD], "marked").replace(/`[^`]*`|\S+/g, (word) =>
+    /[`]|\]\(|:\/\//.test(word) || !/\*|(?:^|[^\p{L}\p{N}])_|_(?:[^\p{L}\p{N}]|$)/u.test(word) ? word : "`" + word + "`");
 }
 
 function truncateAtWord(text: string, maxChars: number): string {
@@ -200,58 +234,24 @@ export function extractMarkdownSummary(markdown: string | null, maxChars = DEFAU
   return truncateAtWord(collected.join(" "), Math.max(1, maxChars));
 }
 
-function normalizeArchitecturePatternLabel(value: string): string | null {
-  const compact = value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-  if (compact.includes("structured modules")) {
-    return "structured-modules";
-  }
-  if (compact.includes("feature sliced")) {
-    return "feature-sliced";
-  }
-  if (compact.includes("clean hexagonal") || compact.includes("hexagonal")) {
-    return "clean-hexagonal";
-  }
-  if (compact.includes("modular monolith")) {
-    return "modular-monolith";
-  }
-  if (compact.includes("keep existing")) {
-    return "keep-existing";
-  }
-  return null;
-}
-
-export function extractTargetArchitecture(architectureMarkdown: string | null): string | null {
-  if (architectureMarkdown === null) {
-    return null;
-  }
-  const body = stripLeadingFrontmatter(architectureMarkdown);
-  const explicit = body.match(/target architecture(?: pattern)?\s*(?:is|:|-)\s*[*_`]*([^\n*_`]+)/i);
-  if (explicit?.[1] !== undefined) {
-    const normalized = normalizeArchitecturePatternLabel(explicit[1]);
-    if (normalized !== null) {
-      return normalized;
-    }
-    const cleaned = stripMarkdownInline(explicit[1]).replace(/[.;].*$/, "").trim();
-    if (cleaned !== "") {
-      return cleaned;
-    }
-  }
-  const targetSection = body.match(/target architecture[\s\S]{0,700}/i)?.[0] ?? body.slice(0, 1200);
-  return normalizeArchitecturePatternLabel(targetSection);
-}
-
 const MILESTONE_ID_PREFIX = /^(?:M|MS|milestone)[\s_-]*\d+\s*[:\-–—]?\s*/i;
+
+const STATUS_SUFFIX = /\s+\((?:status\s*:\s*)?(in progress|in_progress|active|done|complete|completed)\)\s*$/i;
+
+/** A line as this program writes it. Everything in bold is the title, and its box alone says the status. */
+const OWN_MILESTONE = /^\*\*(?:M|MS|milestone)[\s_-]*\d+\s*:\s+(.+)\*\*(?=\s+—\s|\s*$)/i;
 
 function stripMilestoneStatus(text: string): string {
   return text
-    .replace(/\s+\((?:in progress|in_progress|active|done|complete|completed)\)\s*$/i, "")
+    .replace(STATUS_SUFFIX, "")
     .replace(/\s+\((?:status|created)(?::|\s).*$/i, "");
 }
 
 function cleanMilestoneTitle(rawText: string): string {
-  let text = stripMarkdownInline(rawText).replace(MILESTONE_ID_PREFIX, "");
-  text = text.replace(/\s+[—–-]\s+.*$/, "");
-  return stripMilestoneStatus(text).trim() || "Untitled milestone";
+  const own = rawText.match(OWN_MILESTONE)?.[1];
+  const title = own === undefined ? stripMarkdownInline(rawText).replace(MILESTONE_ID_PREFIX, "") : stripMarkdownInline(own);
+  const name = title.replace(/\s+[—–-]\s+.*$/, "");
+  return (own === undefined ? stripMilestoneStatus(name) : name).trim() || "Untitled milestone";
 }
 
 function milestoneStatus(marker: string, text: string): RoadmapMilestoneSummary["status"] {
@@ -262,13 +262,12 @@ function milestoneStatus(marker: string, text: string): RoadmapMilestoneSummary[
   if (normalizedMarker === "~" || normalizedMarker === "-" || normalizedMarker === ">") {
     return "in_progress";
   }
-  if (/\b(?:in progress|in_progress|active)\b/i.test(text)) {
-    return "in_progress";
+  if (OWN_MILESTONE.test(text)) {
+    return "pending";
   }
-  if (/\b(?:done|complete|completed)\b/i.test(text)) {
-    return "done";
-  }
-  return "pending";
+  // The words of a title are no status. Only older pages say it in brackets at the end, before the summary.
+  const written = stripMarkdownInline(text).split(/\s+[—–]\s+/)[0]?.match(STATUS_SUFFIX)?.[1]?.toLowerCase();
+  return written === undefined ? "pending" : written.startsWith("in") || written === "active" ? "in_progress" : "done";
 }
 
 function writtenMilestoneId(text: string): string | null {
@@ -284,8 +283,11 @@ function parseRoadmapCheckboxLine(line: string): { marker: string; text: string 
   return { marker: match[1] as string, text: match[2] as string };
 }
 
-function linesInLevelTwoSection(lines: readonly string[], sectionName: string): string[] {
-  const headingPattern = new RegExp("^##\\s+" + sectionName + "\\s*$", "i");
+/** Also as the owner's projects write it in Russian. */
+const MILESTONES_HEADING = /^##\s+(?:Milestones|Вехи|Этапы)\s*$/i;
+const IDEAS_HEADING = /^##\s+Ideas\s*$/i;
+
+function linesInLevelTwoSection(lines: readonly string[], headingPattern: RegExp): string[] {
   const headingIndex = lines.findIndex((line) => headingPattern.test(line.trim()));
   if (headingIndex < 0) {
     return [...lines];
@@ -300,14 +302,23 @@ function linesInLevelTwoSection(lines: readonly string[], sectionName: string): 
   return lines.slice(headingIndex + 1, sectionEnd);
 }
 
+/** The rows that are milestones, not the steps below one. */
+function milestoneRows(markdown: string) {
+  const allRows = linesInLevelTwoSection(stripLeadingFrontmatter(markdown).split("\n"), MILESTONES_HEADING).flatMap((line) => {
+    const parsedLine = parseRoadmapCheckboxLine(line);
+    const indent = /^\s*/.exec(line)![0].replaceAll("\t", "    ").length;
+    return parsedLine === null ? [] : [{ line, indent, parsedLine, writtenId: writtenMilestoneId(parsedLine.text) }];
+  });
+  // What stands below a milestone is its steps. A second blank is the least that Markdown takes for a level.
+  const top = Math.min(...allRows.map(({ indent }) => indent));
+  return allRows.filter(({ indent }) => indent < top + 2);
+}
+
 export function parseRoadmapMilestones(markdown: string | null): RoadmapMilestoneSummary[] {
   if (markdown === null) {
     return [];
   }
-  const rows = linesInLevelTwoSection(stripLeadingFrontmatter(markdown).split("\n"), "Milestones").flatMap((line) => {
-    const parsedLine = parseRoadmapCheckboxLine(line);
-    return parsedLine === null ? [] : [{ line, parsedLine, writtenId: writtenMilestoneId(parsedLine.text) }];
-  });
+  const rows = milestoneRows(markdown);
   const milestones: RoadmapMilestoneSummary[] = [];
   const seen = new Set<string>();
   const written = new Set(rows.map((row) => row.writtenId));
@@ -319,10 +330,8 @@ export function parseRoadmapMilestones(markdown: string | null): RoadmapMileston
     return "M" + String(number);
   };
   for (const { line, parsedLine, writtenId } of rows) {
-    const id = writtenId ?? freeId();
-    if (seen.has(id)) {
-      continue;
-    }
+    // A number used twice names the first one; the second milestone is still one.
+    const id = writtenId === null || seen.has(writtenId) ? freeId() : writtenId;
     seen.add(id);
     milestones.push({
       id,
@@ -370,8 +379,8 @@ export function parseIdeasList(markdown: string | null): IdeaEntrySummary[] {
     return [];
   }
   const bodyLines = stripLeadingFrontmatter(markdown).split("\n");
-  const hasIdeasSection = bodyLines.some((line) => /^##\s+Ideas\s*$/i.test(line.trim()));
-  const lines = linesInLevelTwoSection(bodyLines, "Ideas");
+  const hasIdeasSection = bodyLines.some((line) => IDEAS_HEADING.test(line.trim()));
+  const lines = linesInLevelTwoSection(bodyLines, IDEAS_HEADING);
   const ideas: IdeaEntrySummary[] = [];
   const seen = new Set<string>();
   for (const line of lines) {
@@ -441,47 +450,6 @@ function serializeOnboardingPage(params: {
 
 function listOrPlaceholder(items: readonly string[], placeholder: string): string {
   return items.length === 0 ? placeholder : items.map((item) => "- " + item).join("\n");
-}
-
-function targetArchitectureLabel(pattern: string): string {
-  const normalized = normalizeArchitecturePatternLabel(pattern) ?? pattern;
-  switch (normalized) {
-    case "structured-modules":
-      return "Structured Modules";
-    case "feature-sliced":
-      return "Feature-Sliced";
-    case "clean-hexagonal":
-      return "Clean / Hexagonal";
-    case "modular-monolith":
-      return "Modular Monolith";
-    case "keep-existing":
-      return "Keep Existing";
-    default:
-      return pattern;
-  }
-}
-
-function normalizeTargetArchitecture(pattern: string | null | undefined, mode: "greenfield" | "brownfield"): string {
-  if (pattern !== null && pattern !== undefined && pattern.trim() !== "") {
-    return normalizeArchitecturePatternLabel(pattern) ?? pattern.trim();
-  }
-  return mode === "brownfield" ? "keep-existing" : "structured-modules";
-}
-
-function defaultStranglerRules(pattern: string): string[] {
-  if (pattern === "keep-existing") {
-    return [
-      "Keep the existing architecture as the reference boundary and introduce new seams only where they reduce risk.",
-      "Legacy files migrate opportunistically when touched; never pause product work for a big-bang rewrite.",
-      "Every migrated slice keeps behavior covered by a regression or characterization test.",
-    ];
-  }
-  return [
-    "All new code follows the target architecture pattern from its first commit.",
-    "Legacy files migrate opportunistically when touched; never pause product work for a big-bang rewrite.",
-    "New code must not deepen dependencies on legacy internals when a port, adapter, or module boundary can own the seam.",
-    "Every migrated slice keeps behavior covered by a regression or characterization test.",
-  ];
 }
 
 function renderImportedExcerpt(
@@ -583,78 +551,55 @@ function extractPackageScriptCommands(packageJsonRaw: string | null | undefined)
   }
 }
 
-const AI_FACTORY_STRUCTURE_LINK = "[.ai-factory/ARCHITECTURE.md](../../.ai-factory/ARCHITECTURE.md)";
-const AI_FACTORY_ROADMAP_TARGET = "](../../.ai-factory/ROADMAP.md";
+/** Where AI Factory keeps its notes in this project. */
+export type AiFactoryPlaces = Pick<AiFactoryConfig["paths"], "architecture" | "roadmap">;
+export const USUAL_PLACES: AiFactoryPlaces = { architecture: ".ai-factory/ARCHITECTURE.md", roadmap: ".ai-factory/ROADMAP.md" };
+
+/** From a page of `.orchestrator/wiki`. */
+const linkTo = (file: string): string => "[" + file + "](../../" + file + ")";
 
 /** The target decides, not the caption: people reword a link and it still leads there. */
-function linksAiFactoryRoadmap(markdown: string | null): boolean {
-  return markdown?.includes(AI_FACTORY_ROADMAP_TARGET) === true;
+function linksAiFactoryRoadmap(markdown: string | null, { roadmap }: AiFactoryPlaces): boolean {
+  return [roadmap, USUAL_PLACES.roadmap].some((file) => markdown?.includes("](../../" + file) === true);
 }
 
-function renderArchitecturePointer(productTitle: string, mode: "greenfield" | "brownfield"): string {
+/** Whether a page only leads to the description of AI Factory. */
+export function linksStructure(markdown: string | null, { architecture }: AiFactoryPlaces): boolean {
+  return markdown?.includes("](../../" + architecture + ")") === true;
+}
+
+function renderArchitecturePointer(productTitle: string, mode: "greenfield" | "brownfield", places: AiFactoryPlaces): string {
   return [
     "# Architecture: " + productTitle,
     "",
     "- Mode: " + mode,
     "",
-    "The structure is described in " + AI_FACTORY_STRUCTURE_LINK + ". Correct it there: a second description here would grow old beside it.",
+    "The structure is described in " + linkTo(places.architecture) + ". Correct it there: a second description here would grow old beside it.",
     "",
   ].join("\n");
 }
 
 function renderArchitectureBody(params: {
   productTitle: string;
-  primaryGoal: string;
   mode: "greenfield" | "brownfield";
   detectedStacks: readonly string[];
   entryPoints: readonly string[];
-  targetArchitecture: string;
-  stranglerRules: readonly string[];
-  noGos: readonly string[];
-  aiFactoryArchitectureMarkdown: string | null;
-  packageJsonRaw?: string | null;
+  packageJsonRaw: string | null;
 }): string {
-  const label = targetArchitectureLabel(params.targetArchitecture);
   const scriptCommands = extractPackageScriptCommands(params.packageJsonRaw);
   return [
     "# Architecture: " + params.productTitle,
     "",
-    "## Primary Goal",
-    "",
-    params.primaryGoal,
+    "Nobody has described yet how the code is laid out. The setup writes `.ai-factory/ARCHITECTURE.md`; until then new code follows its neighbours.",
     "",
     "## Repository Reality",
     "",
     "- Mode: " + params.mode,
     "- Detected stacks: " + (params.detectedStacks.length === 0 ? "none detected" : params.detectedStacks.join(", ")),
     "- Entry points: " + (params.entryPoints.length === 0 ? "none detected" : params.entryPoints.join(", ")),
-    ...(scriptCommands.length > 0
-      ? [
-          "",
-          "## Build & Verification Commands",
-          "",
-          ...scriptCommands.map((cmd) => "- " + cmd),
-        ]
-      : []),
+    ...(scriptCommands.length === 0 ? [] : ["", "## Build & Verification Commands", "", ...scriptCommands.map((cmd) => "- " + cmd)]),
     "",
-    "## Target Architecture & Strangler Fig Migration Rules",
-    "",
-    "Target architecture: **" + label + "** (`" + params.targetArchitecture + "`).",
-    "",
-    "All new code follows the chosen target architecture. Legacy files migrate opportunistically when they are touched; the project must not attempt a risky big-bang rewrite.",
-    "",
-    ...params.stranglerRules.map((rule) => "- " + rule),
-    "",
-    "## No-Gos",
-    "",
-    listOrPlaceholder(params.noGos, "_No No-Gos recorded yet._"),
-    "",
-    renderImportedExcerpt(
-      "Imported `.ai-factory` Architecture Excerpt",
-      params.aiFactoryArchitectureMarkdown,
-      ".ai-factory/ARCHITECTURE.md",
-    ),
-  ].join("\n").replace(/\n{4,}/g, "\n\n\n");
+  ].join("\n");
 }
 
 function milestoneLine(title: string, index: number, status: RoadmapMilestoneSummary["status"] = "pending"): string {
@@ -663,26 +608,33 @@ function milestoneLine(title: string, index: number, status: RoadmapMilestoneSum
 }
 
 function titleWithoutMilestoneId(title: string): string {
-  const plain = stripMarkdownInline(title);
+  const plain = inlineForPage(title);
   return plain.replace(MILESTONE_ID_PREFIX, "").trim() || plain;
 }
 
 /** Pages written before v1.16 can carry two numbers in a row: ours and the one from the request. */
 const MILESTONE_ID_PREFIXES = new RegExp("^(?:" + MILESTONE_ID_PREFIX.source.slice(1) + ")+", "i");
 
+/** Only for comparing. Pages written before v1.20 lost the underscores and stars of names, so those do not count here. */
 function normalizedMilestoneTitle(title: string): string {
-  return stripMilestoneStatus(stripMarkdownInline(title).replace(MILESTONE_ID_PREFIXES, "")).trim().toLowerCase();
+  return stripMarkdownInline(title).replace(MILESTONE_ID_PREFIXES, "").replace(/[`*_]/g, "").trim().toLowerCase();
 }
 
 function milestoneText(milestone: RoadmapMilestoneSummary): string {
   return parseRoadmapCheckboxLine(milestone.rawLine)?.text ?? milestone.title;
 }
 
+/** The whole text of a milestone for comparing. Brackets at its end are a status only in a line written by hand. */
+function wholeMilestoneName(milestone: RoadmapMilestoneSummary): string {
+  const text = milestoneText(milestone);
+  return normalizedMilestoneTitle(OWN_MILESTONE.test(text) ? text : stripMilestoneStatus(stripMarkdownInline(text)));
+}
+
 /** The title drops what follows a dash, so a held milestone is known by its whole text and its bold name too. */
 function heldMilestoneNames(milestone: RoadmapMilestoneSummary): string[] {
   const text = milestoneText(milestone);
-  const bold = text.match(/\*\*(.+?)\*\*/)?.[1];
-  return [milestone.title.toLowerCase(), ...[text, ...(bold === undefined ? [] : [bold])].map(normalizedMilestoneTitle)];
+  const bold = text.match(/\*\*(.+?)\*\*(?=\s|$)/)?.[1];
+  return [milestone.title.toLowerCase(), wholeMilestoneName(milestone), ...[text, ...(bold === undefined ? [] : [bold])].map(normalizedMilestoneTitle)];
 }
 
 /** The given titles that none of the milestones carries, each once. */
@@ -707,8 +659,8 @@ function firstMilestoneLines(titles: readonly string[], linked: readonly Roadmap
   return unheldMilestoneTitles(linked, titles).map((title, offset) => milestoneLine(title, firstIndex + offset));
 }
 
-const AI_FACTORY_ROADMAP_NOTE = "The milestones of AI Factory are in [.ai-factory/ROADMAP.md" + AI_FACTORY_ROADMAP_TARGET +
-  "). Change them there; this list holds only what that file does not.";
+const roadmapNote = ({ roadmap }: AiFactoryPlaces): string =>
+  "The milestones of AI Factory are in " + linkTo(roadmap) + ". Change them there; this list holds only what that file does not.";
 
 function renderRoadmapBody(params: {
   productTitle: string;
@@ -716,6 +668,7 @@ function renderRoadmapBody(params: {
   milestoneLines: readonly string[];
   aiFactoryRoadmapMarkdown: string | null;
   linksAiFactory: boolean;
+  places: AiFactoryPlaces;
 }): string {
   const modeLine = params.mode === "greenfield"
     ? "Wave 0 must prove a walking skeleton before broad parallel execution."
@@ -726,7 +679,7 @@ function renderRoadmapBody(params: {
     modeLine,
     "",
     ...(params.linksAiFactory
-      ? [AI_FACTORY_ROADMAP_NOTE, ""]
+      ? [roadmapNote(params.places), ""]
       : []),
     "## Milestones",
     "",
@@ -749,41 +702,48 @@ function renderIdeasBody(productTitle: string): string {
   ].join("\n");
 }
 
-function renderAdrBody(params: {
-  productTitle: string;
-  primaryGoal: string;
-  mode: "greenfield" | "brownfield";
-  targetArchitecture: string;
-  stranglerRules: readonly string[];
-}): string {
-  const label = targetArchitectureLabel(params.targetArchitecture);
+function renderAdrBody(number: string, { choice, because, cost, rejected, reconsiderWhen }: ArchitectureDecision, mode: string, places: AiFactoryPlaces): string {
   return [
-    "# ADR-0001: Project architecture",
+    "# ADR-" + number + ": Architecture",
     "",
     "- Status: accepted",
-    "",
-    "## Context",
-    "",
-    params.productTitle + " is connected as a " + params.mode + " project. Primary goal: " + params.primaryGoal,
+    "- The layout itself is described in " + linkTo(places.architecture).replace("../../", "../../../") + ", the rules the program holds are in `.orchestrator/architecture.json`.",
     "",
     "## Decision",
     "",
-    "Adopt **" + label + "** (`" + params.targetArchitecture + "`) as the target architecture for new work.",
+    choice,
     "",
-    "## Consequences",
+    "## Why",
     "",
-    ...params.stranglerRules.map((rule) => "- " + rule),
+    because + (mode === "brownfield" ? " The project had code before; what does not fit yet stays until somebody asks to move it." : ""),
+    "",
+    "## Cost",
+    "",
+    cost,
+    "",
+    "## Rejected",
+    "",
+    ...(rejected.length === 0 ? ["Nothing else was considered."] : rejected.map((entry) => "- " + entry)),
+    "",
+    "## Think again when",
+    "",
+    reconsiderWhen,
     "",
   ].join("\n");
 }
 
-export function decisionRecordCount(inspection: InspectRepoGroundingHostOutput): number {
-  return inspection.adrCount ?? inspection.adrFiles.length;
+const ARCHITECTURE_RECORD = /\/ADR-(\d{4})-architecture\.md$/;
+
+/** The next free number among the records the setup writes, and the accepted decision that a new one replaces. */
+function architectureRecords(inspection: InspectRepoGroundingHostOutput | undefined): { next: string; current: RepoGroundingAdrFile | null } {
+  const ours = (inspection?.adrFiles ?? []).filter(({ relPath }) => relPath.startsWith(ONBOARDING_WIKI_PATHS.decisionsDir + "/"));
+  const last = Math.max(0, ...ours.map(({ relPath }) => Number(/\/ADR-(\d+)/.exec(relPath)?.[1] ?? 0)));
+  const current = ours.filter(({ relPath, content }) => ARCHITECTURE_RECORD.test(relPath) && /^- Status: accepted\s*$/m.test(content)).at(-1) ?? null;
+  return { next: String(last + 1).padStart(4, "0"), current };
 }
 
-function hasOwnDecisionRecords(inspection: InspectRepoGroundingHostOutput): boolean {
-  return decisionRecordCount(inspection) > inspection.adrFiles.length ||
-    inspection.adrFiles.some((file) => !file.relPath.startsWith(ONBOARDING_WIKI_PATHS.decisionsDir + "/"));
+export function decisionRecordCount(inspection: InspectRepoGroundingHostOutput): number {
+  return inspection.adrCount ?? inspection.adrFiles.length;
 }
 
 /** Whether a page holds text that somebody may have written. */
@@ -801,28 +761,22 @@ export function generateOnboardingArtifacts(params: GenerateOnboardingArtifactsP
   const aiFactoryDescription = importAiFactory ? params.aiFactoryDescriptionMarkdown ?? inspection?.aiFactoryDescriptionMarkdown ?? null : null;
   const aiFactoryArchitecture = importAiFactory ? params.aiFactoryArchitectureMarkdown ?? inspection?.aiFactoryArchitectureMarkdown ?? null : null;
   const aiFactoryRoadmap = importAiFactory ? params.aiFactoryRoadmapMarkdown ?? inspection?.aiFactoryRoadmapMarkdown ?? null : null;
-  const importedArchitecturePattern =
-    aiFactoryArchitecture !== null ? extractTargetArchitecture(aiFactoryArchitecture) : null;
-  const requestedArchitecture =
-    params.targetArchitecture === null ||
-    params.targetArchitecture === undefined ||
-    params.targetArchitecture === "keep-existing"
-      ? importedArchitecturePattern ?? params.targetArchitecture
-      : params.targetArchitecture;
-  const targetArchitecture = normalizeTargetArchitecture(requestedArchitecture, params.mode);
-  const stranglerRules = [...(params.stranglerRules ?? defaultStranglerRules(targetArchitecture))];
   const noGos = [...(params.noGos ?? [])];
   const existingRoadmap = params.existingRoadmapMarkdown ?? inspection?.roadmapMarkdown ?? null;
   const existingIdeas = params.existingIdeasMarkdown ?? inspection?.ideasMarkdown ?? null;
   const initialMilestones = params.initialMilestones ?? (params.mode === "greenfield"
     ? ["Prove the walking skeleton end to end"]
-    : ["Pilot the target architecture on one vertical slice"]);
+    : []);
+  const places = inspection?.aiFactoryConfig?.paths ?? USUAL_PLACES;
   const aiFactoryMilestones = parseRoadmapMilestones(aiFactoryRoadmap);
   const linksAiFactory = aiFactoryMilestones.length > 0;
   // Like the product map: people write into the roadmap, so a second setup leaves the whole page as it is.
   const roadmapKept = isWritten(existingRoadmap);
   const unlistedMilestones = roadmapKept
-    ? unheldMilestoneTitles([...aiFactoryMilestones, ...parseRoadmapMilestones(existingRoadmap)], params.initialMilestones ?? [])
+    ? unheldMilestoneTitles(
+      shownMilestones(existingRoadmap, params.aiFactoryRoadmapMarkdown ?? inspection?.aiFactoryRoadmapMarkdown ?? null, places),
+      params.initialMilestones ?? [],
+    )
     : [];
   const importedFromAiFactory = [aiFactoryDescription, aiFactoryArchitecture, aiFactoryRoadmap].some((markdown) => markdown !== null);
 
@@ -849,17 +803,8 @@ export function generateOnboardingArtifacts(params: GenerateOnboardingArtifactsP
     title: "Architecture: " + productTitle,
     relPath: ONBOARDING_WIKI_PATHS.architecture,
     entityType: "project",
-    bodyMarkdown: params.structureDescribedByAiFactory === true ? renderArchitecturePointer(productTitle, params.mode) : renderArchitectureBody({
-      productTitle,
-      primaryGoal: params.primaryGoal,
-      mode: params.mode,
-      detectedStacks,
-      entryPoints,
-      targetArchitecture,
-      stranglerRules,
-      noGos,
-      aiFactoryArchitectureMarkdown: aiFactoryArchitecture,
-      packageJsonRaw: inspection?.packageJsonRaw ?? null,
+    bodyMarkdown: aiFactoryArchitecture !== null ? renderArchitecturePointer(productTitle, params.mode, places) : renderArchitectureBody({
+      productTitle, mode: params.mode, detectedStacks, entryPoints, packageJsonRaw: inspection?.packageJsonRaw ?? null,
     }),
     nowMs,
     scopePaths: entryPoints,
@@ -876,6 +821,7 @@ export function generateOnboardingArtifacts(params: GenerateOnboardingArtifactsP
       milestoneLines: firstMilestoneLines(initialMilestones, aiFactoryMilestones),
       aiFactoryRoadmapMarkdown: aiFactoryRoadmap,
       linksAiFactory,
+      places,
     }),
     nowMs,
   });
@@ -892,22 +838,28 @@ export function generateOnboardingArtifacts(params: GenerateOnboardingArtifactsP
     projectId: params.projectId,
     nowMs,
   });
-  const adrRelPath = ONBOARDING_WIKI_PATHS.decisionsDir + "/ADR-0001-architecture.md";
-  const adrMarkdown = serializeOnboardingPage({
-    projectId: params.projectId,
-    canonicalSuffix: "decision-adr-0001-architecture",
-    title: "ADR-0001: Project architecture",
-    relPath: adrRelPath,
-    entityType: "decision",
-    bodyMarkdown: renderAdrBody({
-      productTitle,
-      primaryGoal: params.primaryGoal,
-      mode: params.mode,
-      targetArchitecture,
-      stranglerRules,
-    }),
-    nowMs,
-  });
+  const records = architectureRecords(inspection);
+  const decision = params.architectureDecision;
+  const adrRelPath = ONBOARDING_WIKI_PATHS.decisionsDir + "/ADR-" + records.next + "-architecture.md";
+  const decisionFiles = decision === undefined ? [] : [
+    {
+      relPath: adrRelPath,
+      content: serializeOnboardingPage({
+        projectId: params.projectId,
+        canonicalSuffix: "decision-adr-" + records.next + "-architecture",
+        title: "ADR-" + records.next + ": Architecture",
+        relPath: adrRelPath,
+        entityType: "decision",
+        bodyMarkdown: renderAdrBody(records.next, decision, params.mode, places),
+        nowMs,
+      }),
+    },
+    ...(records.current === null ? [] : [{
+      relPath: records.current.relPath,
+      content: records.current.content.replace(/^- Status: accepted\s*$/m, "- Status: superseded by ADR-" + records.next),
+      basedOn: records.current.content,
+    }]),
+  ];
 
   const files = [
     { relPath: ONBOARDING_WIKI_PATHS.productMap, content: productMapMarkdown },
@@ -915,8 +867,7 @@ export function generateOnboardingArtifacts(params: GenerateOnboardingArtifactsP
     { relPath: ONBOARDING_WIKI_PATHS.roadmap, content: roadmapMarkdown },
     { relPath: ONBOARDING_WIKI_PATHS.ideas, content: ideasMarkdown },
     { relPath: ONBOARDING_WIKI_PATHS.inFlight, content: inFlightMarkdown },
-    // Beside the project's own records a starter record would be a second, competing source.
-    ...(inspection && hasOwnDecisionRecords(inspection) ? [] : [{ relPath: adrRelPath, content: adrMarkdown }]),
+    ...decisionFiles,
   ];
 
   return {
@@ -926,7 +877,6 @@ export function generateOnboardingArtifacts(params: GenerateOnboardingArtifactsP
     roadmapMarkdown,
     ideasMarkdown,
     inFlightMarkdown,
-    adrMarkdown,
     importedFromAiFactory,
     roadmapKept,
     unlistedMilestones,
@@ -1021,30 +971,33 @@ export function appendIdeaMarkdown(existingMarkdown: string | null, entry: IdeaA
   const id = "IDEA-" + String(nextNumericId(existingIdeas.map((idea) => idea.id), "IDEA")).padStart(4, "0");
   const status = entry.status ?? "backlog";
   const createdAt = entry.createdAt ?? isoDateFromMs(entry.nowMs);
-  const summary = entry.summary === undefined || entry.summary.trim() === "" ? "" : " — " + stripMarkdownInline(entry.summary);
-  const line = "- [" + status + "] **" + id + ":** " + stripMarkdownInline(entry.title) + summary + " _(created: " + createdAt + ")_";
-  return appendSectionEntry(base, line, /^\s*_No ideas captured yet\._\s*$/, /^##\s+Ideas\s*$/i);
+  const summary = entry.summary === undefined || entry.summary.trim() === "" ? "" : " — " + inlineForPage(entry.summary);
+  const line = "- [" + status + "] **" + id + ":** " + inlineForPage(entry.title) + summary + " _(created: " + createdAt + ")_";
+  return appendSectionEntry(base, line, /^\s*_No ideas captured yet\._\s*$/, IDEAS_HEADING);
 }
 
 export function appendRoadmapMilestoneMarkdown(existingMarkdown: string | null, entry: MilestoneAppendInput): string {
+  const places = entry.aiFactoryPaths ?? USUAL_PLACES;
   const linksAiFactory = parseRoadmapMilestones(entry.aiFactoryRoadmapMarkdown ?? null).length > 0;
   const base = isWritten(existingMarkdown) ? existingMarkdown : fallbackWikiPage({
     projectId: entry.projectId ?? "unknown-project",
     title: "Roadmap",
     relPath: ONBOARDING_WIKI_PATHS.roadmap,
     // Without the link the new page would hide the milestones of AI Factory.
-    bodyMarkdown: "# Roadmap\n\n" + (linksAiFactory ? AI_FACTORY_ROADMAP_NOTE + "\n\n" : "") + "## Milestones\n\n",
+    bodyMarkdown: "# Roadmap\n\n" + (linksAiFactory ? roadmapNote(places) + "\n\n" : "") + "## Milestones\n\n",
     nowMs: entry.nowMs ?? 0,
   });
-  const linked = linksAiFactoryRoadmap(base) ? entry.aiFactoryRoadmapMarkdown ?? null : null;
+  const linked = linksAiFactoryRoadmap(base, places) ? entry.aiFactoryRoadmapMarkdown ?? null : null;
   const taken = [...parseRoadmapMilestones(base), ...parseRoadmapMilestones(linked)];
   const numericId = nextNumericId(taken.map((milestone) => milestone.id), "M");
   const status = entry.status ?? "pending";
   const marker = status === "done" ? "x" : status === "in_progress" ? "~" : " ";
   const title = titleWithoutMilestoneId(entry.title);
-  const summary = entry.summary === undefined || entry.summary.trim() === "" ? "" : " — " + stripMarkdownInline(entry.summary);
-  const line = "- [" + marker + "] **M" + String(numericId) + ": " + title + "**" + summary;
-  return appendSectionEntry(base, line, /^\s*_No milestones recorded yet\._\s*$/, /^##\s+Milestones\s*$/i);
+  const summary = entry.summary === undefined || entry.summary.trim() === "" ? "" : " — " + inlineForPage(entry.summary);
+  // On the level of the others: one step further out it would make all of them its steps.
+  const level = milestoneRows(base)[0]?.line.match(/^\s*/)?.[0] ?? "";
+  const line = level + "- [" + marker + "] **M" + String(numericId) + ": " + title + "**" + summary;
+  return appendSectionEntry(base, line, /^\s*_No milestones recorded yet\._\s*$/, MILESTONES_HEADING);
 }
 
 function inferPassportMode(params: BuildProjectPassportParams, connected: boolean): "greenfield" | "brownfield" | "unknown" {
@@ -1052,23 +1005,14 @@ function inferPassportMode(params: BuildProjectPassportParams, connected: boolea
     return "unknown";
   }
   const architectureMarkdown = params.architectureMarkdown ?? params.inspection?.architectureMarkdown ?? null;
-  const declared = architectureMarkdown?.match(/^-\s*Mode:\s*(greenfield|brownfield)\s*$/im)?.[1];
-  if (declared === "greenfield" || declared === "brownfield") {
-    return declared;
-  }
-  const inspection = params.inspection;
-  if (inspection !== undefined) {
-    if (!inspection.hasSourceFiles && inspection.productMapMarkdown === null) {
-      return "greenfield";
-    }
-    return "brownfield";
-  }
-  return "unknown";
+  return params.inspection === undefined
+    ? declaredProjectMode(architectureMarkdown) ?? "unknown"
+    : resolveProjectMode({ ...params.inspection, architectureMarkdown });
 }
 
 function isSameMilestone(one: RoadmapMilestoneSummary, other: RoadmapMilestoneSummary): boolean {
   return (one.id === other.id && one.title.toLowerCase() === other.title.toLowerCase()) ||
-    normalizedMilestoneTitle(milestoneText(one)) === normalizedMilestoneTitle(milestoneText(other));
+    wholeMilestoneName(one) === wholeMilestoneName(other);
 }
 
 /**
@@ -1085,21 +1029,72 @@ function joinMilestones(
   return [...linked, ...own.map((milestone) => taken.has(milestone.id) ? { ...milestone, id: "M" + String(next++) } : milestone)];
 }
 
+/** The one answer to which milestones a project has: what the passport shows is also what a setup counts as there. */
+function shownMilestones(roadmap: string | null, aiFactoryRoadmap: string | null, places: AiFactoryPlaces): RoadmapMilestoneSummary[] {
+  return linksAiFactoryRoadmap(roadmap, places)
+    ? joinMilestones(parseRoadmapMilestones(aiFactoryRoadmap), parseRoadmapMilestones(roadmap))
+    : parseRoadmapMilestones(roadmap ?? aiFactoryRoadmap);
+}
+
+function comparableText(text: string): string {
+  return stripMarkdownInline(text).toLowerCase().replace(/[.!;]+$/, "");
+}
+
+/** The entries of a page: every line without its bullet. */
+function pageEntries(lines: readonly string[]): string[] {
+  return lines.map((line) => comparableText(line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, ""))).filter((line) => line !== "");
+}
+
+export interface SetupRequest {
+  primaryGoal: string;
+  noGos?: readonly string[];
+}
+
+/**
+ * Where a setup and a product map that is kept say different things. The page counts only where the request belongs: a
+ * restriction under the No-Gos, the goal under the goal. The same words in another sentence are no restriction.
+ */
+export function compareWithKeptPage(
+  request: SetupRequest, productMap: string | null,
+): { notOnPage: string[]; noGosNotInRequest: string[] } {
+  if (productMap === null) return { notOnPage: [], noGosNotInRequest: [] };
+  const lines = stripLeadingFrontmatter(productMap).split("\n");
+  const start = lines.findIndex((line) => /^##\s+(?:Product|Primary)\s+Goal\b/i.test(line));
+  const next = lines.findIndex((line, index) => index > start && /^#{1,2}\s/.test(line));
+  const goal = start < 0 ? [] : lines.slice(start + 1, next < 0 ? lines.length : next);
+  const hasGoal = [...pageEntries(goal), comparableText(goal.join(" "))].includes(comparableText(request.primaryGoal));
+  const without = (noGos: readonly string[], others: readonly string[]): string[] => {
+    const known = others.map(comparableText);
+    return noGos.filter((noGo) => !known.includes(comparableText(noGo)));
+  };
+  const onPage = parseProductMapMarkdown(productMap).noGos;
+  const asked = request.noGos ?? [];
+  return {
+    notOnPage: [...(hasGoal ? [] : ["primaryGoal: " + request.primaryGoal]), ...without(asked, onPage).map((noGo) => "noGo: " + noGo)],
+    noGosNotInRequest: without(onPage, asked),
+  };
+}
+
+/** AI Factory writes "# Architecture: Explicit Architecture (Vertical Slices)"; people write what they like. */
+function architectureName(markdown: string): string {
+  const heading = /^#\s+(.+?)\s*#*$/m.exec(stripLeadingFrontmatter(markdown))?.[1] ?? "";
+  return stripMarkdownInline(heading).replace(/^(?:architecture|архитектура)\s*[:—–-]\s*/i, "").trim().slice(0, 160) || "Architecture";
+}
+
 export function buildProjectPassport(params: BuildProjectPassportParams): PmGetProjectPassportOutput {
   const inspection = params.inspection;
   const productMapMarkdown = params.productMapMarkdown ?? inspection?.productMapMarkdown ?? null;
+  const places = params.aiFactoryPaths ?? inspection?.aiFactoryConfig?.paths ?? USUAL_PLACES;
   const architecturePage = params.architectureMarkdown ?? inspection?.architectureMarkdown ?? null;
   const roadmapMarkdown = params.roadmapMarkdown ?? inspection?.roadmapMarkdown ?? null;
   const ideasMarkdown = params.ideasMarkdown ?? inspection?.ideasMarkdown ?? null;
   const aiFactoryDescription = params.aiFactoryDescriptionMarkdown ?? inspection?.aiFactoryDescriptionMarkdown ?? null;
   const aiFactoryArchitecture = params.aiFactoryArchitectureMarkdown ?? inspection?.aiFactoryArchitectureMarkdown ?? null;
   const aiFactoryRoadmap = params.aiFactoryRoadmapMarkdown ?? inspection?.aiFactoryRoadmapMarkdown ?? null;
-  const architectureMarkdown = aiFactoryArchitecture !== null && architecturePage?.includes(AI_FACTORY_STRUCTURE_LINK) === true
+  const architectureMarkdown = aiFactoryArchitecture !== null && linksStructure(architecturePage, places)
     ? null : architecturePage;
   const parsedProductMap = parseProductMapMarkdown(productMapMarkdown ?? "");
-  const roadmapMilestones = linksAiFactoryRoadmap(roadmapMarkdown)
-    ? joinMilestones(parseRoadmapMilestones(aiFactoryRoadmap), parseRoadmapMilestones(roadmapMarkdown))
-    : parseRoadmapMilestones(roadmapMarkdown ?? aiFactoryRoadmap);
+  const roadmapMilestones = shownMilestones(roadmapMarkdown, aiFactoryRoadmap, places);
   const workspaceRoot = params.workspaceRoot ?? inspection?.canonicalWorkspaceRoot ?? null;
   const connected = params.connected ?? workspaceRoot !== null;
   const onboarded = connected ? (params.onboarded ?? productMapMarkdown !== null) : false;
@@ -1115,12 +1110,17 @@ export function buildProjectPassport(params: BuildProjectPassportParams): PmGetP
     entryPoints: [...(params.entryPoints ?? inspection?.entryPoints ?? [])],
     productSummary: extractMarkdownSummary(productMapMarkdown) || extractMarkdownSummary(aiFactoryDescription),
     architectureSummary: extractArchitectureSummary(architectureMarkdown, aiFactoryArchitecture),
-    targetArchitecture: extractTargetArchitecture(architectureMarkdown) ?? extractTargetArchitecture(aiFactoryArchitecture),
     noGos: parsedProductMap.noGos,
     adrCount: params.adrCount ?? (inspection ? decisionRecordCount(inspection) : 0),
     roadmapMilestones,
     ideasCount: parseIdeasList(ideasMarkdown).length,
     hasAiFactory: [aiFactoryDescription, aiFactoryArchitecture, aiFactoryRoadmap].some((markdown) => markdown !== null),
+    readiness: connected ? params.readiness ?? null : null,
+    forOwner: params.forOwner ?? inspection?.forOwner ?? null,
+    structure: aiFactoryArchitecture === null ? null : {
+      name: architectureName(aiFactoryArchitecture),
+      file: places.architecture,
+    },
     wikiPaths: {
       productMap: ONBOARDING_WIKI_PATHS.productMap,
       architecture: ONBOARDING_WIKI_PATHS.architecture,
@@ -1167,10 +1167,10 @@ export function buildDialogModeInstructions(
     "Active composer preferences: participation=" + prefs.participationMode + ", route=" + prefs.routeOverride + ", qualityLoop=" + prefs.qualityLoopMode + ", appetite=" + prefs.appetitePreset + ", grillMe=" + String(grillMeEnabled) + ", ideas=" + String(ideasEnabled) + ".",
     buildLanguagePolicyInstruction(languageOptions),
     "Layer 1 — Owner dialogue: communicate in plain, non-technical language. Explain what changed or what decision is needed, not internal orchestration mechanics; keep every question short and concrete.",
-    "When a decision or clarification is needed, prefer an interactive bb-bridge:AskUserQuestion choice card when that tool is available. Otherwise present concise A/B/C options in chat, mark one as the recommendation, and say why in one sentence.",
-    "Layer 2 — Automatic Triage & Work-type routing: NEVER make the owner manually ask for research or planning — classify every request autonomously using this strict matrix before calling graph_orchestrator_handoff_start or graph_orchestrator_spawn_role (and check graph_orchestrator_playbook_list for repeatable workflows): (1) Direct answer (no pipeline) for pure questions, status checks, or explanations; (2) routeKind=research (3-ray parallel, read-only) when the owner wants an investigation or a comparison, not a change; (3) routeKind=fix when the cause is known and 1-3 source files change: coder -> checks -> one reviewer; (4) routeKind=feature for everything else: an architect plans, and one research pass runs first only when no file is named or the cause is unknown — the server automatically enforces this floor and upgrades fix -> feature if needed; it counts source files, adds a security reviewer when payments, auth, migrations or deploy files are touched, and measures the real change after coding. Name the known source files with their paths in the goal: that is what the route is chosen by. Hand over a task, not a discussion: goal holds the result, 1-5 numbered done-when points with the command that proves each, the files and the limits, within 2500 characters. Several results with known files go into cards, one card per result (at most 5 files and 5 points each), so coders start at once and in parallel; a refused start lists what to split; (5) routeKind=docs with workType=content-post or marketing-ads for posts, copy, or marketing. Always pass one explicit workType: backend | frontend-design | content-post | marketing-ads | research-docs.",
+    "Put every question to the owner, also a yes to a change, on a card of AskUserQuestion (your own tool or the one of bb-bridge): 2-4 options in everyday words, the recommended one first, each with what follows from it. The owner presses and never has to type a word. Only without such a tool present A/B/C options in chat.",
+    "Layer 2 — Automatic Triage & Work-type routing: NEVER make the owner manually ask for research or planning — classify every request autonomously using this strict matrix before calling graph_orchestrator_handoff_start (and check graph_orchestrator_playbook_list for repeatable workflows): (1) Direct answer (no pipeline) for pure questions, status checks, or explanations; (2) routeKind=research (read-only) when the owner wants an investigation or a comparison, not a change; (3) routeKind=fix when the cause is known and 1-3 source files change: coder -> checks -> one reviewer; (4) routeKind=feature for everything else: an architect plans, and one research pass runs first only when no file is named or the cause is unknown — the server automatically enforces this floor and upgrades fix -> feature if needed; it counts source files, adds a security reviewer when payments, auth, migrations or deploy files are touched, and measures the real change after coding. Name the known source files with their paths in the goal: that is what the route is chosen by. Hand over a task, not a discussion: goal holds the result, the files and the limits, within 2500 characters; doneWhen holds 1-5 points with the command that proves each. Several results with known files go into cards, one card per result (at most 5 files and 5 points each), so coders start at once and in parallel; a refused start lists what to split; (5) routeKind=docs with workType=content-post or marketing-ads for posts, copy, or marketing. Always pass one explicit workType: backend | frontend-design | content-post | marketing-ads | research-docs.",
     "Routing rules: tiny corrections go to fix; implementation, refactors, APIs, and infrastructure go to backend; visual, site, UI, design, or 3D work goes to frontend-design; posts, threads, newsletters, scripts, and copy go to content-post; acquisition, campaigns, positioning, and ads go to marketing-ads; investigation, plans, documentation, and synthesis go to research-docs.",
-    "Growth, Taste & Unblock rules: for creative or marketing divergence use graph_orchestrator_m8_portfolio and graph_orchestrator_m8_kpi; check graph_orchestrator_dreamer_digest for learned taste exemplars; if a needed tool or integration is missing, call graph_orchestrator_m9_resolve_capability; if login, CAPTCHA, anti-bot, OAuth, or spend-cap blocks automation, NEVER bypass it — create a Human Unblock Card via graph_orchestrator_m9_unblock_card.",
+    "Taste & Unblock rules: check graph_orchestrator_dreamer_digest for learned taste exemplars. If login, CAPTCHA, anti-bot, OAuth or a spending limit blocks automation, NEVER bypass it: tell the owner in one sentence what to do and where, and wait.",
     "Live chat card rule: whenever graph_orchestrator_handoff_start or graph_orchestrator_handoff_status returns a previewDirective (::graph-orch{run=\"...\"}), copy that exact previewDirective once on its own standalone line in your reply without backticks or code fences so BB renders the live interactive progress card directly in chat.",
     "Layer 3 — Conversation mode composition:",
   ];

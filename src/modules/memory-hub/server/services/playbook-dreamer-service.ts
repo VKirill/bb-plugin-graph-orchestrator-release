@@ -16,8 +16,8 @@ import {
   type DreamerRunNowCallInput,
   type DreamerRunNowOutput,
   type DreamerThreadSample,
+  type DreamRunRecord,
   type DreamerTranscriptTurn,
-  type MorningDigestProposalRecord,
   type PlaybookListCallInput,
   type PlaybookRecord,
   type PlaybookSetStatusCallInput,
@@ -29,6 +29,7 @@ import {
   analyzeThreadTranscriptForDream,
   matchPlaybookForGoal,
   redactDreamerText,
+  type DreamSignalDraft,
 } from "../../models/playbooks-and-dreamer";
 import type { PlaybookDreamerSqliteRepo } from "../repositories/playbook-dreamer-sqlite-repo";
 import type { DistillerService } from "./distiller-service";
@@ -96,14 +97,14 @@ function extractTurnsFromTimelinePayload(raw: unknown): DreamerTranscriptTurn[] 
       if (initiatorRaw !== "" && initiatorRaw !== "user") {
         continue;
       }
-      turns.push({ role: "user", text: textCandidate });
+      turns.push({ role: "user", text: textCandidate, ...(typeof rec.messageSeq === "number" ? { seq: rec.messageSeq } : {}) });
     } else if (roleRaw === "assistant") {
       turns.push({ role: "assistant", text: textCandidate });
     } else if (kindRaw.includes("user") || kindRaw === "human" || kindRaw === "prompt") {
       if (initiatorRaw !== "" && initiatorRaw !== "user") {
         continue;
       }
-      turns.push({ role: "user", text: textCandidate });
+      turns.push({ role: "user", text: textCandidate, ...(typeof rec.messageSeq === "number" ? { seq: rec.messageSeq } : {}) });
     } else if (kindRaw.includes("assistant") || kindRaw.includes("agent") || kindRaw === "reply") {
       turns.push({ role: "assistant", text: textCandidate });
     }
@@ -111,21 +112,50 @@ function extractTurnsFromTimelinePayload(raw: unknown): DreamerTranscriptTurn[] 
   return turns;
 }
 
+/**
+ * BB notes "user" for whatever is no agent, also for the message of a plugin or an automation. Only the request behind it
+ * names the sender. Without that nobody can say it was the owner, so the message is no remark.
+ */
+async function writtenByOwner(
+  turns: readonly DreamerTranscriptTurn[], threadId: string, events: { list?: (args: Record<string, unknown>) => Promise<unknown> } | undefined,
+): Promise<DreamerTranscriptTurn[]> {
+  if (!turns.some(({ role }) => role === "user")) return [...turns];
+  if (typeof events?.list !== "function") throw new Error("this BB does not say who sent a message");
+  const requests = await events.list({ threadId, types: ["client/turn/requested"], order: "desc", limit: 100 });
+  const own = new Set((Array.isArray(requests) ? requests as Array<{ seq?: unknown; data?: Record<string, unknown> }> : [])
+    .filter(({ data }) => data?.["initiator"] === "user" && (data["senderThreadId"] ?? null) === null && (data["originPluginId"] ?? null) === null)
+    .map(({ seq }) => seq));
+  return turns.filter(({ role, seq }) => role === "assistant" || (seq !== undefined && own.has(seq)));
+}
+
+/** Chats that could not be read are no chats without remarks, so they are told apart. */
+interface ThreadScan {
+  readonly samples: DreamerThreadSample[];
+  readonly unreadable: number;
+  readonly wholeList: boolean;
+}
+
+function scanStatus({ samples, unreadable, wholeList }: ThreadScan): DreamRunRecord["status"] {
+  if (wholeList && unreadable === 0) return "completed";
+  return samples.length > 0 ? "partial" : "failed";
+}
+
 async function scanLiveBbThreads(
   bb: BbPluginApi,
   options: { projectId?: string; lookbackHours: number; maxThreads: number; nowMs: number },
-): Promise<DreamerThreadSample[]> {
+): Promise<ThreadScan> {
   const sdkThreads = (bb as unknown as {
     sdk?: {
       threads?: {
         list?: (args: Record<string, unknown>) => Promise<unknown>;
         timeline?: (args: Record<string, unknown>) => Promise<unknown>;
+        events?: { list?: (args: Record<string, unknown>) => Promise<unknown> };
       };
     };
   }).sdk?.threads;
 
   if (typeof sdkThreads?.list !== "function") {
-    return [];
+    return { samples: [], unreadable: 0, wholeList: false };
   }
 
   const cutoffMs = options.nowMs - options.lookbackHours * 60 * 60 * 1000;
@@ -134,6 +164,7 @@ async function scanLiveBbThreads(
   const maxPages = 6;
   const rawThreads: Record<string, unknown>[] = [];
   const seenIds = new Set<string>();
+  let wholeList = true;
 
   for (let pageIdx = 0; pageIdx < maxPages; pageIdx += 1) {
     let listedRaw: unknown;
@@ -145,6 +176,7 @@ async function scanLiveBbThreads(
         ...(options.projectId === undefined ? {} : { projectId: options.projectId }),
       });
     } catch {
+      wholeList = false;
       break;
     }
     const pageRows = Array.isArray(listedRaw)
@@ -196,15 +228,17 @@ async function scanLiveBbThreads(
     .slice(0, options.maxThreads);
 
   const samples: DreamerThreadSample[] = [];
+  let unreadable = 0;
   for (const candidate of recentCandidates) {
-    let turns: DreamerTranscriptTurn[] = [];
-    if (typeof sdkThreads.timeline === "function") {
-      try {
-        const timelineRaw = await sdkThreads.timeline({ threadId: candidate.threadId, segmentLimit: 20 });
-        turns = extractTurnsFromTimelinePayload(timelineRaw);
-      } catch {
-        turns = [];
-      }
+    let turns: DreamerTranscriptTurn[];
+    try {
+      if (typeof sdkThreads.timeline !== "function") throw new Error("this BB gives no timeline of a thread");
+      turns = await writtenByOwner(
+        extractTurnsFromTimelinePayload(await sdkThreads.timeline({ threadId: candidate.threadId, segmentLimit: 20 })), candidate.threadId, sdkThreads.events,
+      );
+    } catch {
+      unreadable += 1;
+      continue;
     }
     samples.push({
       threadId: candidate.threadId,
@@ -214,7 +248,7 @@ async function scanLiveBbThreads(
       turns,
     });
   }
-  return samples;
+  return { samples, unreadable, wholeList };
 }
 
 export function createPlaybookDreamerService(deps: PlaybookDreamerServiceDeps): PlaybookDreamerService {
@@ -271,8 +305,8 @@ export function createPlaybookDreamerService(deps: PlaybookDreamerServiceDeps): 
     const startedAt = nowFn();
     const existingPlaybooks = repo.listPlaybooks({ status: "active" });
 
-    const threads = parsed.sampleThreads !== undefined
-      ? parsed.sampleThreads
+    const scan: ThreadScan = parsed.sampleThreads !== undefined
+      ? { samples: parsed.sampleThreads, unreadable: 0, wholeList: true }
       : await scanLiveBbThreads(deps.bb, {
         projectId: parsed.projectId,
         lookbackHours: parsed.lookbackHours,
@@ -280,18 +314,13 @@ export function createPlaybookDreamerService(deps: PlaybookDreamerServiceDeps): 
         nowMs: startedAt,
       });
 
+    const threads = scan.samples;
+    const status = scanStatus(scan);
+
     let pushbackCount = 0;
     let goldenCount = 0;
     let tasteAdded = 0;
-    const pendingDrafts: Array<{
-      projectId: string;
-      kind: MorningDigestProposalRecord["kind"];
-      dedupeKey: string;
-      title: string;
-      summary: string;
-      evidenceThreadIds: string[];
-      payload: Record<string, unknown>;
-    }> = [];
+    const pendingDrafts: DreamSignalDraft[] = [];
 
     for (const thread of threads) {
       const analysis = analyzeThreadTranscriptForDream(thread, existingPlaybooks);
@@ -332,55 +361,41 @@ export function createPlaybookDreamerService(deps: PlaybookDreamerServiceDeps): 
     }
 
     const completedAt = nowFn();
-    const summaryText =
-      "Проверено чатов: " + String(threads.length) +
-      " · правок владельца: " + String(pushbackCount) +
-      " · удачных примеров: " + String(goldenCount);
+    const missing = [
+      ...(scan.wholeList ? [] : ["список чатов получен не полностью"]),
+      ...(scan.unreadable === 0 ? [] : ["не удалось прочитать: " + String(scan.unreadable)]),
+    ];
+    const summaryText = status === "failed"
+      ? "Разбор чатов не состоялся: " + (scan.wholeList ? missing.join(", ") : "не удалось получить список чатов")
+      : ["Проверено чатов: " + String(threads.length), ...missing, "правок владельца: " + String(pushbackCount), "удачных примеров: " + String(goldenCount)].join(" · ");
 
-    const run = repo.insertDreamRun({
+    const { run, proposals: newProposals } = repo.recordDream({
       trigger: parsed.trigger,
       scannedThreadCount: threads.length,
       pushbackCount,
       goldenCount,
-      proposalsCreated: 0,
       tasteAdded,
-      status: "completed",
+      status,
       summary: summaryText,
       startedAt,
       completedAt,
-    });
+    }, pendingDrafts);
 
-    const newProposals: MorningDigestProposalRecord[] = [];
-    for (const draft of pendingDrafts.slice(0, 12)) {
-      const inserted = repo.insertProposalIfNew({
-        dreamRunId: run.dreamRunId,
-        projectId: draft.projectId,
-        kind: draft.kind,
-        dedupeKey: draft.dedupeKey,
-        title: draft.title,
-        summary: draft.summary,
-        evidenceThreadIds: draft.evidenceThreadIds,
-        payload: draft.payload,
-      });
-      if (inserted !== null) {
-        newProposals.push(inserted);
-      }
-    }
-
-    const finalRun = { ...run, proposalsCreated: newProposals.length };
     deps.coreBridgeService.publishRealtime("graph-orchestrator", {
       type: "dreamer.digest.updated",
       dreamRunId: run.dreamRunId,
       proposalsCreated: newProposals.length,
     });
-    logger.info("runNocturnalDream", "Nocturnal dreamer scan completed", {
+    logger[status === "completed" ? "info" : "warn"]("runNocturnalDream", "Nocturnal dreamer scan finished", {
       trigger: parsed.trigger,
+      status,
+      unreadableThreads: scan.unreadable,
       scannedThreads: threads.length,
       pushbackCount,
       goldenCount,
       proposalsCreated: newProposals.length,
     });
-    return { run: finalRun, newProposals };
+    return { run, newProposals };
   }
 
   function getMorningDigest(input?: DreamerGetDigestCallInput): DreamerGetDigestOutput {

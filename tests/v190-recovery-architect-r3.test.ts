@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { checksOf } from "@/tests/fixtures/project-checks";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type {
   HandoffPipelineRecord,
@@ -719,7 +720,7 @@ describe("v1.9.0 recovery architect r3: Stage-0 secret handling", () => {
         if (argv.join(" ") === "git rev-parse --short HEAD") return ok("abc1234\n");
         return ok();
       },
-      readPackageJsonRaw: async () => JSON.stringify({ scripts: { test: "vitest run" } }),
+      findChecks: async () => checksOf(JSON.stringify({ scripts: { test: "vitest run" } })),
       scanSecrets: async (input: { target: "worktree" | "commit-range" }) => {
         order.push("scan:" + input.target);
         return {
@@ -751,6 +752,7 @@ describe("v1.9.0 recovery architect r3: Stage-0 secret handling", () => {
         }),
       } as never,
       hostCaller: {
+        inspectRunSource: () => Promise.reject(new Error("no machine here")),
         runZeroLeakWorker: async (input, options) => {
           calls.push([input.workspaceRoot, options?.hostId]);
           throw new Error("stop after probe");
@@ -774,6 +776,7 @@ describe("v1.9.0 recovery architect r3: Stage-0 secret handling", () => {
     const service = createGitDeliveryService({
       coreBridgeService: {},
       hostCaller: {
+        inspectRunSource: () => Promise.reject(new Error("no machine here")),
         runZeroLeakWorker: vi.fn(async (input: { argv: string[] }) => {
           const command = input.argv.join(" ");
           commands.push(command);

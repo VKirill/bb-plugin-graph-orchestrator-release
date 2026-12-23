@@ -176,7 +176,7 @@ describe("v1.3.0 clean task-plan context hygiene and wave progress card", () => 
     expect(judgePrompt).toContain("CORE_GUARD_OUTPUT");
   });
 
-  it("blocks cross-domain playbooks, cross-project Repo Pulse taste noise, and wrong-role M8 genes from leaking into backend workers", async () => {
+  it("blocks cross-domain playbooks, and cross-project Repo Pulse taste noise from leaking into backend workers", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "go-v130-hygiene-"));
     const host = createFakePluginHost({ dataDir, pluginId: "graph-orchestrator" });
     const spawnedPrompts: Array<{ prompt: string }> = [];
@@ -201,15 +201,6 @@ describe("v1.3.0 clean task-plan context hygiene and wave progress card", () => 
       const callRpc = async <T,>(method: string, input: unknown): Promise<T> => {
         return (await host.harness.behavior.callRpc(method, input)) as T;
       };
-
-      // Seed a content-writer gene (must NOT leak into backend code-worker!)
-      await callRpc("m8RegisterHarnessGene", {
-        component: "content-writer",
-        pathology: "generic-opener",
-        activationBeacon: "threads-post",
-        patchSummary: "Lead with concrete empirical metric in sentence 1.",
-        pairedDeltas: [0.2, 0.19, 0.21, 0.18, 0.2],
-      });
 
       // Seed a cross-project engineering taste exemplar + Repo Pulse noise (must NOT leak into proj_treba!)
       await callRpc("dreamerRunNow", {
@@ -243,7 +234,6 @@ describe("v1.3.0 clean task-plan context hygiene and wave progress card", () => 
 
       const prompt = spawnedPrompts[0]!.prompt;
       expect(prompt).not.toContain("Frontend / Дизайн / 3D");
-      expect(prompt).not.toContain("content-writer / generic-opener");
       expect(prompt).not.toContain("bb-plugin-project-folders");
       expect(prompt).not.toContain("Project-Local Skills");
     } finally {

@@ -1,10 +1,10 @@
 import Database from "better-sqlite3";
 import { describe, expect, it, vi } from "vitest";
+import { checksOf } from "@/tests/fixtures/project-checks";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { HandoffPipelineRecord, HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
 import {
   buildHierarchicalStagePrompt,
-  detectStage0ProjectChecks,
   evaluateAutonomyTrackRecord,
   evaluateHandoffAutoTriage,
 } from "@/src/modules/execution-pool";
@@ -18,6 +18,7 @@ import {
   HANDOFF_V160_MIGRATION_STATEMENTS,
 } from "@/src/modules/execution-pool/server";
 import { extractStage0ChangedFiles } from "@/src/modules/pm-room/ui";
+import { complete } from "./fixtures/forms";
 
 function createTestBb(db: Database.Database): BbPluginApi {
   return {
@@ -182,7 +183,7 @@ describe("v1.7.0 three-tier routing, coder diet, code-intelligence prompts, and 
     const mergePrompt = buildHierarchicalStagePrompt("merge_judge", pipeline);
     expect(mergePrompt).toContain("findings that hold nothing (rare_case, outside_change) do NOT disqualify green");
 
-    const stage0WithBuild = detectStage0ProjectChecks(
+    const { checks: stage0WithBuild } = checksOf(
       JSON.stringify({
         scripts: {
           typecheck: "tsc --noEmit",
@@ -275,6 +276,8 @@ describe("v1.7.0 three-tier routing, coder diet, code-intelligence prompts, and 
       expect(started.pipeline?.quickLoopEligible).toBe(true);
       expect(spawnedRoles).toEqual(["code-worker"]);
 
+      const coder = handoffRepo.listStageThreads(started.pipeline!.pipelineId)[0]!.threadId;
+      expect(driver.submitStageResult(coder, complete(handoffRepo, coder, { status: "pass", summary: "Repaired." }))).toMatchObject({ ok: true });
       await driver.handleThreadIdle({
         threadId: "thr_direct_1",
         lastAssistantText: "HANDOFF_STATUS: pass\nHANDOFF_SUMMARY: Fixed roundCents.\nHANDOFF_BLOCKERS: []",
@@ -304,6 +307,7 @@ describe("v1.7.0 three-tier routing, coder diet, code-intelligence prompts, and 
       const bb = createTestBb(db);
       const handoffRepo = createHandoffSqliteRepo(bb);
       const cleanedIds: string[] = [];
+      const agentState = "idle";
       const driver = createHandoffDriverService({
         handoffRepo,
         releaseRunWorkspace: async (pipeline) => {
@@ -322,7 +326,8 @@ describe("v1.7.0 three-tier routing, coder diet, code-intelligence prompts, and 
         coreBridgeService: {
           notifyThread: vi.fn(async () => ({ delivered: true, via: "vk-system-notice" as const })),
           publishRealtime: vi.fn(),
-        },
+          inspectThreadCompletion: async ({ threadId }: { threadId: string }) => ({ threadId, state: agentState, output: null, error: null }),
+        } as never,
       });
 
       const started = await driver.startPipeline({

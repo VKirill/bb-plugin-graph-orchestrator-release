@@ -3,7 +3,7 @@ import { isRunWorkspacePath } from "@/src/contracts/run-workspace-schemas";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type Database from "better-sqlite3";
 import { z } from "zod";
-import { agentAccessPolicy, readingAgentSource, type AgentAccess, type AgentAccessPolicy } from "../../models/agent-access";
+import { AGENT_ACCESS_KINDS, agentAccessPolicy, readingAgentSource, type AgentAccess, type AgentAccessPolicy } from "../../models/agent-access";
 import {
   detectVkCapabilities,
   resolveRuntimeMode,
@@ -229,6 +229,13 @@ export interface ResolveProjectWorkspaceParams {
   signal?: AbortSignal;
 }
 
+export interface ContinueThreadParams {
+  threadId: string;
+  text: string;
+  /** What the notes of the chat say from now on, for example its stage. */
+  metadata: Record<string, string>;
+}
+
 export interface LocateProjectFolderParams {
   projectId: string;
   /** Null when the folder itself is what is looked for. */
@@ -305,7 +312,6 @@ export interface BbRuntimeRepo {
   ): RegisterSessionPoliciesResult;
   spawnKeyedThread(params: SpawnKeyedThreadParams): Promise<SpawnKeyedThreadResult>;
   findThreadByKey(threadKey: string): Promise<FoundKeyedThread | null>;
-  findThreadsByMetadata(filter: Record<string, unknown>): Promise<unknown[]>;
   sendSystemNotice(params: SendSystemNoticeParams): Promise<SendSystemNoticeResult>;
   detachToolCall(callId: string, reason?: string): DetachToolCallResult;
   registerIsolatedSchedule(params: RegisterIsolatedScheduleParams): RegisterIsolatedScheduleResult;
@@ -328,6 +334,8 @@ export interface BbRuntimeRepo {
   connectWorkingCopy(params: ConnectWorkingCopyParams): Promise<ConnectWorkingCopyResult>;
   disconnectWorkingCopy(params: DisconnectWorkingCopyParams): Promise<DisconnectWorkingCopyResult>;
   updateThreadPluginMetadata(params: UpdateThreadPluginMetadataParams): Promise<boolean>;
+  /** Gives a chat that has ended its turn another task. False when BB did not take it. */
+  continueThread(params: ContinueThreadParams): Promise<boolean>;
   probeEnvCatalogKeys(params: ProbeEnvCatalogKeysParams): Promise<Record<string, EnvCatalogKeyStatus>>;
   getEnvCatalogSecret(name: string, signal?: AbortSignal): Promise<string | null>;
 }
@@ -454,22 +462,6 @@ function normalizeToArray(value: unknown): unknown[] {
   return [];
 }
 
-function shallowMatchesFilter(candidate: unknown, filter: Record<string, unknown>): boolean {
-  const record = asRecord(candidate);
-  if (record === undefined) {
-    return false;
-  }
-  const metadata = asRecord(record["metadata"]);
-  const source = metadata ?? record;
-  return Object.keys(filter).every((key) => {
-    try {
-      return JSON.stringify(source[key]) === JSON.stringify(filter[key]);
-    } catch {
-      return false;
-    }
-  });
-}
-
 const envCatalogListOutputSchema = z.object({
   variables: z.array(z.object({ name: z.string() })),
 });
@@ -498,6 +490,8 @@ function unavailableEnvCatalogStatuses(keyNames: readonly string[]): Record<stri
   }
   return statuses;
 }
+const ENVIRONMENTS_PER_PAGE = 200;
+
 export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOptions): BbRuntimeRepo {
   const logger = options?.logger ?? createLogger("CoreBridgeRepo");
 
@@ -698,7 +692,9 @@ export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOpti
         configure((ctx: unknown) => {
           const role = resolveRoleFromConfigureContext(ctx, instructionsByRole);
           const metadata = asRecord(asRecord(ctx)?.["pluginMetadata"]) ?? {};
-          const stageTools = options?.stageToolsFor?.({ threadId: extractConfigureThreadId(ctx), metadata }) ?? null;
+          // Its limits reach stock BB in no other way. Outside a run such an agent hands in no form, so it gets no tool at all.
+          const isLimited = AGENT_ACCESS_KINDS.some((access) => access === metadata["access"]);
+          const stageTools = options?.stageToolsFor?.({ threadId: extractConfigureThreadId(ctx), metadata }) ?? (isLimited ? [] : null);
           if (role !== null || stageTools !== null) {
             const instructions = role === null ? undefined : instructionsByRole.get(role);
             logger.debug("registerSessionPolicies", "Resolved role-scoped agent configuration", {
@@ -874,8 +870,13 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
   // Stock spawn is not atomic with the local key registry. Only an unresolved
   // request needs this lookup, which must distinguish an empty list from an outage.
   async function recoverStockThread(
-    threads: Record<string, unknown>, projectId: string, threadKey: string,
+    threads: Record<string, unknown>, projectId: string, { threadKey, role }: Pick<SpawnKeyedThreadParams, "threadKey" | "role">,
   ): Promise<string | null> {
+    const isWanted = (metadata: Record<string, unknown> | undefined): boolean => {
+      if (metadata?.["threadKey"] !== threadKey) return false;
+      if (typeof metadata["role"] === "string" && metadata["role"] !== role) throw new Error("The thread key " + threadKey + " belongs to other work");
+      return true;
+    };
     const list = asFn(threads["list"]);
     const metadataList = asFn(threads["experimental_listPluginMetadata"]);
     const getMetadata = asFn(threads["getPluginMetadata"]);
@@ -892,7 +893,7 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
         seen.add(id);
         if (!isLiveThread(row)) continue;
         const inline = asRecord(asRecord(row)?.["pluginMetadata"]);
-        if (inline?.["threadKey"] === threadKey) return id;
+        if (isWanted(inline)) return id;
         threadIds.push(id);
       }
       if (threadIds.length > 0 && metadataList) {
@@ -902,21 +903,40 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
         for (const item of rows) {
           const row = asRecord(item);
           const id = row?.["threadId"];
-          if (typeof id === "string" && threadIds.includes(id) &&
-              asRecord(row?.["metadata"])?.["threadKey"] === threadKey) return id;
+          if (typeof id === "string" && threadIds.includes(id) && isWanted(asRecord(row?.["metadata"]))) return id;
         }
       } else {
         for (const threadId of threadIds) {
           if (!getMetadata) throw new Error("Cannot confirm absence of a pending stock thread");
           const metadata = asRecord(await getMetadata({ threadId }));
-          if (metadata?.["threadKey"] === threadKey) return threadId;
+          if (isWanted(metadata)) return threadId;
         }
       }
       if (page.length < limit) return null;
     }
   }
 
+  /** Starts that are on their way. Whoever asks for the same key meanwhile gets the same chat. */
+  const startsByKey = new Map<string, { work: string; start: Promise<SpawnKeyedThreadResult> }>();
+
   async function spawnKeyedThread(params: SpawnKeyedThreadParams): Promise<SpawnKeyedThreadResult> {
+    const options = asRecord(params.spawnResult.spawnOptions);
+    const work = [params.projectId ?? options?.["projectId"], params.environmentId ?? options?.["environmentId"], params.role].map((part) => String(part ?? "").trim()).join(" ");
+    const other = startsByKey.get(params.threadKey);
+    if (other !== undefined) {
+      if (other.work !== work) throw new Error("The thread key " + params.threadKey + " is in use for other work");
+      return { ...await other.start, reused: true };
+    }
+    const start = startKeyedThread(params);
+    startsByKey.set(params.threadKey, { work, start });
+    try {
+      return await start;
+    } finally {
+      startsByKey.delete(params.threadKey);
+    }
+  }
+
+  async function startKeyedThread(params: SpawnKeyedThreadParams): Promise<SpawnKeyedThreadResult> {
     const threads = readThreadsArea(bb);
     if (threads === undefined) {
       throw new Error("BB SDK threads area is unavailable (SDK not bound)");
@@ -966,6 +986,7 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
           ...metadata,
           threadKey: params.threadKey,
           role: params.role,
+          ...(params.access === undefined ? {} : { access: params.access }),
           ...(parentThreadId !== undefined ? { parentThreadId } : {}),
           policyEnforcement: includePolicy && vkWirePolicy !== undefined ? "vk-enforced" : "stock-advisory",
           ...(vkQuietChild === true ? { experimental_vkQuietChild: true } : {}),
@@ -1066,7 +1087,13 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
       // An unreadable thread is not evidence that the first worker disappeared.
       const current = await getThread({ threadId: existingRecord.threadId });
       if (current === undefined) throw new Error("Stock thread lookup returned no result");
-      if (isLiveThread(asRecord(current)?.["thread"] ?? current)) {
+      const chat = asRecord(asRecord(current)?.["thread"] ?? current);
+      if (isLiveThread(chat)) {
+        const wanted = params.projectId ?? asRecord(params.spawnResult.spawnOptions)?.["projectId"];
+        const isOtherProject = typeof wanted === "string" && typeof chat?.["projectId"] === "string" && chat["projectId"] !== wanted.trim();
+        if (isOtherProject || existingRecord.role !== params.role) {
+          throw new Error("The thread key " + params.threadKey + " belongs to other work, in chat " + existingRecord.threadId);
+        }
         return {
           threadId: existingRecord.threadId,
           reused: true,
@@ -1076,6 +1103,8 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
       }
     }
 
+    // Whatever was planned: this way of starting a chat carries no limits that BB would hold.
+    const policyEnforcement: PolicyEnforcementMode = "stock-advisory";
     const spawnFn = asFn(threads["spawn"]);
     if (spawnFn === undefined) {
       throw new Error("BB SDK threads.spawn is unavailable (SDK not bound)");
@@ -1114,15 +1143,16 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
         ...(metadata as Record<string, never>),
         threadKey: params.threadKey,
         role: params.role,
+        ...(params.access === undefined ? {} : { access: params.access }),
         ...(parentThreadId !== undefined ? { parentThreadId } : {}),
-        policyEnforcement: params.spawnResult.policyEnforcement,
+        policyEnforcement,
       },
     };
     const pendingKey = "stock-spawn:" + params.threadKey;
     const recordStockThread = async (threadId: string): Promise<void> => {
       saveThreadKey({
         threadKey: params.threadKey, threadId, role: params.role,
-        policyEnforcement: params.spawnResult.policyEnforcement, createdAt: Date.now(),
+        policyEnforcement, createdAt: Date.now(),
       });
       if (lookupThreadKey(params.threadKey)?.threadId !== threadId) {
         throw new Error("Stock thread key could not be persisted");
@@ -1130,13 +1160,13 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
       await kvDelete(pendingKey);
     };
     if (await kvGet<boolean>(pendingKey)) {
-      const threadId = await recoverStockThread(threads, projectId, params.threadKey);
+      const threadId = await recoverStockThread(threads, projectId, params);
       if (threadId !== null) {
         await recordStockThread(threadId);
         logger.info("spawnKeyedThread", "[FIX:C7] Recovered stock spawn from plugin metadata", {
           threadKey: params.threadKey, threadId,
         });
-        return { threadId, reused: true, policyEnforcement: params.spawnResult.policyEnforcement, via: "stock-sqlite-key" };
+        return { threadId, reused: true, policyEnforcement, via: "stock-sqlite-key" };
       }
     }
     await kvSet(pendingKey, true);
@@ -1169,7 +1199,7 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     return {
       threadId: extracted.threadId,
       reused: false,
-      policyEnforcement: params.spawnResult.policyEnforcement,
+      policyEnforcement,
       via: "stock-sqlite-key",
     };
   }
@@ -1231,50 +1261,6 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
       return null;
     }
   }
-  async function findThreadsByMetadata(filter: Record<string, unknown>): Promise<unknown[]> {
-    const threads = readThreadsArea(bb);
-    if (threads === undefined) {
-      return [];
-    }
-    const vkFindByMetadata = asFn(threads["experimental_vkFindByPluginMetadata"]);
-    if (vkFindByMetadata !== undefined) {
-      try {
-        return normalizeToArray(await vkFindByMetadata(filter));
-      } catch {
-        return [];
-      }
-    }
-    const listPluginMetadata = asFn(threads["experimental_listPluginMetadata"]);
-    if (listPluginMetadata !== undefined) {
-      try {
-        const db = ensureThreadKeyTable();
-        const threadIds: string[] = [];
-        if (db !== null) {
-          const rows = db.prepare("SELECT thread_id FROM core_bridge_thread_keys").all() as Array<{
-            thread_id: string;
-          }>;
-          for (const row of rows) {
-            threadIds.push(row.thread_id);
-          }
-        }
-        const pluginId = safeRead(() => bb.pluginId);
-        const raw = await listPluginMetadata({ pluginId, threadIds });
-        return normalizeToArray(raw).filter((candidate) => shallowMatchesFilter(candidate, filter));
-      } catch {
-        // Fall through to threads.list below.
-      }
-    }
-    const listThreads = asFn(threads["list"]);
-    if (listThreads !== undefined) {
-      try {
-        return normalizeToArray(await listThreads({ limit: 100 }));
-      } catch {
-        return [];
-      }
-    }
-    return [];
-  }
-
   async function sendSystemNotice(params: SendSystemNoticeParams): Promise<SendSystemNoticeResult> {
     const threads = readThreadsArea(bb);
     if (threads === undefined) {
@@ -1308,6 +1294,19 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
       }
     }
     return { delivered: false, via: "stock-send-unavailable" };
+  }
+
+  async function continueThread({ threadId, text, metadata }: ContinueThreadParams): Promise<boolean> {
+    const send = asFn(readThreadsArea(bb)?.["send"]);
+    if (send === undefined) return false;
+    try {
+      await updateThreadPluginMetadata({ threadId, patch: metadata });
+      await send({ threadId, input: [{ type: "text", text }], mode: "auto" });
+      return true;
+    } catch (error) {
+      logger.warn("continueThread", "The chat did not take another task", { threadId, error: error instanceof Error ? error.message : String(error) });
+      return false;
+    }
   }
 
   function detachToolCall(callId: string, reason?: string): DetachToolCallResult {
@@ -1388,11 +1387,12 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
       }
     };
     try {
-      schedule(params.name, params.cron, () => {
-        void invoke();
+      // BB waits for the end, so that it neither starts the job twice nor calls a failed one done.
+      schedule(params.name, params.cron, invoke);
+    } catch (error) {
+      logger.warn("registerIsolatedSchedule", "BB did not take the job; it runs only when somebody starts it", {
+        name: params.name, error: error instanceof Error ? error.message : String(error),
       });
-    } catch {
-      // Scheduler registration failed; triggerNow keeps the job runnable manually.
     }
     registerDisposeHook(() => {
       disposed = true;
@@ -1678,6 +1678,8 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
       }
       return { ...unknown, ...activityFields };
     } catch (error) {
+      // A chat that was deleted for good is as gone as an archived one. Nobody would ever hear of it again otherwise.
+      if (asRecord(error)?.["code"] === "thread_not_found") return { ...unknown, state: "archived" };
       logger.debug("inspectThreadCompletion", "Thread completion probe failed", {
         threadId,
         error: error instanceof Error ? error.message : String(error),
@@ -1856,7 +1858,7 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
       }
       const pathVal = typeof matched["path"] === "string" ? matched["path"].trim() : "";
       const hostVal = typeof matched["hostId"] === "string" ? matched["hostId"].trim() : "";
-      if (pathVal === "" || hostVal === "") {
+      if (pathVal === "" || hostVal === "" || (preferredHost !== null && hostVal !== preferredHost)) {
         return null;
       }
       return {
@@ -1872,12 +1874,19 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
 
   async function locateProjectFolder({ projectId, folder, hostId, environmentId: named = null }: LocateProjectFolderParams): Promise<ResolvedProjectWorkspace | null> {
     const listFn = asFn(asRecord(safeRead(() => bb.sdk)?.environments)?.["list"]);
-    const rows = listFn === undefined ? [] : await listFn({ projectId, limit: 200 });
+    const rows: unknown[] = [];
+    // A place is certain only when no other one is known, so all of them are read.
+    for (let isLast = listFn === undefined; !isLast;) {
+      const page = await listFn!({ projectId, limit: ENVIRONMENTS_PER_PAGE, offset: rows.length });
+      const found = Array.isArray(page) ? page : [];
+      rows.push(...found);
+      isLast = found.length < ENVIRONMENTS_PER_PAGE;
+    }
     const comparable = (raw: string): string => {
       const plain = raw.trim().replace(/\\/g, "/").replace(/\/+$/, "");
       return /^[a-z]:/i.test(plain) ? plain.toLowerCase() : plain;
     };
-    const known = (Array.isArray(rows) ? rows : []).flatMap((row) => {
+    const known = rows.flatMap((row) => {
       const { id, path, hostId: host, status, isWorktree, environmentProviderId, kind } = asRecord(row) ?? {};
       return typeof id === "string" && typeof path === "string" && typeof host === "string" && path.trim() !== "" && host.trim() !== "" &&
         (status === undefined || status === "ready") && (hostId === null || host.trim() === hostId) && (id === named ||
@@ -1886,7 +1895,7 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     });
     const chosen = known.find(({ environmentId }) => environmentId === named);
     if (chosen !== undefined) return { projectId, environmentId: chosen.environmentId, workspacePath: chosen.workspacePath, hostId: chosen.hostId };
-    if (named !== null && folder === null) return null;
+    if (named !== null) return null;
     const wanted = folder === null ? null : comparable(folder);
     const holding = wanted === null ? known : known.filter(({ key }) => wanted === key || wanted.startsWith(key + "/"));
     // The closest one says most: a home folder holds everything on every machine.
@@ -1895,6 +1904,18 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     if (places.size !== 1) return null;
     const { environmentId, workspacePath, hostId: host } = closest[0]!;
     return { projectId, environmentId, workspacePath, hostId: host };
+  }
+
+  async function ownFolderOf(projectId: string, hostId: string | null, signal: AbortSignal | undefined): Promise<{ path: string; hostId: string } | null> {
+    try {
+      const project = await safeRead(() => bb.sdk)?.projects?.get({ projectId, ...(signal === undefined ? {} : { signal }) });
+      const folders = (project?.sources ?? []).filter((source) => source.path.trim() !== "" && (hostId === null || source.hostId === hostId));
+      const chosen = folders.find(({ isDefault }) => isDefault) ?? (folders.length === 1 ? folders[0] : undefined);
+      return chosen === undefined ? null : { path: chosen.path.trim(), hostId: chosen.hostId };
+    } catch (error) {
+      logger.warn("resolveProjectWorkspace", "BB did not name the folder of the project", { projectId, error: error instanceof Error ? error.message : String(error) });
+      return null;
+    }
   }
 
   async function resolveProjectWorkspace(
@@ -1964,10 +1985,8 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
       if (pool.length === 0) {
         return undefined;
       }
-      const hostScoped = requestedHostId === null
-        ? pool
-        : pool.filter((rec) => rec["hostId"] === requestedHostId);
-      const effectivePool = hostScoped.length > 0 ? hostScoped : pool;
+      // A folder of another machine would be read and written on the one that was asked for.
+      const effectivePool = requestedHostId === null ? pool : pool.filter((rec) => rec["hostId"] === requestedHostId);
       return (
         effectivePool.find((rec) => !isWorktree(rec) && rec["status"] === "ready") ??
         effectivePool.find((rec) => !isWorktree(rec)) ??
@@ -1997,6 +2016,13 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
         ...(params.signal === undefined ? {} : { signal: params.signal }),
       });
       return fromPlugin ?? empty;
+    }
+
+    // The folder the owner named in BB. A chat may work anywhere, and a new project has no chat yet.
+    const own = await ownFolderOf(params.projectId, requestedHostId, params.signal);
+    if (own !== null) {
+      const sameFolder = candidates.find((rec) => rec["path"] === own.path && rec["hostId"] === own.hostId)?.["id"];
+      return { projectId: params.projectId, environmentId: typeof sameFolder === "string" ? sameFolder : null, workspacePath: own.path, hostId: own.hostId };
     }
 
     const preferred = pickBest(candidates);
@@ -2219,7 +2245,6 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     registerSessionPolicies,
     spawnKeyedThread,
     findThreadByKey,
-    findThreadsByMetadata,
     sendSystemNotice,
     detachToolCall,
     registerIsolatedSchedule,
@@ -2238,6 +2263,7 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     connectWorkingCopy,
     disconnectWorkingCopy,
     updateThreadPluginMetadata,
+    continueThread,
     probeEnvCatalogKeys,
     getEnvCatalogSecret,
   };

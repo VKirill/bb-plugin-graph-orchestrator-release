@@ -5,7 +5,6 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { inspectRepoGroundingHostOutputSchema, PAGES_CHANGED } from "@/src/contracts/pm-schemas";
 import { createCoreBridgeService } from "@/src/modules/core-bridge/server";
-import { createDagRunService, createDagSqliteRepo, createHostClientRepo } from "@/src/modules/dag-engine/server";
 import { createMemoryHubService, createMemorySqliteRepo } from "@/src/modules/memory-hub/server";
 import {
   createCodeIntelRepo,
@@ -60,13 +59,13 @@ function pmRoom() {
   const pmSqliteRepo = createPmSqliteRepo(host.bb);
   pmSqliteRepo.migrate();
   const service = createPmRoomService({
+    checkArchitecture: () => Promise.reject(new Error("nobody asked for the architecture")),
     pmSqliteRepo,
     settingsService: createSettingsService({ settingsKvRepo: createSettingsKvRepo({ coreBridgeService }), coreBridgeService }),
     codeIntelRepo: createCodeIntelRepo({ timeoutMs: 100 }),
     memoryHubService: createMemoryHubService({
       memorySqliteRepo: createMemorySqliteRepo(host.bb), coreBridgeService, callHost: {} as never, nowFn: () => 1,
     }),
-    dagRunService: createDagRunService({ sqliteRepo: createDagSqliteRepo(host.bb), hostClientRepo: createHostClientRepo(host.bb) }),
     coreBridgeService,
     callHost: {
       inspectRepoGrounding: async (input: Parameters<typeof inspectRepoGroundingOnHost>[0]) => {

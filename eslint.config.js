@@ -17,6 +17,12 @@ const upward = (...layers) => ({
   message: "Calls inside a module go one way: handlers -> services -> repositories -> models.",
 });
 
+/** Index, HEAD and branches are shared with the owner and with other runs: nothing there may be undone or thrown away. */
+const GIT_THAT_THROWS_WORK_AWAY = ["--abort", "--hard", "stash"].map((word) => ({
+  selector: `ArrayExpression > Literal[value="${word}"]`,
+  message: `git ${word} can destroy work of the owner or of another run. Check before a git step instead of undoing one afterwards.`,
+}));
+
 const REFERENCE_PATTERN = {
   group: ["**/reference/**", "@/reference/**"],
   message: "reference/ is a quarantined read-only archive and must never be imported.",
@@ -29,6 +35,7 @@ export default [
       "coverage/**",
       "node_modules/**",
       "reference/**",
+      "skills/*/references/**",
       "**/.*/**",
     ],
   },
@@ -45,6 +52,7 @@ export default [
       "no-unsafe-finally": "error",
       "prefer-const": "error",
       "semi": ["error", "always"],
+      "no-restricted-syntax": ["error", ...GIT_THAT_THROWS_WORK_AWAY],
       "no-restricted-imports": [
         "error",
         {

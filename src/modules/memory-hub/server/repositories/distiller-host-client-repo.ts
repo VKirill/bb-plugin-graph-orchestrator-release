@@ -1,17 +1,14 @@
 import type { BbPluginApi, ExperimentalHostClient } from "@get-bb/plugin-sdk";
-import { m7HostContract } from "@/src/contracts/host";
+import { hostContract } from "@/src/contracts/host";
 import type {
   ComputeIdentityManifestShaHostCallInput,
   ComputeIdentityManifestShaHostOutput,
-  ReadEvolveBlockSkillHostCallInput,
-  ReadEvolveBlockSkillHostOutput,
   WriteEvolveBlockSkillHostCallInput,
   WriteEvolveBlockSkillHostOutput,
 } from "@/src/contracts/distiller-schemas";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
 import {
   computeIdentityManifestShaOnHost,
-  readEvolveBlockSkillOnHost,
   writeEvolveBlockSkillOnHost,
 } from "./distiller-host-repo";
 
@@ -22,10 +19,6 @@ export interface DistillerHostCallOptions {
 }
 
 export interface DistillerHostCaller {
-  readEvolveBlockSkill(
-    input: ReadEvolveBlockSkillHostCallInput,
-    options: DistillerHostCallOptions,
-  ): Promise<ReadEvolveBlockSkillHostOutput>;
   writeEvolveBlockSkill(
     input: WriteEvolveBlockSkillHostCallInput,
     options: DistillerHostCallOptions,
@@ -76,8 +69,8 @@ export function createDistillerHostClientRepo(
   options?: DistillerHostClientRepoOptions,
 ): DistillerHostCaller {
   const logger = options?.logger ?? createLogger("DistillerHostClientRepo");
-  const client: ExperimentalHostClient<typeof m7HostContract> = bb.hosts.experimental_client({
-    contract: m7HostContract,
+  const client: ExperimentalHostClient<typeof hostContract> = bb.hosts.experimental_client({
+    contract: hostContract,
   });
   const allowLocalHostFallback = resolveAllowLocalHostFallback(options?.allowLocalHostFallback);
 
@@ -121,28 +114,6 @@ export function createDistillerHostClientRepo(
   }
 
   return {
-    readEvolveBlockSkill(
-      input: ReadEvolveBlockSkillHostCallInput,
-      callOptions: DistillerHostCallOptions,
-    ): Promise<ReadEvolveBlockSkillHostOutput> {
-      if (callOptions.hostId === "local") {
-        const denied = ensureLocalHostAllowed("readEvolveBlockSkill");
-        if (denied !== null) {
-          return Promise.reject(denied);
-        }
-        callOptions.signal?.throwIfAborted();
-        return Promise.resolve(readEvolveBlockSkillOnHost(input, { logger }));
-      }
-      const timeoutMs = resolveTimeoutMs(callOptions);
-      return withCallLogging("readEvolveBlockSkill", callOptions.hostId, () =>
-        client.call("readEvolveBlockSkill", input, {
-          hostId: callOptions.hostId,
-          signal: callOptions.signal,
-          timeoutMs,
-        }),
-      );
-    },
-
     writeEvolveBlockSkill(
       input: WriteEvolveBlockSkillHostCallInput,
       callOptions: DistillerHostCallOptions,
@@ -189,4 +160,3 @@ export function createDistillerHostClientRepo(
   };
 }
 
-export const createDistillerHostCaller = createDistillerHostClientRepo;

@@ -62,7 +62,7 @@ Correct only what is wrong and keep the rest of the wording. Keep "title" and "r
 
 Return only JSON:
 {"results":[{"id":"P1","ok":true or false,"wrong":"what is wrong and what the record shows, or empty","fix":{"title":"","cause":"","rule":"","ownerRu":"","prevention":{"stage","how","whyNotEarlier"}},"drop":false}]}
-In fix, fill only the fields you changed.`;
+In fix, fill only the fields you changed. When you change "rule", fill "prevention" too, also when it stays as it was: without it the lesson keeps none.`;
 
 export const confirm = `Two lessons were marked as the same mistake and may be merged into one. Decide whether they really are one mistake.
 

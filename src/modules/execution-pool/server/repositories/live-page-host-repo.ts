@@ -22,18 +22,23 @@ const readable = (html: string): string => html
   .replace(/<(script|style|template|noscript)\b[\s\S]*?<\/\1\s*>/gi, "")
   .replace(/<[^>]*>/g, "");
 
-async function textOf(response: Response): Promise<string> {
+/** `whole` is false when the page is longer than what was read: then a missing text proves nothing. */
+async function textOf(response: Response): Promise<{ text: string; whole: boolean }> {
   const reader = response.body?.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
+  let whole = reader === undefined;
   while (reader !== undefined && size < MOST_BYTES) {
     const { done, value } = await reader.read();
-    if (done) break;
+    if (done) {
+      whole = true;
+      break;
+    }
     chunks.push(value);
     size += value.byteLength;
   }
   await reader?.cancel().catch(() => undefined);
-  return Buffer.concat(chunks).toString("utf8");
+  return { text: Buffer.concat(chunks).toString("utf8"), whole };
 }
 
 export async function readLivePageOnHost(
@@ -48,16 +53,19 @@ export async function readLivePageOnHost(
       signal: options.signal === undefined ? timeout : AbortSignal.any([timeout, options.signal]),
     });
     const answered = "The page answered " + String(response.status);
-    const text = await textOf(response);
+    const { text, whole } = await textOf(response);
     const wanted = comparable(expect);
     const isHtml = /html/i.test(response.headers.get("content-type") ?? "") || /^\s*<(?:!doctype|html)/i.test(text);
     if (response.ok && comparable(isHtml ? readable(text) : text).includes(wanted)) {
       return { result: "shown", status: response.status, detail: answered + " and shows the expected text." };
     }
+    const says = (result: "absent" | "unknown", what: string): LivePageAnswer => ({ result, status: response.status, detail: answered + what });
+    // A page that is not there lacks the text. One that is closed, broken or too long says nothing about it.
+    if (response.status === 404 || response.status === 410) return says("absent", ", so it is not there.");
+    if (!response.ok) return says("unknown", ", so nobody can tell what it shows.");
     // A page that is put together in the browser has its texts only in there; whether they are shown, nobody can tell from here.
-    return response.ok && comparable(text).includes(wanted)
-      ? { result: "unknown", status: response.status, detail: answered + "; the expected text stands only in its data, not in what a reader sees." }
-      : { result: "absent", status: response.status, detail: answered + ", but does not show the expected text." };
+    if (comparable(text).includes(wanted)) return says("unknown", "; the expected text stands only in its data, not in what a reader sees.");
+    return whole ? says("absent", ", but does not show the expected text.") : says("unknown", "; it is too long to be read to its end, and the expected text is not in the first part.");
   } catch (error) {
     const cause = error instanceof Error && error.cause instanceof Error ? ": " + error.cause.message : "";
     return { result: "unknown", status: null, detail: ("The page could not be opened: " + errorText(error) + cause).slice(0, 300) };

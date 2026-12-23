@@ -1,4 +1,5 @@
 /** What goes into the planner and what comes out of it. */
+import type { AcceptedFinding } from "../autonomy-and-feedback";
 import type {
   HandoffClosingHistoryEntry,
   HandoffHumanStopReason,
@@ -107,6 +108,11 @@ export type HandoffPlannerAction =
       draftText: string;
     }
   | {
+      /** The owner took the result with these. They do not hold a later run of the project. */
+      type: "accept_findings";
+      findings: readonly string[];
+    }
+  | {
       type: "notify_parent";
       /** A notice with a key is never lost: it is sent again until the chat takes it. */
       eventKey?: string;
@@ -156,16 +162,21 @@ export interface HandoffPromptContext {
   blockers?: readonly string[];
   previousFindings?: readonly HandoffFinding[];
   notedFindings?: readonly string[];
+  acceptedFindings?: readonly AcceptedFinding[];
   closedFindings?: readonly HandoffFinding[];
   unconfirmedFindings?: readonly HandoffFinding[];
   error?: string;
   stage0Summary?: string;
   upstreamStageThreads?: readonly HandoffStageThreadRecord[];
   projectContextSummary?: string;
+  /** How the code of the project is laid out, already cut to its room. */
+  projectStructure?: string;
   infrastructureRetry?: HandoffInfrastructureRetryContext;
   /** The first, second, ... repair of the same thing. */
   repairAttempt?: number;
   cardRepair?: HandoffCardRepair;
+  /** The one task a repair is about, when the coders were still at work. */
+  repairedNodeId?: string;
 }
 
 export const MAX_PLAN_REVISION_ROUNDS = 2;
@@ -189,7 +200,10 @@ export interface HandoffReviewForm {
 
 export interface HandoffTransitionRuntimeContext {
   projectContextSummary?: string;
+  /** How the code of the project is laid out, already cut to its room. */
+  projectStructure?: string;
   acceptedFindingIds?: ReadonlySet<string>;
+  acceptedFindings?: readonly AcceptedFinding[];
   directQuickLoopDelivery?: boolean;
   /** What the reviewers handed in, by chat. */
   reviews?: ReadonlyMap<string, HandoffReviewForm>;

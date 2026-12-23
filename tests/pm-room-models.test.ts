@@ -4,8 +4,6 @@ import {
   BRIEF_AUTHORITY_KEYS,
   WORLD_MODEL_PATHS,
   analyzeBrownfieldGrounding,
-  buildDagRunHandoffFromBrief,
-  buildGreenfieldWorldModelSeed,
   classifyProjectMode,
   computeDiscoveryBriefSha,
   evaluateDiscoveryGateG1,
@@ -18,13 +16,13 @@ import {
   renderProductMapMarkdown,
   stripBriefAuthorityFields,
   validateAbcBrainstorm,
+  type DiscoveryBriefSnapshot,
   type InFlightWorkEntry,
 } from "@/src/modules/pm-room";
 import { parseWikiMarkdownPage } from "@/src/modules/memory-hub";
 import type {
   AbcOption,
   AbcOptionId,
-  DiscoveryBriefCore,
   WorldModelSnapshot,
 } from "@/src/contracts/pm-schemas";
 
@@ -45,7 +43,7 @@ function makeOption(id: AbcOptionId, overrides: Partial<AbcOption> = {}): AbcOpt
   };
 }
 
-function makeBrief(overrides: Partial<DiscoveryBriefCore> = {}): DiscoveryBriefCore {
+function makeBrief(overrides: Partial<DiscoveryBriefSnapshot> = {}): DiscoveryBriefSnapshot {
   return {
     title: "Add invoice recovery",
     problemStatement: "Merchants cannot recover failed invoices without support intervention.",
@@ -67,11 +65,15 @@ function makeBrief(overrides: Partial<DiscoveryBriefCore> = {}): DiscoveryBriefC
     sketchRelPath: null,
     walkingSkeletonRequired: false,
     targetPaths: ["src/billing/recovery.ts"],
+    screens: [],
+    projectId: "project-alpha",
+    workspaceRoot: null,
+    hostId: null,
     ...overrides,
   };
 }
 
-function ownerApprovalFor(brief: DiscoveryBriefCore): { approvedByOwner: boolean; approvedBriefSha: string } {
+function ownerApprovalFor(brief: DiscoveryBriefSnapshot): { approvedByOwner: boolean; approvedBriefSha: string } {
   return {
     approvedByOwner: true,
     approvedBriefSha: computeDiscoveryBriefSha(brief),
@@ -202,59 +204,6 @@ describe("pm-room world model markdown", () => {
       status: "accepted",
       relPath: ".orchestrator/wiki/DECISIONS/ADR-0007-use-sqlite.md",
     });
-  });
-
-  it("builds a greenfield seed with a tracer walking skeleton and parseable 7-field wiki provenance", () => {
-    const seed = buildGreenfieldWorldModelSeed({
-      projectId: "project-green",
-      productTitle: "Green Product",
-      primaryGoal: "Prove the thinnest end-to-end product loop.",
-      stackTags: ["typescript", "sqlite"],
-      noGos: NO_GOS,
-      nowMs: 1_700_000_000_000,
-    });
-
-    expect(seed.walkingSkeletonSlice).toEqual({
-      nodeId: "wave0-walking-skeleton",
-      waveIndex: 0,
-      tracer: true,
-      title: "Walking Skeleton: Green Product",
-    });
-    expect(seed.files.map(file => file.relPath)).toEqual([
-      WORLD_MODEL_PATHS.productMap,
-      WORLD_MODEL_PATHS.architecture,
-      WORLD_MODEL_PATHS.decisionsDir + "/ADR-0001-initial-stack.md",
-      WORLD_MODEL_PATHS.inFlight,
-    ]);
-
-    for (const file of seed.files) {
-      const parsed = parseWikiMarkdownPage(file.content, file.relPath);
-      expect(parsed.relPath).toBe(file.relPath);
-      expect(Object.keys(parsed.provenance).sort()).toEqual([
-        "authorKind",
-        "fetchedAt",
-        "invalidationRule",
-        "projectScope",
-        "rawTracePtr",
-        "sourceRun",
-        "version",
-      ]);
-      expect(parsed.provenance.sourceRun).toMatch(/^pm-room:/);
-      expect(parsed.provenance).toMatchObject({
-        fetchedAt: 1_700_000_000_000,
-        projectScope: "project-green",
-        authorKind: "pm",
-        rawTracePtr: "pm-room://world-model",
-        version: 1,
-      });
-    }
-
-    expect(parseAdrSummary(seed.initialAdrMarkdown, WORLD_MODEL_PATHS.decisionsDir + "/ADR-0001-initial-stack.md")).toMatchObject({
-      adrId: "ADR-0001",
-      title: "Initial stack",
-      status: "proposed",
-    });
-    expect(parseProductMapMarkdown(seed.productMapMarkdown).noGos).toEqual(NO_GOS);
   });
 });
 
@@ -491,7 +440,7 @@ describe("pm-room Discovery Gate G1", () => {
   });
 
   it("propagates brainstorm validation failures as blocking gate reasons", () => {
-    const cases: Array<{ brief: DiscoveryBriefCore; reason: string }> = [
+    const cases: Array<{ brief: DiscoveryBriefSnapshot; reason: string }> = [
       { brief: makeBrief({ noGos: [] }), reason: "missing_no_gos" },
       { brief: makeBrief({ options: [makeOption("A")] }), reason: "invalid_option_count" },
       {
@@ -672,19 +621,5 @@ describe("pm-room Discovery Gate G1", () => {
     expect(markdown).toContain("Revert the isolated recovery slice");
     expect(markdown).toContain("Sketch artifact: `.orchestrator/sketches/brief-ui.html`");
     expect(markdown).toContain("- No-Gos:\n  - Do not touch billing internals.");
-  });
-
-  it("builds a DAG run handoff carrying only project, title, route, and mode", () => {
-    const brief = {
-      ...makeBrief({ mode: "greenfield" }),
-      projectId: "project-green",
-    };
-
-    expect(buildDagRunHandoffFromBrief(brief)).toEqual({
-      projectId: "project-green",
-      title: "Add invoice recovery",
-      routeKind: "feature",
-      projectMode: "greenfield",
-    });
   });
 });

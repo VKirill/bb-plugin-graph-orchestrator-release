@@ -132,7 +132,7 @@ interface StallHarness {
 function createStallHarness(options?: {
   stopBehavior?: "confirm" | "stopping";
   eventsAvailable?: boolean;
-  resolveProjectContext?: (pipeline: HandoffPipelineRecord) => Promise<string | null>;
+  resolveProjectContext?: (pipeline: HandoffPipelineRecord) => Promise<{ summary: string | null; structure: string | null }>;
 }): StallHarness {
   let now = TEST_NOW_MS;
   let spawns = 0;
@@ -398,7 +398,7 @@ describe("v190 activity-based stall detection and safe retry", () => {
           contextEntered();
           await releaseContextPromise;
         }
-        return null;
+        return { summary: null, structure: null };
       },
     });
     try {

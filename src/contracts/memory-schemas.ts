@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { routeKindSchema } from "./dag-schemas";
+import { routeKindSchema } from "./common-schemas";
 
 const gitBlobShaSchema = z.string().regex(/^[0-9a-f]{40}$/);
 const sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/);

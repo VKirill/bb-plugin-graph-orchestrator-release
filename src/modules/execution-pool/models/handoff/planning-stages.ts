@@ -10,10 +10,11 @@ import {
   humanStopActions,
   makeSpawnAction,
   mayStartAnotherAgent,
+  notifyAction,
   recordFailureReason,
   spawnSingletonActions,
 } from "./actions";
-import { lastDeliveredPlan, planProblems } from "./findings";
+import { lastDeliveredPlan, planProblems, tasksLostWithoutAWord } from "./findings";
 import { spawnBoundedStageRetryActions } from "./infrastructure";
 import { ownerOnlyStopActions } from "./owner-stops";
 import { planRevisionNoProgressStreak } from "./repairs";
@@ -256,7 +257,13 @@ export function progressSpecArchitect(
   if (firstPlan && planNeedsNoCritic(pipeline, tasks)) {
     return startWaveExecutionActions({ ...pipeline, waveTasks: [...tasks] }, tasks);
   }
+  const lost = tasksLostWithoutAWord(pipeline, stageThreads, record, { summary: record.summary, waveTasks: tasks });
   return [
+    // An answer in words cannot be sent back, and a form only twice.
+    ...(lost.length === 0 ? [] : [notifyAction(
+      pipeline, "warn", "The corrected plan left something out",
+      lost.map(({ nodeId, title }) => nodeId + " (" + title + ")").join(", ") + " is not in the plan any more as it was, and nobody said what became of it.",
+    )]),
     {
       type: "mark_status",
       stage: "plan_critic",
@@ -295,8 +302,8 @@ export function progressPlanCritic(
   if (record.status === "completed" && record.verdict === "pass") {
     return startWaveExecutionActions(pipeline, effectiveWaveTasks(pipeline));
   }
-  if (record.status === "completed" && answerIsMissing(record)) {
-    // The plan has no fault that an architect could correct: its reviewer did not answer.
+  if (answerIsMissing(record)) {
+    // The plan has no fault that an architect could correct: its reviewer broke off or did not answer.
     return spawnBoundedStageRetryActions(pipeline, stageThreads, record, NO_VERDICT_RETRY_TEXT) ??
       failPipelineActions(pipeline, "the plan reviewer ended without a verdict every time");
   }

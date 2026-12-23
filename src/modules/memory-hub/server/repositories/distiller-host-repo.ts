@@ -3,7 +3,6 @@ import {
   lstatSync,
   readFileSync,
   realpathSync,
-  renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -12,14 +11,10 @@ import path from "node:path";
 import {
   computeIdentityManifestShaHostInputSchema,
   computeIdentityManifestShaHostOutputSchema,
-  readEvolveBlockSkillHostInputSchema,
-  readEvolveBlockSkillHostOutputSchema,
   writeEvolveBlockSkillHostInputSchema,
   writeEvolveBlockSkillHostOutputSchema,
   type ComputeIdentityManifestShaHostCallInput,
   type ComputeIdentityManifestShaHostOutput,
-  type ReadEvolveBlockSkillHostCallInput,
-  type ReadEvolveBlockSkillHostOutput,
   type WriteEvolveBlockSkillHostCallInput,
   type WriteEvolveBlockSkillHostOutput,
 } from "@/src/contracts/distiller-schemas";
@@ -29,7 +24,9 @@ import {
   spliceEvolveBlock,
   validateAndExtractEvolveBlock,
 } from "@/src/modules/memory-hub";
+import { isPathWithinRoot } from "@/src/shared/contained-file";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import { replaceFile } from "@/src/shared/replace-file";
 
 const SKILLS_ROOT_POSIX = ".orchestrator/skills";
 const SKILLS_ROOT_PREFIX = SKILLS_ROOT_POSIX + "/";
@@ -85,14 +82,6 @@ function canonicalizeWorkspaceRoot(workspaceRoot: string): string {
     }
     scopeViolation("Workspace root cannot be canonicalized as a directory.");
   }
-}
-
-function isPathWithinRoot(canonicalRoot: string, candidatePath: string): boolean {
-  const relative = path.relative(canonicalRoot, candidatePath);
-  return (
-    relative === "" ||
-    (relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative))
-  );
 }
 
 function isPathStrictlyWithinRoot(canonicalRoot: string, candidatePath: string): boolean {
@@ -294,91 +283,6 @@ function sha256Hex(bytes: Buffer): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function missingSkillOutput(relPath: string): ReadEvolveBlockSkillHostOutput {
-  return readEvolveBlockSkillHostOutputSchema.parse({
-    skillPath: relPath,
-    exists: false,
-    fullContent: "",
-    markersValid: false,
-    blockContent: "",
-    sha256: "",
-    error: "skill_file_not_found",
-  });
-}
-
-export function readEvolveBlockSkillOnHost(
-  input: ReadEvolveBlockSkillHostCallInput,
-  options?: DistillerHostRepoOptions,
-): ReadEvolveBlockSkillHostOutput {
-  const logger = options?.logger ?? createLogger("DistillerHostRepo");
-  const parsed = readEvolveBlockSkillHostInputSchema.parse(input);
-  const resolution = resolveConfinedSkillPath(parsed.workspaceRoot, parsed.skillRelPath);
-
-  let fileStat;
-  try {
-    fileStat = lstatSync(resolution.absolutePath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      logger.debug("readEvolveBlockSkill", "Skill file is missing on host", {
-        skillPath: resolution.relPath,
-      });
-      return missingSkillOutput(resolution.relPath);
-    }
-    throw error;
-  }
-  if (fileStat.isSymbolicLink()) {
-    scopeViolation("Skill file must not be a symlink.");
-  }
-  if (!fileStat.isFile()) {
-    operationError("skill_file_not_regular", "Skill path does not name a regular file.");
-  }
-
-  let bytes: Buffer;
-  try {
-    bytes = readFileSync(resolution.absolutePath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return missingSkillOutput(resolution.relPath);
-    }
-    throw error;
-  }
-  const fullContent = bytes.toString("utf8");
-  const validation = validateAndExtractEvolveBlock(fullContent);
-  logger.debug("readEvolveBlockSkill", "Skill EVOLVE-BLOCK read on host", {
-    skillPath: resolution.relPath,
-    markersValid: validation.valid,
-  });
-  return readEvolveBlockSkillHostOutputSchema.parse({
-    skillPath: resolution.relPath,
-    exists: true,
-    fullContent,
-    markersValid: validation.valid,
-    blockContent: validation.valid ? validation.blockContent : "",
-    sha256: sha256Hex(bytes),
-    error: validation.error,
-  });
-}
-
-function renameAtomically(tempPath: string, targetPath: string): void {
-  try {
-    renameSync(tempPath, targetPath);
-    return;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "EPERM" && code !== "EEXIST") {
-      throw error;
-    }
-  }
-  try {
-    unlinkSync(targetPath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      throw error;
-    }
-  }
-  renameSync(tempPath, targetPath);
-}
-
 function writeBytesAtomically(
   targetPath: string,
   bytes: Buffer,
@@ -388,7 +292,7 @@ function writeBytesAtomically(
   const tempPath = path.join(parentPath, ".evolve-block-write-" + randomUUID() + ".tmp");
   try {
     writeFileSync(tempPath, bytes, { flag: "wx" });
-    renameAtomically(tempPath, targetPath);
+    replaceFile(tempPath, targetPath);
   } finally {
     try {
       unlinkSync(tempPath);

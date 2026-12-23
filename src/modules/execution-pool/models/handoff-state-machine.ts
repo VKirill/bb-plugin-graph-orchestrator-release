@@ -4,7 +4,8 @@ import type {
   HandoffStage,
   HandoffStageThreadRecord,
 } from "@/src/contracts/handoff-schemas";
-import { cardsOfRepair, baseStageKeyOf } from "@/src/contracts/stage-keys";
+import { baseStageKeyOf, cardsOfRepair, REPEATED_AFTER_A_STOP, STAGES_THAT_CHANGE_FILES } from "@/src/contracts/stage-keys";
+import { finishedTaskIds, lastWorkOnTask } from "@/src/contracts/task-progress";
 import { buildHierarchicalStagePrompt } from "./handoff-prompts";
 import {
   completePipelineActions,
@@ -38,6 +39,7 @@ import { enrichSpawnActionsWithUpstreamContext } from "./handoff/prompt-context"
 import { progressFixer, progressRecoveryArchitect } from "./handoff/repair-stages";
 import { spawnFixerActions } from "./handoff/repairs";
 import { progressReviewFanout, reviewsWithOpenQuestions } from "./handoff/review-stage";
+import { answerIsMissing, NO_VERDICT_RETRY_TEXT } from "./handoff/reviewers";
 import { effectivePipelineWorkType, initialHandoffStageForRoute, latestPlanRevisionRound } from "./handoff/stage-keys";
 import {
   type HandoffPlannerAction,
@@ -50,7 +52,6 @@ import { effectiveWaveTasks, selectNextWaveTasksToDispatch } from "./handoff/wav
 import {
   progressAfterWaveExecution,
   progressWaveExecution,
-  repairedWaveNodeIds,
   runningWaveNodeIds,
   spawnWaveTasksAction,
   startWaveExecutionActions,
@@ -71,8 +72,9 @@ export {
   type StructuredHandoffVerdict,
 } from "./handoff/types";
 export { closingRoundsUsed, startClosingRound } from "./handoff/closing-rounds";
+export { NO_POST_BLOCKER, outcomeOfAnswer } from "./handoff/answer-outcome";
 export { extractStructuredHandoffVerdict, textBeforeHandoffStatus } from "./handoff/verdict-text";
-export { selectNextWaveTasksToDispatch, validateHandoffWaveTaskGraph } from "./handoff/wave-graph";
+export { selectNextWaveTasksToDispatch, validateHandoffWaveTaskGraph, WHOLE_REQUEST } from "./handoff/wave-graph";
 export {
   DEFAULT_RESEARCH_RAY,
   handoffReviewCriticKindsForRoute,
@@ -90,12 +92,11 @@ export {
   MAX_INFRASTRUCTURE_INTERRUPTIONS_PER_STAGE_KEY,
 } from "./handoff/infrastructure";
 export { countLlmStageSpawns, mayStartAnotherAgent, ownerStopOfVerdict } from "./handoff/actions";
-export { findingsOfRun, numberClosingItems, planProblems } from "./handoff/findings";
+export { brokenPlanProblems, findingsOfRun, numberClosingItems, planProblems, tasksLostWithoutAWord } from "./handoff/findings";
 export { EARLY_REVIEW_DROPPED_LINE } from "./handoff/checks-stage";
 export { effectiveReviewCriticKinds, reviewersOfCurrentRound } from "./handoff/reviewers";
 export { type FixTierBudget, resolveFixTierBudget } from "./handoff/repair-counts";
 export { detectRepeatedBlockerLoop } from "./handoff/repairs";
-export { repairedWaveNodeIds } from "./handoff/wave-stage";
 
 function progressPipeline(
   pipeline: HandoffPipelineRecord,
@@ -224,13 +225,40 @@ export function actionsForOrdinaryThreadEnd(
   return failPipelineActions(pipeline, error);
 }
 
-/** Tasks nobody has to work on again: done, repaired, or let through by the owner. */
-function acceptedWaveNodeIds(pipeline: HandoffPipelineRecord, stageThreads: readonly HandoffStageThreadRecord[]): string[] {
-  return [
-    ...stageThreads.flatMap(({ stage, status, verdict, nodeId }) =>
-      stage === "wave_exec" && status === "completed" && (verdict === "pass" || verdict === "blocked") && nodeId !== null ? [nodeId] : []),
-    ...repairedWaveNodeIds(pipeline, stageThreads),
-  ];
+/**
+ * The owner lets the tasks go on. One that stopped is not started a second time, but it is not done either: nothing that
+ * builds on it or shares a file with it starts before it is repaired.
+ */
+function goOnWithWave(resumed: HandoffPipelineRecord, stageThreads: readonly HandoffStageThreadRecord[]): HandoffPlannerAction[] {
+  const done = finishedTaskIds(resumed, stageThreads);
+  // Whoever worked on a task last, its coder or a repair, has edited the files already.
+  const stopped = effectiveWaveTasks(resumed).map(({ nodeId }) => nodeId).filter((nodeId) => {
+    const last = lastWorkOnTask(resumed, stageThreads, nodeId);
+    return !done.includes(nodeId) && last?.status === "completed" && last.verdict !== "pass";
+  });
+  const running = runningWaveNodeIds(stageThreads);
+  const tasks = effectiveWaveTasks(resumed);
+  const open = tasks.filter(({ nodeId }) => !done.includes(nodeId) && !stopped.includes(nodeId));
+  if (open.length === 0) {
+    // With nothing left to build on it, a blocked task goes to the checks as it is. One that failed is not done and is repaired.
+    const hasFailed = stopped.some((nodeId) => lastWorkOnTask(resumed, stageThreads, nodeId)?.verdict === "fail");
+    return [{ type: "mark_status", status: "running", error: null },
+      ...(hasFailed ? progressWaveExecution : progressAfterWaveExecution)({ ...resumed, stage: "wave_exec" }, stageThreads)];
+  }
+  const waveIndex = Math.min(...open.map((task) => task.waveIndex));
+  const goOn: HandoffPlannerAction = { type: "mark_status", stage: "wave_exec", status: "running", currentWaveIndex: waveIndex, error: null };
+  const inThisWave: HandoffPipelineRecord = { ...resumed, stage: "wave_exec", currentWaveIndex: waveIndex };
+  const selected = selectNextWaveTasksToDispatch({
+    tasks,
+    waveIndex,
+    completedNodeIds: done,
+    runningNodeIds: [...running, ...stopped],
+    maxParallelWorkers: resumed.maxParallelWorkers + stopped.length,
+    pilotFirstRequired: resumed.pilotFirstRequired,
+  });
+  if (selected.length > 0) return [goOn, spawnWaveTasksAction(inThisWave, selected)];
+  // The others are still at work; their results take the run on.
+  return running.length > 0 ? [goOn] : [goOn, ...progressWaveExecution(inThisWave, stageThreads)];
 }
 
 export function planNextHandoffTransition(
@@ -275,34 +303,7 @@ export function planNextHandoffTransition(
       ]);
     }
     if (lastThread.stage === "wave_exec") {
-      const tasks = effectiveWaveTasks(resumed);
-      const acceptedIds = acceptedWaveNodeIds(resumed, stageThreads);
-      const waveIndexes = [...new Set(tasks.map(t => t.waveIndex))].sort((a, b) => a - b);
-      const nextWaveIndex = waveIndexes.find(idx =>
-        tasks.filter(t => t.waveIndex === idx).some(t => !acceptedIds.includes(t.nodeId)),
-      );
-      if (lastThread.verdict === "blocked" && nextWaveIndex === undefined) {
-        return finish([
-          { type: "mark_status", status: "running", error: null },
-          ...progressAfterWaveExecution(resumed, stageThreads),
-        ]);
-      }
-      if (lastThread.verdict === "blocked" && nextWaveIndex !== undefined) {
-        const selectedNext = selectNextWaveTasksToDispatch({
-          tasks,
-          waveIndex: nextWaveIndex,
-          completedNodeIds: acceptedIds,
-          runningNodeIds: runningWaveNodeIds(stageThreads),
-          maxParallelWorkers: resumed.maxParallelWorkers,
-          pilotFirstRequired: resumed.pilotFirstRequired,
-        });
-        if (selectedNext.length > 0) {
-          return finish([
-            { type: "mark_status", stage: "wave_exec", status: "running", currentWaveIndex: nextWaveIndex, error: null },
-            spawnWaveTasksAction({ ...resumed, currentWaveIndex: nextWaveIndex }, selectedNext),
-          ]);
-        }
-      }
+      if (lastThread.verdict === "blocked") return finish(goOnWithWave(resumed, stageThreads));
       const nextFixRound = resumed.fixRound + 1;
       const blockers = lastThread.blockers.length > 0 ? lastThread.blockers : [recordFailureReason(lastThread)];
       return finish([
@@ -316,6 +317,13 @@ export function planNextHandoffTransition(
           false,
           { nodeId: lastThread.nodeId, waveIndex: lastThread.waveIndex },
         ),
+      ]);
+    }
+    if (lastThread.stage === "plan_critic" && answerIsMissing(lastThread)) {
+      // Nobody has found a fault in the plan: its reviewer said nothing, and every one of these attempts is asked for by the owner.
+      return finish([
+        { type: "mark_status", stage: "plan_critic", status: "running", error: null },
+        ...spawnBoundedStageRetryActions(resumed, stageThreads, lastThread, NO_VERDICT_RETRY_TEXT, [], Number.POSITIVE_INFINITY) ?? [],
       ]);
     }
     if (lastThread.stage === "spec_architect" || lastThread.stage === "plan_critic") {
@@ -334,6 +342,14 @@ export function planNextHandoffTransition(
         ...runStage0Actions(resumed),
       ]);
     }
+    if (REPEATED_AFTER_A_STOP.has(lastThread.stage)) {
+      // Research and texts change no code, so nobody but their own agents can repair them.
+      return finish([
+        { type: "mark_status", stage: lastThread.stage, status: "running", error: null },
+        ...ownerGoesOnActions({ ...resumed, stage: lastThread.stage }, stageThreads, { ...runtimeContext, moreWork: true }),
+      ]);
+    }
+    if (!STAGES_THAT_CHANGE_FILES.has(lastThread.stage)) return [];
     const nextFixRound = resumed.fixRound + 1;
     const blockers = lastThread.blockers.length > 0 ? lastThread.blockers : [recordFailureReason(lastThread)];
     return finish([
@@ -370,37 +386,7 @@ export function planNextHandoffTransition(
       ]);
     }
     if (pipeline.stage === "wave_exec") {
-      const resumed: HandoffPipelineRecord = { ...pipeline, status: "running", error: null };
-      const tasks = effectiveWaveTasks(resumed);
-      const acceptedIds = acceptedWaveNodeIds(resumed, stageThreads);
-      const waveIndexes = [...new Set(tasks.map(t => t.waveIndex))].sort((a, b) => a - b);
-      const nextWaveIndex = waveIndexes.find(idx =>
-        tasks.filter(t => t.waveIndex === idx).some(t => !acceptedIds.includes(t.nodeId)),
-      );
-      if (nextWaveIndex !== undefined) {
-        const selectedNext = selectNextWaveTasksToDispatch({
-          tasks,
-          waveIndex: nextWaveIndex,
-          completedNodeIds: acceptedIds,
-          runningNodeIds: runningWaveNodeIds(stageThreads),
-          maxParallelWorkers: resumed.maxParallelWorkers,
-          pilotFirstRequired: resumed.pilotFirstRequired,
-        });
-        if (selectedNext.length > 0) {
-          return finish([
-            { type: "mark_status", stage: "wave_exec", status: "running", currentWaveIndex: nextWaveIndex, error: null },
-            spawnWaveTasksAction({ ...resumed, currentWaveIndex: nextWaveIndex }, selectedNext),
-          ]);
-        }
-        // The others are still at work; their results take the run on.
-        if (runningWaveNodeIds(stageThreads).length > 0) {
-          return finish([{ type: "mark_status", status: "running", currentWaveIndex: nextWaveIndex, error: null }]);
-        }
-      }
-      return finish([
-        { type: "mark_status", status: "running", error: null },
-        ...progressAfterWaveExecution(resumed, stageThreads),
-      ]);
+      return finish(goOnWithWave({ ...pipeline, status: "running", error: null }, stageThreads));
     }
     return finish(ownerGoesOnActions(pipeline, stageThreads, { ...runtimeContext, moreWork: event.moreWork }));
   }

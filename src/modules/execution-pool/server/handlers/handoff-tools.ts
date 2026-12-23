@@ -36,8 +36,9 @@ export function registerHandoffTools(bb: BbPluginApi, deps: HandoffToolsDeps): v
     name: "graph_orchestrator_handoff_start",
     description:
       "Start an autonomous server-side BB handoff pipeline for a feature, fix, docs, or research goal. " +
-      "Write goal as one short task (up to 2500 characters): Result in one sentence; Done when, 1-5 numbered points, each with the command that proves it; Files, the known source files with paths; Do not. " +
+      "Write goal as one short task (up to 2500 characters): Result in one sentence; Files, the known source files with paths; Do not. What must be true at the end goes into doneWhen. " +
       "Name places as path:line instead of pasting code, and leave the discussion out. " +
+      "Copy the owner's own sentences into ownerWords unchanged: the plan and the result are measured by them. " +
       "When the files are known and the request holds several results, keep the whole request in goal and add cards, one per result: they start at once and in parallel unless dependsOn says otherwise. " +
       "When files or cause are unknown, leave cards out: the run finds them first. " +
       "ok:false means nothing was started; message says what to correct before the same call is repeated.",

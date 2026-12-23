@@ -2,7 +2,9 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import {
+  type AcceptedFinding,
   computeFindingId,
+  stripFindingLabel,
   type AutonomyRiskTier,
   type AutonomyRunOutcome,
   type AutonomyTrackRecordSnapshot,
@@ -17,6 +19,9 @@ export const HANDOFF_V160_MIGRATION_STATEMENTS: readonly string[] = [
   "CREATE TABLE IF NOT EXISTS friction_log (friction_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, run_id TEXT NOT NULL, stage_key TEXT NOT NULL, category TEXT NOT NULL, summary TEXT NOT NULL, created_at INTEGER NOT NULL)",
   "CREATE INDEX IF NOT EXISTS idx_friction_log_project_created ON friction_log (project_id, created_at DESC)",
 ];
+
+/** A finding names its place and its scenario; both are needed to know it again. */
+const ACCEPTED_TEXT_MAX_CHARS = 2000;
 
 export interface FindingDecisionRecord {
   projectId: string;
@@ -46,7 +51,10 @@ export interface AutonomyLedgerSqliteRepo {
     reason?: string | null;
     expiresAt?: number | null;
   }): FindingDecisionRecord;
-  listActiveAcceptedFindingIds(projectId: string): Set<string>;
+  /** What the owner took as it is and has not taken back, the newest first. */
+  listAcceptedFindings(projectId: string): AcceptedFinding[];
+  /** The finding holds runs again. False when no decision has this number. */
+  forgetAcceptedFinding(projectId: string, number: string): boolean;
   recordRunOutcome(input: {
     projectId: string;
     workType: string;
@@ -107,7 +115,7 @@ export function createAutonomyLedgerSqliteRepo(
       projectId: input.projectId,
       findingId,
       disposition: input.disposition,
-      sampleText: input.blockerText.slice(0, 400),
+      sampleText: stripFindingLabel(input.blockerText).slice(0, ACCEPTED_TEXT_MAX_CHARS),
       reason: input.reason ?? null,
       createdAt: now,
       expiresAt: input.expiresAt ?? null,
@@ -126,15 +134,22 @@ export function createAutonomyLedgerSqliteRepo(
     return record;
   }
 
-  function listActiveAcceptedFindingIds(projectId: string): Set<string> {
+  function listAcceptedFindings(projectId: string): AcceptedFinding[] {
     ensureTables();
-    const now = nowFn();
+    // The row keeps its number when the same decision is made again.
     const rows = db
       .prepare(
-        "SELECT finding_id FROM finding_decisions WHERE project_id = ? AND disposition IN ('accepted_risk', 'deferred', 'suppressed') AND (expires_at IS NULL OR expires_at > ?)",
+        "SELECT rowid AS number, finding_id, sample_text FROM finding_decisions WHERE project_id = ? AND disposition IN ('accepted_risk', 'deferred', 'suppressed') AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at DESC, rowid DESC",
       )
-      .all(projectId, now) as Array<{ finding_id: string }>;
-    return new Set(rows.map((r) => r.finding_id));
+      .all(projectId, nowFn()) as Array<{ number: number; finding_id: string; sample_text: string }>;
+    return rows.map((row) => ({ number: "A" + String(row.number), findingId: row.finding_id, text: row.sample_text }));
+  }
+
+  function forgetAcceptedFinding(projectId: string, number: string): boolean {
+    ensureTables();
+    // The row stays, so that nobody else ever gets its number: a reviewer that is reading now may still name it.
+    return db.prepare("UPDATE finding_decisions SET disposition = 'resolved' WHERE project_id = ? AND rowid = ? AND disposition <> 'resolved'")
+      .run(projectId, Number(number.replace(/^A/i, ""))).changes > 0;
   }
 
   function getTrackRecord(
@@ -312,7 +327,8 @@ export function createAutonomyLedgerSqliteRepo(
 
   return {
     recordFindingDecision,
-    listActiveAcceptedFindingIds,
+    listAcceptedFindings,
+    forgetAcceptedFinding,
     recordRunOutcome,
     getTrackRecord,
     recordFrictionEntries,

@@ -7,7 +7,7 @@ import { joinRelated } from "../join-related";
 import { handoffOwnsPathsOverlap, ownedPathRoot } from "../route-plan";
 import { agentsLeft, makeSpawnAction, recordFailureReason } from "./actions";
 import { collectReviewEvidence, numberedBlockersOfRound } from "./findings";
-import { spawnBoundedStageRetryActions } from "./infrastructure";
+import { spawnBoundedRetries } from "./infrastructure";
 import { runStage0Actions } from "./judge-start";
 import { ownerOnlyStopActions } from "./owner-stops";
 import { mayRepairCards, repairAttemptOf } from "./repair-counts";
@@ -133,12 +133,10 @@ export function progressCardRepairs(
   reviews: Reviews,
 ): HandoffPlannerAction[] {
   const running = records.filter(({ status }) => status === "running").length;
-  const again = records
-    .filter(({ status }) => status === "failed" || status === "archived")
-    .flatMap(record => spawnBoundedStageRetryActions(
-      pipeline, stageThreads, record,
-      "The previous attempt broke off: " + recordFailureReason(record) + " Its edits are still in the files; go on from there.",
-    ) ?? []);
+  const again = spawnBoundedRetries(
+    pipeline, stageThreads, records.filter(({ status }) => status === "failed" || status === "archived"),
+    record => ({ error: "The previous attempt broke off: " + recordFailureReason(record) + " Its edits are still in the files; go on from there." }),
+  );
   if (again.length > 0) return again;
   // Those that found no free place at first, or were not stored when the server stopped.
   const before = { ...pipeline, fixRound: pipeline.fixRound - 1 };

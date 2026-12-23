@@ -10,7 +10,8 @@ import {
   type HandoffStageThreadRecord,
 } from "@/src/contracts/handoff-schemas";
 import type { GitDeliverySettings } from "@/src/contracts/pm-schemas";
-import { buildPrBody, buildPrReviewComment, redactSecrets } from "@/src/modules/execution-pool";
+import { buildPrBody, buildPrReviewComment } from "@/src/modules/execution-pool";
+import { redactSecrets } from "@/src/shared/redaction";
 import { createExecutionHostClientRepo, createGitDeliveryService } from "@/src/modules/execution-pool/server";
 import {
   createRunWorkspaceOnHost,
@@ -103,7 +104,7 @@ async function makeRun(options: { startBranch?: string } = {}) {
       return createGitDeliveryService({
         coreBridgeService: {},
         hostCaller: {
-          scanAddedSecrets: caller.scanAddedSecrets,
+          scanAddedSecrets: caller.scanAddedSecrets, inspectRunSource: caller.inspectRunSource,
           runZeroLeakWorker: async (input, route) => {
             const scripted = onCommand?.(input.argv);
             return scripted === undefined ? caller.runZeroLeakWorker(input, route) : {
@@ -117,7 +118,7 @@ async function makeRun(options: { startBranch?: string } = {}) {
           const { removed, reason } = await removeRunWorkspaceOnHost({ repoRoot: root, worktreePath: copy.worktreePath! });
           return { released: removed, reason };
         },
-      }).deliverAndCleanup({ pipeline: pipeline(overrides), stageThreads: [CHECKED] });
+      }).deliverAndCleanup({ pipeline: pipeline(overrides), stageThreads: [CHECKED], checkCommitted: () => Promise.resolve({ kind: "passed" }) });
     },
   };
 }
@@ -295,6 +296,17 @@ describe("what is committed", () => {
     const holder = run.git("branch", "--contains", notes, "--format=%(refname:short)");
     expect(holder).not.toBe("");
     expect(receipt.summary).toContain("not checked stay here on " + holder);
+  });
+
+  it("stays on the run's own branch while nobody can say whether the start branch is the main one", async () => {
+    const run = await makeRun({ startBranch: "trunk" });
+    run.git("remote", "set-url", "origin", join(run.root, "gone"));
+    writeFileSync(join(run.workspace, "b.txt"), "work\n");
+    const before = run.git("rev-parse", "trunk");
+    const receipt = await run.deliver({ deliveryTarget: "commit-only" }, await run.check());
+    expect(receipt).toMatchObject({ ok: true, branchName: "feat/run-one" });
+    expect(receipt.summary).toContain("nobody could say whether trunk is the main branch");
+    expect(run.git("rev-parse", "trunk")).toBe(before);
   });
 
   it("is not lost on a branch without commits", async () => {

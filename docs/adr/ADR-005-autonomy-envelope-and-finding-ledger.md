@@ -14,3 +14,7 @@ Without persistent memory of finding dispositions, critics repeatedly re-flag ac
 ## Consequences
 - Eliminates repetitive argument loops between critics and fixers on previously accepted tradeoffs.
 - Grounds auto-advance trust in empirical project track record rather than a blind global flag.
+
+## Corrected in v1.20.0
+
+Nothing wrote accepted findings until this release, and a result the owner took with an open finding counted as a clean run. Both are repaired in [ADR-022](ADR-022-independence-is-held-by-the-program.md).

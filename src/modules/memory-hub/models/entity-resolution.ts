@@ -3,7 +3,7 @@ import type {
   MemoryEntityRecord,
   MemoryEpisodeRecord,
 } from "@/src/contracts/memory-schemas";
-import { computeContractSha } from "@/src/modules/dag-engine";
+import { shaOfContent } from "@/src/shared/content-sha";
 
 export type CanonicalEntityRecord = MemoryEntityRecord;
 
@@ -115,7 +115,7 @@ export function resolveCanonicalEntity(params: ResolveCanonicalEntityParams): En
     };
   }
 
-  const entityId = "ent_" + computeContractSha({
+  const entityId = "ent_" + shaOfContent({
     canonicalNameNorm,
     deterministicIdSeed: params.deterministicIdSeed ?? null,
     kind: params.kind,

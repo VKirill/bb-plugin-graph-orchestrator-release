@@ -11,7 +11,7 @@ import type {
   PmSaveIdeaOrMilestoneOutput,
 } from "@/src/contracts/pm-schemas";
 import type { RpcContract } from "@/src/contracts/rpc";
-import { extractVkCaller } from "@/src/modules/core-bridge";
+import { extractVkCaller, requireOperator } from "@/src/modules/core-bridge";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
 import type { PmRoomService } from "../services/pm-room-service";
@@ -31,6 +31,8 @@ type ExistingPmRpcHandlers = Pick<
   | "pmSetComposerPrefs"
   | "settingsGet"
   | "settingsUpdate"
+  | "projectSettingsGet"
+  | "projectSettingsUpdate"
 >;
 
 export interface PmOnboardingRpcHandlers {
@@ -167,7 +169,6 @@ export function createPmRpcHandlers(options: PmRpcHandlerOptions): PmRpcHandlers
         logger.debug("rpc", "RPC pmGroundProject called", {
           caller,
           projectId: input.projectId,
-          seedWorldModel: input.seedWorldModel,
         });
         return await pmRoomService.groundProject({ ...input, signal: operationSignal(ctx) });
       } catch (error) {
@@ -232,6 +233,7 @@ export function createPmRpcHandlers(options: PmRpcHandlerOptions): PmRpcHandlers
           caller,
           briefId: input.briefId,
         });
+        requireOperator(ctx);
         return await pmRoomService.approveDiscoveryBrief({ ...input, signal: operationSignal(ctx) });
       } catch (error) {
         logger.error("rpc", "RPC pmApproveDiscoveryBrief failed", {
@@ -321,6 +323,14 @@ export function createPmRpcHandlers(options: PmRpcHandlerOptions): PmRpcHandlers
       } finally {
         endOp();
       }
+    },
+
+    async projectSettingsGet({ projectId }) {
+      return { ...await settingsService.getProjectSettings(projectId), settings: await settingsService.getSettings(projectId) };
+    },
+
+    async projectSettingsUpdate(input) {
+      return settingsService.updateProjectSettings(input);
     },
 
     async settingsUpdate(input, ctx) {

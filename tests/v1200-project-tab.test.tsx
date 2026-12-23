@@ -1,0 +1,154 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  PmComposerControls, PmWorldModelTab, PROJECT_ALIGN_PROMPT, PROJECT_AUDIT_PROMPT, PROJECT_CONNECT_PROMPT, ThreadRightSidebarPanel,
+} from "@/src/modules/pm-room/ui";
+import { bb, brief, callsOf, composerOf, passport, resetBb, slot } from "./fixtures/app-sdk";
+
+vi.mock("@get-bb/plugin-sdk/app", async () => (await import("./fixtures/app-sdk")).appSdk);
+
+/** What a ready text says about the place the page shows. */
+const IN_P = "\n\nПапка проекта: /work/P";
+const card = () => screen.findByRole("region", { name: "Что известно о проекте" });
+const READY = {
+  isUnderGit: true, hasCommits: true, notChecked: ["test in web: it starts a watcher and never ends"],
+  checks: [
+    { name: "typecheck", kind: "typecheck" as const, folder: ".", command: "npm run typecheck", source: "package.json" },
+    { name: "test", kind: "test" as const, folder: "web", command: "npm test", source: "web/package.json" },
+    { name: "pytest", kind: "test" as const, folder: "api", command: "npm test", source: "api/package.json" },
+  ],
+};
+
+async function askFor(name: string): Promise<void> {
+  bb.answers["pmGetProjectPassport"] = passport("P", { structure: { name: "Slices", file: "A.md" } });
+  render(<PmWorldModelTab />);
+  fireEvent.click(await screen.findByRole("button", { name }));
+  cleanup();
+}
+
+async function fieldWith(text: string, projectId = "P") {
+  bb.composer = composerOf(null, projectId, { text, isEmpty: false });
+  render(<PmComposerControls />);
+  await act(async () => undefined);
+  cleanup();
+  return bb.composer;
+}
+
+beforeEach(() => {
+  resetBb();
+  bb.page = { projectId: "P", threadId: null };
+  bb.projects = [{ id: "P", name: "Shop" }, { id: "Q", name: "Blog" }];
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+});
+afterEach(cleanup);
+
+it.each([
+  [{ onboarded: false }, "Подключить проект", PROJECT_CONNECT_PROMPT],
+  [{}, "Проверить настройку", PROJECT_AUDIT_PROMPT],
+])("there is one button for the setup, and it opens a chat of the project: %o", async (known, label, text) => {
+  bb.answers["pmGetProjectPassport"] = passport("P", known);
+  render(<PmWorldModelTab />);
+  fireEvent.click(await screen.findByRole("button", { name: label }));
+  expect(bb.navigate.toCompose.mock.calls).toEqual([[{ projectId: "P", hostId: "host-P", initialPrompt: text + IN_P, focusPrompt: true }]]);
+  expect(screen.queryByRole("button", { name: /Изучить/ })).toBeNull();
+  expect(screen.queryByLabelText(/Номер|Папка|Главная цель|Как устроить код/)).toBeNull();
+  expect(callsOf("pmGetWorldModel")).toEqual([]);
+});
+
+it("shows what is known in plain words, and one line for a check in several folders", async () => {
+  bb.answers["pmGetProjectPassport"] = passport("P", {
+    productSummary: "Sell tickets", noGos: ["Never delete orders"], readiness: READY, structure: { name: "Vertical Slices", file: ".ai-factory/ARCHITECTURE.md" },
+  });
+  render(<PmWorldModelTab />);
+  await screen.findByText("Sell tickets");
+  const { textContent } = await card();
+  expect(textContent).toContain("Never delete orders");
+  expect(textContent).toContain("Код под контролем версийДа.");
+  expect(textContent).toContain("После правок сами запускаются: согласованность кода, тесты (web, api). Проверки отдельной папки запускаются, только когда правки её затронули.");
+  expect(textContent).toContain("Есть в проекте, но не запустится: 1 проверка");
+  expect(textContent).toContain("it starts a watcher");
+  expect(textContent).toContain("Vertical Slices. Описано в файле .ai-factory/ARCHITECTURE.md.");
+  fireEvent.click(screen.getByRole("button", { name: "Привести код к этой схеме" }));
+  expect(bb.navigate.toCompose).toHaveBeenCalledWith({ projectId: "P", hostId: "host-P", initialPrompt: PROJECT_ALIGN_PROMPT + IN_P, focusPrompt: true });
+});
+
+it("shows the words the owner agreed to instead of the notes for agents", async () => {
+  bb.answers["pmGetProjectPassport"] = passport("P", {
+    productSummary: "Sell tickets", noGos: ["Never delete orders"], structure: { name: "Vertical Slices", file: ".ai-factory/ARCHITECTURE.md" },
+    forOwner: { goal: "Продавать билеты.", noGos: ["Не удалять заказы."], architecture: "У каждого дела своя папка." },
+  });
+  render(<PmWorldModelTab />);
+  await screen.findByText("Продавать билеты.");
+  const { textContent } = await card();
+  expect(textContent).toContain("Не удалять заказы.");
+  expect(textContent).toContain("У каждого дела своя папка. Описано в файле .ai-factory/ARCHITECTURE.md.");
+  expect(textContent).not.toMatch(/Sell tickets|Never delete|Vertical Slices/);
+});
+
+it("says what is missing, and nothing about what nobody has looked at", async () => {
+  bb.answers["pmGetProjectPassport"] = passport("P", { readiness: { isUnderGit: false, hasCommits: false, checks: [], notChecked: [] } });
+  const view = render(<PmWorldModelTab />);
+  await screen.findByText("Автоматических проверок нет: ошибки в коде увидит только проверяющий агент.");
+  expect((await card()).textContent).toContain("Код под контролем версийНет.");
+  expect((await card()).textContent).toContain("Устройство кода не описано.");
+  expect(screen.queryByRole("button", { name: "Привести код к этой схеме" })).toBeNull();
+  view.unmount();
+  bb.answers["pmGetProjectPassport"] = passport("P");
+  render(<PmWorldModelTab />);
+  await screen.findByText("Пока не записана.");
+  expect((await card()).textContent).not.toMatch(/контролем версий|проверок/);
+});
+
+it("without a project it lists the proposals of all, and a chosen one is asked about by its ID", async () => {
+  bb.page = { projectId: null, threadId: null };
+  bb.answers["pmListDiscoveryBriefs"] = [brief({ projectId: "Q" })];
+  render(<PmWorldModelTab />);
+  await screen.findByText("проект Blog");
+  expect(screen.queryByRole("button", { name: /Подключить|Проверить настройку/ })).toBeNull();
+  expect(callsOf("pmGetProjectPassport")).toEqual([]);
+  fireEvent.change(screen.getByLabelText("Проект"), { target: { value: "Q" } });
+  await screen.findByRole("button", { name: "Проверить настройку" });
+  expect(callsOf("pmListDiscoveryBriefs").at(-1)).toEqual({ status: "awaiting_approval", projectId: "Q" });
+  fireEvent.change(screen.getByLabelText("Проект"), { target: { value: "" } });
+  await act(async () => undefined);
+  expect(callsOf("pmListDiscoveryBriefs").at(-1)).toEqual({ status: "awaiting_approval" });
+});
+
+it.each([
+  ["my draft", "below"],
+  ["", "already there"],
+  // The owner's words, wherever they were typed into a ready text.
+  [" — leave payments alone", "below"],
+  ["\n\nAnd be quick.", "below"],
+  // The same request about a folder whose name begins alike.
+  ["-api", "below"],
+] as const)("a ready text goes below whatever the owner wrote: %s", async (typed, place) => {
+  const ready = PROJECT_AUDIT_PROMPT + IN_P;
+  await askFor("Проверить настройку");
+  const { insert, replace } = await fieldWith(typed === "my draft" ? typed : ready + typed);
+  expect(insert.mock.calls).toEqual(place === "below" ? [[ready, { at: "end", block: true }]] : []);
+  expect(replace.mock.calls).toEqual([]);
+  // It was on its way once. Later chats have nothing to do with it.
+  expect((await fieldWith("another draft")).insert.mock.calls).toEqual([]);
+});
+
+it("a ready text that nobody touched makes room for the next one, but not in a chat of another project", async () => {
+  await askFor("Привести код к этой схеме");
+  await askFor("Проверить настройку");
+  expect((await fieldWith(PROJECT_ALIGN_PROMPT + IN_P, "Q")).replace.mock.calls).toEqual([]);
+  expect((await fieldWith(PROJECT_ALIGN_PROMPT + IN_P)).replace.mock.calls).toEqual([[{ text: PROJECT_AUDIT_PROMPT + IN_P, mentions: [] }]]);
+});
+
+it.each([["project page", () => { render(<PmWorldModelTab />); }], ["side panel", () => { bb.projectOfThread = { A: "P" }; render(slot(ThreadRightSidebarPanel, { threadId: "A" })); }]])(
+  "the %s tells the owner what the owner agreed to, not what agents read", async (_name, open) => {
+    bb.answers["pmGetProjectPassport"] = passport("P", {
+      productSummary: "Sell tickets", noGos: ["Never delete orders"], structure: { name: "Vertical Slices", file: "A.md" },
+      forOwner: { goal: "Продавать билеты", noGos: ["Не удалять заказы"], architecture: "Каждая часть магазина лежит отдельно." },
+    });
+    open();
+    await screen.findByText("Продавать билеты");
+    expect(document.body.textContent).toContain("Не удалять заказы");
+    expect(document.body.textContent).toContain("Каждая часть магазина лежит отдельно.");
+    expect(document.body.textContent).not.toMatch(/Sell tickets|Never delete orders|Vertical Slices/);
+  });

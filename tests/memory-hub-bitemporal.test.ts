@@ -4,19 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  classifyFuzzyEntityMatch,
-  evaluateBitemporalInvalidation,
   evaluateNonRevivalAdmission,
-  isActiveAtPointInTime,
 } from "@/src/modules/memory-hub";
 import type { WikiNodeRecord } from "@/src/contracts/memory-schemas";
 import { createCoreBridgeService } from "@/src/modules/core-bridge/server";
 import {
-  createBitemporalMemoryRepo,
   createMemoryHubService,
   createMemorySqliteRepo,
   type MemoryHostCaller,
 } from "@/src/modules/memory-hub/server";
+import { migrateMemoryTables } from "./fixtures/memory-tables";
 
 const tempDirs: string[] = [];
 const INTERNAL_WIKI_HIST_MARKER = "\u001fhist:";
@@ -110,116 +107,7 @@ afterEach(() => {
 });
 
 describe("memory-hub bitemporal pure models (Graphiti + NAMS + GPM)", () => {
-  it("enforces NAMS two-threshold hysteresis (0.30 store / 0.80 close) and standing rule protection", () => {
-    const existingEdge = {
-      edgeId: "edge-adr-1",
-      fromEntityId: "e1",
-      toEntityId: "e2",
-      relationKind: "uses_policy",
-      validAt: 1_000,
-      invalidatedAt: null,
-      createdAt: 1_000,
-      expiredAt: null,
-      supersededByEdgeId: null,
-      invalidationReason: null,
-      confidence: 1,
-      isStandingRule: true,
-    };
-
-    const uncertain = evaluateBitemporalInvalidation({
-      newEdge: { edgeId: "edge-new", validAt: 2_000, invalidatedAt: null, expiredAt: null },
-      contradictingCandidates: [
-        { edge: existingEdge, contradictionProbability: 0.55, relationType: "CONTRADICTS" },
-      ],
-      nowMs: 2_000,
-    });
-    expect(uncertain.evidenceLinksToStore).toHaveLength(1);
-    expect(uncertain.evidenceLinksToStore[0]?.closesSourceEdge).toBe(false);
-    expect(uncertain.candidatesToClose).toHaveLength(0);
-
-    const protectedByProgress = evaluateBitemporalInvalidation({
-      newEdge: {
-        edgeId: "edge-progress",
-        validAt: 2_000,
-        invalidatedAt: null,
-        expiredAt: null,
-        isProgressEpisode: true,
-        explicitSupersession: false,
-      },
-      contradictingCandidates: [
-        { edge: existingEdge, contradictionProbability: 0.95, relationType: "SUPERSEDED_BY" },
-      ],
-      nowMs: 2_000,
-    });
-    expect(protectedByProgress.candidatesToClose).toHaveLength(0);
-
-    const explicitSupersede = evaluateBitemporalInvalidation({
-      newEdge: {
-        edgeId: "edge-adr-2",
-        validAt: 3_000,
-        invalidatedAt: null,
-        expiredAt: null,
-        isProgressEpisode: false,
-        explicitSupersession: true,
-      },
-      contradictingCandidates: [
-        { edge: existingEdge, contradictionProbability: 0.92, relationType: "SUPERSEDED_BY" },
-      ],
-      nowMs: 3_000,
-    });
-    expect(explicitSupersede.candidatesToClose).toEqual([
-      {
-        edgeId: "edge-adr-1",
-        invalidatedAt: 3_000,
-        expiredAt: 3_000,
-        supersededByEdgeId: "edge-adr-2",
-        reason: "superseded",
-      },
-    ]);
-  });
-
-  it("handles out-of-order backfill without overwriting newer truth", () => {
-    const newerEdge = {
-      edgeId: "edge-2026",
-      fromEntityId: "e1",
-      toEntityId: "e2",
-      relationKind: "uses_db",
-      validAt: 5_000,
-      invalidatedAt: null,
-      createdAt: 5_000,
-      expiredAt: null,
-      supersededByEdgeId: null,
-      invalidationReason: null,
-      confidence: 1,
-    };
-
-    const backfill = evaluateBitemporalInvalidation({
-      newEdge: { edgeId: "edge-2024", validAt: 2_000, invalidatedAt: null, expiredAt: null },
-      contradictingCandidates: [
-        { edge: newerEdge, contradictionProbability: 0.95, relationType: "CONTRADICTS" },
-      ],
-      nowMs: 6_000,
-    });
-    expect(backfill.candidatesToClose).toHaveLength(0);
-    expect(backfill.newEdgeInvalidatedAt).toBe(5_000);
-    expect(backfill.newEdgeExpiredAt).toBe(6_000);
-    expect(
-      isActiveAtPointInTime(
-        { validAt: 2_000, invalidatedAt: 5_000, createdAt: 2_000, expiredAt: 6_000 },
-        3_000,
-        4_000,
-      ),
-    ).toBe(true);
-    expect(
-      isActiveAtPointInTime(
-        { validAt: 2_000, invalidatedAt: 5_000, createdAt: 2_000, expiredAt: 6_000 },
-        5_000,
-        4_000,
-      ),
-    ).toBe(false);
-  });
-
-  it("enforces GPM non-revival invariant on retracted wiki pages and entropy-gated fuzzy entity matching", () => {
+  it("enforces GPM non-revival invariant on retracted wiki pages", () => {
     const blocked = evaluateNonRevivalAdmission({
       retractedAt: 1_000,
       retractedContentSha256: "a".repeat(64),
@@ -240,9 +128,6 @@ describe("memory-hub bitemporal pure models (Graphiti + NAMS + GPM)", () => {
     expect(higherVersion.admitted).toBe(true);
     expect(higherVersion.reasonCode).toBe("admitted_higher_version");
 
-    expect(classifyFuzzyEntityMatch("abc", "abd").band).toBe("skipped_low_entropy");
-    expect(classifyFuzzyEntityMatch("postgres-migrations", "postgres-migrations").band).toBe("auto_merge");
-    expect(classifyFuzzyEntityMatch("sqlite-dag-engine", "sqlite-dag-engine-v2").band).toBe("pending_same_as");
   });
 });
 
@@ -277,130 +162,12 @@ describe("memory-hub bitemporal SQLite repository", () => {
     }
   });
 
-  it("supports append-only bitemporal edges, point-in-time pushdown queries, wiki tombstones, and dead-ends FTS5", async () => {
-    const dataDir = makeTempDir();
-    const fakeHost = createFakePluginHost({ dataDir });
-    try {
-      const baseRepo = createMemorySqliteRepo(fakeHost.bb);
-      const bitemporalRepo = createBitemporalMemoryRepo(fakeHost.bb);
-      bitemporalRepo.migrate();
-
-      const fromEntity = baseRepo.upsertEntityWithAliases({ kind: "project", rawName: "graph-orchestrator" });
-      const toOld = baseRepo.upsertEntityWithAliases({ kind: "tech_stack", rawName: "flat-rag" });
-      const toNew = baseRepo.upsertEntityWithAliases({ kind: "tech_stack", rawName: "bitemporal-wiki" });
-
-      const first = bitemporalRepo.recordBitemporalEdge({
-        fromEntityId: fromEntity.entityId,
-        toEntityId: toOld.entityId,
-        relationKind: "memory_strategy",
-        validAt: 1_000,
-        nowMs: 1_000,
-      });
-      const second = bitemporalRepo.recordBitemporalEdge({
-        fromEntityId: fromEntity.entityId,
-        toEntityId: toNew.entityId,
-        relationKind: "memory_strategy",
-        validAt: 2_000,
-        nowMs: 2_000,
-        contradictions: [
-          {
-            candidateEdgeId: first.edge.edgeId,
-            probability: 0.94,
-            relationType: "SUPERSEDED_BY",
-            judgeId: "weaver-judge-1",
-          },
-        ],
-      });
-
-      expect(second.closedEdgeIds).toEqual([first.edge.edgeId]);
-      expect(second.storedRelationCount).toBe(1);
-
-      const activeNow = bitemporalRepo.listActiveEdges({ fromEntityId: fromEntity.entityId });
-      expect(activeNow.map((e) => e.edgeId)).toEqual([second.edge.edgeId]);
-
-      const historical = bitemporalRepo.queryEdgesAsOf({
-        asOfValidMs: 1_500,
-        asOfTxMs: 1_500,
-        fromEntityId: fromEntity.entityId,
-      });
-      expect(historical.map((e) => e.edgeId)).toEqual([first.edge.edgeId]);
-
-      baseRepo.upsertWikiNodesSnapshot({
-        projectId: "proj-bi",
-        removeMissingPaths: false,
-        pages: [
-          {
-            projectId: "proj-bi",
-            canonicalId: "wiki-legacy",
-            relPath: ".orchestrator/wiki/legacy.md",
-            title: "Legacy",
-            entityType: "decision",
-            scopePaths: ["src/"],
-            supersedes: null,
-            provenance: {
-              sourceRun: "run-1",
-              fetchedAt: 1_000,
-              projectScope: "proj-bi",
-              authorKind: "pm",
-              rawTracePtr: "trace://1",
-              version: 1,
-              invalidationRule: { gitBlobShas: {}, maxAgeDays: null },
-            },
-            driftStatus: "fresh",
-            needsReverification: false,
-            bodyMarkdown: "Old rule",
-            contentSha256: "c".repeat(64),
-            syncedAt: 1_000,
-          },
-        ],
-      });
-
-      const retracted = bitemporalRepo.retractMissingWikiNodes({
-        projectId: "proj-bi",
-        presentRelPaths: [],
-        nowMs: 3_000,
-      });
-      expect(retracted.retractedCount).toBe(1);
-
-      const revivalCheck = bitemporalRepo.checkWikiNonRevival({
-        projectId: "proj-bi",
-        canonicalId: "wiki-legacy",
-        incomingContentSha256: "c".repeat(64),
-        incomingVersion: 1,
-      });
-      expect(revivalCheck.decision.admitted).toBe(false);
-
-      const deadEnd = bitemporalRepo.recordDeadEnd({
-        episodeId: "ep-1",
-        projectId: "proj-bi",
-        taskArchetype: "sqlite-migration",
-        failureSignature: "SQLITE_CONSTRAINT_UNIQUE",
-        hypothesis: "Reordering _bb_migrations indexes breaks hash verification",
-        failureEvidencePtr: "trace://ep-1#step-4",
-        versionStamp: { bbSdk: "0.6.255" },
-        nowMs: 4_000,
-      });
-      expect(bitemporalRepo.searchActiveDeadEndsFts({ query: "hash verification", projectId: "proj-bi" })).toHaveLength(1);
-      expect(
-        bitemporalRepo.resolveDeadEndWithSkill({
-          deadEndId: deadEnd.deadEndId,
-          skillId: "skill-append-only-migrations",
-          invalidateAtMs: 5_000,
-          nowMs: 5_000,
-        }),
-      ).toBe(true);
-      expect(bitemporalRepo.searchActiveDeadEndsFts({ query: "hash verification", projectId: "proj-bi" })).toHaveLength(0);
-    } finally {
-      await fakeHost.harness.lifecycle.dispose();
-    }
-  });
-
   it("replaces missing wiki DELETE with retracted tombstones and keeps them out of default reads", async () => {
     const dataDir = makeTempDir();
     const fakeHost = createFakePluginHost({ dataDir });
     try {
       const baseRepo = createMemorySqliteRepo(fakeHost.bb);
-      createBitemporalMemoryRepo(fakeHost.bb).migrate();
+      migrateMemoryTables(fakeHost.bb);
       const keptPage = makeWikiNodeRecord("wiki-kept", {
         contentSha256: "a".repeat(64),
         syncedAt: 2_000,
@@ -459,7 +226,7 @@ describe("memory-hub bitemporal SQLite repository", () => {
     const fakeHost = createFakePluginHost({ dataDir });
     try {
       const baseRepo = createMemorySqliteRepo(fakeHost.bb, { nowFn: () => 2_000 });
-      createBitemporalMemoryRepo(fakeHost.bb).migrate();
+      migrateMemoryTables(fakeHost.bb);
       const freshPage = makeWikiNodeRecord("wiki-b10-fresh", {
         contentSha256: "a".repeat(64),
         syncedAt: 1_000,
@@ -592,7 +359,7 @@ describe("memory-hub bitemporal SQLite repository", () => {
     const fakeHost = createFakePluginHost({ dataDir });
     try {
       const baseRepo = createMemorySqliteRepo(fakeHost.bb);
-      createBitemporalMemoryRepo(fakeHost.bb).migrate();
+      migrateMemoryTables(fakeHost.bb);
       const contentSha256 = "d".repeat(64);
       const original = makeWikiNodeRecord("wiki-revival", {
         version: 1,
@@ -653,7 +420,7 @@ describe("memory-hub bitemporal SQLite repository", () => {
     const fakeHost = createFakePluginHost({ dataDir });
     try {
       const baseRepo = createMemorySqliteRepo(fakeHost.bb, { nowFn: () => 2_500 });
-      createBitemporalMemoryRepo(fakeHost.bb).migrate();
+      migrateMemoryTables(fakeHost.bb);
       const canonicalId = "wiki-revival-history";
       baseRepo.upsertWikiNodesSnapshot({
         projectId: "proj-bi",
@@ -766,7 +533,7 @@ describe("memory-hub bitemporal SQLite repository", () => {
     const fakeHost = createFakePluginHost({ dataDir });
     try {
       const baseRepo = createMemorySqliteRepo(fakeHost.bb);
-      createBitemporalMemoryRepo(fakeHost.bb).migrate();
+      migrateMemoryTables(fakeHost.bb);
 
       baseRepo.recordEpisodeAndGraphEdges(
         makeEpisodeForDeadEnds("ep-active-needle", ["pushdown common active needle"], 1_000),
@@ -799,9 +566,9 @@ describe("memory-hub bitemporal SQLite repository", () => {
         stackTags: "sqlite,typescript",
       });
 
-      baseRepo.recordEpisodeAndGraphEdges(
+      expect(() => baseRepo.recordEpisodeAndGraphEdges(
         makeEpisodeForDeadEnds("ep-active-needle", ["rewritten hypothesis must not replace append-only memory"], 3_000),
-      );
+      )).toThrow(/already recorded/);
       const appendOnlyRows = db
         .prepare("SELECT hypothesis FROM memory_dead_ends WHERE episode_id = ?")
         .all("ep-active-needle") as Array<{ hypothesis: string }>;
@@ -821,7 +588,7 @@ describe("memory-hub bitemporal SQLite repository", () => {
     const fakeHost = createFakePluginHost({ dataDir });
     try {
       const baseRepo = createMemorySqliteRepo(fakeHost.bb);
-      createBitemporalMemoryRepo(fakeHost.bb).migrate();
+      migrateMemoryTables(fakeHost.bb);
       const service = createMemoryHubService({
         memorySqliteRepo: baseRepo,
         coreBridgeService: createCoreBridgeService(fakeHost.bb),
@@ -871,7 +638,7 @@ describe("memory-hub bitemporal SQLite repository", () => {
     const fakeHost = createFakePluginHost({ dataDir });
     try {
       const baseRepo = createMemorySqliteRepo(fakeHost.bb, { nowFn: () => 9_000 });
-      createBitemporalMemoryRepo(fakeHost.bb).migrate();
+      migrateMemoryTables(fakeHost.bb);
       const original = makeWikiNodeRecord("wiki-main", {
         contentSha256: "1".repeat(64),
         syncedAt: 1_000,
@@ -989,7 +756,7 @@ describe("memory-hub bitemporal SQLite repository", () => {
     const fakeHost = createFakePluginHost({ dataDir });
     try {
       const baseRepo = createMemorySqliteRepo(fakeHost.bb);
-      createBitemporalMemoryRepo(fakeHost.bb).migrate();
+      migrateMemoryTables(fakeHost.bb);
       baseRepo.upsertWikiNodesSnapshot({
         projectId: "proj-bi",
         pages: [makeWikiNodeRecord("wiki-r11-basic", {
@@ -1018,7 +785,7 @@ describe("memory-hub bitemporal SQLite repository", () => {
     const fakeHost = createFakePluginHost({ dataDir });
     try {
       const baseRepo = createMemorySqliteRepo(fakeHost.bb);
-      createBitemporalMemoryRepo(fakeHost.bb).migrate();
+      migrateMemoryTables(fakeHost.bb);
       const original = makeWikiNodeRecord("wiki-r11-unchanged", {
         contentSha256: "a".repeat(64),
         syncedAt: 1_000,
@@ -1053,7 +820,7 @@ describe("memory-hub bitemporal SQLite repository", () => {
     const fakeHost = createFakePluginHost({ dataDir });
     try {
       const baseRepo = createMemorySqliteRepo(fakeHost.bb);
-      createBitemporalMemoryRepo(fakeHost.bb).migrate();
+      migrateMemoryTables(fakeHost.bb);
       const original = makeWikiNodeRecord("wiki-r11-history", {
         contentSha256: "a".repeat(64),
         syncedAt: 1_000,
@@ -1125,7 +892,7 @@ describe("memory-hub bitemporal SQLite repository", () => {
     const fakeHost = createFakePluginHost({ dataDir });
     try {
       const baseRepo = createMemorySqliteRepo(fakeHost.bb);
-      createBitemporalMemoryRepo(fakeHost.bb).migrate();
+      migrateMemoryTables(fakeHost.bb);
       const pageA = makeWikiNodeRecord("wiki-r6-a", {
         contentSha256: "a".repeat(64),
         syncedAt: 1_000,
@@ -1198,7 +965,7 @@ describe("memory-hub bitemporal SQLite repository", () => {
     const fakeHost = createFakePluginHost({ dataDir });
     try {
       const baseRepo = createMemorySqliteRepo(fakeHost.bb);
-      createBitemporalMemoryRepo(fakeHost.bb).migrate();
+      migrateMemoryTables(fakeHost.bb);
       const canonicalId = "doc#hist:2025";
       const original = makeWikiNodeRecord(canonicalId, {
         contentSha256: "a".repeat(64),
@@ -1244,7 +1011,7 @@ describe("memory-hub bitemporal SQLite repository", () => {
     const fakeHost = createFakePluginHost({ dataDir });
     try {
       const baseRepo = createMemorySqliteRepo(fakeHost.bb);
-      createBitemporalMemoryRepo(fakeHost.bb).migrate();
+      migrateMemoryTables(fakeHost.bb);
       const numericPage = makeWikiNodeRecord("id#hist:1:2", {
         contentSha256: "a".repeat(64),
         syncedAt: 1_000,
@@ -1295,7 +1062,7 @@ describe("memory-hub bitemporal SQLite repository", () => {
     const fakeHost = createFakePluginHost({ dataDir });
     try {
       const baseRepo = createMemorySqliteRepo(fakeHost.bb);
-      createBitemporalMemoryRepo(fakeHost.bb).migrate();
+      migrateMemoryTables(fakeHost.bb);
       const relPath = ".orchestrator/wiki/renamed-page.md";
       baseRepo.upsertWikiNodesSnapshot({
         projectId: "proj-bi",
@@ -1334,7 +1101,7 @@ describe("memory-hub bitemporal SQLite repository", () => {
     const fakeHost = createFakePluginHost({ dataDir });
     try {
       const baseRepo = createMemorySqliteRepo(fakeHost.bb);
-      createBitemporalMemoryRepo(fakeHost.bb).migrate();
+      migrateMemoryTables(fakeHost.bb);
       const db = fakeHost.bb.storage.database();
       const addColumnIfMissing = (tableName: string, columnName: string, columnSql: string): void => {
         const columns = db.prepare("PRAGMA table_info(" + tableName + ")").all() as Array<{ name: string }>;

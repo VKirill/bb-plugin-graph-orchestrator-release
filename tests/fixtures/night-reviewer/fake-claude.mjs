@@ -58,8 +58,8 @@ function writeEnvelope(entry, overrides = {}) {
 }
 
 const stdin = await readStdin();
-const sequencePath = process.env.FAKE_CLAUDE_SEQUENCE_FILE;
-const logPath = process.env.FAKE_CLAUDE_LOG_FILE;
+const sequencePath = process.env.CLAUDE_FAKE_SEQUENCE_FILE;
+const logPath = process.env.CLAUDE_FAKE_LOG_FILE;
 let previousCalls = 0;
 if (logPath && fs.existsSync(logPath)) {
   previousCalls = fs.readFileSync(logPath, "utf8").split("\n").filter((line) => line.trim().length > 0).length;
@@ -103,7 +103,7 @@ if (typeof entry.stderr === "string") {
 
 if (mode === "term-resistant") {
   process.on("SIGTERM", () => {
-    const sigtermPath = process.env.FAKE_CLAUDE_SIGTERM_FILE;
+    const sigtermPath = process.env.CLAUDE_FAKE_SIGTERM_FILE;
     if (sigtermPath) {
       try {
         fs.appendFileSync(sigtermPath, `${process.pid}\n`, "utf8");
@@ -112,7 +112,7 @@ if (mode === "term-resistant") {
       }
     }
   });
-  const heartbeatPath = process.env.FAKE_CLAUDE_HEARTBEAT_FILE;
+  const heartbeatPath = process.env.CLAUDE_FAKE_HEARTBEAT_FILE;
   let heartbeatCount = 0;
   const writeHeartbeat = () => {
     if (!heartbeatPath) {

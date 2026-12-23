@@ -1,18 +1,29 @@
 /**
- * The project context every stage prompt gets: the standing rules first, then the other sections,
- * all within one limit. Pure: no I/O.
+ * The project context every stage prompt gets: the standing rules, the goal with the No-Gos, then the other sections.
+ * Pure: no I/O.
  */
 
 export const PROJECT_CONTEXT_CHAR_LIMIT = 2400;
+/** Room of their own beside the limit: long rules must not push out what the project is for and what it never does. */
+export const PROJECT_AIM_CHAR_LIMIT = 900;
+/** Everything together with the line about what was left out. A prompt keeps this much free. */
+export const LONGEST_PROJECT_CONTEXT = PROJECT_CONTEXT_CHAR_LIMIT + PROJECT_AIM_CHAR_LIMIT + 200;
 
-const RULES_HEADING = "Project Standing Rules (.orchestrator/wiki/RULES.md):";
-const RULES_CUT_NOTE = "(The rest of the rules is in .orchestrator/wiki/RULES.md.)";
+export interface RulesText {
+  /** Where people keep it. */
+  file: string;
+  markdown: string;
+}
 
 export interface ProjectContextInput {
-  /** RULES.md as it is on disk. */
-  rulesMarkdown: string | null;
+  /** The rules of the project as they are on disk, the most important file first. */
+  rules: readonly RulesText[];
+  /** One file with all of them that the agent can open. Without it each text is found where people keep it. */
+  wholeRules?: string | null;
+  /** The goal and the No-Gos. */
+  aim?: string | null;
   /** The other sections, the most important first. */
-  sections: ReadonlyArray<string | null>;
+  sections: ReadonlyArray<{ title: string; text: string | null }>;
 }
 
 /** Frontmatter and HTML comments are for the people who edit the file, so they take up no room. */
@@ -28,45 +39,70 @@ function visibleRulesText(markdown: string): string {
     .trim();
 }
 
-/** The rules under their heading. Too long a text ends after a whole line and says where the rest is. */
-function rulesSection(markdown: string | null, limit: number): string | null {
-  const text = visibleRulesText(markdown ?? "");
-  if (text === "") {
-    return null;
-  }
-  const whole = `${RULES_HEADING}\n${text}`;
-  if (whole.length <= limit) {
-    return whole;
-  }
-  let kept = RULES_HEADING;
+/** Whole lines only. */
+function linesThatFit(text: string, limit: number): string {
+  const kept: string[] = [];
+  let length = 0;
   for (const line of text.split("\n")) {
-    const next = `${kept}\n${line}`;
-    if (next.length + 1 + RULES_CUT_NOTE.length > limit) {
-      break;
-    }
-    kept = next;
+    if (length + line.length + 1 > limit) break;
+    kept.push(line);
+    length += line.length + 1;
   }
-  return `${kept.trimEnd()}\n${RULES_CUT_NOTE}`;
+  return kept.join("\n").trimEnd();
 }
 
-/**
- * Joins the rules and the sections. A section that does not fit is left out as a whole;
- * a shorter one after it may still get in.
- */
-export function composeProjectContext(
-  input: ProjectContextInput,
-  limit: number = PROJECT_CONTEXT_CHAR_LIMIT,
-): string | null {
-  let context = rulesSection(input.rulesMarkdown, limit) ?? "";
-  for (const section of input.sections) {
-    const text = section?.trim() ?? "";
-    if (text === "") {
-      continue;
-    }
-    const next = context === "" ? text : `${context}\n\n${text}`;
-    if (next.length <= limit) {
-      context = next;
+/** The rules under the names of their files. What does not fit is named, so that nobody takes the shown part for all. */
+function rulesSection({ rules, wholeRules }: ProjectContextInput, limit: number): string | null {
+  const texts = rules.map(({ file, markdown }) => ({ file, text: visibleRulesText(markdown) })).filter(({ text }) => text !== "");
+  if (texts.length === 0) return null;
+  const headingOf = (file: string): string => `Project Standing Rules (${file}):`;
+  const whole = texts.map(({ file, text }) => headingOf(file) + "\n" + text).join("\n\n");
+  if (whole.length <= limit) return whole;
+  const restIn = (files: readonly string[]): string => `(The rest of the rules is in ${wholeRules ?? files.join(" and ")}.)`;
+  const room = limit - restIn(texts.map(({ file }) => file)).length - 1;
+  let shown = "";
+  const cut: string[] = [];
+  for (const { file, text } of texts) {
+    const before = (shown === "" ? "" : shown + "\n\n") + headingOf(file);
+    const kept = cut.length > 0 ? "" : linesThatFit(text, room - before.length - 1);
+    if (kept !== text) cut.push(file);
+    // The first heading stays even without a line, so that the note below it says whose rest it names.
+    if (kept !== "") shown = before + "\n" + kept;
+    else if (shown === "") shown = before;
+  }
+  return shown + "\n" + restIn(cut);
+}
+
+/** A section that does not fit is left out as a whole and named; a shorter one after it may still get in. */
+export function composeProjectContext(input: ProjectContextInput, limit: number = PROJECT_CONTEXT_CHAR_LIMIT): string | null {
+  const rules = rulesSection(input, limit);
+  const parts = rules === null ? [] : [rules];
+  const lengthOf = (texts: readonly string[]): number => texts.join("\n\n").length;
+  const others: string[] = [];
+  const leftOut: string[] = [];
+  for (const { title, text } of input.sections) {
+    const section = text?.trim() ?? "";
+    if (section === "") continue;
+    if (lengthOf([...parts, ...others, section]) <= limit) others.push(section);
+    else leftOut.push(title);
+  }
+  const aim = input.aim?.trim() ?? "";
+  const context = [...parts, ...(aim === "" ? [] : [aim]), ...others, ...(leftOut.length === 0 ? [] : ["Not shown for lack of room: " + leftOut.join(", ") + "."])];
+  return context.length === 0 ? null : context.join("\n\n");
+}
+
+/** The goal and as many No-Gos as fit, each whole. */
+export function projectAim(product: string, noGos: readonly string[], file: string): string | null {
+  const goal = product.trim() === "" ? [] : ["Product: " + product.trim()];
+  if (noGos.length === 0) return goal[0] ?? null;
+  const shown: string[] = [];
+  const text = (): string => [...goal, "No-Gos: " + shown.join("; ") + (shown.length < noGos.length ? " (" + String(noGos.length - shown.length) + " more in " + file + ")" : "")].join("\n");
+  for (const noGo of noGos) {
+    shown.push(noGo);
+    if (text().length > PROJECT_AIM_CHAR_LIMIT) {
+      shown.pop();
+      break;
     }
   }
-  return context === "" ? null : context;
+  return text();
 }

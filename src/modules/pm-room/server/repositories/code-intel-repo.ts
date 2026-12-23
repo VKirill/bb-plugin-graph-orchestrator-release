@@ -11,7 +11,6 @@ export interface CodeIntelProbeResult {
 export interface CodeIntelProbeParams {
   repowiseUrl: string;
   gitnexusUrl: string;
-  query: string;
   bearerTokenEnvName?: string;
   bearerToken?: string;
   signal?: AbortSignal;
@@ -25,7 +24,7 @@ export interface CodeIntelRepoOptions {
 }
 
 export interface CodeIntelRepo {
-  probeAndQueryCodeIntel(params: CodeIntelProbeParams): Promise<CodeIntelProbeResult>;
+  probeCodeIntel(params: CodeIntelProbeParams): Promise<CodeIntelProbeResult>;
 }
 
 interface EndpointProbeResult {
@@ -296,7 +295,7 @@ export function createCodeIntelRepo(options?: CodeIntelRepoOptions): CodeIntelRe
   }
 
   return {
-    async probeAndQueryCodeIntel(params: CodeIntelProbeParams): Promise<CodeIntelProbeResult> {
+    async probeCodeIntel(params: CodeIntelProbeParams): Promise<CodeIntelProbeResult> {
       if (networkDisabledInTest(options)) {
         return {
           repowiseAvailable: false,
@@ -326,7 +325,7 @@ export function createCodeIntelRepo(options?: CodeIntelRepoOptions): CodeIntelRe
         symbols: mergeDeduped(repowise.symbols, gitnexus.symbols),
         summaryHints: mergeDeduped(repowise.summaryHints, gitnexus.summaryHints),
       };
-      logger.debug("probeAndQueryCodeIntel", "Code intelligence endpoints probed", {
+      logger.debug("probeCodeIntel", "Code intelligence endpoints probed", {
         repowiseAvailable: result.repowiseAvailable,
         gitnexusAvailable: result.gitnexusAvailable,
         durationMs: Date.now() - startedAt,

@@ -9,7 +9,7 @@ import { activeClosingRound, closingRoundsUsed } from "./closing-rounds";
 import { collectReviewEvidence, numberClosingItems } from "./findings";
 import { spawnBoundedStageRetryActions } from "./infrastructure";
 import { spawnMergeJudgeActions } from "./judge-start";
-import { firstOwnerNeed, inferStopReasonFromItems } from "./owner-stops";
+import { firstOwnerNeed, inferStopReasonFromItems, openItemsForTheOwner } from "./owner-stops";
 import { closingNoProgressStreak, spawnClosingFixerActions } from "./repairs";
 import { finishGreenActions } from "./review-stage";
 import { answerIsMissing, NO_VERDICT_RETRY_TEXT } from "./reviewers";
@@ -100,7 +100,7 @@ export function progressMergeJudge(
       stopReason,
       ownerNeed,
       stopReason === "no_go" ? "No-Go boundary needs the owner" : "Owner input is needed to continue",
-      ownerNeed,
+      ownerNeed + openItemsForTheOwner(uniqueStrings([...record.blockers, ...currentRoundReview.blockers])),
       stopReason === "no_go" || lane === "red" ? "error" : "warn",
     );
   }
@@ -134,7 +134,7 @@ export function progressMergeJudge(
       "no_progress",
       null,
       "Autonomous closing rounds stopped without progress",
-      reasonText,
+      reasonText + openItemsForTheOwner(openItems),
       "error",
     );
   }

@@ -77,7 +77,6 @@ const INSPECTION = {
   roadmapMarkdown: null,
   ideasMarkdown: null,
   rulesMarkdown: null,
-  projectLocalSkills: [],
   packageJsonRaw: null,
   aiFactoryDescriptionMarkdown: null,
   aiFactoryArchitectureMarkdown: null,
@@ -92,7 +91,6 @@ function groundingInput(projectId: string) {
     candidateTitle: "Cart change",
     candidateKeywords: [],
     candidatePaths: [SHARED_PATH],
-    seedWorldModel: false,
   };
 }
 
@@ -104,10 +102,9 @@ describe("grounding and live handoff runs", () => {
     return createPmRoomService({
       settingsService: { getSettings: async () => DEFAULT_ORCHESTRATOR_SETTINGS },
       coreBridgeService: { getEnvCatalogSecret: async () => null },
-      codeIntelRepo: { probeAndQueryCodeIntel: async () => ({ repowiseAvailable: false, gitnexusAvailable: false }) },
+      codeIntelRepo: { probeCodeIntel: async () => ({ repowiseAvailable: false, gitnexusAvailable: false }) },
       callHost: { inspectRepoGrounding: async () => INSPECTION },
-      dagRunService: { listRuns: () => [], getRun: () => null },
-      pmSqliteRepo: { listActiveInFlightLocks: () => [] },
+      pmSqliteRepo: { listBriefs: () => [] },
       ...extra,
     } as unknown as PmRoomServiceOptions);
   }

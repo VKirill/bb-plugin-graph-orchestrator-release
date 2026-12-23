@@ -54,8 +54,6 @@ What we looked at:
 
 ## Known limits
 
-- One run is one commit. A commit per card needs a stage per card, because the coders share one copy today.
 - Names of people and phone numbers in a request are not recognised. Only the rule for the agent keeps them out.
 - A folder without git cannot be compared; setup says so.
-- An existing folder for decision records, such as `docs/adr/`, is not recognised yet, so setup still adds its own first record.
 - Whether the file makes agents better is not shown. In our own two trials the hidden tests passed with the old file and with the new one; the new one only saved the reading of outdated documents.

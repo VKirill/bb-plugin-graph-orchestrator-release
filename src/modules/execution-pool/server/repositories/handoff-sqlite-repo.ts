@@ -21,27 +21,30 @@ import {
   type HandoffStageThreadRecord,
   type HandoffStageThreadStatus,
   type HandoffVerdictStatus,
+  type HandoffOwnerAnswer,
   type HandoffOwnerStop,
   type HandoffWaveTask,
   type HandoffWorkType,
   OWNER_NEED_MAX_CHARS,
 } from "@/src/contracts/handoff-schemas";
-import { stageResultInputSchema, type StageResult } from "@/src/contracts/stage-result-schemas";
+import { STAGE_FORM_VERSION, stageResultInputSchema, type StageResult } from "@/src/contracts/stage-result-schemas";
 import { CORE_BRIDGE_MIGRATION_STATEMENTS } from "@/src/modules/core-bridge/server";
-import { DAG_SQLITE_MIGRATION_STATEMENTS } from "@/src/modules/dag-engine/server";
 import {
   DISTILLER_MIGRATION_STATEMENTS,
   MEMORY_HUB_BITEMPORAL_MIGRATION_STATEMENTS,
   MEMORY_HUB_MIGRATION_STATEMENTS,
 } from "@/src/modules/memory-hub/server";
 import { PM_ROOM_MIGRATION_STATEMENTS } from "@/src/modules/pm-room/server";
-import { REVIEW_GATE_MIGRATION_STATEMENTS } from "@/src/modules/review-gate/server";
-import { SPEC_PLANNER_MIGRATION_STATEMENTS } from "@/src/modules/spec-planner/server";
-import { runRevertSchema, type ReviewChange, type RunRevert, type RunWorkspaceInput } from "@/src/contracts/run-workspace-schemas";
-import { isSameStageWork, retryNumberOf } from "@/src/contracts/stage-keys";
+import { type RunWorkspace, runRevertSchema, type ReviewChange, type RunRevert, type RunWorkspaceInput } from "@/src/contracts/run-workspace-schemas";
+import { isSameStageWork, retryNumberOf, idOfEarlierStage } from "@/src/contracts/stage-keys";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
-import { EXECUTION_POOL_MIGRATION_STATEMENTS } from "./execution-pool-sqlite-repo";
 import { HANDOFF_V160_MIGRATION_STATEMENTS } from "./autonomy-ledger-sqlite-repo";
+import {
+  DAG_SQLITE_MIGRATION_STATEMENTS,
+  EXECUTION_POOL_MIGRATION_STATEMENTS,
+  REVIEW_GATE_MIGRATION_STATEMENTS,
+  SPEC_PLANNER_MIGRATION_STATEMENTS,
+} from "@/src/shared/earlier-tables";
 
 export const HANDOFF_MIGRATION_STATEMENTS: readonly string[] = [
   "CREATE TABLE IF NOT EXISTS handoff_pipelines (pipeline_id TEXT PRIMARY KEY, run_id TEXT NOT NULL UNIQUE, project_id TEXT NOT NULL, environment_id TEXT, workspace_root TEXT, host_id TEXT, parent_thread_id TEXT, route_kind TEXT NOT NULL, title TEXT NOT NULL, goal TEXT NOT NULL, quality_loop_mode TEXT NOT NULL, max_fix_rounds INTEGER NOT NULL, auto_escalate_failures INTEGER NOT NULL, max_parallel_workers INTEGER NOT NULL, pilot_first_required INTEGER NOT NULL, allow_green_auto_advance INTEGER NOT NULL, stage TEXT NOT NULL, status TEXT NOT NULL, fix_round INTEGER NOT NULL, current_wave_index INTEGER NOT NULL, wave_tasks_json TEXT NOT NULL, error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, completed_at INTEGER)",
@@ -114,6 +117,8 @@ export interface CreateHandoffPipelineInput {
   workType?: HandoffWorkType;
   title: string;
   goal: string;
+  ownerWords?: string | null;
+  milestone?: string | null;
   qualityLoopMode: HandoffQualityLoopMode;
   maxFixRounds: number;
   coderFixAttempts?: number;
@@ -160,6 +165,8 @@ export interface InsertHandoffStageThreadInput {
   model?: string | null;
   waveIndex?: number | null;
   nodeId?: string | null;
+  /** Left out for a new chat, which gets the form of today; null for one that may have begun before the last update. */
+  formVersion?: number | null;
 }
 
 export interface CompleteHandoffStageThreadInput {
@@ -244,13 +251,26 @@ export interface HandoffSqliteRepo {
    */
   recordRevert(projectId: string, runId: string, revert: RunRevert): HandoffPipelineRecord | null;
   saveLiveChecks(pipelineId: string, checks: readonly HandoffLiveCheck[]): void;
+  /** The time of the last change stays: buttons that were shown before a refused answer still fit the run. */
+  saveOwnerAnswers(pipelineId: string, answers: readonly HandoffOwnerAnswer[]): void;
   /** Finished runs whose result the program still looks for on the running product. */
   listRunsWaitingForLiveChecks(): HandoffPipelineRecord[];
+  /** Every run that has not ended, of one chat or one project when it is named. */
+  listUnfinishedRuns(of?: { parentThreadId?: string; projectId?: string }): HandoffPipelineRecord[];
+  /** Every run whose own copy is still on a machine. */
+  listRunsWithCopy(projectId?: string): HandoffPipelineRecord[];
+  /** The runs that ended last, whenever they began. */
+  listLastFinishedRuns(input: { projectId?: string; limit: number }): HandoffPipelineRecord[];
   markRunWorkspaceRemoved(pipelineId: string): HandoffPipelineRecord | null;
   setReviewChange(pipelineId: string, change: ReviewChange | null): void;
+  storeReadingCopy(pipelineId: string, copy: RunWorkspace["readingCopy"]): void;
   insertStageThreadSync(input: InsertHandoffStageThreadInput): HandoffStageThreadRecord;
   restartStageThreadAttempt(input: InsertHandoffStageThreadInput): HandoffStageThreadRecord;
   findStageThreadByThreadId(threadId: string): HandoffStageThreadRecord | null;
+  /** Gives the chat of a finished stage to another one. The finished row keeps its answer under an id of its own. */
+  handChatOver(threadId: string, next: InsertHandoffStageThreadInput): HandoffStageThreadRecord;
+  /** Undoes a handover whose task the chat did not take. */
+  takeChatBack(threadId: string, stageKey: string): void;
   listStageThreads(pipelineId: string): HandoffStageThreadRecord[];
   completeStageThread(input: CompleteHandoffStageThreadInput): HandoffStageThreadRecord | null;
   /** Forgets an agent whose answer must not count, with everything it handed in. */
@@ -293,6 +313,7 @@ interface HandoffPipelineRow {
   work_type: string;
   title: string;
   goal: string;
+  owner_words: string | null;
   quality_loop_mode: string;
   max_fix_rounds: number;
   coder_fix_attempts: number | null;
@@ -320,6 +341,7 @@ interface HandoffPipelineRow {
   spawn_recovery_last_error: string | null;
   human_stop_reason: string | null;
   owner_need: string | null;
+  owner_answers_json: string | null;
   wave_tasks_json: string;
   run_workspace_json: string | null;
   review_change_json: string | null;
@@ -327,6 +349,7 @@ interface HandoffPipelineRow {
   set_aside_json: string | null;
   revert_json: string | null;
   live_checks_json: string | null;
+  milestone: string | null;
   error: string | null;
   created_at: number;
   updated_at: number;
@@ -352,6 +375,7 @@ interface HandoffStageThreadRow {
   blockers_json: string;
   wave_tasks_json: string;
   owner_stop_json: string | null;
+  form_version: number | null;
   error: string | null;
   created_at: number;
   updated_at: number;
@@ -429,6 +453,10 @@ function sanitizeClosingHistoryForStorage(
   }));
 }
 
+function formVersionOf({ formVersion }: InsertHandoffStageThreadInput): number | null {
+  return formVersion === undefined ? STAGE_FORM_VERSION : formVersion;
+}
+
 function hasLaterRetryStageThread(
   database: Database.Database,
   existing: HandoffStageThreadRow,
@@ -470,6 +498,7 @@ function toPipelineRecord(row: HandoffPipelineRow): HandoffPipelineRecord {
     workType: row.work_type,
     title: row.title,
     goal: row.goal,
+    ownerWords: row.owner_words,
     qualityLoopMode: row.quality_loop_mode,
     maxFixRounds: row.max_fix_rounds,
     ...(typeof row.coder_fix_attempts === "number" ? { coderFixAttempts: row.coder_fix_attempts } : {}),
@@ -500,6 +529,7 @@ function toPipelineRecord(row: HandoffPipelineRow): HandoffPipelineRecord {
     infrastructureInterruptionCounts: parseJsonObject(row.infrastructure_interruption_counts_json ?? "{}"),
     humanStopReason: row.human_stop_reason,
     ownerNeed: row.owner_need,
+    ownerAnswers: parseJsonArray(row.owner_answers_json ?? "[]"),
     runWorkspace: row.run_workspace_json === null ? null : JSON.parse(row.run_workspace_json) as unknown,
     reviewChange: row.review_change_json === null ? null : JSON.parse(row.review_change_json) as unknown,
     routePlan: row.route_plan_json === null ? null : JSON.parse(row.route_plan_json) as unknown,
@@ -507,6 +537,7 @@ function toPipelineRecord(row: HandoffPipelineRow): HandoffPipelineRecord {
     setAside: parseJsonArray(row.set_aside_json ?? "[]"),
     revert: row.revert_json === null ? null : JSON.parse(row.revert_json) as unknown,
     liveChecks: parseJsonArray(row.live_checks_json ?? "[]"),
+    milestone: row.milestone,
     error: row.error,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -534,6 +565,7 @@ function toStageThreadRecord(row: HandoffStageThreadRow): HandoffStageThreadReco
     blockers: parseJsonArray(row.blockers_json),
     waveTasks: parseJsonArray(row.wave_tasks_json),
     ownerStop: row.owner_stop_json === null ? null : JSON.parse(row.owner_stop_json) as unknown,
+    formVersion: row.form_version,
     error: row.error,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -562,17 +594,17 @@ function toNoticeOutboxRecord(row: HandoffNoticeOutboxRow): HandoffNoticeOutboxR
 
 function pipelineSelectColumns(): string {
   return "pipeline_id, run_id, project_id, environment_id, workspace_root, host_id, parent_thread_id, " +
-    "route_kind, work_type, title, goal, quality_loop_mode, max_fix_rounds, coder_fix_attempts, " +
+    "route_kind, work_type, title, goal, owner_words, quality_loop_mode, max_fix_rounds, coder_fix_attempts, " +
     "fixer_escalation_attempts, auto_escalate_failures, " +
     "max_parallel_workers, pilot_first_required, parallel_research_enabled, risk_tier, quick_loop_eligible, allow_green_auto_advance, stage, status, fix_round, " +
     "current_wave_index, failed_stage, closing_round, closing_history_json, infrastructure_waits_json, infrastructure_interruption_counts_json, " +
     "spawn_recovery_stage, spawn_recovery_attempts, spawn_recovery_first_attempt_at, spawn_recovery_last_attempt_at, spawn_recovery_last_error, " +
-    "human_stop_reason, owner_need, wave_tasks_json, run_workspace_json, review_change_json, route_plan_json, set_aside_json, revert_json, live_checks_json, error, created_at, updated_at, completed_at";
+    "human_stop_reason, owner_need, owner_answers_json, wave_tasks_json, run_workspace_json, review_change_json, route_plan_json, set_aside_json, revert_json, live_checks_json, milestone, error, created_at, updated_at, completed_at";
 }
 
 function stageThreadSelectColumns(): string {
   return "stage_thread_id, pipeline_id, stage, stage_key, thread_id, role, model_role, provider_id, model, " +
-    "wave_index, node_id, status, verdict, merge_lane, summary, blockers_json, wave_tasks_json, owner_stop_json, error, " +
+    "wave_index, node_id, status, verdict, merge_lane, summary, blockers_json, wave_tasks_json, owner_stop_json, form_version, error, " +
     "created_at, updated_at, completed_at";
 }
 
@@ -676,6 +708,9 @@ export function createHandoffSqliteRepo(
           if (!names.has("infrastructure_interruption_counts_json")) {
             db.exec("ALTER TABLE handoff_pipelines ADD COLUMN infrastructure_interruption_counts_json TEXT NOT NULL DEFAULT '{}'");
           }
+          if (!names.has("milestone")) {
+            db.exec("ALTER TABLE handoff_pipelines ADD COLUMN milestone TEXT");
+          }
           if (!names.has("failed_stage")) {
             db.exec("ALTER TABLE handoff_pipelines ADD COLUMN failed_stage TEXT");
           }
@@ -709,12 +744,21 @@ export function createHandoffSqliteRepo(
           if (!names.has("revert_json")) {
             db.exec("ALTER TABLE handoff_pipelines ADD COLUMN revert_json TEXT");
           }
+          if (!names.has("owner_words")) {
+            db.exec("ALTER TABLE handoff_pipelines ADD COLUMN owner_words TEXT");
+          }
+          if (!names.has("owner_answers_json")) {
+            db.exec("ALTER TABLE handoff_pipelines ADD COLUMN owner_answers_json TEXT");
+          }
           if (!names.has("live_checks_json")) {
             db.exec("ALTER TABLE handoff_pipelines ADD COLUMN live_checks_json TEXT");
           }
           const stageColumns = db.prepare("PRAGMA table_info(handoff_stage_threads)").all() as Array<{ name: string }>;
           if (stageColumns.length > 0 && !stageColumns.some((column) => column.name === "owner_stop_json")) {
             db.exec("ALTER TABLE handoff_stage_threads ADD COLUMN owner_stop_json TEXT");
+          }
+          if (stageColumns.length > 0 && !stageColumns.some((column) => column.name === "form_version")) {
+            db.exec("ALTER TABLE handoff_stage_threads ADD COLUMN form_version INTEGER");
           }
           pipelineColumnsEnsured = true;
         }
@@ -760,11 +804,11 @@ export function createHandoffSqliteRepo(
     const insert = database.transaction(() => {
       database.prepare(
         "INSERT INTO handoff_pipelines (pipeline_id, run_id, project_id, environment_id, workspace_root, host_id, " +
-          "parent_thread_id, route_kind, work_type, title, goal, quality_loop_mode, max_fix_rounds, " +
+          "parent_thread_id, route_kind, work_type, title, goal, owner_words, quality_loop_mode, max_fix_rounds, " +
           "coder_fix_attempts, fixer_escalation_attempts, auto_escalate_failures, " +
           "max_parallel_workers, pilot_first_required, parallel_research_enabled, risk_tier, quick_loop_eligible, allow_green_auto_advance, stage, status, fix_round, " +
           "current_wave_index, wave_tasks_json, run_workspace_json, route_plan_json, error, created_at, updated_at, completed_at) VALUES " +
-          "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, ?, ?, ?, NULL, ?, ?, NULL)",
+          "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, ?, ?, ?, NULL, ?, ?, NULL)",
       ).run(
         pipelineId,
         input.runId,
@@ -777,6 +821,7 @@ export function createHandoffSqliteRepo(
         input.workType ?? "backend",
         input.title,
         input.goal,
+        input.ownerWords ?? null,
         input.qualityLoopMode,
         input.maxFixRounds,
         input.coderFixAttempts ?? null,
@@ -795,6 +840,7 @@ export function createHandoffSqliteRepo(
         now,
         now,
       );
+      if (input.milestone) database.prepare("UPDATE handoff_pipelines SET milestone = ? WHERE pipeline_id = ?").run(input.milestone, pipelineId);
       const row = readPipelineRow(database, "pipeline_id", pipelineId);
       if (row === null) {
         throw new Error("handoff_pipeline_insert_missing");
@@ -830,10 +876,12 @@ export function createHandoffSqliteRepo(
     const whereSql = clauses.length === 0 ? "" : " WHERE " + clauses.join(" AND ");
     const limit = input?.limit ?? 50;
     const offset = Math.max(0, input?.offset ?? 0);
+    // A run may wait for days and end after many younger ones. A list of ended runs is cut by when they ended.
+    const age = input?.status === "completed" || input?.status === "failed" ? "COALESCE(completed_at, updated_at)" : "created_at";
     const rows = database
       .prepare(
         "SELECT " + pipelineSelectColumns() + " FROM handoff_pipelines" + whereSql +
-          " ORDER BY created_at DESC, pipeline_id DESC LIMIT ? OFFSET ?",
+          " ORDER BY " + age + " DESC, pipeline_id DESC LIMIT ? OFFSET ?",
       )
       .all(...values, limit, offset) as HandoffPipelineRow[];
     return rows.map(toPipelineRecord);
@@ -928,6 +976,40 @@ export function createHandoffSqliteRepo(
     ensureDb().prepare("UPDATE handoff_pipelines SET live_checks_json = ? WHERE pipeline_id = ?").run(JSON.stringify(checks), pipelineId);
   }
 
+  function saveOwnerAnswers(pipelineId: string, answers: readonly HandoffOwnerAnswer[]): void {
+    ensureDb().prepare("UPDATE handoff_pipelines SET owner_answers_json = ? WHERE pipeline_id = ?").run(JSON.stringify(answers), pipelineId);
+  }
+
+  function pipelinesWhere(condition: string, values: ReadonlyArray<string | number>, order = "created_at ASC, pipeline_id ASC"): HandoffPipelineRecord[] {
+    const rows = ensureDb().prepare("SELECT " + pipelineSelectColumns() + " FROM handoff_pipelines WHERE " + condition + " ORDER BY " + order)
+      .all(...values) as HandoffPipelineRow[];
+    return rows.map(toPipelineRecord);
+  }
+
+  function listUnfinishedRuns({ parentThreadId, projectId }: { parentThreadId?: string; projectId?: string } = {}): HandoffPipelineRecord[] {
+    return pipelinesWhere(
+      "status IN ('running', 'paused', 'awaiting_human')" + (parentThreadId === undefined ? "" : " AND parent_thread_id = ?") +
+        (projectId === undefined ? "" : " AND project_id = ?"),
+      [parentThreadId, projectId].filter((value) => value !== undefined),
+    );
+  }
+
+  function listRunsWithCopy(projectId?: string): HandoffPipelineRecord[] {
+    return pipelinesWhere(
+      "json_extract(run_workspace_json, '$.mode') = 'own' AND json_extract(run_workspace_json, '$.removedAt') IS NULL" +
+        (projectId === undefined ? "" : " AND project_id = ?"),
+      projectId === undefined ? [] : [projectId],
+    );
+  }
+
+  function listLastFinishedRuns({ projectId, limit }: { projectId?: string; limit: number }): HandoffPipelineRecord[] {
+    return pipelinesWhere(
+      "status IN ('completed', 'failed')" + (projectId === undefined ? "" : " AND project_id = ?"),
+      [...(projectId === undefined ? [] : [projectId]), limit],
+      "COALESCE(completed_at, created_at) DESC, pipeline_id DESC LIMIT ?",
+    );
+  }
+
   function listRunsWaitingForLiveChecks(): HandoffPipelineRecord[] {
     // Quotes inside a text are escaped in JSON, so this finds only the field itself.
     const rows = ensureDb()
@@ -947,8 +1029,8 @@ export function createHandoffSqliteRepo(
       database.prepare(
         "INSERT INTO handoff_stage_threads (stage_thread_id, pipeline_id, stage, stage_key, thread_id, role, model_role, " +
           "provider_id, model, wave_index, node_id, status, verdict, merge_lane, summary, blockers_json, wave_tasks_json, " +
-          "error, created_at, updated_at, completed_at) VALUES " +
-          "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', NULL, NULL, NULL, '[]', '[]', NULL, ?, ?, NULL)",
+          "form_version, error, created_at, updated_at, completed_at) VALUES " +
+          "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', NULL, NULL, NULL, '[]', '[]', ?, NULL, ?, ?, NULL)",
       ).run(
         stageThreadId,
         input.pipelineId,
@@ -961,6 +1043,7 @@ export function createHandoffSqliteRepo(
         input.model ?? null,
         input.waveIndex ?? null,
         input.nodeId ?? null,
+        formVersionOf(input),
         now,
         now,
       );
@@ -994,7 +1077,7 @@ export function createHandoffSqliteRepo(
     database.prepare("DELETE FROM handoff_stage_results WHERE thread_id = ?").run(input.threadId);
     database.prepare(
       "UPDATE handoff_stage_threads SET thread_id = ?, role = ?, model_role = ?, provider_id = ?, model = ?, " +
-        "wave_index = ?, node_id = ?, status = 'running', verdict = NULL, merge_lane = NULL, summary = NULL, " +
+        "wave_index = ?, node_id = ?, form_version = ?, status = 'running', verdict = NULL, merge_lane = NULL, summary = NULL, " +
         "blockers_json = '[]', wave_tasks_json = '[]', owner_stop_json = NULL, error = NULL, created_at = ?, updated_at = ?, completed_at = NULL " +
         "WHERE stage_thread_id = ?",
     ).run(
@@ -1005,6 +1088,7 @@ export function createHandoffSqliteRepo(
       input.model ?? null,
       input.waveIndex ?? null,
       input.nodeId ?? null,
+      formVersionOf(input),
       now,
       now,
       existing.stage_thread_id,
@@ -1019,6 +1103,30 @@ export function createHandoffSqliteRepo(
   function findStageThreadByThreadId(threadId: string): HandoffStageThreadRecord | null {
     const row = readStageThreadRow(ensureDb(), threadId);
     return row === null ? null : toStageThreadRecord(row);
+  }
+
+  function handChatOver(threadId: string, next: InsertHandoffStageThreadInput): HandoffStageThreadRecord {
+    const database = ensureDb();
+    return database.transaction(() => {
+      const earlier = readStageThreadRow(database, threadId);
+      if (earlier === null || earlier.status === "running") throw new Error("handoff_stage_chat_in_use");
+      const id = idOfEarlierStage(threadId, earlier.stage_key);
+      database.prepare("UPDATE handoff_stage_threads SET thread_id = ? WHERE stage_thread_id = ?").run(id, earlier.stage_thread_id);
+      database.prepare("UPDATE handoff_stage_results SET thread_id = ? WHERE thread_id = ?").run(id, threadId);
+      return insertStageThreadSync({ ...next, threadId, formVersion: earlier.form_version });
+    })();
+  }
+
+  function takeChatBack(threadId: string, stageKey: string): void {
+    const database = ensureDb();
+    database.transaction(() => {
+      database.prepare("DELETE FROM handoff_stage_threads WHERE thread_id = ? AND stage_key = ?").run(threadId, stageKey);
+      const earlier = database.prepare("SELECT thread_id AS id FROM handoff_stage_threads WHERE thread_id LIKE ? ESCAPE '\\' ORDER BY created_at DESC, rowid DESC LIMIT 1")
+        .get(threadId.replace(/[%_\\]/g, "\\$&") + "#%") as { id: string } | undefined;
+      if (earlier === undefined) return;
+      database.prepare("UPDATE handoff_stage_threads SET thread_id = ? WHERE thread_id = ?").run(threadId, earlier.id);
+      database.prepare("UPDATE handoff_stage_results SET thread_id = ? WHERE thread_id = ?").run(threadId, earlier.id);
+    })();
   }
 
   function listStageThreads(pipelineId: string): HandoffStageThreadRecord[] {
@@ -1180,14 +1288,22 @@ export function createHandoffSqliteRepo(
       .run(change === null ? null : JSON.stringify(change), pipelineId);
   }
 
-  function markRunWorkspaceRemoved(pipelineId: string): HandoffPipelineRecord | null {
+  function changeRunWorkspace(pipelineId: string, change: Partial<RunWorkspace>): HandoffPipelineRecord | null {
     const database = ensureDb();
     const existing = getPipelineById(pipelineId);
     const runWorkspace = existing?.runWorkspace ?? null;
     if (runWorkspace === null) return existing;
     database.prepare("UPDATE handoff_pipelines SET run_workspace_json = ? WHERE pipeline_id = ?")
-      .run(JSON.stringify({ ...runWorkspace, removedAt: nowFn() }), pipelineId);
+      .run(JSON.stringify({ ...runWorkspace, ...change }), pipelineId);
     return getPipelineById(pipelineId);
+  }
+
+  function markRunWorkspaceRemoved(pipelineId: string): HandoffPipelineRecord | null {
+    return changeRunWorkspace(pipelineId, { removedAt: nowFn() });
+  }
+
+  function storeReadingCopy(pipelineId: string, readingCopy: RunWorkspace["readingCopy"]): void {
+    changeRunWorkspace(pipelineId, { readingCopy });
   }
 
   function spawnRecoveryStateFromRow(
@@ -1477,12 +1593,19 @@ export function createHandoffSqliteRepo(
     updatePipelineState,
     recordRevert,
     saveLiveChecks,
+    saveOwnerAnswers,
     listRunsWaitingForLiveChecks,
+    listUnfinishedRuns,
+    listRunsWithCopy,
+    listLastFinishedRuns,
     markRunWorkspaceRemoved,
     setReviewChange,
+    storeReadingCopy,
     insertStageThreadSync,
     restartStageThreadAttempt,
     findStageThreadByThreadId,
+    handChatOver,
+    takeChatBack,
     listStageThreads,
     completeStageThread,
     dropStageThread,

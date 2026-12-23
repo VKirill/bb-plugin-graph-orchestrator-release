@@ -37,3 +37,10 @@ A night job must be safe around untrusted run text, repeatable without duplicate
 - A dry-run can exercise real model behavior and print the resulting proposals without writing nights, lessons, variants, or evidence hashes; therefore unchanged-run skip behavior is only meaningful for non-dry runs.
 - A real enrolled host is required in production-like use. On a machine without a working Claude CLI login the feature degrades visibly instead of silently falling back to another provider.
 - The owner must inspect the Russian lesson list before any future ADR proposes feeding lessons back into prompts, memory, skills, or autonomy policy.
+
+## Corrected in v1.20.0
+
+- **Point 1:** a night stores reasons only for runs somebody may have to look at; unchanged runs are a number.
+- **Point 2:** the hash covers every text of a run given to the model, including the goal, shown summaries, undone work and live checks. Short remarks count. A run without writes since its review night began, and without a revert or an unseen live check, is not compared.
+- **Point 5:** commit, finish and heartbeat require that the night is still running. A night that was reclaimed stops with `lease_lost` and leaves its recorded end alone.
+- **Point 7:** the process of the model gets an allowlist of environment names. The redaction comes from `src/shared/redaction.ts`, see [ADR-023](ADR-023-one-source-for-what-belongs-together.md).

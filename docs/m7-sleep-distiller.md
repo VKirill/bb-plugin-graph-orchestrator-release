@@ -8,9 +8,9 @@ tags: [sleep-distiller, skill-evolution, evolve-block, nams, factscore, identity
 
 # M7: Sleep-Time Skill Distiller, EVOLVE-BLOCK Promotion & Identity-Manifest Pinning
 
-[← M6 Operations Guide](m6-review-gate-and-merge-judge.md) · [Back to README](../README.md)
+[Back to README](../README.md)
 
-Operational reference for the shipped M7 implementation. Every table, migration index, RPC method, host method, tool name, constant, status, threshold, and UI label in this document is checked against the live codebase. For post-execution evidence inputs, see [m6-review-gate-and-merge-judge.md](m6-review-gate-and-merge-judge.md). For the module boundary rules, see [.ai-factory/ARCHITECTURE.md](../.ai-factory/ARCHITECTURE.md).
+The plan of the training of skills as it was built first. Not today's state in every detail: the code is right where they differ. For the borders between the modules see [.ai-factory/ARCHITECTURE.md](../.ai-factory/ARCHITECTURE.md).
 
 ## 1. Overview and Runtime Boundary
 
@@ -453,7 +453,5 @@ npm run build
 
 ## See Also
 
-- [M6: Review Gate and Merge Judge](m6-review-gate-and-merge-judge.md)
-- [M5: Execution Pool and Airlock](m5-execution-pool-and-airlock.md)
 - [M2/M3: Memory Hub and PM Room](m2-m3-memory-hub-and-pm-room.md)
 - [Architecture manifest](../.ai-factory/ARCHITECTURE.md)

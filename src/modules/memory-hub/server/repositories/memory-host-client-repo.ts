@@ -174,4 +174,3 @@ export function createMemoryHostClientRepo(
   };
 }
 
-export const createMemoryHostCaller = createMemoryHostClientRepo;

@@ -1,4 +1,6 @@
 import type { HandoffPipelineRecord } from "@/src/contracts/handoff-schemas";
+import { isMachineFaultBlocker, OWNER_ACCEPTED_CHECK, stripFindingLabel } from "./autonomy-and-feedback";
+import { newlyUnchecked } from "./stage0-checks";
 
 export type DeliveryFailureClass = "transient" | "agent-fixable" | "owner-only" | "unknown";
 
@@ -20,6 +22,10 @@ export const TRANSIENT_GIT_STEP_MARKER = "transient git step failure";
 
 /** The run's own copy could not be brought back to the checked files. No change to the code repairs that. */
 export const WORKING_COPY_FAULT_MARKER = "the reviewed files could not be put back";
+
+/** Both begin the message, because what follows quotes the output of a check, which may name any other fault. */
+export const HOOKED_COMMIT_FAILED_MARKER = "the project's commit hooks changed the checked files, and the checks fail on the result";
+export const HOOKED_COMMIT_UNKNOWN_MARKER = "the project's commit hooks changed the checked files, and the result could not be checked";
 
 const OWNER_ONLY_FAILURE_RE =
   /authentication failed|auth(?:entication|orization)? (?:failure|failed|required|error)|unauthorized|not authorized|permission denied|access denied|forbidden|\b403\b|could not read username|missing (?:credential|credentials|token|secret)|(?:credential|credentials|token|secret) (?:missing|required|not configured)|ssh key|deploy key|write access|protected[- ]branch|branch protection|repository rule|policy (?:denies|forbids|requires|rejects|blocks)/i;
@@ -75,6 +81,21 @@ export function classifyDeliveryFailure(rawMessage: string): DeliveryFailureClas
       ),
     };
   }
+  if (message.startsWith(HOOKED_COMMIT_FAILED_MARKER)) {
+    return { kind: "agent-fixable", retryOnce: false, openItem, ownerNeed: null };
+  }
+  if (message.startsWith(HOOKED_COMMIT_UNKNOWN_MARKER)) {
+    return {
+      kind: "owner-only",
+      retryOnce: true,
+      openItem,
+      ownerNeed: bounded(
+        "Nothing was sent: the project's commit hooks changed files after the checks, and this machine could not check them again. " +
+          "Repair that, then advance the run: it repeats the checks and delivers. Evidence: " + message,
+        800,
+      ),
+    };
+  }
   // Checked first: a locked file during staging reads like a permission error but is not one.
   const gitStepDidNotComplete = message.includes(TRANSIENT_GIT_STEP_MARKER);
   if (!gitStepDidNotComplete && OWNER_ONLY_FAILURE_RE.test(message)) {
@@ -110,7 +131,7 @@ export function classifyDeliveryFailure(rawMessage: string): DeliveryFailureClas
 }
 
 function normalizeProgressText(value: string): string {
-  return singleLine(value).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  return singleLine(stripFindingLabel(value.trim())).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 }
 
 function openItemsMatch(left: string, right: string): boolean {
@@ -159,4 +180,21 @@ export function evaluateDeliveryClosingProgress(
     stopReason: null,
     repeatedRoundCount,
   };
+}
+
+/** `unknown`: the checks gave no answer, so nobody can say anything about the content. */
+export type CommittedCheck = { kind: "passed" } | { kind: "failed" | "unknown"; reason: string };
+
+/** What the checks of a commit say, beside what the run had already gone on without: a judge or the owner has weighed that. */
+export function verdictOnCommit(
+  result: { ok: boolean; summary?: string | undefined; blockers?: readonly string[] | undefined; error?: string | undefined },
+  earlierSummary: string | null | undefined,
+): CommittedCheck {
+  if (result.error !== undefined) return { kind: "unknown", reason: result.error };
+  const blockers = result.blockers ?? [];
+  const ofTheCode = blockers.filter((item) => !isMachineFaultBlocker(item));
+  if (ofTheCode.length > 0 || (!result.ok && blockers.length === 0)) return { kind: "failed", reason: ofTheCode.join(" | ") || "the checks did not pass" };
+  const isAcceptedByOwner = (earlierSummary ?? "").includes("not-checked=" + OWNER_ACCEPTED_CHECK);
+  const silent = [...(isAcceptedByOwner ? [] : blockers), ...newlyUnchecked(result.summary, earlierSummary)];
+  return silent.length === 0 ? { kind: "passed" } : { kind: "unknown", reason: silent.join(" | ") };
 }

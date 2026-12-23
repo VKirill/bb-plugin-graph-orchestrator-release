@@ -6,7 +6,6 @@ export {
 } from "./handlers/memory-host";
 export {
   computeIdentityManifestShaOnHost,
-  readEvolveBlockSkillOnHost,
   resolveConfinedManifestPath,
   resolveConfinedSkillPath,
   writeEvolveBlockSkillOnHost,

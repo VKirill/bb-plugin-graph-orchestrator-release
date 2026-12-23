@@ -20,6 +20,7 @@ import { createRunStart } from "./handoff-driver/run-start";
 
 export type {
   HandoffDriverService,
+  ConnectedHandoffDriverDeps,
   HandoffDriverServiceDeps,
   HandoffDriverSettings,
   HandoffStage0CheckInput,
@@ -72,6 +73,7 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
 
   return {
     startPipeline: run.startPipeline,
+    isStarting: (runId) => startingRunIds.has(runId),
     submitStageResult: run.submitStageResult,
     handleThreadIdle: run.handleThreadIdle,
     handleThreadFailed: run.handleThreadFailed,

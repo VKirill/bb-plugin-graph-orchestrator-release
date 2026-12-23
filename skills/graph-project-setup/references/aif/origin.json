@@ -1,0 +1,28 @@
+{
+  "commit": "cd7c4b544e456366c1d65c7f30e387797326856b",
+  "version": "2.24.0",
+  "files": {
+    "aif-architecture/SKILL.md": "488604241d7815849e59cc6e15b410a715fc67f07b024d8c62e937b78704729a",
+    "aif-architecture/references/DOMAIN-MODELING.md": "87ea56e5e96614cd1e8bd928c5593718aacc556c1ec13106a3d57cbcf8fabfa9",
+    "aif-architecture/references/EXPLICIT-ARCHITECTURE.md": "7b397adb5e4509ab6a459cdd19ecbbb69a0e32e7b79f5de0a42609ae907349bf",
+    "aif-architecture/references/INDEX.md": "ad05ecfd3efa60e96fd2b9dc563de192175f2d8f9667abf118ebfce782495324",
+    "aif-architecture/references/LAYERED.md": "1f4c830832f9cadd69fdba0002cd78e7613697e481eddde1eb853d41a373c652",
+    "aif-architecture/references/MICROSERVICES.md": "2ad39b98f73062fa6af9a7c199459e6d1d695c372dc22d5ef0432e0a9acaa479",
+    "aif-architecture/references/MIGRATIONS.md": "094e2fc0c35fa624d631993b5ad1ddefaa3a8eb7a1d3254ad8e658697f98ba23",
+    "aif-architecture/references/PERSISTENCE-AND-ORM.md": "9af79d643e70f8741b8f24f4642af70f3278d16416f8ed141f43baa035730830",
+    "aif-architecture/references/STACK-BLUEPRINTS.md": "86a8ba74be6263c900f28badf0ec1328dc38af354eb96ca2eee56cf3c17d5af8",
+    "aif-architecture/references/STRUCTURED-MODULES.md": "fd411cd82bc256cb26c04a98e93e317ebf5fc1cba887bbbe8748690579e3b13f",
+    "aif-rules/SKILL.md": "dbadd9b39aa77219fce1d00055fe36a838cc47eb4e325fa6135f5a2fb5d862ed",
+    "aif/SKILL.md": "07f880b74e81c8a004ea90ae28587f6eb67c19850bbddac4a410761f489c975c",
+    "aif/references/SETUP-AGENTS.md": "e3b7a37d1b047827eedcf225baa641215ac6cf248894cfebb5eb64df7b18dee0",
+    "aif/references/SETUP-COMPLETION.md": "04e06d602090a3a765d19d268388b048e7dd6e79ffc37edfecd265a98d71c242",
+    "aif/references/SETUP-CONFIG.md": "27fc0145647e7014aa652b809452ec6008d231a86b0e2d1da3c7f3d221c77a0a",
+    "aif/references/SETUP-EMPTY.md": "e07f1609e402f5c9d14974444b9770cdeea42c394d11ad312525d222dd74d633",
+    "aif/references/SETUP-EXISTING.md": "2e4b378f38f51a0c2b2dd217d54a4b52dac0581fda0982c404a29401f7f15131",
+    "aif/references/SETUP-MCP.md": "a2f86c87f0592d383b7849dbc43950f6dd47a691aac37ca276e875d3c9d72b4a",
+    "aif/references/SETUP-NEW.md": "4bacb123f08f80493a10d84b74c0661fe641cef1d0913e824df3f8bbf5809f99",
+    "aif/references/SETUP-SECURITY.md": "4cd52f6cc4a1feda6c267cc09b1565136f800f2f603aff6e33f663901600f9e3",
+    "aif/references/config-template.yaml": "febb20ffc6dde0c3dee0e0165d04b53001b380d8a6dca172bd9064c88742bc94",
+    "aif/references/update-config.mjs": "5e201a153202fee82856c0dfb9248a90ca205b6e9fd8617c2d61c0fa9607639c"
+  }
+}

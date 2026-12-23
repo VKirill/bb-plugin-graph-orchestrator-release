@@ -2,16 +2,14 @@ export {
   NIGHT_REVIEW_EVIDENCE_MAX_CHARS,
   buildEvidence,
   isRealRemark,
-  redactEvidenceLines,
+  reviewStillCounts,
   validateLesson,
-  validateNightLesson,
   type BuildEvidenceOptions,
   type NightLessonValidationCandidate,
   type NightReviewEvidence,
   type NightReviewEvidenceInput,
 } from "./models/evidence";
 export {
-  isJudgeQuoteGrounded,
   lessonText,
   lessonTokens,
   nearest,

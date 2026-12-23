@@ -1,3 +1,5 @@
+import { hideCredentials } from "@/src/shared/redaction";
+
 export interface SanitizedMemoryText {
   sanitizedText: string;
   quarantinedCount: number;
@@ -31,7 +33,6 @@ const HIGH_SEVERITY_RULE_IDS = new Set<string>(INJECTION_RULES.map(rule => rule.
 const MAC_USER_PATH_PATTERN = /\/Users\/[A-Za-z0-9._-]+\//g;
 const LINUX_USER_PATH_PATTERN = /\/home\/[A-Za-z0-9._-]+\//g;
 const WINDOWS_USER_PATH_PATTERN = /C:\\Users\\[A-Za-z0-9._-]+\\/g;
-const CREDENTIAL_ASSIGNMENT_PATTERN = /(?:api[_-]?key|secret(?:[_-]?key)?|token|password|authorization)\s*[:=]\s*['"]?[A-Za-z0-9_\-./+=]{8,}['"]?/gi;
 
 function pushUnique(values: string[], value: string): void {
   if (!values.includes(value)) {
@@ -71,7 +72,7 @@ export function scanAndSanitizeMemoryText(rawText: string): SanitizedMemoryText 
   let sanitizedText = lineSanitized.replace(MAC_USER_PATH_PATTERN, countReplacement);
   sanitizedText = sanitizedText.replace(LINUX_USER_PATH_PATTERN, countReplacement);
   sanitizedText = sanitizedText.replace(WINDOWS_USER_PATH_PATTERN, countReplacement);
-  sanitizedText = sanitizedText.replace(CREDENTIAL_ASSIGNMENT_PATTERN, () => {
+  sanitizedText = hideCredentials(sanitizedText, () => {
     redactedPiiCount += 1;
     return "[REDACTED_CREDENTIAL]";
   });

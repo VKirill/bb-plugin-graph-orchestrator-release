@@ -6,9 +6,9 @@ import type {
   HandoffStage,
   HandoffStageThreadRecord,
 } from "@/src/contracts/handoff-schemas";
-import { boundResearchReport, RESEARCH_REPORT_STORED_CHARS } from "../handoff-prompts";
 import { buildStagePrompt } from "../handoff-state-machine";
 import { idsOfSetAside } from "../set-aside";
+import { outcomeOfAnswer } from "./answer-outcome";
 import { singletonStageKey, stableHandoffThreadKey } from "./stage-keys";
 import {
   AGENTS_BESIDE_CARDS,
@@ -20,7 +20,7 @@ import {
   MIN_AGENT_LIMIT,
   type StructuredHandoffVerdict,
 } from "./types";
-import { extractStructuredHandoffVerdict, textBeforeHandoffStatus } from "./verdict-text";
+import { extractStructuredHandoffVerdict } from "./verdict-text";
 
 export function countLlmStageSpawns(
   stageThreads: readonly HandoffStageThreadRecord[],
@@ -47,19 +47,6 @@ export function agentsLeft(pipeline: HandoffPipelineRecord, stageThreads: readon
   return Math.max(MIN_AGENT_LIMIT, AGENTS_BESIDE_CARDS + AGENTS_PER_CARD * cards) - countLlmStageSpawns(stageThreads);
 }
 
-function evidencePreservingReportSummary(reportText: string, verdictSummary: string | null): string | null {
-  const evidence = reportText.trim();
-  if (evidence === "") {
-    return verdictSummary;
-  }
-  if (verdictSummary === null || verdictSummary.trim() === "") {
-    return evidence;
-  }
-  return evidence.includes(verdictSummary)
-    ? evidence
-    : evidence + "\nStructured summary: " + verdictSummary;
-}
-
 export function ownerStopOfVerdict(verdict: StructuredHandoffVerdict): HandoffOwnerStop | null {
   return verdict.stopReason === null ? null : { reason: verdict.stopReason, need: verdict.stopReason === "none" ? null : verdict.ownerNeed };
 }
@@ -81,31 +68,15 @@ export function overlayEventOutcome(
       return record;
     }
     if (event.type === "thread.idle") {
-      const verdict = event.verdict ?? extractStructuredHandoffVerdict(event.lastAssistantText, record.stage);
-      const draftText =
-        record.stage === "content_draft" ||
-        record.stage === "content_revise" ||
-        record.stage === "research_fanout"
-          ? textBeforeHandoffStatus(event.lastAssistantText)
-          : null;
-      const preservesReportEvidence =
-        record.stage === "wave_exec" ||
-        record.stage === "fixer" ||
-        record.stage === "recovery_architect";
-      const boundedSummary =
-        draftText !== null && draftText !== ""
-          ? record.stage === "research_fanout"
-            ? boundResearchReport(draftText, RESEARCH_REPORT_STORED_CHARS)
-            : draftText
-          : preservesReportEvidence
-            ? evidencePreservingReportSummary(event.lastAssistantText ?? "", verdict.summary)
-            : verdict.summary;
+      const verdict = outcomeOfAnswer(
+        record.stage, event.lastAssistantText, event.verdict ?? extractStructuredHandoffVerdict(event.lastAssistantText, record.stage),
+      );
       return {
         ...record,
         status: "completed" as const,
         verdict: verdict.status,
         mergeLane: verdict.mergeLane,
-        summary: boundedSummary,
+        summary: verdict.summary,
         blockers: verdict.blockers,
         waveTasks: verdict.waveTasks,
         ownerStop: ownerStopOfVerdict(verdict),
@@ -232,7 +203,8 @@ export function humanStopActions(
       ownerNeed,
       error: null,
     },
-    { ...notifyAction(pipeline, level, title, body), ...(ownerNeed === null ? {} : { whole: true as const }) },
+    // The owner decides on this text, so nothing of it may be missing.
+    { ...notifyAction(pipeline, level, title, body), whole: true },
   ];
 }
 

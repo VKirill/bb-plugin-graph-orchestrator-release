@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import registerPluginServer from "@/server";
+import { checksOf } from "@/tests/fixtures/project-checks";
+import registerPluginServer, { ALL_PLUGIN_TOOL_NAMES } from "@/server";
 
 describe("v0.7.2 full seam integration (Stage-0, cold-start AI-PM prompt, taste/playbook/gene injection)", () => {
   it("gives fresh threads full v0.7 AI-PM instructions, honors restart metadata composerPrefs, injects playbook/taste/genes, and runs fix handoff through wired Stage-0", async () => {
@@ -92,6 +93,9 @@ describe("v0.7.2 full seam integration (Stage-0, cold-start AI-PM prompt, taste/
                 stderrSnippet: "",
               };
             }
+            if (method === "inspectProjectChecks") {
+              return { isUnderGit: true, hasCommits: true, ...checksOf(JSON.stringify({ scripts: { typecheck: "tsc --noEmit", test: "vitest run" } })) };
+            }
             if (method === "inspectRepoGrounding") {
               return {
                 canonicalWorkspaceRoot: "/tmp/seam-repo",
@@ -109,7 +113,6 @@ describe("v0.7.2 full seam integration (Stage-0, cold-start AI-PM prompt, taste/
                 roadmapMarkdown: null,
                 ideasMarkdown: null,
                 rulesMarkdown: null,
-                projectLocalSkills: [],
                 packageJsonRaw: null,
                 aiFactoryDescriptionMarkdown: null,
                 aiFactoryArchitectureMarkdown: null,
@@ -146,7 +149,7 @@ describe("v0.7.2 full seam integration (Stage-0, cold-start AI-PM prompt, taste/
         tools: string[];
         instructions?: string;
       };
-      expect(foreignSubthreadCfg.tools.length).toBe(26);
+      expect(foreignSubthreadCfg.tools).toEqual([...ALL_PLUGIN_TOOL_NAMES]);
       expect(foreignSubthreadCfg.instructions).toBeUndefined();
 
       // 1b. Brand-new top-level user thread on Turn 1 (BEFORE pmGetComposerPrefs RPC is called)
@@ -159,7 +162,7 @@ describe("v0.7.2 full seam integration (Stage-0, cold-start AI-PM prompt, taste/
         tools: string[];
         instructions?: string;
       };
-      expect(turn1Cfg.tools.length).toBe(26);
+      expect(turn1Cfg.tools).toEqual([...ALL_PLUGIN_TOOL_NAMES]);
       expect(turn1Cfg.instructions).toContain("NEVER silently edit application code files");
       expect(turn1Cfg.instructions).toContain("graph_orchestrator_handoff_start");
       expect(turn1Cfg.instructions).toContain("parentThreadId=thr_turn1_fresh");
@@ -176,11 +179,13 @@ describe("v0.7.2 full seam integration (Stage-0, cold-start AI-PM prompt, taste/
         tools: string[];
         instructions?: string;
       };
-      expect(freshCfg.tools.length).toBe(26);
+      expect(freshCfg.tools).toEqual([...ALL_PLUGIN_TOOL_NAMES]);
       expect(freshCfg.instructions).toContain("graph_orchestrator_playbook_list");
       expect(freshCfg.instructions).toContain("graph_orchestrator_dreamer_digest");
-      expect(freshCfg.instructions).toContain("graph_orchestrator_m8_portfolio");
-      expect(freshCfg.instructions).toContain("graph_orchestrator_m9_unblock_card");
+      // Whatever an agent is told to call has to exist.
+      const named = freshCfg.instructions!.match(/graph_orchestrator_[a-z0-9_]+/g)!.filter((name) => !name.endsWith("_"));
+      expect(named.length).toBeGreaterThan(5);
+      expect(named.filter((name) => !(ALL_PLUGIN_TOOL_NAMES as readonly string[]).includes(name))).toEqual([]);
 
       // 1d. When default composer prefs are toggled to plain-chat on New Thread screen, Turn 1 stays clean
       await callRpc("pmSetComposerPrefs", {
@@ -237,16 +242,7 @@ describe("v0.7.2 full seam integration (Stage-0, cold-start AI-PM prompt, taste/
       }) as { tools: string[]; instructions?: string };
       expect(grillCfg.instructions).toContain("Grill-Me layer is ON");
 
-      // 3. Seed an M8 promoted Harness Gene + Dreamer taste exemplar so handoff injects them
-
-      await callRpc("m8RegisterHarnessGene", {
-        component: "code-worker",
-        pathology: "missing-null-guard",
-        activationBeacon: "api-handler",
-        patchSummary: "Always check undefined before reading nested RPC payload.",
-        pairedDeltas: [0.15, 0.14, 0.16, 0.13, 0.15],
-      });
-
+      // 3. Seed a taste exemplar of the night so a handoff gets it.
       await callRpc("dreamerRunNow", {
         trigger: "manual",
         sampleThreads: [
@@ -281,13 +277,11 @@ describe("v0.7.2 full seam integration (Stage-0, cold-start AI-PM prompt, taste/
       expect(started.pipeline.stage).toBe("wave_exec");
       expect(spawnedPrompts.length).toBeGreaterThanOrEqual(1);
 
-      // Verify enriched <handoff_context> includes matched playbook + learned [AVOID] taste + promoted M8 gene!
+      // Verify enriched <handoff_context> includes matched playbook + learned [AVOID] taste
       const workerPrompt = spawnedPrompts[0]!.prompt;
       expect(workerPrompt).toContain("Matched playbook:");
       expect(workerPrompt).toContain("Learned owner taste exemplars");
       expect(workerPrompt).toContain("[AVOID]");
-      expect(workerPrompt).toContain("Promoted Harness Genes");
-      expect(workerPrompt).toContain("Always check undefined before reading nested RPC payload.");
 
       // 5. Simulate wave_exec thread.idle -> wired Stage-0 passes -> advances automatically to review_fanout!
       const idleHandler = eventHandlers.get("thread.idle");

@@ -23,7 +23,7 @@ export function latestContentDraftText(
   for (const record of stageThreads) {
     if (
       (record.stage === "content_draft" || record.stage === "content_revise") &&
-      record.status === "completed" &&
+      record.status === "completed" && record.verdict === "pass" &&
       record.summary !== null &&
       record.summary.trim() !== "" &&
       (latest === null || (record.completedAt ?? record.createdAt) >= (latest.completedAt ?? latest.createdAt))

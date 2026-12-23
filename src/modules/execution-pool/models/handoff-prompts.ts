@@ -1,3 +1,4 @@
+import { repoPathKey } from "./route-plan";
 import type {
   HandoffPipelineRecord,
   HandoffStage,
@@ -7,11 +8,13 @@ import type {
 } from "@/src/contracts/handoff-schemas";
 import type { OrchestratorRole } from "@/src/modules/core-bridge";
 import { RUN_PLAN_FILE, RUN_TASK_FILE } from "@/src/contracts/run-workspace-schemas";
-import { baseStageKeyOf, cardsOfRepair } from "@/src/contracts/stage-keys";
-import { splitFindingLabel } from "./autonomy-and-feedback";
-import { PROJECT_CONTEXT_CHAR_LIMIT } from "./project-context";
-import { CODE_OVER_DOCUMENTS_RULE, NO_DESKTOP_RULE, resultLines, roleRuleLines, stageMission } from "./stage-instructions";
-import { numberedPoints } from "./task-cards";
+import { baseStageKeyOf, cardsOfRepair, STAGES_THAT_CHANGE_FILES } from "@/src/contracts/stage-keys";
+import { reviewerAnswersPoints } from "./done-points";
+import { type AcceptedFinding, splitFindingLabel } from "./autonomy-and-feedback";
+import { effectiveWaveTasks, takesTheWholeRequest } from "./handoff/wave-graph";
+import { LONGEST_PROJECT_CONTEXT } from "./project-context";
+import { answersForTheGoal, CODE_OVER_DOCUMENTS_RULE, NO_DESKTOP_RULE, resultLines, roleRuleLines, stageMission } from "./stage-instructions";
+import { numberedPoints, numbersOfPoints } from "./task-cards";
 import { WORK_TYPE_PROFILES, effectiveWorkType } from "./work-types";
 
 export interface AiSlopAnalysisResult {
@@ -181,6 +184,8 @@ export interface HierarchicalHandoffPromptContext {
   previousFindings?: readonly HandoffFinding[];
   /** Findings of earlier reviews that hold nothing: rare cases and what lies outside this change. */
   notedFindings?: readonly string[];
+  /** What the owner took as it is in earlier runs, as far as it names a file of this change. */
+  acceptedFindings?: readonly AcceptedFinding[];
   /** What earlier repairs of this run closed, for whoever repairs now. */
   closedFindings?: readonly HandoffFinding[];
   unconfirmedFindings?: readonly HandoffFinding[];
@@ -188,6 +193,7 @@ export interface HierarchicalHandoffPromptContext {
   stage0Summary?: string;
   upstreamStageThreads?: readonly HandoffStageThreadRecord[];
   projectContextSummary?: string;
+  projectStructure?: string;
   infrastructureRetry?: {
     predecessorThreadId: string;
     predecessorStageKey: string;
@@ -198,6 +204,7 @@ export interface HierarchicalHandoffPromptContext {
   /** The first, second, ... repair of the same thing; the number of the round counts repairs of other things too. */
   repairAttempt?: number;
   /** Set when this agent repairs some cards while others may repair the rest. */
+  repairedNodeId?: string;
   cardRepair?: { tasks: readonly HandoffWaveTask[]; others: readonly HandoffWaveTask[] };
 }
 
@@ -207,6 +214,8 @@ export const MAX_STAGE_PROMPT_CHARS = 32000;
 export const RESEARCH_REPORT_STORED_CHARS = 20_000;
 /** The most of one research report that the planners and a research synthesis read. */
 export const RESEARCH_REPORT_PROMPT_CHARS = 8_000;
+/** A post is judged and rewritten as a whole, so it gets all the room there is. */
+const POST_PROMPT_CHARS = 24_000;
 const RESEARCH_REPORT_CUT_LINE = "\n[report cut here: the rest of it is not included]";
 export const HANDOFF_CONTEXT_CHAR_BUDGET = 14000;
 export const PLANNING_HANDOFF_CONTEXT_CHAR_BUDGET = 24000;
@@ -1235,6 +1244,7 @@ function selectUpstreamStageThreads(
   omitWhenEmpty: boolean;
   /** This stage reads the research reports themselves, not a short note of them. */
   wholeReports?: boolean;
+  reportCap?: number;
 } {
   if (stageThreads === undefined || stageThreads.length === 0) {
     return {
@@ -1313,7 +1323,7 @@ function selectUpstreamStageThreads(
       ...(latestReview !== undefined ? [latestReview] : []),
       ...(latestDetect !== undefined ? [latestDetect] : []),
     ];
-    return { records: picked, summaryCap: 3200, omitWhenEmpty: false };
+    return { records: picked, summaryCap: 3200, omitWhenEmpty: false, wholeReports: true, reportCap: POST_PROMPT_CHARS };
   }
   if (stage === "fixer" && cardRepair !== undefined) {
     // Its findings are listed by number; the reviews also hold those of the other cards.
@@ -1356,14 +1366,16 @@ function selectUpstreamStageThreads(
   return { records: [...stageThreads], summaryCap: 1600, omitWhenEmpty: false };
 }
 
-/** The research reports a stage reads whole, as they appear in its text. */
-function wholeResearchReports(
+const READ_WHOLE: ReadonlySet<HandoffStage> = new Set(["research_fanout", "content_draft", "content_revise"]);
+
+/** The research reports and posts a stage reads whole, as they appear in its text. */
+function wholeReportsOf(
   selection: ReturnType<typeof selectUpstreamStageThreads>,
 ): Map<HandoffStageThreadRecord, string> {
   const reports = new Map<HandoffStageThreadRecord, string>();
   if (selection.wholeReports !== true) return reports;
   for (const record of selection.records) {
-    const report = record.stage === "research_fanout" ? (record.summary?.trim() ?? "") : "";
+    const report = READ_WHOLE.has(record.stage) ? (record.summary?.trim() ?? "") : "";
     if (report !== "") reports.set(record, neutralizeHandoffContextBoundary(report));
   }
   return reports;
@@ -1420,8 +1432,8 @@ function taskContextLines(task: HandoffWaveTask | undefined): string[] {
     "- ownsPaths: " + (task.ownsPaths.length > 0 ? task.ownsPaths.join(", ") : "none declared"),
     "- dependsOn: " + (task.dependsOn.length > 0 ? task.dependsOn.join(", ") : "none"),
     "- instructions: " + task.prompt,
-    // The text of a card already lists its points.
-    ...((task.doneWhen ?? []).length > 0 && !task.prompt.includes(task.doneWhen![0]!)
+    // The text of a card already lists its points with their numbers; an architect may repeat them without.
+    ...(numberedPoints(task).some((point) => !task.prompt.includes(point))
       ? ["- done when:", ...numberedPoints(task).map((point) => "  - " + point)]
       : []),
   ];
@@ -1449,6 +1461,8 @@ function compactWaveGraphLines(
   }
   if (stage === "wave_exec") {
     const siblings = waveTasks.filter(task => task.nodeId !== assignedNodeId);
+    const own = new Set((waveTasks.find(task => task.nodeId === assignedNodeId)?.ownsPaths ?? []).map(repoPathKey));
+    const isOwn = (path: string): boolean => own.has(repoPathKey(path));
     if (siblings.length === 0) {
       return [];
     }
@@ -1457,7 +1471,9 @@ function compactWaveGraphLines(
       ...siblings.map(task =>
         "- w" + String(task.waveIndex) + " " + task.nodeId +
         " [" + (task.workType ?? "backend") + "]" +
-        " owns=[" + compactOwnedPathsForSibling(task.ownsPaths) + "]" +
+        " owns=[" + compactOwnedPathsForSibling(task.ownsPaths.filter(path => !isOwn(path))) + "]" +
+        // The scheduler never lets two tasks with a common file work at the same time.
+        (task.ownsPaths.some(isOwn) ? " also yours, one after the other=[" + compactOwnedPathsForSibling(task.ownsPaths.filter(isOwn)) + "]" : "") +
         " deps=[" + task.dependsOn.join(", ") + "] — " + task.title,
       ),
     ];
@@ -1476,6 +1492,7 @@ function compactWaveGraphLines(
         "  contract: " + truncateText(task.prompt.trim().replace(/\s+/g, " "), perTaskPromptCap),
         ...(isPlanningStage && (task.doneWhen ?? []).length > 0 ? ["  doneWhen: " + numberedPoints(task).join(" | ")] : []),
         ...(isPlanningStage && task.sizeException !== undefined ? ["  sizeException: " + task.sizeException] : []),
+        ...(isPlanningStage && task.repairs !== undefined ? ["  repairs: " + String(task.repairs)] : []),
         ...(isPlanningStage && task.live !== undefined ? ["  live: " + JSON.stringify(task.live)] : []),
       ].join("\n"),
     ),
@@ -1486,13 +1503,13 @@ function compactWaveGraphLines(
  * Every promised point, for the stages that decide whether the run is finished. None may vanish and none may
  * lose its number: too many are all shortened alike, and when even that does not fit, each task names its range.
  */
-function donePointLines(tasks: readonly HandoffWaveTask[], maxChars: number): string[] {
+function donePointLines(tasks: readonly HandoffWaveTask[], maxChars: number, isAsked: boolean): string[] {
   const points = tasks.flatMap((task) => numberedPoints(task).map((point, index) => {
-    const id = task.nodeId + "." + String(index + 1);
+    const id = numbersOfPoints(task)[index]!;
     return { id, text: point.slice(id.length).trim() };
   }));
   if (points.length === 0) return [];
-  const title = "Points that must be true (each one needs an answer):";
+  const title = "Points that must be true" + (isAsked ? " (each one needs an answer)" : "") + ":";
   const whole = points.map((point) => "- " + point.id + " " + point.text);
   if (whole.join("\n").length <= maxChars) return [title, ...whole];
   const ids = points.reduce((sum, point) => sum + point.id.length + 4, 0);
@@ -1530,6 +1547,7 @@ export function renderPlanFile(tasks: readonly HandoffWaveTask[]): string {
     "ownsPaths: " + task.ownsPaths.join(", "),
     "dependsOn: " + (task.dependsOn.length > 0 ? task.dependsOn.join(", ") : "none"),
     ...(task.sizeException === undefined ? [] : ["sizeException: " + task.sizeException]),
+    ...(task.repairs === undefined ? [] : ["repairs: " + String(task.repairs)]),
     ...(task.live === undefined ? [] : ["live: " + JSON.stringify(task.live)]),
     "doneWhen:",
     ...numberedPoints(task).map((point) => "- " + point),
@@ -1561,6 +1579,17 @@ function findingLines(findings: readonly HandoffFinding[] | undefined, maxChars:
   if (findings === undefined || findings.length === 0) return [];
   const texts = evenlyShortened(findings.map((finding) => finding.text), maxChars);
   return ["Findings of the previous round:", ...findings.map((finding, index) => "- " + finding.id + " " + texts[index]!)];
+}
+
+const ACCEPTED_FINDINGS_LISTED = 12;
+const ACCEPTED_FINDING_CHARS = 500;
+
+function acceptedLines(accepted: readonly AcceptedFinding[] | undefined): string[] {
+  if (accepted === undefined || accepted.length === 0) return [];
+  return [
+    "Accepted by the owner in earlier runs. None of these is a finding again. When you meet one, hand it in with its number and nothing else happens; something new or worse in the same place is a finding of its own, without that number:",
+    ...accepted.slice(0, ACCEPTED_FINDINGS_LISTED).map(({ number, text }) => "- " + number + " " + truncateText(text.replace(/\s+/g, " "), ACCEPTED_FINDING_CHARS)),
+  ];
 }
 
 const NOTED_FINDINGS_LISTED = 12;
@@ -1659,12 +1688,67 @@ function ownWorkspaceLines(pipeline: HandoffPipelineRecord): string[] {
   ];
 }
 
+/**
+ * For whoever turns the request into a plan or measures the result by it. A coder keeps to its task, unless the whole
+ * request is that task: then nobody before it has read the words, and maybe nobody after it does.
+ */
+function ownerWordsLines(stage: HandoffStage, pipeline: HandoffPipelineRecord, context: HierarchicalHandoffPromptContext): string[] {
+  const words = pipeline.ownerWords ?? null;
+  // A closing round judges its open items alone.
+  const isMeasuredByThem = stage === "spec_architect" || stage === "plan_critic" || (stage === "review_fanout" &&
+    (pipeline.closingRound ?? 0) === 0 && answersForTheGoal(pipeline, context.criticKind ?? "", context.upstreamStageThreads)) ||
+    (STAGES_THAT_CHANGE_FILES.has(stage) && takesTheWholeRequest(pipeline));
+  return words === null || !isMeasuredByThem ? []
+    : ["The owner's own words. Where the goal says less or something else, they are the measure:", words];
+}
+
+const MOST_ANSWER_CHARS = 9000;
+
+/** Answers come before questions, and newer ones before older ones. What does not fit is said, never left out in silence. */
+function ownerAnswerLines(pipeline: HandoffPipelineRecord): string[] {
+  const newestFirst = [...(pipeline.ownerAnswers ?? [])].reverse();
+  let left = MOST_ANSWER_CHARS;
+  const shown = newestFirst.filter(({ answer }, index) => {
+    const fits = index === 0 || answer.length <= left;
+    if (fits) left -= answer.length;
+    return fits;
+  });
+  if (shown.length === 0) return [];
+  const pairs = shown.map(({ question, answer }) => {
+    const asked = question === null ? "The run had stopped without a question."
+      : left < MIN_ITEM_CHARS ? "(the question does not fit here)" : "Asked: " + truncateText(question.replace(/\s+/g, " "), Math.min(1500, left));
+    left -= asked.length;
+    return "- " + asked + "\n  Answer: " + answer;
+  });
+  const missing = newestFirst.length - shown.length;
+  return [
+    "Answered by the owner while this run waited. Where an answer and the goal differ, the answer counts:",
+    ...(missing === 0 ? [] : ["- " + String(missing) + " older answer" + (missing === 1 ? " does" : "s do") + " not fit here. When the answers below leave something open, say so instead of guessing."]),
+    ...pairs.reverse(),
+  ];
+}
+
 /** The goal still names their results, and the earlier reviews still hold their findings. */
 function setAsideLines(pipeline: HandoffPipelineRecord): string[] {
   return (pipeline.setAside ?? []).map((entry) =>
     "Left this run with open findings: " +
     entry.tasks.map((task) => task.nodeId + " (" + truncateText(task.title, 160) + ")").join(", ") +
     ". Their files are back to the start, and another run does their part of the goal: do not build it, do not report it as missing, and pass over earlier findings about it.");
+}
+
+/** These stages say, write or judge where code goes. */
+const STRUCTURE_STAGES: ReadonlySet<HandoffStage> = new Set([
+  "research_fanout", "spec_architect", "plan_critic", "tdd_lock", "wave_exec", "review_fanout", "fixer", "recovery_architect",
+]);
+const WORK_WITHOUT_CODE: ReadonlySet<string> = new Set(["content-post", "marketing-ads", "research-docs"]);
+
+function structureLines(stage: HandoffStage, workType: string, structure: string | undefined): string[] {
+  if (structure === undefined || !STRUCTURE_STAGES.has(stage) || WORK_WITHOUT_CODE.has(workType)) return [];
+  return [
+    "How the code of this project is laid out, in its own words. New code goes where it says and keeps its dependency rules; " +
+      "a change that breaks one is a finding. Older code elsewhere stays until a task moves it:",
+    structure,
+  ];
 }
 
 function buildHandoffContext(
@@ -1676,14 +1760,15 @@ function buildHandoffContext(
 ): string {
   const workType = effectiveWorkType(pipeline, context.task);
   const profile = WORK_TYPE_PROFILES[workType];
+  const tasks = effectiveWaveTasks(pipeline);
   const evidence = stage === "merge_judge"
     ? "\n\n" + buildMergeJudgeEvidenceBlock(context.upstreamStageThreads, context.stage0Summary)
     : "";
   const room = availableChars - evidence.length;
-  const budget =
-    stage === "plan_critic" || stage === "spec_architect"
-      ? PLANNING_HANDOFF_CONTEXT_CHAR_BUDGET
-      : HANDOFF_CONTEXT_CHAR_BUDGET;
+  const structure = structureLines(stage, workType, context.projectStructure);
+  // The description has room of its own; without it, less of the other notes would fit.
+  const budget = structure.join("\n").length +
+    (stage === "plan_critic" || stage === "spec_architect" ? PLANNING_HANDOFF_CONTEXT_CHAR_BUDGET : HANDOFF_CONTEXT_CHAR_BUDGET);
   const includeSkillHints =
     workType === "content-post" ||
     workType === "marketing-ads" ||
@@ -1704,6 +1789,7 @@ function buildHandoffContext(
     ...((pipeline.closingRound ?? 0) > 0
       ? ["Closing round: c" + String(pipeline.closingRound) + "/4; closing rounds do not consume maxFixRounds."]
       : []),
+    ...structure,
   ];
   // Only the project context needs guaranteed space. Even the compact sibling map can exceed a whole prompt.
   const background: string[] = [];
@@ -1713,11 +1799,11 @@ function buildHandoffContext(
   }
   // Its room is set aside before the goal and the other long parts get theirs.
   const backgroundRoom = Math.max(MIN_BACKGROUND_CHARS, PROJECT_CONTEXT_FRAME_CHARS +
-    neutralizeHandoffContextBoundary(projectContext.slice(0, PROJECT_CONTEXT_CHAR_LIMIT)).length);
+    neutralizeHandoffContextBoundary(projectContext.slice(0, LONGEST_PROJECT_CONTEXT)).length);
   // The items stay whole unless the evidence, the goal, the project rules and the change would no longer fit beside them.
   const roomForItems = room - lines.join("\n").length - Math.min(pipeline.goal.length, MIN_GOAL_CHARS) - backgroundRoom -
     ((pipeline.reviewChange ?? null) === null ? 0 : MIN_LISTED_FILES_CHARS) -
-    (pipeline.waveTasks.some((task) => (task.doneWhen ?? []).length > 0) ? MIN_POINTS_CHARS : 0) - 900;
+    (tasks.some((task) => (task.doneWhen ?? []).length > 0) ? MIN_POINTS_CHARS : 0) - 900;
   // The reviewers of a closing round and the judge answer for the same numbers as the fixer.
   const blockers = context.blockers === undefined ? undefined : evenlyShortened(context.blockers, roomForItems);
   lines.push(...blockerLines(
@@ -1725,6 +1811,7 @@ function buildHandoffContext(
     stage === "fixer" || stage === "recovery_architect" || stage === "review_fanout" || stage === "merge_judge",
   ));
   lines.push(...findingLines(context.previousFindings, roomForItems - (blockers ?? []).join("\n").length));
+  lines.push(...acceptedLines(context.acceptedFindings));
   if (context.error !== undefined && context.error !== "") {
     lines.push("Previous failure: " + context.error);
   }
@@ -1738,14 +1825,23 @@ function buildHandoffContext(
   }
   // Everything up to here, the goal, the assigned task and the change are what the stage cannot work
   // without. The rest shares what is left of the budget. Only a text too long for BB shortens the goal.
-  const afterGoal = [...taskContextLines(context.task), ...cardRepairLines(context.cardRepair), ...planFileLines(stage, pipeline)];
+  const afterGoal = [
+    ...ownerWordsLines(stage, pipeline, context), ...ownerAnswerLines(pipeline),
+    ...taskContextLines(context.task), ...cardRepairLines(context.cardRepair), ...planFileLines(stage, pipeline),
+  ];
   if (stage === "review_fanout" || stage === "merge_judge" || stage === "recovery_architect") {
     const taken = [...lines, pipeline.goal, ...afterGoal].join("\n").length;
     afterGoal.push(...reviewChangeLines(pipeline, Math.max(MIN_LISTED_FILES_CHARS, budget - taken)));
     if (stage !== "recovery_architect") {
       const fixed = [...lines, ...afterGoal].join("\n").length + Math.min(pipeline.goal.length, MIN_GOAL_CHARS);
-      afterGoal.push(...donePointLines(pipeline.waveTasks, Math.max(MIN_POINTS_CHARS, room - backgroundRoom - fixed - 400)));
+      afterGoal.push(...donePointLines(tasks, Math.max(MIN_POINTS_CHARS, room - backgroundRoom - fixed - 400),
+        stage === "review_fanout" && reviewerAnswersPoints(pipeline, context.criticKind ?? "", context.upstreamStageThreads)));
     }
+  }
+  // A finding names a point by its number, and a repair of cards has its points above already.
+  if ((stage === "fixer" || stage === "recovery_architect") && context.cardRepair === undefined) {
+    const own = tasks.filter(({ nodeId }) => nodeId === context.repairedNodeId);
+    afterGoal.push(...donePointLines(own.length > 0 ? own : tasks, MIN_POINTS_CHARS, false));
   }
   // A finished card says all its coder needs, and the request with the other cards would only distract.
   const goal = stage === "wave_exec" && context.task !== undefined && pipeline.routePlan?.fromCards === true &&
@@ -1776,17 +1872,18 @@ function buildHandoffContext(
   const selection = selectUpstreamStageThreads(
     stage, pipeline, context.upstreamStageThreads, context.task, context.cardRepair,
   );
-  const reports = wholeResearchReports(selection);
+  const reports = wholeReportsOf(selection);
+  const mostOfOneReport = selection.reportCap ?? RESEARCH_REPORT_PROMPT_CHARS;
   // Research reports may use the room that is free below the longest text BB takes.
   const backgroundChars = Math.max(backgroundRoom, (reports.size > 0 ? room : budget) - required.length);
   const withReports = (reportCap: number): string => neutralizeHandoffContextBoundary(
     [...background, ...upstreamThreadLines(stage, selection, reports, reportCap)].join("\n"),
   );
-  let backgroundText = withReports(RESEARCH_REPORT_PROMPT_CHARS);
+  let backgroundText = withReports(mostOfOneReport);
   const over = backgroundText.length - backgroundChars;
   if (over > 0 && reports.size > 0) {
     // Each share includes its cut line. The cap for ordinary summaries is not a minimum for reports.
-    const lengths = [...reports.values()].map((report) => Math.min(report.length, RESEARCH_REPORT_PROMPT_CHARS));
+    const lengths = [...reports.values()].map((report) => Math.min(report.length, mostOfOneReport));
     const share = evenReportCap(lengths, lengths.reduce((sum, length) => sum + length, 0) - over);
     backgroundText = withReports(share);
   }

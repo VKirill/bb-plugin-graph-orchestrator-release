@@ -13,7 +13,6 @@ import {
   createHandoffDriverService,
   createHandoffSqliteRepo,
 } from "@/src/modules/execution-pool/server";
-import { recommendProjectLocalSkills } from "@/src/modules/pm-room";
 import { parseResilientOrchestratorSettings } from "@/src/modules/pm-room/server";
 import { ALL_MIGRATION_STATEMENTS } from "@/server";
 import {
@@ -358,17 +357,7 @@ describe("v1.0.2 two-tier N-coder -> M-fixer escalation, quiet notices, Node ski
     db.close();
   });
 
-  it("generates project-node-js skill for plain Node.js repos without duplicating TS repos, and defaults settings cleanly", () => {
-    const plainNodeSkills = recommendProjectLocalSkills(["node"]);
-    expect(plainNodeSkills.map((s) => s.skillId)).toEqual(["project-node-js"]);
-    expect(plainNodeSkills[0]?.relPath).toBe(".agents/skills/project-node-js/SKILL.md");
-
-    const tsNodeSkills = recommendProjectLocalSkills(["node", "typescript", "vitest"]);
-    expect(tsNodeSkills.map((s) => s.skillId)).toEqual([
-      "project-typescript-strict",
-      "project-vitest-testing",
-    ]);
-
+  it("defaults settings cleanly", () => {
     const defaults = parseResilientOrchestratorSettings({});
     expect(defaults.coderFixAttempts).toBe(1);
     expect(defaults.fixerEscalationAttempts).toBe(1);

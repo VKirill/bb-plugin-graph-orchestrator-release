@@ -294,8 +294,7 @@ describe("stage-message-format content script", () => {
     expect(clicks).toBe(1);
 
     link.href = "https://example.test/new";
-    await new Promise(resolve => setTimeout(resolve, 60));
-    expect(linkPreview.nextElementSibling?.querySelector("a")?.getAttribute("href")).toBe("https://example.test/new");
+    await vi.waitFor(() => expect(linkPreview.nextElementSibling?.querySelector("a")?.getAttribute("href")).toBe("https://example.test/new"));
 
     await script.lifecycle.dispose();
   });

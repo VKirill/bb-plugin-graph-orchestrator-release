@@ -1,6 +1,6 @@
 import type { HandoffPipelineRecord, HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
 import { cardsOfRepair } from "@/src/contracts/stage-keys";
-import { repairedWaveNodeIds } from "./handoff-state-machine";
+import { repairedWaveNodeIds } from "@/src/contracts/task-progress";
 import { idsOfSetAside } from "./set-aside";
 
 /** A stage chat that still matters, with the task of the plan it worked on. */

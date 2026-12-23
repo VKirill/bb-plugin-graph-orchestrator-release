@@ -80,8 +80,9 @@ describe("v1.16.0 a link to the AI Factory roadmap", () => {
 
     expect(artifacts.roadmapKept).toBe(true);
     expect(artifacts.roadmapMarkdown).toBe(existing);
-    expect(artifacts.unlistedMilestones).toEqual(["First slice", "Second slice"]);
-    // It has no link, so it is a roadmap with its own copies: the passport reads it alone, as before.
+    // It has no link, so it is a roadmap with its own copies: the passport reads it alone. What only AI Factory holds is
+    // not shown either and has to be named.
+    expect(artifacts.unlistedMilestones).toEqual(["Billing audit", "First slice", "Second slice"]);
     expect(passportOf(existing)).toEqual(["M2 Own slice"]);
   });
 
@@ -114,7 +115,7 @@ describe("v1.16.0 a link to the AI Factory roadmap", () => {
   it("shows rows without a number beside a written number that is ahead of them", () => {
     const page = "## Milestones\n\n- [x] M2: Shell\n- [ ] Pilot\n- [ ] Audit\n- [ ] M4: Launch\n- [ ] M2: Shell again\n";
 
-    expect(milestonesOf(page)).toEqual(["M2 Shell", "M3 Pilot", "M5 Audit", "M4 Launch"]);
+    expect(milestonesOf(page)).toEqual(["M2 Shell", "M3 Pilot", "M5 Audit", "M4 Launch", "M6 Shell again"]);
     expect(setUp({ existingRoadmapMarkdown: page, aiFactoryRoadmapMarkdown: null, initialMilestones: ["Pilot", "Audit"] }).unlistedMilestones)
       .toEqual([]);
   });

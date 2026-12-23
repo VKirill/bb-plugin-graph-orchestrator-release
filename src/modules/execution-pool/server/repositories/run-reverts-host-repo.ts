@@ -4,7 +4,7 @@ import {
   type FindRevertedRunsHostInput,
   type FindRevertedRunsHostOutput,
 } from "@/src/contracts/run-workspace-schemas";
-import { redactSecrets } from "../../models/stage0-checks";
+import { redactSecrets } from "@/src/shared/redaction";
 import { errorText, git, gitCommitOrNull, runGit, splitNul, type GitCallOptions } from "./git-commands";
 
 /** Older reverts were found by the runs that started since then. */

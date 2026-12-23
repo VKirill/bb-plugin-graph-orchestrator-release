@@ -4,7 +4,7 @@ import {
   type HandoffStage,
   type HandoffVerdictStatus,
   type HandoffWaveTask,
-  handoffWaveTaskSchema,
+  plannedWaveTaskSchema,
 } from "@/src/contracts/handoff-schemas";
 import { MISSING_STATUS_BLOCKER, type StructuredHandoffVerdict } from "./types";
 
@@ -158,7 +158,7 @@ function parseWaveTasks(text: string): HandoffWaveTask[] {
   }
   const tasks: HandoffWaveTask[] = [];
   for (const candidate of candidateArray) {
-    const parsedTask = handoffWaveTaskSchema.safeParse(candidate);
+    const parsedTask = plannedWaveTaskSchema.safeParse(candidate);
     // Leaving one task out would lose its part of the goal without a word, so half a plan is no plan.
     if (!parsedTask.success) return [];
     tasks.push(parsedTask.data);
@@ -182,6 +182,8 @@ function markerWord<T extends string>(text: string, marker: string, words: reado
   return words.find(word => word === written.toLowerCase());
 }
 
+const DECIDING_STAGES: ReadonlySet<HandoffStage | undefined> = new Set(["merge_judge", "review_fanout", "plan_critic", "content_voice_review"]);
+
 /**
  * Reviewers and judges decide about the work of others, so half an answer from them is none: a bare
  * `HANDOFF_STATUS: pass` may be the end of a text that was cut off.
@@ -192,9 +194,9 @@ function decisionIsCut(text: string, stage: HandoffStage | undefined, verdict: {
 }): boolean {
   if (verdict.blockers.length > 0 || verdict.stopReason === "owner_input" || verdict.stopReason === "no_go") return false;
   if (stage === "merge_judge" && verdict.lane === undefined) return true;
-  if (stage !== "merge_judge" && stage !== "review_fanout" && stage !== "plan_critic") return false;
+  if (!DECIDING_STAGES.has(stage)) return false;
   return verdict.status === "pass"
-    ? !/^HANDOFF_BLOCKERS:/m.test(text)
+    ? collectMarkerPayload(text, "HANDOFF_BLOCKERS:").trim() === ""
     : verdict.summary === null;
 }
 
@@ -231,8 +233,11 @@ export function extractStructuredHandoffVerdict(assistantText: string | null, st
     : listed;
   const parsedStopReason = stopReasonMatch?.[1]?.toLowerCase() as HandoffHumanStopReason | undefined;
   const ownerNeed = parseOwnerNeed(text);
+  // The form refuses such an answer. In words nobody can be asked again, so the part that holds the run counts.
+  const asksTheOwner = parsedStopReason === "owner_input" || parsedStopReason === "no_go";
+  const takesItBack = explicitStatus === "pass" && (asksTheOwner || listed.length > 0);
   return {
-    status: missingStatus ? "blocked" : explicitStatus,
+    status: missingStatus || (takesItBack && asksTheOwner) ? "blocked" : takesItBack ? "fail" : explicitStatus,
     // Listed items are an answer even without the status line; the marker is nothing anyone could repair.
     blockers: missingStatus && blockers.length === 0 ? [MISSING_STATUS_BLOCKER] : blockers,
     summary,

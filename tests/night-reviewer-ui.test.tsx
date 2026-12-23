@@ -5,6 +5,7 @@ import { SleepDistillerTab } from "@/src/modules/memory-hub/ui";
 import { NightLessonsCard } from "@/src/modules/night-reviewer/ui";
 import { OrchestratorSettingsSection } from "@/src/modules/pm-room/ui";
 import type { NightLessonRecord, NightReviewNightSummary } from "@/src/contracts/night-reviewer-schemas";
+import { overview } from "./fixtures/memory";
 
 const { rpc, toThread, toCompose } = vi.hoisted(() => ({ rpc: { call: vi.fn() }, toThread: vi.fn(), toCompose: vi.fn() }));
 vi.mock("@get-bb/plugin-sdk/app", () => ({
@@ -37,15 +38,15 @@ beforeEach(() => {
   toThread.mockReset();
   rpc.call.mockReset().mockImplementation(async (name: string, input: unknown) => {
     switch (name) {
-      case "distillerGetOverview": return { runs: [], events: [], candidates: [] };
+      case "distillerGetOverview": return { ...overview(), events: [], candidates: [] };
       case "settingsGet": return {
-        roleModels: {}, freePoolGateways: [], autoEscalateFailures: 2, defaultQualityLoopMode: "blockers-only",
-        maxFixRoundsBlockers: 2, maxFixRoundsZeroBug: 5, maxParallelWorkers: 3, maxActiveReviews: 2,
-        allowGreenAutoAdvance: true, slopFreeZones: [], nodeMemoryTokenCap: 4500, nightlyDistillerEnabled: true,
+        roleModels: {}, autoEscalateFailures: 2, defaultQualityLoopMode: "blockers-only",
+        maxFixRoundsBlockers: 2, maxFixRoundsZeroBug: 5, maxParallelWorkers: 3,
+        allowGreenAutoAdvance: true, slopFreeZones: [], nightlyDistillerEnabled: true,
         nightReviewerModel: "claude-haiku-5-5", repowiseUrl: "local", gitnexusUrl: "local",
         envCatalogBindings: [], envCatalogStatus: {},
       };
-      case "settingsUpdate": return input;
+      case "settingsUpdate": return { ...await rpc.call("settingsGet", null) as object, ...input as object };
       case "status": return null;
       case "nightReviewerListLessons": return { lessons: [lesson("one")], variants: [], latestNight: night };
       case "nightReviewerHideLesson": return { ok: true, lesson: lesson("one", { hidden: true }) };
@@ -62,7 +63,7 @@ describe("owner night review", () => {
     const line = await screen.findByText(/Прочитано запусков 4/);
     expect(line.textContent).toContain("Новых уроков 1 · Повторов 2 · Пропущено 1");
     expect(screen.getByText(/Нет изменений с прошлого разбора/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    fireEvent.click(screen.getByRole("button", { name: "Обновить" }));
     await waitFor(() => expect(rpc.call.mock.calls.filter(([name]) => name === "nightReviewerListLessons")).toHaveLength(2));
   });
 
@@ -139,21 +140,21 @@ describe("owner night review", () => {
 
   it("saves the configured model through the existing settings form", async () => {
     render(<OrchestratorSettingsSection />);
-    fireEvent.click(await screen.findByRole("tab", { name: /Memory/ }));
+    fireEvent.click(await screen.findByRole("tab", { name: /Память/ }));
     const field = screen.getByLabelText("Модель ночного разбора") as HTMLInputElement;
     expect(field.value).toBe("claude-haiku-5-5");
     fireEvent.change(field, { target: { value: "test-model" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save Settings" }));
-    await screen.findByText("Settings saved.");
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    await screen.findByText("Настройки сохранены.");
     expect(rpc.call).toHaveBeenCalledWith("settingsUpdate", expect.objectContaining({ nightReviewerModel: "test-model" }));
   });
 
   it("does not offer the two stored settings that nothing reads", async () => {
     render(<OrchestratorSettingsSection />);
-    await screen.findByRole("tab", { name: /Memory/ });
-    expect(screen.queryByLabelText("Max active reviews")).toBeNull();
-    expect(screen.queryByLabelText("Node memory token cap")).toBeNull();
-    expect(screen.getByLabelText("Max parallel workers")).toBeTruthy();
-    expect(screen.getByLabelText("Enable nightly Pass + Fail distiller")).toBeTruthy();
+    await screen.findByRole("tab", { name: /Память/ });
+    // By their values: a label can be renamed, and then its absence would prove nothing.
+    for (const stored of ["77", "4500"]) expect(screen.queryByDisplayValue(stored)).toBeNull();
+    expect(screen.getByLabelText("Сколько агентов работают одновременно")).toBeTruthy();
+    expect(screen.getByLabelText("Ночной разбор работ")).toBeTruthy();
   });
 });

@@ -8,6 +8,7 @@ import {
 import { WHOLE_CHANGE } from "@/src/contracts/stage-result-schemas";
 import { computeFindingId } from "@/src/modules/execution-pool";
 import { createHandoffDriverService, createHandoffSqliteRepo } from "@/src/modules/execution-pool/server";
+import { complete } from "./fixtures/forms";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -78,7 +79,7 @@ function setUp(overrides: Partial<HandoffPipelineRecord> = {}, accepted: () => R
       },
     },
     coreBridgeService: { notifyThread: async () => ({ delivered: true, via: "vk-system-notice" }), publishRealtime: () => undefined } as never,
-    autonomyLedgerRepo: { listActiveAcceptedFindingIds: accepted, recordRunOutcome: () => undefined, getTrackRecord: () => null, recordFrictionEntries: () => undefined } as never,
+    autonomyLedgerRepo: { listAcceptedFindings: () => [...accepted()].map((findingId, index) => ({ number: "A" + String(index + 1), findingId, text: "" })), recordRunOutcome: () => undefined, getTrackRecord: () => null, recordFrictionEntries: () => undefined } as never,
     runStage0Check: async () => {
       checks += 1;
       return { ok: true, summary: "green" };
@@ -103,7 +104,7 @@ function setUp(overrides: Partial<HandoffPipelineRecord> = {}, accepted: () => R
   const records = () => repo.listStageThreads(pipelineId);
   const running = (stage: string) => records().filter((record) => record.stage === stage && record.status === "running");
   const handIn = async (threadId: string, form: object): Promise<void> => {
-    expect(driver.submitStageResult(threadId, { summary: "Done.", ...form })).toMatchObject({ ok: true });
+    expect(driver.submitStageResult(threadId, complete(repo, threadId, { summary: "Done.", ...form }))).toMatchObject({ ok: true });
     await driver.handleThreadIdle({ threadId, lastAssistantText: "Done." });
   };
   /** The one agent at work on exactly these cards. */

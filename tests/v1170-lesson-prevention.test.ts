@@ -51,7 +51,7 @@ describe("the owner's shift-left rule in the night review", () => {
     expect(lessonRequest({ ...record, prevention: { ...rule, stage: "check" } })?.button).toBe("Добавить проверку");
     expect(lessonRequest({ ...record, prevention: rule })).toBeNull();
     const agreed = lessonRequest({ ...record, prevention: rule, runCount: 2 })!;
-    expect(agreed.prompt).toContain("Файл меняй только после моего «да»");
+    expect(agreed.prompt).toContain("до ответа файл не меняй");
     expect(agreed.prompt).toContain(rule.whyNotEarlier);
     expect(lessonRequest({ ...record, prevention: null })).toBeNull();
     expect(lessonRequest({ ...record, target: "orchestrator" })?.prompt).toContain("в проекте его плагина");

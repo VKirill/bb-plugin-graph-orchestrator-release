@@ -1,5 +1,5 @@
-import type { InFlightCollision, WorldModelSnapshot } from "@/src/contracts/pm-schemas";
-import { pathsCollideOnSegments } from "@/src/modules/dag-engine";
+import type { InFlightCollision, InspectRepoGroundingHostOutput, WorldModelSnapshot } from "@/src/contracts/pm-schemas";
+import { pathsCollideOnSegments } from "@/src/shared/path-collision";
 import { parseProductMapMarkdown } from "./world-model";
 
 export const DEFAULT_SLOP_FREE_ZONES = [
@@ -115,6 +115,26 @@ export function classifyProjectMode(params: {
     return "greenfield";
   }
   return "brownfield";
+}
+
+/** What the architecture page says about the project, when it says it. */
+export function declaredProjectMode(architectureMarkdown: string | null): "greenfield" | "brownfield" | null {
+  const declared = architectureMarkdown?.match(/^-\s*Mode:\s*(greenfield|brownfield)\s*$/im)?.[1]?.toLowerCase();
+  return declared === "greenfield" || declared === "brownfield" ? declared : null;
+}
+
+/**
+ * The one answer for setup, passport and grounding. Source files decide first: the page is written once and stays when
+ * the project gets its code. Without code the page counts, because the notes of our own setup make no project old.
+ */
+export function resolveProjectMode(
+  inspection: Pick<InspectRepoGroundingHostOutput, "hasSourceFiles" | "hasPackageOrBuildManifest" | "architectureMarkdown" | "productMapMarkdown">,
+): "greenfield" | "brownfield" {
+  return (inspection.hasSourceFiles ? null : declaredProjectMode(inspection.architectureMarkdown)) ?? classifyProjectMode({
+    hasSourceFiles: inspection.hasSourceFiles,
+    hasPackageOrBuildManifest: inspection.hasPackageOrBuildManifest,
+    productMapExists: inspection.productMapMarkdown !== null,
+  });
 }
 
 export function matchesSlopFreeZone(filePath: string, pattern: string): boolean {
@@ -299,4 +319,22 @@ export function analyzeBrownfieldGrounding(params: {
     slopFreeHits,
     recommendedMinRiskTier: slopFreeHits.length > 0 ? "high" : "low",
   };
+}
+
+/** What grounding looked at. A tool that answers has not analysed anything, so the agent is told to ask it itself. */
+export function describeGrounding(seen: {
+  fileCount: number;
+  repowiseAvailable: boolean;
+  gitnexusAvailable: boolean;
+  astGrepAvailable: boolean;
+}): string {
+  const answering = [seen.repowiseAvailable ? "RepoWise" : null, seen.gitnexusAvailable ? "GitNexus" : null].filter((name) => name !== null);
+  return [
+    "Listed " + String(seen.fileCount) + " files of the project (at most 500) and read its notes. The code itself was not analysed.",
+    answering.length === 0
+      ? "RepoWise and GitNexus did not answer."
+      : answering.join(" and ") + (answering.length === 1 ? " answers, but was" : " answer, but were") +
+        " not asked about this request or whether this project is indexed. Ask there before you plan.",
+    ...(seen.astGrepAvailable ? ["ast-grep is installed on the machine of the project and was not run on the code."] : []),
+  ].join(" ");
 }

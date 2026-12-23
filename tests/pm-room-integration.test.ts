@@ -30,18 +30,7 @@ import {
   createCoreBridgeService,
   type CoreBridgeService,
 } from "@/src/modules/core-bridge/server";
-import {
-  DAG_SQLITE_MIGRATION_STATEMENTS,
-  createDagRunService,
-  createDagSqliteRepo,
-  createHostClientRepo,
-  type DagRunService,
-} from "@/src/modules/dag-engine/server";
-import {
-  canonicalizeWorkspacePaths,
-  probeHostEnvironment,
-  verifyDiskArtifactReceipt,
-} from "@/src/modules/dag-engine/server/host";
+import { DAG_SQLITE_MIGRATION_STATEMENTS } from "@/src/shared/earlier-tables";
 import {
   MEMORY_HUB_MIGRATION_STATEMENTS,
   createMemoryHostClientRepo,
@@ -80,8 +69,6 @@ import {
   writePmPlanningArtifactsOnHost,
 } from "@/src/modules/pm-room/server/host";
 import { createExecutionHostHandlers } from "@/src/modules/execution-pool/server/host";
-import { createReviewHostHandlers } from "@/src/modules/review-gate/server/host";
-import { createSpecHostHandlers } from "@/src/modules/spec-planner/server/host";
 
 type FakeHost = ReturnType<typeof createFakePluginHost>;
 type HostHarness = ReturnType<typeof experimental_createHostEntryHarness>;
@@ -107,6 +94,8 @@ const pmOnlyRpcContract = defineRpcContract({
   pmSetComposerPrefs: rpcContract.pmSetComposerPrefs,
   settingsGet: rpcContract.settingsGet,
   settingsUpdate: rpcContract.settingsUpdate,
+  projectSettingsGet: rpcContract.projectSettingsGet,
+  projectSettingsUpdate: rpcContract.projectSettingsUpdate,
 });
 
 const unavailableAstGrepSpawn: SpawnFn = async () => ({ exitCode: 1, stdout: "" });
@@ -118,19 +107,9 @@ function createPmIntegrationHostWorker(options?: { spawnFn?: SpawnFn }) {
   return experimental_defineHostEntry({
     contract: hostContract,
     handlers: {
-      async probe(_input, { experimental_paths: paths }) {
-        return probeHostEnvironment(paths.dataDir);
-      },
-      async canonicalizePaths(input) {
-        return canonicalizeWorkspacePaths(input);
-      },
-      async verifyArtifactReceipt(input) {
-        return verifyDiskArtifactReceipt(input);
-      },
       readWikiDirectory: memoryHostHandlers.readWikiDirectory,
       computeGitBlobShas: memoryHostHandlers.computeGitBlobShas,
       writeWikiPage: memoryHostHandlers.writeWikiPage,
-      readEvolveBlockSkill: memoryHostHandlers.readEvolveBlockSkill,
       writeEvolveBlockSkill: memoryHostHandlers.writeEvolveBlockSkill,
       computeIdentityManifestSha: memoryHostHandlers.computeIdentityManifestSha,
       async inspectRepoGrounding(input) {
@@ -144,10 +123,8 @@ function createPmIntegrationHostWorker(options?: { spawnFn?: SpawnFn }) {
       async probeNightReviewModel() {
         throw new Error("Endpoint is outside the PM integration harness scope.");
       },
-      ...createSpecHostHandlers(),
-      ...createExecutionHostHandlers(),
-      ...createReviewHostHandlers(),
-    },
+        ...createExecutionHostHandlers(),
+      },
   });
 }
 
@@ -165,7 +142,6 @@ interface PmIntegrationEnv {
   coreBridgeService: CoreBridgeService;
   memorySqliteRepo: MemorySqliteRepo;
   memoryHubService: MemoryHubService;
-  dagRunService: DagRunService;
   pmSqliteRepo: PmSqliteRepo;
   settingsService: SettingsService;
   pmRoomService: PmRoomService;
@@ -200,12 +176,6 @@ function createPmIntegrationEnv(options?: PmIntegrationEnvOptions): PmIntegratio
     callHost: memoryHostCaller,
     nowFn: () => TEST_NOW_MS,
   });
-  const dagSqliteRepo = createDagSqliteRepo(host.bb);
-  const hostClientRepo = createHostClientRepo(host.bb);
-  const dagRunService = createDagRunService({
-    sqliteRepo: dagSqliteRepo,
-    hostClientRepo,
-  });
   const settingsKvRepo = createSettingsKvRepo({ coreBridgeService });
   const settingsService = createSettingsService({
     settingsKvRepo,
@@ -217,11 +187,11 @@ function createPmIntegrationEnv(options?: PmIntegrationEnvOptions): PmIntegratio
   });
   const pmHostCaller = createPmHostClientRepo(host.bb);
   const pmRoomService = createPmRoomService({
+    checkArchitecture: () => Promise.reject(new Error("nobody asked for the architecture")),
     pmSqliteRepo,
     settingsService,
     codeIntelRepo,
     memoryHubService,
-    dagRunService,
     coreBridgeService,
     callHost: pmHostCaller,
     nowFn: () => TEST_NOW_MS,
@@ -245,7 +215,6 @@ function createPmIntegrationEnv(options?: PmIntegrationEnvOptions): PmIntegratio
     coreBridgeService,
     memorySqliteRepo,
     memoryHubService,
-    dagRunService,
     pmSqliteRepo,
     settingsService,
     pmRoomService,
@@ -401,31 +370,13 @@ function writeBrownfieldFixture(workspaceRoot: string, projectId: string): void 
   );
 }
 
-async function createActiveDagNode(
-  env: PmIntegrationEnv,
-  workspaceRoot: string,
-  projectId: string,
-  ownsPath: string,
-): Promise<string> {
-  const run = env.dagRunService.createRun({
-    projectId,
-    title: "Existing active DAG work",
-    routeKind: "docs",
-    projectMode: "brownfield",
-  });
-  const compiled = await env.dagRunService.compileWaveDag({
-    runId: run.runId,
-    workspaceRoot,
-    hostId: ENROLLED_HOST_ID,
-    nodes: [{
-      nodeId: "active-checkout-node",
-      title: "Active checkout document slice",
-      dependsOn: [],
-      ownsPaths: [ownsPath],
-    }],
-  });
-  expect(compiled.ok).toBe(true);
-  return run.runId;
+/** A proposal whose run is wanted and not there yet: its files are taken already. */
+async function wantRun(env: PmIntegrationEnv, workspaceRoot: string, projectId: string, path: string): Promise<{ runId: string; nodeId: string }> {
+  const { briefId, briefSha } = await env.pmRoomService.saveDiscoveryDraft(makeBriefInput({
+    briefId: "brief-at-work", projectId, workspaceRoot, hostId: ENROLLED_HOST_ID, targetPaths: [path], touchesUi: false, screens: [], selectedOptionId: "A",
+  }));
+  const { brief } = await env.pmRoomService.approveDiscoveryBrief({ briefId, approvedBriefSha: briefSha, start: true });
+  return { runId: brief!.handoffRunId!, nodeId: briefId };
 }
 
 function trySymlink(target: string, linkPath: string): boolean {
@@ -487,30 +438,32 @@ describe("pm-room settings KV resilience", () => {
     try {
       await env.host.bb.storage.kv.set(SETTINGS_KV_KEY, {
         autoEscalateFailures: 7,
+        maxFixRoundsBlockers: 4,
         maxActiveReviews: 4,
         maxParallelWorkers: "corrupted",
         defaultQualityLoopMode: "legacy-everything",
         repowiseUrl: 42,
-        nodeMemoryTokenCap: 9999,
+        coderFixAttempts: 9999,
         envCatalogBindings: "MCP_MESH_TOKEN",
         slopFreeZones: ["custom-slop/**"],
         legacyUnknownField: "kept-out",
       });
       const settings = await env.settingsService.getSettings();
       expect(settings.autoEscalateFailures).toBe(7);
-      expect(settings.maxActiveReviews).toBe(4);
+      expect(settings.maxFixRoundsBlockers).toBe(4);
+      expect(settings).not.toHaveProperty("maxActiveReviews");
       expect(settings.slopFreeZones).toEqual(["custom-slop/**"]);
       expect(settings.maxParallelWorkers).toBe(DEFAULT_ORCHESTRATOR_SETTINGS.maxParallelWorkers);
       expect(settings.defaultQualityLoopMode).toBe(DEFAULT_ORCHESTRATOR_SETTINGS.defaultQualityLoopMode);
       expect(settings.repowiseUrl).toBe(DEFAULT_ORCHESTRATOR_SETTINGS.repowiseUrl);
       expect(settings.envCatalogBindings).toEqual(DEFAULT_ORCHESTRATOR_SETTINGS.envCatalogBindings);
-      expect(settings.nodeMemoryTokenCap).toBe(4500);
+      expect(settings.coderFixAttempts).toBe(DEFAULT_ORCHESTRATOR_SETTINGS.coderFixAttempts);
 
       await expect(env.settingsService.updateSettings({
         ...settings,
-        nodeMemoryTokenCap: 4501,
+        coderFixAttempts: 11,
       })).rejects.toThrow();
-      expect((await env.settingsService.getSettings()).nodeMemoryTokenCap).toBe(4500);
+      expect((await env.settingsService.getSettings()).coderFixAttempts).toBe(DEFAULT_ORCHESTRATOR_SETTINGS.coderFixAttempts);
 
       const withEnvStatus = await env.settingsService.getSettingsWithEnvStatus();
       expect(withEnvStatus.envCatalogStatus["MCP_MESH_TOKEN"]).toEqual({
@@ -556,54 +509,12 @@ describe("pm-room settings KV resilience", () => {
 });
 
 describe("pm-room 3-tier grounding", () => {
-  it("seeds a greenfield world model and indexes PRODUCT-MAP, ARCHITECTURE, IN-FLIGHT, and ADR-0001 as fresh", async () => {
-    const env = createPmIntegrationEnv();
-    const workspaceRoot = makeWorkspace();
-    try {
-      const report = await env.pmRoomService.groundProject({
-        projectId: "proj-greenfield",
-        workspaceRoot,
-        hostId: ENROLLED_HOST_ID,
-        candidateTitle: "Green Checkout Product",
-        candidateKeywords: ["checkout"],
-        candidatePaths: [],
-        seedWorldModel: true,
-      });
-      expect(report.mode).toBe("greenfield");
-      expect(report.groundingTier).toBe("filesystem-fallback");
-      expect(report.degraded).toBe(true);
-      expect(report.walkingSkeletonRequired).toBe(true);
-      for (const relPath of [
-        WORLD_MODEL_PATHS.productMap,
-        WORLD_MODEL_PATHS.architecture,
-        WORLD_MODEL_PATHS.inFlight,
-        WORLD_MODEL_PATHS.decisionsDir + "/ADR-0001-initial-stack.md",
-      ]) {
-        expect(existsSync(workspacePath(workspaceRoot, relPath))).toBe(true);
-      }
-      expect(readFileSync(workspacePath(workspaceRoot, WORLD_MODEL_PATHS.decisionsDir + "/ADR-0001-initial-stack.md"), "utf8"))
-        .toContain("ADR-0001: Initial stack");
-
-      const nodes = env.memoryHubService.listProjectWiki({ projectId: "proj-greenfield", freshOnly: true });
-      expect(nodes).toHaveLength(4);
-      expect(nodes.every((node) => node.driftStatus === "fresh")).toBe(true);
-      expect(nodes.map((node) => node.relPath).sort()).toEqual([
-        WORLD_MODEL_PATHS.architecture,
-        WORLD_MODEL_PATHS.inFlight,
-        WORLD_MODEL_PATHS.productMap,
-        WORLD_MODEL_PATHS.decisionsDir + "/ADR-0001-initial-stack.md",
-      ].sort());
-    } finally {
-      await disposePmIntegrationEnv(env, [workspaceRoot]);
-    }
-  });
-
   it("uses the offline filesystem fallback and detects stacks, feature overlap, in-flight collisions, and slop-free hits", async () => {
     const env = createPmIntegrationEnv();
     const workspaceRoot = makeWorkspace();
     try {
       writeBrownfieldFixture(workspaceRoot, "proj-brownfield");
-      const activeRunId = await createActiveDagNode(env, workspaceRoot, "proj-brownfield", "billing/checkout.ts");
+      const atWork = await wantRun(env, workspaceRoot, "proj-brownfield", "billing/checkout.ts");
       const report = await env.pmRoomService.groundProject({
         projectId: "proj-brownfield",
         workspaceRoot,
@@ -611,7 +522,6 @@ describe("pm-room 3-tier grounding", () => {
         candidateTitle: "Checkout billing recovery",
         candidateKeywords: ["checkout", "billing"],
         candidatePaths: ["billing/checkout.ts"],
-        seedWorldModel: false,
       });
       expect(report.mode).toBe("brownfield");
       expect(report.groundingTier).toBe("filesystem-fallback");
@@ -620,18 +530,14 @@ describe("pm-room 3-tier grounding", () => {
       expect(report.overlappingFeatures).toContain("FEAT-CHECKOUT");
       expect(report.slopFreeHits).toEqual(["billing/checkout.ts"]);
       expect(report.inFlightCollisions).toEqual([
-        {
-          runId: activeRunId,
-          nodeId: "active-checkout-node",
-          collidingPath: "billing/checkout.ts",
-        },
+        { ...atWork, collidingPath: "billing/checkout.ts" },
       ]);
     } finally {
       await disposePmIntegrationEnv(env, [workspaceRoot]);
     }
   });
 
-  it("reaches the ast-grep-outline tier through inspectRepoGroundingOnHost with an injected spawn function", async () => {
+  it("says that ast-grep is installed and was not run, seen through inspectRepoGroundingOnHost with an injected spawn function", async () => {
     const successfulAstGrepSpawn: SpawnFn = async () => ({ exitCode: 0, stdout: "ast-grep 0.0.0\n" });
     const env = createPmIntegrationEnv({ spawnFn: successfulAstGrepSpawn });
     const workspaceRoot = makeWorkspace();
@@ -658,10 +564,10 @@ describe("pm-room 3-tier grounding", () => {
         candidateTitle: "Checkout billing recovery",
         candidateKeywords: ["checkout"],
         candidatePaths: ["billing/checkout.ts"],
-        seedWorldModel: false,
       });
-      expect(report.groundingTier).toBe("ast-grep-outline");
-      expect(report.degraded).toBe(false);
+      expect(report.groundingTier).toBe("filesystem-fallback");
+      expect(report.degraded).toBe(true);
+      expect(report.checked).toContain("ast-grep is installed on the machine of the project and was not run");
       expect(report.astGrepAvailable).toBe(true);
     } finally {
       if (originalPath === undefined) {
@@ -673,7 +579,7 @@ describe("pm-room 3-tier grounding", () => {
     }
   });
 
-  it("reaches the code-intel-mcp tier when injected RepoWise and GitNexus JSON-RPC probes answer", async () => {
+  it("says that RepoWise and GitNexus answer the probe and were not asked about the request", async () => {
     const requestedUrls: string[] = [];
     const fetchFn = (async (input: RequestInfo | URL) => {
       requestedUrls.push(String(input));
@@ -701,10 +607,10 @@ describe("pm-room 3-tier grounding", () => {
         candidateTitle: "Checkout billing recovery",
         candidateKeywords: ["checkout"],
         candidatePaths: ["billing/checkout.ts"],
-        seedWorldModel: false,
       });
-      expect(report.groundingTier).toBe("code-intel-mcp");
-      expect(report.degraded).toBe(false);
+      expect(report.groundingTier).toBe("filesystem-fallback");
+      expect(report.degraded).toBe(true);
+      expect(report.checked).toContain("were not asked about this request");
       expect(report.repowiseAvailable).toBe(true);
       expect(report.gitnexusAvailable).toBe(true);
       expect(requestedUrls).toEqual(expect.arrayContaining([
@@ -724,7 +630,6 @@ describe("pm-room 3-tier grounding", () => {
         candidateTitle: "Hostless checkout work",
         candidateKeywords: [],
         candidatePaths: [],
-        seedWorldModel: false,
       });
       expect(report).toMatchObject({
         projectId: "proj-hostless",
@@ -864,12 +769,8 @@ describe("pm-room A/B/C pending interactions and G1 handoff", () => {
       });
       expect(approval.ok).toBe(true);
       expect(approval.reasonCode).toBeNull();
-      if (approval.handoffRun === null) {
-        throw new Error("G1 approval returned no handoff run");
-      }
-      const runId = approval.handoffRun.runId;
+      const runId = approval.brief!.handoffRunId!;
       expect(approval.directiveText).toBe("::graph-orch{run=\"" + runId + "\" brief=\"" + draft.briefId + "\"}");
-      expect(env.dagRunService.getRun(runId)?.summary.runId).toBe(runId);
 
       const sketchRelPath = choice.brief.sketchRelPath;
       if (sketchRelPath === null) {
@@ -899,12 +800,7 @@ describe("pm-room A/B/C pending interactions and G1 handoff", () => {
         hostId: ENROLLED_HOST_ID,
       });
       expect(repeated.ok).toBe(true);
-      expect(repeated.handoffRun?.runId).toBe(runId);
-      const lockCount = env.host.bb.storage.database()
-        .prepare("SELECT COUNT(*) AS value FROM pm_in_flight_locks WHERE brief_id = ?")
-        .get(draft.briefId) as { value: number };
-      expect(lockCount.value).toBe(1);
-      expect(env.dagRunService.listRuns({ projectId: "proj-g1-success", status: "active" })).toHaveLength(1);
+      expect(repeated.brief?.handoffRunId).toBe(runId);
     } finally {
       await disposePmIntegrationEnv(env, [workspaceRoot]);
     }
@@ -948,9 +844,8 @@ describe("pm-room A/B/C pending interactions and G1 handoff", () => {
       expect(approval.ok).toBe(false);
       expect(approval.reasonCode).toBe("g1_gate_blocked");
       expect(approval.blockingReasons).toContain("stale_or_mismatched_brief_sha");
-      expect(approval.handoffRun).toBeNull();
+      expect(approval.brief?.handoffRunId ?? null).toBeNull();
       expect(env.pmSqliteRepo.getBrief(draft.briefId)?.status).toBe("awaiting_approval");
-      expect(env.dagRunService.listRuns({ projectId: "proj-tampered-sha" })).toEqual([]);
     } finally {
       await disposePmIntegrationEnv(env);
     }
@@ -982,8 +877,7 @@ describe("pm-room A/B/C pending interactions and G1 handoff", () => {
       expect(approval.ok).toBe(false);
       expect(approval.reasonCode).toBe("g1_gate_blocked");
       expect(approval.blockingReasons).toContain("missing_ui_sketch_artifact");
-      expect(approval.handoffRun).toBeNull();
-      expect(env.dagRunService.listRuns({ projectId: "proj-missing-sketch" })).toEqual([]);
+      expect(approval.brief?.handoffRunId ?? null).toBeNull();
     } finally {
       await disposePmIntegrationEnv(env, [workspaceRoot]);
     }
@@ -1020,17 +914,9 @@ describe("pm-room A/B/C pending interactions and G1 handoff", () => {
 
       expect(first.ok).toBe(true);
       expect(second.ok).toBe(true);
-      expect(first.handoffRun).not.toBeNull();
-      expect(second.handoffRun?.runId).toBe(first.handoffRun?.runId);
+      expect(first.brief?.handoffRunId).toMatch(/^run_/);
+      expect(second.brief?.handoffRunId).toBe(first.brief?.handoffRunId);
 
-      const runs = env.dagRunService.listRuns({ projectId: "proj-concurrent-g1" });
-      expect(runs).toHaveLength(1);
-      expect(runs[0]?.runId).toBe(first.handoffRun?.runId);
-
-      const lockCount = env.host.bb.storage.database()
-        .prepare("SELECT COUNT(*) AS value FROM pm_in_flight_locks WHERE brief_id = ?")
-        .get(draft.briefId) as { value: number };
-      expect(lockCount.value).toBe(1);
       expect(env.pmRoomService.countPendingDecisions()).toBe(0);
     } finally {
       await disposePmIntegrationEnv(env, [workspaceRoot]);
@@ -1070,9 +956,8 @@ describe("pm-room A/B/C pending interactions and G1 handoff", () => {
       expect(approval.ok).toBe(false);
       expect(approval.reasonCode).toBe("stale_or_mismatched_brief_sha");
       expect(approval.blockingReasons).toEqual(["stale_or_mismatched_brief_sha"]);
-      expect(approval.handoffRun).toBeNull();
+      expect(approval.brief?.handoffRunId ?? null).toBeNull();
       expect(approval.brief?.briefSha).toBe(mutatedSha);
-      expect(env.dagRunService.listRuns({ projectId: "proj-concurrent-mutate" })).toEqual([]);
 
       const lockCount = env.host.bb.storage.database()
         .prepare("SELECT COUNT(*) AS value FROM pm_in_flight_locks WHERE brief_id = ?")
@@ -1091,7 +976,7 @@ describe("pm-room typed RPC handlers and agent tools", () => {
     try {
       writeBrownfieldFixture(workspaceRoot, "proj-rpc-pm");
       const settings = await env.host.harness.behavior.callRpc("settingsGet", null) as SettingsGetOutput;
-      expect(settings.nodeMemoryTokenCap).toBe(4500);
+      expect(settings.maxParallelWorkers).toBe(DEFAULT_ORCHESTRATOR_SETTINGS.maxParallelWorkers);
       expect(settings.envCatalogStatus["MCP_MESH_TOKEN"]).toEqual({
         present: false,
         source: "unavailable",
@@ -1112,7 +997,6 @@ describe("pm-room typed RPC handlers and agent tools", () => {
         candidateTitle: "Checkout billing recovery",
         candidateKeywords: ["checkout"],
         candidatePaths: ["billing/checkout.ts"],
-        seedWorldModel: false,
       }) as GroundingReport;
       expect(rpcGrounding.groundingTier).toBe("filesystem-fallback");
 
@@ -1123,7 +1007,6 @@ describe("pm-room typed RPC handlers and agent tools", () => {
         candidateTitle: "Checkout billing recovery",
         candidateKeywords: ["checkout"],
         candidatePaths: ["billing/checkout.ts"],
-        seedWorldModel: false,
       });
       const toolGrounding = parseToolJson(toolGroundingRaw) as unknown as GroundingReport;
       expect(toolGrounding.groundingTier).toBe("filesystem-fallback");

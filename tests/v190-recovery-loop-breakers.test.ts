@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { checksOf } from "@/tests/fixtures/project-checks";
 import type {
   HandoffPipelineRecord,
   HandoffStage,
@@ -12,6 +13,7 @@ import {
   evaluateDeliveryClosingProgress,
   planNextHandoffTransition,
   runStage0DeterministicChecks,
+  SECRET_SCAN_DIFF_ARGS,
   type HandoffPlannerAction,
   type Stage0CommandExecutionResult,
 } from "@/src/modules/execution-pool";
@@ -403,6 +405,7 @@ describe("v1.9.0 loop breakers: merge-judge prompt stays bounded", () => {
 });
 
 describe("v1.9.0 loop breakers: Stage-0 never passes with a skipped check", () => {
+  const SECRET_SCAN = ["git", ...SECRET_SCAN_DIFF_ARGS].join(" ");
   function ok(overrides: Partial<Stage0CommandExecutionResult> = {}): Stage0CommandExecutionResult {
     return { exitCode: 0, timedOut: false, durationMs: 5, stdoutSnippet: "", stderrSnippet: "", ...overrides };
   }
@@ -416,13 +419,13 @@ describe("v1.9.0 loop breakers: Stage-0 never passes with a skipped check", () =
     const scanTimeouts: number[] = [];
     const result = await runStage0DeterministicChecks({
       ...baseInput,
-      readPackageJsonRaw: async () => null,
+      findChecks: async () => checksOf(null),
       runCommand: async ({ argv, timeoutMs }) => {
         const cmd = argv.join(" ");
         if (cmd === "git rev-parse --short HEAD") {
           return ok({ stdoutSnippet: "abc1234\n" });
         }
-        if (cmd === "git diff --unified=0 --no-color --text --no-ext-diff --no-textconv HEAD") {
+        if (cmd === SECRET_SCAN + " HEAD") {
           scanTimeouts.push(timeoutMs);
           return ok({ exitCode: null, timedOut: true });
         }
@@ -432,19 +435,19 @@ describe("v1.9.0 loop breakers: Stage-0 never passes with a skipped check", () =
     expect(result.ok).toBe(false);
     expect(scanTimeouts).toEqual([15000, 30000]);
     expect(result.blockers?.[0]).toMatch(/secret scan .*timed out .*rerun/);
-    expect(result.summary).toContain("STAGE0 check=git-diff-secret-scan cmd=git diff --unified=0 --no-color --text --no-ext-diff --no-textconv HEAD exit=timeout");
+    expect(result.summary).toContain("STAGE0 check=git-diff-secret-scan cmd=" + SECRET_SCAN + " HEAD exit=timeout");
   });
 
   it("blocks when the secret scan exits non-zero on a repository with commits", async () => {
     const result = await runStage0DeterministicChecks({
       ...baseInput,
-      readPackageJsonRaw: async () => null,
+      findChecks: async () => checksOf(null),
       runCommand: async ({ argv }) => {
         const cmd = argv.join(" ");
         if (cmd === "git rev-parse --short HEAD") {
           return ok({ stdoutSnippet: "abc1234\n" });
         }
-        if (cmd.startsWith("git diff --unified=0")) {
+        if (cmd.startsWith(SECRET_SCAN)) {
           return ok({ exitCode: 128, stderrSnippet: "fatal: invented index lock" });
         }
         return ok();
@@ -459,21 +462,21 @@ describe("v1.9.0 loop breakers: Stage-0 never passes with a skipped check", () =
     const scanned: string[] = [];
     const result = await runStage0DeterministicChecks({
       ...baseInput,
-      readPackageJsonRaw: async () => null,
+      findChecks: async () => checksOf(null),
       runCommand: async ({ argv }) => {
         const cmd = argv.join(" ");
         if (cmd === "git rev-parse --short HEAD") {
           return ok({ exitCode: 128, stderrSnippet: "fatal: ambiguous argument 'HEAD'" });
         }
         if (cmd === "git rev-parse --verify --quiet HEAD") return ok({ exitCode: 1 });
-        if (cmd.startsWith("git diff --unified=0")) {
+        if (cmd.startsWith(SECRET_SCAN)) {
           scanned.push(cmd);
         }
         return ok();
       },
     });
     expect(result.ok).toBe(true);
-    expect(scanned).toEqual(["git diff --unified=0 --no-color --text --no-ext-diff --no-textconv", "git diff --unified=0 --no-color --text --no-ext-diff --no-textconv --cached"]);
+    expect(scanned).toEqual([SECRET_SCAN, SECRET_SCAN + " --cached"]);
   });
 
   it("blocks when package.json cannot be read or parsed instead of running zero checks", async () => {
@@ -482,18 +485,18 @@ describe("v1.9.0 loop breakers: Stage-0 never passes with a skipped check", () =
     const unreadable = await runStage0DeterministicChecks({
       ...baseInput,
       runCommand,
-      readPackageJsonRaw: async () => {
+      findChecks: async () => {
         throw new Error("invented host grounding unavailable");
       },
     });
     expect(unreadable.ok).toBe(false);
-    expect(unreadable.blockers?.[0]).toContain("could not read package.json");
+    expect(unreadable.blockers?.[0]).toContain("could not read the project's checks");
     expect(unreadable.blockers?.[0]).toContain("invented host grounding unavailable");
 
     const malformed = await runStage0DeterministicChecks({
       ...baseInput,
       runCommand,
-      readPackageJsonRaw: async () => "{ \"scripts\": { \"test\": ",
+      findChecks: async () => checksOf("{ \"scripts\": { \"test\": "),
     });
     expect(malformed.ok).toBe(false);
     expect(malformed.blockers?.[0]).toContain("could not parse it");

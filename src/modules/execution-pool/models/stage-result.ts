@@ -1,4 +1,4 @@
-import { handoffStageSchema, type HandoffPipelineRecord, type HandoffStage } from "@/src/contracts/handoff-schemas";
+import { handoffStageSchema, type HandoffPipelineRecord, type HandoffStage, type HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
 import {
   STAGE_RESULT_TOOL_NAME,
   WHOLE_CHANGE,
@@ -7,9 +7,12 @@ import {
   type ReviewFinding,
   type StageResult,
 } from "@/src/contracts/stage-result-schemas";
+import { STAGES_THAT_CHANGE_FILES } from "@/src/contracts/stage-keys";
 import { z } from "zod";
+import { namesPoint, pointLines, pointsAskedOf, unansweredPoints } from "./done-points";
+import { owesReproduction, reproductionLines, reproductionProblems } from "./reproduction";
 import { CHOOSING_STAGES, REPAIRING_STAGES } from "./stage-instructions";
-import { planProblems, validateHandoffWaveTaskGraph, type StructuredHandoffVerdict } from "./handoff-state-machine";
+import { brokenPlanProblems, planProblems, tasksLostWithoutAWord, type StructuredHandoffVerdict } from "./handoff-state-machine";
 
 /** After this many refusals a plan that is only too large goes through: a slow run is better than none. */
 const MAX_SIZE_REFUSALS = 2;
@@ -29,12 +32,17 @@ export function holdsTheRun(effect: FindingEffect): boolean {
   return !EFFECTS_THAT_HOLD_NOTHING.has(effect);
 }
 
+/** Its number says that the owner took it as it is in an earlier run. */
+function wasAcceptedEarlier({ number }: ReviewFinding): boolean {
+  return number?.startsWith("A") === true;
+}
+
 function textOfFinding({ number, problem, scenario }: ReviewFinding): string {
   return (number === undefined ? "" : number + " ") + problem + " — " + scenario;
 }
 
 function findingsOf(result: StageResult, holding: boolean): ReviewFinding[] {
-  return (result.findings ?? []).filter(finding => holdsTheRun(finding.effect) === holding);
+  return (result.findings ?? []).filter(finding => !wasAcceptedEarlier(finding) && holdsTheRun(finding.effect) === holding);
 }
 
 /** What a reviewer wrote down that holds nothing. The fixer may take it along, the passport of the run keeps it. */
@@ -63,7 +71,7 @@ export function tasksByFinding(result: StageResult): Map<string, string[]> {
 
 /** Every stage sees only the fields it may fill in. */
 export function stageResultParameters(stage: HandoffStage): Record<string, unknown> {
-  const { lane, waveTasks, why, prevention, decisionRecord, openTasks: _openTasks, findings, blockers, status, summary, ...common } = stageResultInputSchema.shape;
+  const { lane, waveTasks, why, points, reproduction, prevention, decisionRecord, openTasks: _openTasks, findings, blockers, status, summary, ...common } = stageResultInputSchema.shape;
   const isReview = stage === "review_fanout";
   const shape = z.strictObject({
     status: isReview
@@ -74,8 +82,12 @@ export function stageResultParameters(stage: HandoffStage): Record<string, unkno
     ...common,
     ...(stage === "merge_judge" ? { lane: lane.unwrap() } : {}),
     ...(stage === "spec_architect" ? { waveTasks } : {}),
+    ...(isReview ? { points } : {}),
     ...(CHOOSING_STAGES.has(stage) ? { why } : {}),
-    ...(REPAIRING_STAGES.has(stage) ? { prevention } : {}),
+    // One form for coding and repairing: a coder repairs in the same chat, and BB shows a chat the form it began with.
+    ...(STAGES_THAT_CHANGE_FILES.has(stage) ? {
+      points, reproduction, prevention: prevention.describe("Only when you repair something: the root cause, and how this type of mistake is kept from coming back"),
+    } : {}),
     ...(isReview ? { decisionRecord } : {}),
   });
   return z.toJSONSchema(shape, { io: "input" }) as Record<string, unknown>;
@@ -103,8 +115,21 @@ function stopsForTheOwner(result: StageResult): boolean {
   return result.stopReason === "owner_input" || result.stopReason === "no_go";
 }
 
-function findingProblems(findings: readonly ReviewFinding[], result: StageResult, pipeline: HandoffPipelineRecord): string[] {
+function findingProblems(
+  findings: readonly ReviewFinding[],
+  result: StageResult,
+  pipeline: HandoffPipelineRecord,
+  acceptedNumbers: ReadonlySet<string>,
+): string[] {
   const problems: string[] = [];
+  findings.forEach((finding, index) => {
+    if (wasAcceptedEarlier(finding) && !acceptedNumbers.has(finding.number!)) {
+      problems.push(`findings.${String(index)}.number is ${finding.number!}, but the owner accepted nothing under that number: leave it out`);
+    }
+  });
+  if (stopsForTheOwner(result) && findings.length > 0 && findings.every(wasAcceptedEarlier)) {
+    problems.push(`stopReason is ${result.stopReason!}, but the owner has accepted every finding you name: choose none`);
+  }
   if (result.blockers.length > 0) {
     problems.push("blockers is not a field of a review: hand in every problem as an entry of findings");
   }
@@ -122,17 +147,42 @@ function findingProblems(findings: readonly ReviewFinding[], result: StageResult
   return problems;
 }
 
+/** The row of the chat that hands a form in, and those of the whole run. */
+export interface FormOrigin {
+  record: HandoffStageThreadRecord;
+  stageThreads: readonly HandoffStageThreadRecord[];
+}
+
+/** Every point needs an answer before a pass counts, and what a reviewer misses needs a finding that somebody repairs. */
+function pointProblems(stage: HandoffStage, result: StageResult, pipeline: HandoffPipelineRecord, { record, stageThreads }: FormOrigin): string[] {
+  const asked = pointsAskedOf(pipeline, record, stageThreads);
+  if (asked.length === 0) return [];
+  const answers = result.points ?? [];
+  const missing = answers.filter(({ answer }) => answer === "missing").map(({ number }) => number);
+  const problems = answerOf(stage, result).status === "pass" || result.status === "pass" ? unansweredPoints(asked, answers) : [];
+  if (stage === "review_fanout") {
+    const holding = (result.findings ?? []).filter(finding => holdsTheRun(finding.effect) || wasAcceptedEarlier(finding));
+    problems.push(...missing.filter(number => !holding.some(({ problem }) => namesPoint(problem, number))).map(number =>
+      `points says that ${number} is missing, but no finding names it: hand one in with the effect goal_point_missing and ${number} in problem`));
+  } else if (result.status === "pass" && missing.length > 0) {
+    problems.push(`status is pass, but points says that ${missing.join(", ")} is missing: finish it, or choose fail`);
+  }
+  return problems;
+}
+
 /** What contradicts itself in a form. The agent still works, so it can put it right at once. */
 export function stageResultProblems(
   stage: HandoffStage,
   result: StageResult,
   pipeline: HandoffPipelineRecord,
   refusals: number,
+  acceptedNumbers: ReadonlySet<string> = new Set(),
+  origin?: FormOrigin,
 ): string[] {
   const problems: string[] = [];
   const stopsForOwner = stopsForTheOwner(result);
   if (stage === "review_fanout" && result.findings !== undefined) {
-    problems.push(...findingProblems(result.findings, result, pipeline));
+    problems.push(...findingProblems(result.findings, result, pipeline, acceptedNumbers));
   } else if (result.status === "pass" && result.blockers.length > 0) {
     problems.push("status is pass, but blockers are listed: choose fail when they hold the run, otherwise move them into your text");
   }
@@ -145,13 +195,18 @@ export function stageResultProblems(
   if (stopsForOwner && result.status === "pass") {
     problems.push(`stopReason is ${result.stopReason ?? ""}, but status is pass: a run that waits for the owner is blocked`);
   }
-  if (REPAIRING_STAGES.has(stage) && result.status === "pass") {
+  // A chat that began with an older form is asked for nothing it cannot see.
+  const newForm = origin !== undefined && (origin.record.formVersion ?? 0) >= 1 ? origin : undefined;
+  const repairsTask = newForm !== undefined && owesReproduction(pipeline, newForm.record);
+  if (repairsTask && result.status === "pass") problems.push(...reproductionProblems(result.reproduction));
+  if ((REPAIRING_STAGES.has(stage) || repairsTask) && result.status === "pass") {
     if (result.prevention === undefined) {
       problems.push("prevention is missing: name the earliest stage that keeps this type of mistake from coming back (structure, check or rule) and how it does");
     } else if (result.prevention.stage !== "structure" && (result.prevention.whyNotEarlier ?? "") === "") {
       problems.push(`prevention.stage is ${result.prevention.stage}, but whyNotEarlier is missing: say why no earlier stage works here`);
     }
   }
+  if (newForm !== undefined) problems.push(...pointProblems(stage, result, pipeline, newForm));
   if (stage === "merge_judge") {
     if (result.lane === undefined) {
       problems.push("lane is missing: green, yellow or red");
@@ -164,7 +219,11 @@ export function stageResultProblems(
     if (tasks.length === 0) {
       problems.push("waveTasks is empty: hand in the whole plan, unchanged tasks included");
     } else {
-      problems.push(...(refusals < MAX_SIZE_REFUSALS ? planProblems(pipeline, tasks) : validateHandoffWaveTaskGraph(tasks)));
+      problems.push(...(refusals < MAX_SIZE_REFUSALS ? planProblems(pipeline, tasks) : brokenPlanProblems(pipeline, tasks)));
+      if (origin !== undefined && refusals < MAX_SIZE_REFUSALS) {
+        problems.push(...tasksLostWithoutAWord(pipeline, origin.stageThreads, origin.record, { summary: result.summary, waveTasks: tasks })
+          .map(({ nodeId, title }) => `${nodeId} (${title}) was in the plan before and is gone or has another title: put it back, or say in summary what became of ${nodeId}`));
+      }
     }
   }
   return problems;
@@ -185,7 +244,7 @@ function answerOf(stage: HandoffStage, result: StageResult): Pick<StructuredHand
 export function verdictOfStageResult(stage: HandoffStage, result: StageResult): StructuredHandoffVerdict {
   return {
     ...answerOf(stage, result),
-    summary: result.summary,
+    summary: [result.summary, ...reproductionLines(result.reproduction), ...pointLines(result.points)].join("\n"),
     waveTasks: stage === "spec_architect" ? result.waveTasks ?? [] : [],
     mergeLane: stage === "merge_judge" ? result.lane ?? null : null,
     // The form has a field for it, so silence means that nothing waits for the owner.

@@ -162,7 +162,7 @@ function createContentHarness(): ContentHarness {
     handoffRepo,
     executionPoolService,
     coreBridgeService,
-    resolveProjectContext: async () => "Passport: Graph Orchestrator is a BB plugin; No-Go: no fabricated facts.",
+    resolveProjectContext: async () => ({ summary: "Passport: Graph Orchestrator is a BB plugin; No-Go: no fabricated facts.", structure: null }),
     nowFn: () => 1_770_000_000_000,
   });
   return { dataDir, host, driver, spawns, notices, realtime };

@@ -37,10 +37,9 @@ describe("v0.4.0 composable cockpit prompt builder", () => {
 
         expect(instructions).toContain("grillMe=" + String(combination.grillMeEnabled));
         expect(instructions).toContain("ideas=" + String(combination.ideasEnabled));
-        expect(instructions).toContain("bb-bridge:AskUserQuestion");
+        expect(instructions).toContain("on a card of AskUserQuestion");
         expect(instructions).toContain("workType: backend | frontend-design | content-post | marketing-ads | research-docs");
         expect(instructions).toContain("graph_orchestrator_handoff_start");
-        expect(instructions).toContain("graph_orchestrator_spawn_role");
 
         if (combination.grillMeEnabled) {
           expect(instructions).toContain("Grill-Me layer is ON");
@@ -126,7 +125,7 @@ describe("v0.4.0 composable cockpit prompt builder", () => {
     expect(instructions).toContain("route tiny edits to fix");
     expect(instructions).toContain("route posts/copy to content-post");
     expect(instructions).toContain("plain, non-technical language");
-    expect(instructions).toContain("choice card");
+    expect(instructions).toContain("on a card of AskUserQuestion");
   });
 });
 
@@ -236,8 +235,10 @@ describe("v0.4.0 specialty model matrix", () => {
         async writeSettings(next) {
           stored = next;
         },
+        readRawProjectSettings: async () => undefined,
+        writeProjectSettings: async () => undefined,
         async readRawComposerPrefs() {
-          return undefined;
+          return { own: false, value: undefined };
         },
         async writeComposerPrefs() {
           // no-op

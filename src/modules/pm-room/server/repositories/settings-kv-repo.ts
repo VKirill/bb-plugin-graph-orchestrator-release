@@ -1,9 +1,13 @@
-import type { ComposerPrefs, OrchestratorSettings } from "@/src/contracts/pm-schemas";
+import type { ComposerPrefs, OrchestratorSettings, ProjectSettings } from "@/src/contracts/pm-schemas";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
 
 export const SETTINGS_KV_KEY = "settings:v1";
 export const COMPOSER_DEFAULT_KV_KEY = "composer:default:v1";
+
+export function projectSettingsKvKey(projectId: string): string {
+  return "settings:project:v1:" + projectId;
+}
 
 export function composerThreadKvKey(threadId: string): string {
   return "composer:thread:" + threadId;
@@ -14,10 +18,18 @@ export interface SettingsKvRepoOptions {
   logger?: StructuredLogger;
 }
 
+/** `own` is false when the chat has no settings of its own and `value` is the default of all chats. */
+export interface RawComposerPrefs {
+  own: boolean;
+  value: unknown;
+}
+
 export interface SettingsKvRepo {
   readRawSettings(): Promise<unknown>;
   writeSettings(settings: OrchestratorSettings): Promise<void>;
-  readRawComposerPrefs(threadId: string | null): Promise<unknown>;
+  readRawProjectSettings(projectId: string): Promise<unknown>;
+  writeProjectSettings(projectId: string, settings: ProjectSettings): Promise<void>;
+  readRawComposerPrefs(threadId: string | null): Promise<RawComposerPrefs>;
   writeComposerPrefs(threadId: string | null, prefs: ComposerPrefs, signal?: AbortSignal): Promise<void>;
 }
 
@@ -41,7 +53,16 @@ export function createSettingsKvRepo(options: SettingsKvRepoOptions): SettingsKv
     });
   }
 
-  async function readRawComposerPrefs(threadId: string | null): Promise<unknown> {
+  async function readRawProjectSettings(projectId: string): Promise<unknown> {
+    return coreBridgeService.kvGet<unknown>(projectSettingsKvKey(projectId));
+  }
+
+  async function writeProjectSettings(projectId: string, settings: ProjectSettings): Promise<void> {
+    await coreBridgeService.kvSet(projectSettingsKvKey(projectId), settings);
+    logger.debug("writeProjectSettings", "Settings of a project written", { projectId, isOwn: settings.isOwn });
+  }
+
+  async function readRawComposerPrefs(threadId: string | null): Promise<RawComposerPrefs> {
     if (threadId !== null) {
       const threadKey = composerThreadKvKey(threadId);
       const threadValue = await coreBridgeService.kvGet<unknown>(threadKey);
@@ -50,7 +71,7 @@ export function createSettingsKvRepo(options: SettingsKvRepoOptions): SettingsKv
           composerKey: threadKey,
           present: true,
         });
-        return threadValue;
+        return { own: true, value: threadValue };
       }
     }
     const defaultValue = await coreBridgeService.kvGet<unknown>(COMPOSER_DEFAULT_KV_KEY);
@@ -59,7 +80,7 @@ export function createSettingsKvRepo(options: SettingsKvRepoOptions): SettingsKv
       present: defaultValue !== undefined,
       threadScoped: threadId !== null,
     });
-    return defaultValue;
+    return { own: false, value: defaultValue };
   }
 
   async function writeComposerPrefs(
@@ -87,6 +108,8 @@ export function createSettingsKvRepo(options: SettingsKvRepoOptions): SettingsKv
   return {
     readRawSettings,
     writeSettings,
+    readRawProjectSettings,
+    writeProjectSettings,
     readRawComposerPrefs,
     writeComposerPrefs,
   };

@@ -1,9 +1,11 @@
 import type {
   HandoffPipelineRecord,
+  HandoffStage,
   HandoffStageThreadRecord,
 } from "@/src/contracts/handoff-schemas";
 import { cardsOfRepair } from "@/src/contracts/stage-keys";
 import type { Prevention, StageResult } from "@/src/contracts/stage-result-schemas";
+import { blockersMatchSemantically } from "./handoff/blockers";
 import { REPAIRING_STAGES } from "./stage-instructions";
 import { tasksByFinding } from "./stage-result";
 
@@ -152,6 +154,30 @@ export function buildPostmortemPatchArtifact(input: {
   };
 }
 
+const MOST_RECENT_DELIVERIES = 15;
+
+/**
+ * The owner writes on this page too, so only what the program itself wrote about this run goes: its block "### Run" with
+ * the line `run_id`, its line of a delivery, and a line of the list that begins with the run.
+ */
+function withoutEntriesOf(runId: string, lines: readonly string[]): string[] {
+  const isEntry = (line: string): boolean => /^- /.test(line) &&
+    (line.startsWith("- `" + runId + "`") || (/^- \[\d{4}-\d\d-\d\d \d\d:\d\d UTC\] /.test(line) && line.includes("(`" + runId + "`)")));
+  const kept: string[] = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    if (/^### Run\s*$/.test(lines[index]!)) {
+      let end = index + 1;
+      while (lines[end] !== undefined && (lines[end]!.trim() === "" || /^- [a-z_]+: /.test(lines[end]!))) end += 1;
+      if (lines.slice(index, end).some((line) => line.trim() === "- run_id: " + JSON.stringify(runId))) {
+        index = end - 1;
+        continue;
+      }
+    }
+    if (!isEntry(lines[index]!)) kept.push(lines[index]!);
+  }
+  return kept;
+}
+
 export function updateInFlightWikiAfterDelivery(
   existingInFlight: string | null,
   input: {
@@ -172,58 +198,27 @@ export function updateInFlightWikiAfterDelivery(
     ? existingInFlight
     : "# In-Flight Work\n\n## Active Runs\n\n_None._\n\n## Recently Completed Deliveries\n\n";
 
-  // Remove any active lock bullet referencing this runId
-  const filteredLines = base
-    .split(/\r?\n/)
-    .filter((line) => !line.includes(input.runId));
-  const cleaned = filteredLines.join("\n").trimEnd();
-
   const recentHeading = "## Recently Completed Deliveries";
-  const headingIdx = cleaned.indexOf(recentHeading);
-  if (headingIdx >= 0) {
-    const afterHeading = headingIdx + recentHeading.length;
-    const before = cleaned.slice(0, afterHeading);
-    const rest = cleaned.slice(afterHeading).trim();
-    const existingEntries = rest
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l.startsWith("- "))
-      .slice(0, 14);
-    return `${before}\n\n${[entryLine, ...existingEntries].join("\n")}\n`;
-  }
-  return `${cleaned}\n\n${recentHeading}\n\n${entryLine}\n`;
+  const lines = withoutEntriesOf(input.runId, base.trimEnd().split(/\r?\n/));
+  const heading = lines.findIndex((line) => line.trim() === recentHeading);
+  if (heading < 0) return `${lines.join("\n").trimEnd()}\n\n${recentHeading}\n\n${entryLine}\n`;
+  // The entries of the program follow the heading without a gap; the list ends at the first line that is something else.
+  let start = heading + 1;
+  while (lines[start]?.trim() === "") start += 1;
+  let end = start;
+  while (lines[end]?.startsWith("- ") === true) end += 1;
+  const entries = lines.slice(start, end).slice(0, MOST_RECENT_DELIVERIES - 1);
+  const rest = lines.slice(end).join("\n").trim();
+  return [...lines.slice(0, heading + 1), "", entryLine, ...entries].join("\n") + "\n" + (rest === "" ? "" : "\n" + rest + "\n");
 }
 
-export function markRoadmapMilestoneDoneIfMatched(
-  existingRoadmap: string | null,
-  pipelineTitle: string,
-): { updated: boolean; content: string | null } {
-  if (existingRoadmap === null || existingRoadmap.trim() === "") {
-    return { updated: false, content: null };
-  }
-  const normalizedTitle = pipelineTitle.toLowerCase().replace(/[^a-zа-яё0-9]+/giu, " ").trim();
-  if (normalizedTitle.length < 6) {
-    return { updated: false, content: null };
-  }
-  let changed = false;
-  const lines = existingRoadmap.split(/\r?\n/).map((line) => {
-    if (!/^\s*-\s*\[\s\]\s+/u.test(line)) {
-      return line;
-    }
-    const normalizedLine = line.toLowerCase().replace(/[^a-zа-яё0-9]+/giu, " ").trim();
-    if (normalizedLine.includes(normalizedTitle) || normalizedTitle.includes(normalizedLine.slice(0, 36))) {
-      changed = true;
-      return line.replace(/\[\s\]/, "[x]");
-    }
-    return line;
-  });
-  return {
-    updated: changed,
-    content: changed ? lines.join("\n") : null,
-  };
-}
+const LOOKS_AT_REPAIRS: ReadonlySet<HandoffStage> = new Set(["stage0_verify", "review_fanout"]);
 
-/** Every repair that worked, with the problems it was about. Repairs of several cards run side by side, each with its own. */
+/**
+ * Every repair that worked, with the problems it was about. Repairs of several cards run side by side, each with its own.
+ * Whoever repairs always says that it worked. It counts once checks or reviewers have looked at it afterwards, and a
+ * problem they name again was not repaired.
+ */
 export function collectResolvedFixEpisodes(
   stageThreads: readonly HandoffStageThreadRecord[],
   forms: ReadonlyMap<string, StageResult> = new Map(),
@@ -231,8 +226,8 @@ export function collectResolvedFixEpisodes(
   const episodes: ResolvedFixEpisode[] = [];
 
   let open: Array<{ text: string; cards: readonly string[] | null }> = [];
-  for (const record of stageThreads) {
-    if (record.stage === "review_fanout" || record.stage === "stage0_verify") {
+  for (const [index, record] of stageThreads.entries()) {
+    if (LOOKS_AT_REPAIRS.has(record.stage)) {
       const form = forms.get(record.threadId);
       const cardsOf = form === undefined ? null : tasksByFinding(form);
       open.push(...record.blockers.map((text) => ({ text, cards: cardsOf?.get(text) ?? null })));
@@ -240,14 +235,17 @@ export function collectResolvedFixEpisodes(
       const repaired = cardsOfRepair(record.stageKey)?.nodeIds ?? null;
       const closed = open.filter(({ cards }) =>
         repaired === null || cards === null || cards.some((card) => repaired.includes(card)));
+      open = open.filter((problem) => !closed.includes(problem));
+      const later = stageThreads.slice(index + 1).filter(({ stage, status }) => LOOKS_AT_REPAIRS.has(stage) && status === "completed");
+      const settled = closed.filter(({ text }) => !later.some(({ blockers }) => blockers.some((again) => blockersMatchSemantically(again, text))));
+      if (later.length === 0 || (closed.length > 0 && settled.length === 0)) continue;
       episodes.push({
         stageName: record.stage,
         resolvedByModel: record.model ?? record.providerId ?? record.modelRole,
-        blockers: [...new Set(closed.map(({ text }) => text))],
+        blockers: [...new Set(settled.map(({ text }) => text))],
         resolutionSummary: record.summary ?? "Resolved verified blockers.",
         prevention: forms.get(record.threadId)?.prevention ?? null,
       });
-      open = open.filter((problem) => !closed.includes(problem));
     }
   }
   return episodes;

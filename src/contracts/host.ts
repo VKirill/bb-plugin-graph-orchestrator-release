@@ -1,16 +1,9 @@
+import { checkArchitectureHostInputSchema, checkArchitectureHostOutputSchema } from "./architecture-schemas";
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
-  canonicalizePathsInputSchema,
-  canonicalizePathsOutputSchema,
-  verifyArtifactReceiptHostInputSchema,
-  verifyArtifactReceiptHostOutputSchema,
-} from "./dag-schemas";
-import {
   computeIdentityManifestShaHostInputSchema,
   computeIdentityManifestShaHostOutputSchema,
-  readEvolveBlockSkillHostInputSchema,
-  readEvolveBlockSkillHostOutputSchema,
   writeEvolveBlockSkillHostInputSchema,
   writeEvolveBlockSkillHostOutputSchema,
 } from "./distiller-schemas";
@@ -36,6 +29,7 @@ import {
   writePmPlanningArtifactsHostInputSchema,
   writePmPlanningArtifactsHostOutputSchema,
 } from "./pm-schemas";
+import { inspectProjectChecksHostInputSchema, inspectProjectChecksHostOutputSchema } from "./project-checks-schemas";
 import {
   createRunWorkspaceHostInputSchema,
   createRunWorkspaceHostOutputSchema,
@@ -57,29 +51,11 @@ import {
   splitCommitByCardsHostOutputSchema,
   takeOutTaskFilesHostInputSchema,
   takeOutTaskFilesHostOutputSchema,
+  openReadingCopyHostInputSchema,
+  openReadingCopyHostOutputSchema,
   writeRunPlanHostInputSchema,
   writeRunPlanHostOutputSchema,
 } from "./run-workspace-schemas";
-import {
-  runStage0ScratchMergeHostInputSchema,
-  runStage0ScratchMergeHostOutputSchema,
-  verifyFindingEvidenceHostInputSchema,
-  verifyFindingEvidenceHostOutputSchema,
-} from "./review-schemas";
-import {
-  tddFailFirstHostInputSchema,
-  tddFailFirstHostOutputSchema,
-  writeSpecArtifactsHostInputSchema,
-  writeSpecArtifactsHostOutputSchema,
-} from "./spec-schemas";
-
-export const hostProbeOutputSchema = z.strictObject({
-  platform: z.string(),
-  nodeVersion: z.string(),
-  dataDirReady: z.boolean(),
-});
-
-export type HostProbeOutput = z.infer<typeof hostProbeOutputSchema>;
 
 export const nightReviewModelErrorCodeSchema = z.enum([
   "not_installed",
@@ -140,35 +116,6 @@ export const probeNightReviewModelHostOutputSchema = z.union([
 ]);
 export type ProbeNightReviewModelHostOutput = z.infer<typeof probeNightReviewModelHostOutputSchema>;
 
-const dagHostEndpoints = {
-  probe: {
-    input: z.null(),
-    output: hostProbeOutputSchema,
-  },
-  canonicalizePaths: {
-    input: canonicalizePathsInputSchema,
-    output: canonicalizePathsOutputSchema,
-  },
-  verifyArtifactReceipt: {
-    input: verifyArtifactReceiptHostInputSchema,
-    output: verifyArtifactReceiptHostOutputSchema,
-  },
-} as const;
-
-export const dagHostContract = defineRpcContract(dagHostEndpoints);
-export type DagHostContract = typeof dagHostContract;
-
-const specHostEndpoints = {
-  writeSpecArtifacts: {
-    input: writeSpecArtifactsHostInputSchema,
-    output: writeSpecArtifactsHostOutputSchema,
-  },
-  runTddFailFirst: {
-    input: tddFailFirstHostInputSchema,
-    output: tddFailFirstHostOutputSchema,
-  },
-} as const;
-
 export const execHostEndpoints = {
   runZeroLeakWorker: {
     input: runZeroLeakWorkerHostInputSchema,
@@ -197,6 +144,18 @@ export const execHostEndpoints = {
   writeReviewChange: {
     input: writeReviewChangeHostInputSchema,
     output: writeReviewChangeHostOutputSchema,
+  },
+  checkArchitecture: {
+    input: checkArchitectureHostInputSchema,
+    output: checkArchitectureHostOutputSchema,
+  },
+  inspectProjectChecks: {
+    input: inspectProjectChecksHostInputSchema,
+    output: inspectProjectChecksHostOutputSchema,
+  },
+  openReadingCopy: {
+    input: openReadingCopyHostInputSchema,
+    output: openReadingCopyHostOutputSchema,
   },
   writeRunPlan: {
     input: writeRunPlanHostInputSchema,
@@ -227,25 +186,7 @@ export const execHostEndpoints = {
 export const execHostContract = defineRpcContract(execHostEndpoints);
 export type ExecHostContract = typeof execHostContract;
 
-export const reviewHostEndpoints = {
-  runStage0ScratchMerge: {
-    input: runStage0ScratchMergeHostInputSchema,
-    output: runStage0ScratchMergeHostOutputSchema,
-  },
-  verifyFindingEvidence: {
-    input: verifyFindingEvidenceHostInputSchema,
-    output: verifyFindingEvidenceHostOutputSchema,
-  },
-} as const;
-
-export const reviewHostContract = defineRpcContract(reviewHostEndpoints);
-export type ReviewHostContract = typeof reviewHostContract;
-
 export const distillerHostEndpoints = {
-  readEvolveBlockSkill: {
-    input: readEvolveBlockSkillHostInputSchema,
-    output: readEvolveBlockSkillHostOutputSchema,
-  },
   writeEvolveBlockSkill: {
     input: writeEvolveBlockSkillHostInputSchema,
     output: writeEvolveBlockSkillHostOutputSchema,
@@ -273,8 +214,7 @@ export const nightReviewerHostEndpoints = {
 export const nightReviewerHostContract = defineRpcContract(nightReviewerHostEndpoints);
 export type NightReviewerHostContract = typeof nightReviewerHostContract;
 
-const m4HostEndpoints = {
-  ...dagHostEndpoints,
+const memoryAndPmHostEndpoints = {
   readWikiDirectory: {
     input: readWikiDirectoryHostInputSchema,
     output: readWikiDirectoryHostOutputSchema,
@@ -299,36 +239,12 @@ const m4HostEndpoints = {
     input: writePmPlanningArtifactsHostInputSchema,
     output: writePmPlanningArtifactsHostOutputSchema,
   },
-  ...specHostEndpoints,
 } as const;
 
-export const m4HostContract = defineRpcContract(m4HostEndpoints);
-export type M4HostContract = typeof m4HostContract;
-
 export const hostContract = defineRpcContract({
-  ...m4HostEndpoints,
+  ...memoryAndPmHostEndpoints,
   ...execHostEndpoints,
-  ...reviewHostEndpoints,
   ...distillerHostEndpoints,
   ...nightReviewerHostEndpoints,
 });
 export type HostContract = typeof hostContract;
-
-export const m5HostContract = defineRpcContract({
-  ...m4HostEndpoints,
-  ...execHostEndpoints,
-});
-export type M5HostContract = typeof m5HostContract;
-
-export const m6HostContract = defineRpcContract({
-  ...m4HostEndpoints,
-  ...execHostEndpoints,
-  ...reviewHostEndpoints,
-});
-export type M6HostContract = typeof m6HostContract;
-
-export const m7HostContract = hostContract;
-export type M7HostContract = HostContract;
-
-export const specHostContract = defineRpcContract(specHostEndpoints);
-export type SpecHostContract = typeof specHostContract;

@@ -1,19 +1,20 @@
 /** What "go on" means at every stage a run can stop at. */
 import type { HandoffPipelineRecord, HandoffStage, HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
 import { OWNER_NEED_MAX_CHARS } from "@/src/contracts/handoff-schemas";
-import { REPEATED_AFTER_A_STOP, textHasOnlyRemarksLeft } from "@/src/contracts/stage-keys";
+import { REPEATED_AFTER_A_STOP, STAGES_THAT_CHANGE_FILES, textHasOnlyRemarksLeft } from "@/src/contracts/stage-keys";
 import { completePipelineActions } from "./actions";
 import { reviseForLastRemarksActions, runContentAiDetectActions } from "./content-stages";
-import { spawnBoundedStageRetryActions } from "./infrastructure";
+import { spawnBoundedRetries } from "./infrastructure";
 import { runStage0Actions } from "./judge-start";
 import { collectReviewEvidence } from "./findings";
 import { anotherQuestionActions } from "./owner-stops";
 import { progressReviewFanout, reviewsWithOpenQuestions } from "./review-stage";
 import { answerIsMissing, reviewersOfCurrentRound, reviewersToStart } from "./reviewers";
-import { requiresStage0Verification } from "./stage-keys";
+import { findStageThread, requiresStage0Verification, singletonStageKey } from "./stage-keys";
 import type { HandoffPlannerAction, HandoffTransitionRuntimeContext } from "./types";
+import { uniqueStrings } from "./verdict-text";
 
-const WRITES: ReadonlySet<HandoffStage> = new Set(["wave_exec", "fixer", "recovery_architect", "content_draft", "content_revise"]);
+const WRITES: ReadonlySet<HandoffStage> = new Set([...STAGES_THAT_CHANGE_FILES, "content_draft", "content_revise"]);
 const LOOKS: ReadonlySet<HandoffStage> = new Set(["stage0_verify", "review_fanout"]);
 /** Where a route has checks, the judge only weighs what others found, and says nothing about files that changed after them. */
 const LOOKS_WITHOUT_CHECKS: ReadonlySet<HandoffStage> = new Set([...LOOKS, "merge_judge"]);
@@ -84,6 +85,23 @@ export function questionNobodyShowed(
   return [];
 }
 
+/** The only place where the owner takes a result with open findings, so it is also where they are remembered. */
+function takeResultActions(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  acceptedFindingIds: ReadonlySet<string> | undefined,
+): HandoffPlannerAction[] {
+  const { records, blockers } = collectReviewEvidence(stageThreads, pipeline, acceptedFindingIds);
+  const judge = findStageThread(stageThreads, singletonStageKey("merge_judge", pipeline.fixRound, pipeline.closingRound ?? 0));
+  const findings = uniqueStrings([
+    ...blockers.filter((item) => records.some((record) => record.blockers.includes(item))),
+    ...(judge === null || answerIsMissing(judge) ? [] : judge.blockers),
+  ]);
+  const done = completePipelineActions(pipeline, "The owner takes the result as it is" + (findings.length === 0 ? "."
+    : ", with " + String(findings.length) + (findings.length === 1 ? " open finding" : " open findings") + ". Later runs leave them alone."));
+  return findings.length === 0 ? done : [{ type: "accept_findings", findings }, ...done];
+}
+
 const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
 
 /** @param moreWork the owner wants the open remarks worked on, not the result as it is. */
@@ -95,13 +113,12 @@ export function ownerGoesOnActions(
 ): HandoffPlannerAction[] {
   const running: HandoffPipelineRecord = { ...pipeline, status: "running", error: null };
   const goOn: HandoffPlannerAction = { type: "mark_status", status: "running", error: null };
-  const again = (records: readonly HandoffStageThreadRecord[]): HandoffPlannerAction[] => records.flatMap((record) =>
-    spawnBoundedStageRetryActions(
-      running, stageThreads, record, "The run had stopped for the owner, who lets it go on." +
-        (pipeline.ownerNeed === null ? "" : " What was open: " + pipeline.ownerNeed), record.blockers,
-      // Every one of these attempts was asked for by the owner.
-      Number.POSITIVE_INFINITY,
-    ) ?? []);
+  // Every one of these attempts was asked for by the owner.
+  const again = (records: readonly HandoffStageThreadRecord[]): HandoffPlannerAction[] =>
+    spawnBoundedRetries(running, stageThreads, records, ({ blockers }) => ({
+      error: "The run had stopped for the owner, who lets it go on." + (pipeline.ownerNeed === null ? "" : " What was open: " + pipeline.ownerNeed),
+      blockers,
+    }), Number.POSITIVE_INFINITY);
 
   if (REPEATED_AFTER_A_STOP.has(pipeline.stage)) {
     const owed = unfinishedOfStage(pipeline, stageThreads);
@@ -121,7 +138,7 @@ export function ownerGoesOnActions(
   if (wasLookedAt(pipeline, stageThreads)) {
     return pipeline.stage === "review_fanout" && hasUnheardFindings(pipeline, stageThreads, acceptedFindingIds)
       ? [goOn, ...progressReviewFanout(running, stageThreads, acceptedFindingIds, reviews)]
-      : completePipelineActions(pipeline, "human operator advanced the merge decision");
+      : takeResultActions(pipeline, stageThreads, acceptedFindingIds);
   }
   const actions = again(latestOfEachRole(readers).filter(answerIsMissing));
   return [goOn, ...(actions.length > 0 ? actions : runStage0Actions(running))];

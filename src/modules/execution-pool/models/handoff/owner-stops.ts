@@ -1,10 +1,12 @@
 /** Stops that wait for the owner. */
 import type {
   HandoffHumanStopReason,
+  HandoffOwnerAnswer,
   HandoffPipelineRecord,
   HandoffStage,
   HandoffStageThreadRecord,
 } from "@/src/contracts/handoff-schemas";
+import { cutLesson } from "../learning-loop";
 import { humanStopActions, notifyAction } from "./actions";
 import type { HandoffPlannerAction } from "./types";
 import { uniqueStrings } from "./verdict-text";
@@ -58,6 +60,18 @@ export function ownerOnlyStopActions(
   ).map((action) => action.type === "mark_status" ? { ...action, stage } : action);
 }
 
+const OPEN_ITEM_CHARS = 500;
+
+/**
+ * What "go on" would take as it is. The owner's yes covers only what stood in front of them, and it is remembered for
+ * later runs, so every stop at a result that can be delivered lists it.
+ */
+export function openItemsForTheOwner(items: readonly string[]): string {
+  return items.length === 0 ? ""
+    : "\nStill open:\n" + items.map((item) => "- " + cutLesson(item.replace(/\s+/g, " "), OPEN_ITEM_CHARS)).join("\n") +
+      "\nFinishing the run takes these as they are, and later runs leave them alone. Continuing it has them repaired.";
+}
+
 /**
  * A reviewer hands in its question together with everything else it found, and nobody can tell which finding the
  * question is about. So the owner hears of all of them before taking the result as it is.
@@ -66,10 +80,7 @@ function alsoFound(
   records: readonly HandoffStageThreadRecord[],
   itemsOf: (record: HandoffStageThreadRecord) => readonly string[] = record => record.blockers,
 ): string {
-  const items = records.filter((record) => openOwnerNeeds([record]).length > 0).map(itemsOf).filter(({ length }) => length > 1).flat();
-  return items.length === 0 ? ""
-    : "\nThe same review names:\n" + items.map((item) => "- " + item).join("\n") +
-      "\nFinishing the run takes these as they are, continuing it has them repaired.";
+  return openItemsForTheOwner(records.filter((record) => openOwnerNeeds([record]).length > 0).flatMap(itemsOf));
 }
 
 /** What agents asked the owner for and nobody has answered yet, limits first. */
@@ -103,4 +114,12 @@ export function firstOwnerNeed(items: readonly string[], fallback: string | null
     return explicit.replace(/\s+/g, " ").trim();
   }
   return fallback;
+}
+
+/**
+ * The answers with which a run went on. Going on changes the run, so one that is younger than the last change belongs to a
+ * press the server did not live to finish. To be asked before anything else changes a run that waits.
+ */
+export function answersThatCount({ ownerAnswers = [], updatedAt }: Pick<HandoffPipelineRecord, "ownerAnswers" | "updatedAt">): HandoffOwnerAnswer[] {
+  return ownerAnswers.filter(({ answeredAt }) => answeredAt <= updatedAt);
 }

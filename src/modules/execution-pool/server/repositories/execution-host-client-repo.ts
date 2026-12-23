@@ -1,5 +1,7 @@
+import type { CheckArchitectureHostInput, CheckArchitectureHostOutput } from "@/src/contracts/architecture-schemas";
+import { checkArchitectureOnHost } from "./architecture-host-repo";
 import type { BbPluginApi, ExperimentalHostClient } from "@get-bb/plugin-sdk";
-import { m5HostContract } from "@/src/contracts/host";
+import { hostContract } from "@/src/contracts/host";
 import {
   scanAddedSecretsInputSchema,
   type ProbeWorkerProcessHostCallInput,
@@ -31,9 +33,12 @@ import type {
   SplitCommitByCardsHostOutput,
   TakeOutTaskFilesHostInput,
   TakeOutTaskFilesHostOutput,
+  OpenReadingCopyHostInput,
+  OpenReadingCopyHostOutput,
   WriteRunPlanHostInput,
   WriteRunPlanHostOutput,
 } from "@/src/contracts/run-workspace-schemas";
+import type { InspectProjectChecksHostInput, InspectProjectChecksHostOutput } from "@/src/contracts/project-checks-schemas";
 import { SECRET_SCAN_DIFF_ARGS, unpushedSecretScanArgs } from "../../models/stage0-checks";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
 import {
@@ -49,9 +54,11 @@ import {
   removeRunWorkspaceOnHost,
   restoreReviewedFilesOnHost,
   writeReviewChangeOnHost,
+  openReadingCopyOnHost,
   writeRunPlanOnHost,
   type RunWorkspaceHostOptions,
 } from "./run-workspace-host-repo";
+import { inspectProjectChecksOnHost } from "./project-checks-host-repo";
 import { findRevertedRunsOnHost } from "./run-reverts-host-repo";
 import { readLivePageOnHost } from "./live-page-host-repo";
 
@@ -94,6 +101,15 @@ export interface ExecutionHostCaller {
     input: WriteReviewChangeHostInput,
     options: ExecutionHostCallOptions,
   ): Promise<WriteReviewChangeHostOutput>;
+  checkArchitecture(input: CheckArchitectureHostInput, options: ExecutionHostCallOptions): Promise<CheckArchitectureHostOutput>;
+  inspectProjectChecks(
+    input: InspectProjectChecksHostInput,
+    options: ExecutionHostCallOptions,
+  ): Promise<InspectProjectChecksHostOutput>;
+  openReadingCopy(
+    input: OpenReadingCopyHostInput,
+    options: ExecutionHostCallOptions,
+  ): Promise<OpenReadingCopyHostOutput>;
   writeRunPlan(
     input: WriteRunPlanHostInput,
     options: ExecutionHostCallOptions,
@@ -174,8 +190,8 @@ export function createExecutionHostClientRepo(
   options?: ExecutionHostClientRepoOptions,
 ): ExecutionHostCaller {
   const logger = options?.logger ?? createLogger("ExecutionHostClientRepo");
-  const client: ExperimentalHostClient<typeof m5HostContract> = bb.hosts.experimental_client({
-    contract: m5HostContract,
+  const client: ExperimentalHostClient<typeof hostContract> = bb.hosts.experimental_client({
+    contract: hostContract,
   });
   const allowLocalHostFallback = resolveAllowLocalHostFallback(options?.allowLocalHostFallback);
 
@@ -452,6 +468,12 @@ export function createExecutionHostClientRepo(
       (input, call) => client.call("restoreReviewedFiles", input, call)),
     writeReviewChange: hostMethod("writeReviewChange", writeReviewChangeOnHost,
       (input, call) => client.call("writeReviewChange", input, call)),
+    checkArchitecture: hostMethod("checkArchitecture", checkArchitectureOnHost,
+      (input, call) => client.call("checkArchitecture", input, call)),
+    inspectProjectChecks: hostMethod("inspectProjectChecks", inspectProjectChecksOnHost,
+      (input, call) => client.call("inspectProjectChecks", input, call)),
+    openReadingCopy: hostMethod("openReadingCopy", openReadingCopyOnHost,
+      (input, call) => client.call("openReadingCopy", input, call)),
     writeRunPlan: hostMethod("writeRunPlan", writeRunPlanOnHost,
       (input, call) => client.call("writeRunPlan", input, call)),
     addRunPassport: hostMethod("addRunPassport", addRunPassportOnHost,
@@ -488,4 +510,3 @@ export function createExecutionHostClientRepo(
   };
 }
 
-export const createExecutionHostCaller = createExecutionHostClientRepo;

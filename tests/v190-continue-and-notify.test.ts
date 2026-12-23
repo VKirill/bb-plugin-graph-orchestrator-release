@@ -251,6 +251,7 @@ describe("v1.9.0 continue command and guaranteed parent notices", () => {
         },
       } as unknown as BbPluginApi;
       registerHandoffCli(cliBb, {
+        autonomyLedgerRepo: {} as never,
         handoffDriverService: harness.driver,
         coreBridgeService: {
           beginOperation: () => () => undefined,

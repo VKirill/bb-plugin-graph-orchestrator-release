@@ -11,7 +11,6 @@ import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/
 import pluginApp from "@/app";
 import hostEntry from "@/host";
 import registerPluginServer, { ALL_MIGRATION_STATEMENTS, ALL_PLUGIN_TOOL_NAMES, experimental_vkLifecycle } from "@/server";
-import type { CompiledWaveDagOutput } from "@/src/contracts/dag-schemas";
 import type {
   CompiledContextPack,
   ComputeGitBlobShasHostOutput,
@@ -255,7 +254,7 @@ function memoryContextInput(projectId: string): Record<string, unknown> {
 }
 
 describe("m2-m3 composed server host and UI end-to-end", () => {
-  it("boots the composed plugin with migrations 0..63, all 14 tools, stock-BB tool preservation, and zero pending decisions", async () => {
+  it("boots the composed plugin with every migration, all tools, stock-BB tool preservation, and zero pending decisions", async () => {
     const env = createComposedEnv();
     try {
       const migrationRows = env.host.bb.storage.database()
@@ -270,8 +269,6 @@ describe("m2-m3 composed server host and UI end-to-end", () => {
       const registeredNames = allNames.filter((name) => name !== STAGE_RESULT_TOOL_NAME);
       expect(registeredNames).toEqual([...ALL_PLUGIN_TOOL_NAMES]);
       expect(registeredNames).toEqual([
-        "graph_orchestrator_dag_status",
-        "graph_orchestrator_submit_receipt",
         "graph_orchestrator_memory_context",
         "graph_orchestrator_memory_search",
         "graph_orchestrator_pm_ground",
@@ -279,23 +276,12 @@ describe("m2-m3 composed server host and UI end-to-end", () => {
         "graph_orchestrator_pm_passport",
         "graph_orchestrator_pm_onboard",
         "graph_orchestrator_pm_save_idea",
-        "graph_orchestrator_spec_council",
-        "graph_orchestrator_spec_verify",
-        "graph_orchestrator_exec_dispatch",
-        "graph_orchestrator_exec_watchdog",
-        "graph_orchestrator_spawn_role",
         "graph_orchestrator_handoff_start",
         "graph_orchestrator_handoff_status",
-        "graph_orchestrator_review_stage0",
-        "graph_orchestrator_review_verdict",
         "graph_orchestrator_distiller_record_event",
         "graph_orchestrator_distiller_run_cycle",
         "graph_orchestrator_playbook_list",
         "graph_orchestrator_dreamer_digest",
-        "graph_orchestrator_m8_portfolio",
-        "graph_orchestrator_m8_kpi",
-        "graph_orchestrator_m9_resolve_capability",
-        "graph_orchestrator_m9_unblock_card",
       ]);
 
       const topLevelResolution = await env.host.harness.behavior.resolveAgentConfiguration(
@@ -338,7 +324,6 @@ describe("m2-m3 composed server host and UI end-to-end", () => {
         candidateTitle: "Representative architecture grounding",
         candidateKeywords: ["architecture", "memory"],
         candidatePaths: [".ai-factory/ARCHITECTURE.md", "DESIGN.md"],
-        seedWorldModel: false,
       }) as GroundingReport;
       expect(grounding.mode).toBe("brownfield");
       expect(["filesystem-fallback", "ast-grep-outline"]).toContain(grounding.groundingTier);
@@ -376,7 +361,7 @@ describe("m2-m3 composed server host and UI end-to-end", () => {
     }
   });
 
-  it("runs PM Room through G1 approval, DAG creation, Wave-1 tracer compile, and a bounded fenced memory context pack", async () => {
+  it("runs PM Room through the approval of a proposal and a bounded fenced memory context pack", async () => {
     const env = createComposedEnv();
     const workspaceRoot = makeRepresentativeWorkspace(PROJECT_ID);
     try {
@@ -395,11 +380,11 @@ describe("m2-m3 composed server host and UI end-to-end", () => {
       void envCatalogStatus;
       const updatedSettings = await env.host.harness.behavior.callRpc("settingsUpdate", {
         ...(settingsInput as OrchestratorSettings),
-        nodeMemoryTokenCap: 4400,
+        maxParallelWorkers: 5,
       }) as OrchestratorSettings;
-      expect(updatedSettings.nodeMemoryTokenCap).toBe(4400);
+      expect(updatedSettings.maxParallelWorkers).toBe(5);
       const rereadSettings = await env.host.harness.behavior.callRpc("settingsGet", null) as SettingsGetOutput;
-      expect(rereadSettings.nodeMemoryTokenCap).toBe(4400);
+      expect(rereadSettings.maxParallelWorkers).toBe(5);
       expect(rereadSettings.envCatalogStatus["OPENROUTER_API_KEY"]).toEqual({
         present: false,
         source: "unavailable",
@@ -448,17 +433,11 @@ describe("m2-m3 composed server host and UI end-to-end", () => {
       expect(choice.selectedOptionId).toBe("A");
       expect(choice.approval?.ok).toBe(true);
       const approval = choice.approval;
-      if (approval === null || approval.handoffRun === null) {
-        throw new Error("G1 approval did not return a DAG handoff run");
-      }
-      const runId = approval.handoffRun.runId;
+      if (approval === null) throw new Error("the approval gave no answer");
+      const runId = approval.brief!.handoffRunId!;
       expect(approval.directiveText).toBe("::graph-orch{run=\"" + runId + "\" brief=\"" + draft.briefId + "\"}");
       expect(approval.brief?.status).toBe("approved");
 
-      const runRow = env.host.bb.storage.database()
-        .prepare("SELECT project_id, route_kind, status FROM dag_runs WHERE run_id = ?")
-        .get(runId) as { project_id: string; route_kind: string; status: string } | undefined;
-      expect(runRow).toEqual({ project_id: PROJECT_ID, route_kind: "feature", status: "active" });
       const inFlightMarkdown = readFileSync(workspacePath(workspaceRoot, ".orchestrator/wiki/IN-FLIGHT.md"), "utf8");
       expect(inFlightMarkdown).toContain(runId);
       expect(inFlightMarkdown).toContain("src/shared/logger.ts");
@@ -472,25 +451,6 @@ describe("m2-m3 composed server host and UI end-to-end", () => {
       )).toBe(true);
       const statusAfterApproval = await env.host.harness.behavior.callRpc("status", null) as OrchestratorStatus;
       expect(statusAfterApproval.pendingDecisionCount).toBe(0);
-
-      const compiled = await env.host.harness.behavior.callRpc("compileWaveDag", {
-        runId,
-        workspaceRoot,
-        hostId: ENROLLED_HOST_ID,
-        nodes: [{
-          nodeId: "wave1-tracer",
-          title: "Representative tracer slice",
-          dependsOn: [],
-          ownsPaths: ["src/shared/logger.ts"],
-          waveIndex: 1,
-          tracer: true,
-        }],
-      }) as CompiledWaveDagOutput;
-      expect(compiled.ok).toBe(true);
-      expect(compiled.issues).toEqual([]);
-      expect(compiled.nodes).toHaveLength(1);
-      expect(compiled.nodes[0]).toMatchObject({ nodeId: "wave1-tracer", waveIndex: 1, tracer: true });
-      expect(compiled.waves[0]).toMatchObject({ waveIndex: 1, pilotNodeId: "wave1-tracer" });
 
       const episode = await env.host.harness.behavior.callRpc("memoryRecordEpisode", {
         episodeId: "ep-m2m3-wave-tracer",
@@ -530,7 +490,7 @@ describe("m2-m3 composed server host and UI end-to-end", () => {
     const navPanel = captured.navPanels.find((registration) => registration.id === "graph-orchestrator");
     expect(navPanel).toBeDefined();
     expect(navPanel?.path).toBe("graph-orchestrator");
-    expect(navPanel?.title).toBe("Graph Orchestrator");
+    expect(navPanel?.title).toBe("Граф-оркестратор");
     expect(typeof navPanel?.experimental_useBadge).toBe("function");
 
     const composer = captured.composerCustomizations.find((registration) => registration.id === "graph-orchestrator-composer");
@@ -557,7 +517,7 @@ describe("m2-m3 composed server host and UI end-to-end", () => {
       throw new Error("malformed directive slot did not render");
     }
     const renderedDirective: ReturnType<typeof renderSlot> = directiveRender;
-    expect(renderedDirective.getByText("Graph Orchestrator handoff unavailable")).toBeDefined();
+    expect(renderedDirective.getByText("Работа не найдена")).toBeDefined();
     renderedDirective.lifecycle.unmount();
 
     const pendingInteraction = captured.pendingInteractions.find((registration) => registration.id === "pm-discovery-choice");
@@ -577,13 +537,13 @@ describe("m2-m3 composed server host and UI end-to-end", () => {
       submit: async () => undefined,
       cancel: async () => undefined,
     });
-    expect(renderedInteraction.getByText(/malformed, so Graph Orchestrator cannot safely approve it/)).toBeDefined();
-    expect(renderedInteraction.getByRole("button", { name: "Cancel Request" })).toBeDefined();
+    expect(renderedInteraction.getByText(/Варианты пришли с ошибкой, поэтому одобрить их нельзя/)).toBeDefined();
+    expect(renderedInteraction.getByRole("button", { name: "Закрыть запрос" })).toBeDefined();
     renderedInteraction.lifecycle.unmount();
 
     const settingsSection = captured.settingsSections.find((registration) => registration.id === "graph-orchestrator-settings");
     expect(settingsSection).toBeDefined();
-    expect(settingsSection?.title).toBe("Graph Orchestrator");
+    expect(settingsSection?.title).toBe("Граф-оркестратор");
   });
 
   it("drains experimental_vkLifecycle cleanly after concurrent M2 and M3 calls and disposal-aborted owner input", async () => {
@@ -612,13 +572,11 @@ describe("m2-m3 composed server host and UI end-to-end", () => {
           includeStaleWiki: false,
           limit: 5,
         }),
-        env.host.harness.behavior.callAgentTool("graph_orchestrator_dag_status", {}),
         env.host.harness.behavior.callAgentTool("graph_orchestrator_pm_ground", {
           projectId: "proj-m2m3-drain",
           candidateTitle: "Drain regression probe",
           candidateKeywords: [],
           candidatePaths: [],
-          seedWorldModel: false,
         }),
       ]);
 
@@ -660,13 +618,10 @@ describe("m2-m3 composed server host and UI end-to-end", () => {
       .map((match) => match[1]);
     const moduleSpecifiers = importSpecifiers.filter((specifier) => specifier.startsWith("./src/modules/"));
     expect(moduleSpecifiers).toEqual([
-      "./src/modules/dag-engine/server/host",
       "./src/modules/execution-pool/server/host",
       "./src/modules/memory-hub/server/host",
       "./src/modules/night-reviewer/server/host",
       "./src/modules/pm-room/server/host",
-      "./src/modules/review-gate/server/host",
-      "./src/modules/spec-planner/server/host",
     ]);
     for (const specifier of moduleSpecifiers) {
       expect(specifier).toMatch(/^\.\/src\/modules\/[^/]+\/server\/host$/);

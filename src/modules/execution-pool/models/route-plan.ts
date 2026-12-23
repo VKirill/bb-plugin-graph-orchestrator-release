@@ -31,6 +31,12 @@ export function normalizeRepoPath(raw: string): string {
   return raw.trim().replace(/\\/g, "/").split("/").filter((part) => part !== "" && part !== ".").join("/");
 }
 
+/** Every path of a plan starts at the project folder, and "..", even inside it, would give one file two names. */
+export function leavesProject(rawPath: string): boolean {
+  const path = rawPath.trim().replace(/\\/g, "/");
+  return path.startsWith("/") || path.startsWith("~") || /^[A-Za-z]:/.test(path) || path.split("/").includes("..");
+}
+
 /** Two spellings that differ only in case are one file on macOS and Windows. */
 export function repoPathKey(raw: string): string {
   return normalizeRepoPath(raw).toLowerCase();
@@ -72,10 +78,14 @@ export function handoffOwnsPathsOverlap(left: readonly string[], right: readonly
   return false;
 }
 
+const CI_PATH_RE = /(?:^|\/)\.github\/workflows\/[^/]+\.ya?ml$|(?:^|\/)\.gitlab-ci\.ya?ml$/i;
+
 /** Tests, documents and lock files come along with a change; they do not make it bigger. */
 export function classifyRepoPath(rawPath: string): RepoPathKind {
   const path = normalizeRepoPath(rawPath);
   if (GENERATED_PATH_RE.test(path)) return "generated";
+  // A workflow called test.yml decides what is built and released; it is no test.
+  if (CI_PATH_RE.test(path)) return "code";
   if (TEST_PATH_RE.test(path)) return "test";
   if (DOC_PATH_RE.test(path) && !BUILD_TEXT_PATH_RE.test(path)) return "doc";
   return "code";
@@ -102,7 +112,7 @@ const RISK_WORDS: readonly { tag: string; words: ReadonlySet<string> }[] = [
 ];
 
 const INFRA_PATH_RE =
-  /(?:^|\/)\.github\/workflows\/|(?:^|\/)(?:dockerfile[^/]*|(?:docker-)?compose[^/]*\.ya?ml)$|(?:^|\/)(?:nginx|angie|systemd)\/|\.service$/i;
+  /(?:^|\/)\.github\/workflows\/|(?:^|\/)\.gitlab-ci\.ya?ml$|(?:^|\/)(?:dockerfile[^/]*|(?:docker-)?compose[^/]*\.ya?ml)$|(?:^|\/)(?:nginx|angie|systemd)\/|\.service$/i;
 
 /** Files that decide how the project is built, run or served. */
 export function isInfraPath(path: string): boolean {
@@ -193,6 +203,8 @@ export interface BuildRoutePlanInput {
   riskZones: readonly string[];
   researchRays: readonly string[];
   fromCards?: boolean;
+  /** Asked for as a repair, even when it needs a plan. */
+  repair?: boolean;
 }
 
 /**
@@ -220,6 +232,7 @@ export function buildRoutePlan(input: BuildRoutePlanInput): HandoffRoutePlan | n
     reviewers: orderedReviewers(reviewers),
     riskZones: [...input.riskZones],
     ...(input.fromCards === true ? { fromCards: true } : {}),
+    ...(input.repair === true ? { repair: true } : {}),
   };
 }
 
