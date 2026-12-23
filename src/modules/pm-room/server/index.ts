@@ -68,3 +68,4 @@ export { createModelChoiceService, type ModelChoiceService } from "./services/mo
 export { createProjectCardSqliteRepo, PROJECT_CARD_MIGRATION_STATEMENTS, type ProjectCardSqliteRepo } from "./repositories/project-card-sqlite-repo";
 export { cardFrom, type CardLines, findWords, type FoundWords, type NotesForCard, readAddress, type StoredCardItem } from "../models/project-card";
 export { createProjectCardService, type FromChats, type ProjectCardService } from "./services/project-card-service";
+export { createPassportForScreens, type PassportForScreens } from "./services/passport-for-screens";

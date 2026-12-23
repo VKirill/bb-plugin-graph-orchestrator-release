@@ -12,7 +12,7 @@ import {
   type AppetiteSpec,
 } from "@/src/contracts/pm-schemas";
 import { plural } from "./run-words";
-import { describeFailure } from "./target-data";
+import { describeFailure } from "./shelves";
 
 const sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/);
 

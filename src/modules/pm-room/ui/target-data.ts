@@ -1,10 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-
-/** What happened, in the owner's words, and the reason behind it when somebody gave one. */
-export function describeFailure(error: unknown, what: string): string {
-  const reason = error instanceof Error ? error.message.trim() : "";
-  return reason === "" ? what + "." : what + ": " + reason;
-}
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useRealtime } from "@get-bb/plugin-sdk/app";
+import { useOptionalConnection } from "./optional-bb";
+import { askForMissedNews, describeFailure, hearOf, isFresh, newsForNobody, NO_TARGET, type Read, readInto, shelfId, shelfOf, writeInto } from "./shelves";
 
 export interface TargetData<T> {
   /** Always about the target asked for, never about an earlier one. */
@@ -12,66 +9,66 @@ export interface TargetData<T> {
   loading: boolean;
   /** Why the latest reading failed. `data` is then what was known before. */
   error: string;
+  /** Reads now. */
   refresh(): Promise<void>;
-  /** What a write for this target has just returned. Readings that started before it no longer count. Dropped once another target is shown. */
-  put(data: T): void;
+  /** Something may have changed: reads soon, once for many events, and not while nobody looks. */
+  hear(event: unknown): void;
+  /** Does a write. `holds` finds in its reply what holds now, or null after a refusal. Readings that started before it no longer count. */
+  write<R>(act: () => Promise<R>, holds: (reply: R) => T | null): Promise<R>;
 }
 
-interface Reading<T> {
-  key: string | null;
-  data: T | null;
-  error: string;
-  loading: boolean;
+let isConnected = true;
+
+/** What concerns all shelves. A screen passes on only what is about its own, so nobody else would tell those without one. */
+export function useNews(): void {
+  const connection = useOptionalConnection();
+  useEffect(() => {
+    const wasConnected = isConnected;
+    isConnected = connection === "connected";
+    if (isConnected && !wasConnected) askForMissedNews();
+  }, [connection]);
+  useRealtime("graph-orchestrator", newsForNobody);
 }
 
 /**
- * Reads the data of one target. Everything `read` depends on belongs into `targetKey`: an answer for another key is
- * dropped, and so is one that comes after a newer answer.
+ * The data of one target. What is known already is there with the first picture, while the latest is being read. `what`
+ * names the kind of data, and everything else `read` depends on belongs into `targetKey`: both together are the address
+ * under which screens share it. `read` is given what is known, to ask only for news.
  */
-export function useTargetData<T>(targetKey: string | null, read: () => Promise<T>, failure: string): TargetData<T> {
-  const blank = (key: string | null): Reading<T> => ({ key, data: null, error: "", loading: key !== null });
-  const [stored, setStored] = useState<Reading<T>>(() => blank(targetKey));
-  const current = useRef({ targetKey, read, failure });
-  current.current = { targetKey, read, failure };
-  const started = useRef(0);
-  const settled = useRef(0);
-  const isMounted = useRef(false);
+export function useTargetData<T>(what: string, targetKey: string | null, read: Read<T>, failure: string): TargetData<T> {
+  const id = targetKey === null ? null : shelfId(what, targetKey);
+  const current = useRef({ id, read, failure });
+  // Not while rendering: a picture that BB gives up again would leave the screen with the reading of another target.
+  useLayoutEffect(() => { current.current = { id, read, failure }; });
+  useNews();
 
-  useEffect(() => {
-    isMounted.current = true;
-    return () => { isMounted.current = false; };
-  }, []);
-
-  const settle = useCallback((key: string | null, id: number, change: Partial<Reading<T>>) => {
-    if (!isMounted.current || current.current.targetKey !== key || id < settled.current) return;
-    settled.current = id;
-    setStored((now) => ({ ...(now.key === key ? now : blank(key)), ...change, loading: id < started.current }));
-  }, []);
-
+  // `read` belongs to the target on the screen, and must not fill the shelf of an earlier one.
   const refresh = useCallback(async () => {
-    const asked = current.current;
-    if (asked.targetKey === null) return;
-    const id = ++started.current;
-    setStored((now) => (now.key === asked.targetKey ? { ...now, loading: true } : blank(asked.targetKey)));
-    try {
-      const data = await asked.read();
-      settle(asked.targetKey, id, { data, error: "" });
-    } catch (error) {
-      const message = describeFailure(error, asked.failure);
-      console.warn("[GraphOrchestrator.read]", { message });
-      settle(asked.targetKey, id, { error: message });
-    }
-  }, [settle]);
+    const now = current.current;
+    if (id !== null && now.id === id) await readInto(shelfOf(id), now.read, now.failure);
+  }, [id]);
 
-  // Bound to the target it was handed out for: a late result of a write belongs there and nowhere else.
-  const put = useCallback((data: T) => {
-    if (current.current.targetKey === targetKey) settle(targetKey, ++started.current, { data, error: "" });
-  }, [settle, targetKey]);
+  const subscribe = useCallback((listener: () => void) => {
+    if (id === null) return () => undefined;
+    const shelf = shelfOf(id);
+    const me = {};
+    shelf.listeners.add(listener);
+    shelf.readers.set(me, refresh);
+    return () => {
+      shelf.listeners.delete(listener);
+      shelf.readers.delete(me);
+    };
+  }, [id, refresh]);
+  const known = useSyncExternalStore(subscribe, () => (id === null ? NO_TARGET : shelfOf(id).known));
 
-  useEffect(() => { void refresh(); }, [refresh, targetKey]);
+  const hear = useCallback((event: unknown) => { if (id !== null) hearOf(shelfOf(id), event); }, [id]);
+  const write = useCallback(
+    <R,>(act: () => Promise<R>, holds: (reply: R) => T | null) => (id === null ? act() : writeInto(shelfOf(id), act, holds, refresh)), [id, refresh],
+  );
 
-  const { data, error, loading } = stored.key === targetKey ? stored : blank(targetKey);
-  return { data, error, loading, refresh, put };
+  useEffect(() => { if (id !== null && !isFresh(shelfOf(id))) void refresh(); }, [id, refresh]);
+
+  return { data: known.data as T | null, error: known.error, loading: known.loading, refresh, hear, write };
 }
 
 /** A refusal is an answer too, so whoever starts an action has to say which of the two it was. */

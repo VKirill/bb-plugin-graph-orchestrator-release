@@ -119,6 +119,8 @@ export interface CoreBridgeService {
   kvDelete(key: string): Promise<void>;
   kvList(prefix?: string): Promise<string[]>;
   publishRealtime(channel: string, payload: unknown): void;
+  /** Hears on the hub what the screens hear. */
+  onPublished(listener: (payload: unknown) => void): void;
   requestUserInput<TValue = unknown>(
     request: Parameters<BbPluginApi["ui"]["requestInput"]>[0],
     options?: RequestUserInputOptions,
@@ -180,6 +182,7 @@ export function createCoreBridgeService(
   const drainTimeoutMs = options?.drainTimeoutMs ?? DEFAULT_DRAIN_TIMEOUT_MS;
   const repo: BbRuntimeRepo = createBbRuntimeRepo(bb, { logger });
   const disposeAbortController = new AbortController();
+  const publishedListeners: ((payload: unknown) => void)[] = [];
   const sessionRenewal = createSessionRenewal({
     release: (chat) => releaseSession(bb, chat), askAgain: () => askAgainAboutMessages(bb),
     marks: {
@@ -366,8 +369,12 @@ export function createCoreBridgeService(
     },
 
     publishRealtime(channel: string, payload: unknown): void {
+      // First the hub: a screen may ask as soon as it hears of it.
+      for (const listener of publishedListeners) listener(payload);
       repo.publishRealtime(channel, payload);
     },
+
+    onPublished: (listener) => { publishedListeners.push(listener); },
 
     requestUserInput<TValue = unknown>(
       request: Parameters<BbPluginApi["ui"]["requestInput"]>[0],

@@ -7,7 +7,8 @@ import { comparableFolder } from "@/src/shared/sections";
 import { type Approval, approvalOf, approvalRefusal, goalOfApprovedBrief, startRefusal } from "./approval";
 import { type KnownProject, projectName, useKnownProjects } from "./projects";
 import { plural, ROUTE_WORDS } from "./run-words";
-import { type Action, type ActionResult, describeFailure, useAction } from "./target-data";
+import { describeFailure } from "./shelves";
+import { type Action, type ActionResult, useAction } from "./target-data";
 
 /** What a screen is about. Null when it shows every project. */
 type KnownPlace = Pick<PmGetProjectPassportOutput, "projectId" | "workspaceRoot" | "hostId"> | null;

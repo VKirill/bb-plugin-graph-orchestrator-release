@@ -87,7 +87,7 @@ export function ModelSettings({ screen, settings, disabled }: { screen: ScreenSe
   const { own, hostId, save } = screen;
   const chosen = settings.roleModels;
   const reading = useTargetData(
-    JSON.stringify([hostId, chosen]), () => rpc.call("modelsInUse", { hostId, roleModels: chosen }), "Не удалось узнать, какие модели подключены",
+    "models in use", JSON.stringify([hostId, chosen]), () => rpc.call("modelsInUse", { hostId, roleModels: chosen }), "Не удалось узнать, какие модели подключены",
   );
   const [isAsked, setIsAsked] = useState(false);
   const inUse = reading.data;

@@ -3,7 +3,7 @@ import type { PmGetProjectPassportOutput } from "@/src/contracts/pm-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
 import { placeOfTarget, type ScreenTarget } from "./composer-target";
 import { keepDrafts } from "@/src/shared/kept-drafts";
-import { describeFailure } from "./target-data";
+import { describeFailure } from "./shelves";
 
 /** What came of saving stands with the text, so a screen that is closed and opened again knows it too. */
 interface PlanItemDraft {

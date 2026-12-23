@@ -461,8 +461,14 @@ export const modelsInUseInputSchema = z.strictObject({
 /** A role that is still null is left to BB. */
 export const modelsInUseOutputSchema = orchestratorSettingsSchema.shape.roleModels;
 
-export const settingsUpdateOutputSchema = orchestratorSettingsSchema;
-export type SettingsUpdateOutput = OrchestratorSettings;
+/** A change of the common settings, as a screen sends it. */
+export const settingsUpdateCallSchema = settingsUpdateInputSchema.extend({
+  /** The section in which they were shown as what holds there. It may have its own by now, and then nothing is changed. */
+  shownIn: sectionSchema.optional(),
+});
+export const settingsUpdateOutputSchema = z.union([
+  orchestratorSettingsSchema, z.strictObject({ ok: z.literal(false), reasonCode: z.literal("own_settings_hold") }),
+]);
 
 export const inspectRepoGroundingHostInputSchema = z.strictObject({
   workspaceRoot: z.string().min(1),

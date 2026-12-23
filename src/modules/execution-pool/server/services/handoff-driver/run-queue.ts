@@ -32,14 +32,10 @@ export function createRunQueue(run: DriverParts): RunQueuePart {
     if (pipeline === null) {
       return;
     }
+    // Every open window of BB gets this, a phone too, and a run at work sends it many times. It names the run, no more:
+    // a screen that shows the run asks for it.
     coreBridgeService.publishRealtime("graph-orchestrator", {
-      type: "handoff.pipeline.updated",
-      runId: pipeline.runId,
-      pipelineId: pipeline.pipelineId,
-      stage: pipeline.stage,
-      status: pipeline.status,
-      pipeline,
-      stageThreads: handoffRepo.listStageThreads(pipelineId),
+      type: "handoff.pipeline.updated", runId: pipeline.runId, projectId: pipeline.projectId, stage: pipeline.stage, status: pipeline.status,
     });
     deps.onRunChanged?.(pipeline.runId);
   }

@@ -580,6 +580,10 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       return disconnectedProjectPassport(projectId, place.problem);
     }
     const inspection = notesThatHold(place.inspection);
+    const section = sectionOf(projectId, place);
+    const [readiness, settings, setupAside] = await Promise.all([
+      readinessAt(place.workspaceRoot, place.hostId, signal), settingsForPassport(section, place.workspaceRoot, place.hostId), setupAsideOf(section),
+    ]);
     return buildProjectPassport({
       projectId,
       connected: true,
@@ -587,10 +591,8 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       workspaceRoot: inspection.canonicalWorkspaceRoot,
       hostId: place.hostId,
       inspection,
-      readiness: await readinessAt(place.workspaceRoot, place.hostId, signal),
-      ...await settingsForPassport(sectionOf(projectId, place), place.workspaceRoot, place.hostId),
-      setupAside: await setupAsideOf(sectionOf(projectId, place)),
-      card: isShelfOfProjects(inspection.repositoriesInside) ? null : projectCardService.read(cardPlaceOf(sectionOf(projectId, place), inspection)),
+      readiness, ...settings, setupAside,
+      card: isShelfOfProjects(inspection.repositoriesInside) ? null : projectCardService.read(cardPlaceOf(section, inspection)),
     });
   }
 
@@ -875,6 +877,7 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     const totalCount = parsed.kind === "idea"
       ? parseIdeasList(content).length
       : parseRoadmapMilestones(content).length;
+    cardChanged(parsed.projectId);
     logger.info("saveIdeaOrMilestone", "Planning inbox artifact appended", {
       projectId: parsed.projectId,
       kind: parsed.kind,

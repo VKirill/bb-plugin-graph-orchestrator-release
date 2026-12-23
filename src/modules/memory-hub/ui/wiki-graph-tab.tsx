@@ -85,8 +85,8 @@ function ProjectNotes({ target }: { target: ScreenTarget }): React.JSX.Element {
   const rpc = useRpc<typeof rpcContract>();
   const { projectId } = target;
   const passport = useProjectPassport(target);
-  const reading = useTargetData(projectId, () => rpc.call("memoryListWiki", { projectId, freshOnly: false }), "Не удалось загрузить заметки");
-  const { refresh, put } = reading;
+  const reading = useTargetData("notes", projectId, () => rpc.call("memoryListWiki", { projectId, freshOnly: false }), "Не удалось загрузить заметки");
+  const { refresh, write } = reading;
   const action = useAction(projectId, "Не удалось перечитать заметки");
   useRealtime("graph-orchestrator", useCallback((payload: unknown) => {
     if ((payload as { kind?: unknown } | null)?.kind === "project-onboarded") void refresh();
@@ -100,8 +100,7 @@ function ProjectNotes({ target }: { target: ScreenTarget }): React.JSX.Element {
   const readAgain = (): void => {
     void action.run("sync", async () => {
       if (!isPlaced) return { ok: false, error: "Папка проекта не найдена, поэтому перечитать заметки нельзя." };
-      const result = await rpc.call("memorySyncWiki", { projectId, workspaceRoot, hostId });
-      put(result.wikiNodes);
+      const result = await write(() => rpc.call("memorySyncWiki", { projectId, workspaceRoot, hostId }), ({ wikiNodes }) => wikiNodes);
       const unread = result.parseErrors.map(({ relPath, message }) => relPath + " (" + message + ")");
       return unread.length === 0
         ? { ok: true, notice: "Прочитано: " + plural(result.totalPages, "заметка", "заметки", "заметок") + "." }
@@ -198,7 +197,7 @@ function MemorySearch({ projectId, projects }: { projectId: string | null; proje
   const [asked, setAsked] = useState<string | null>(null);
   const inProject = everywhere ? null : projectId;
   const reading = useTargetData(
-    asked === null ? null : JSON.stringify([asked, inProject]),
+    "found in memory", asked === null ? null : JSON.stringify([asked, inProject]),
     () => rpc.call("memorySearch", {
       query: asked ?? "", stackTags: [], includeStaleWiki: true, limit: 20, ...(inProject === null ? {} : { projectId: inProject }),
     }),

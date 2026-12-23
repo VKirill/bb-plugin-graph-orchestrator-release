@@ -83,5 +83,5 @@ Settings hold only names of `bb env-catalog` entries, never keys. The log hides 
 
 ```bash
 npm run typecheck && npm test && npm run build   # npm test also runs the linter
-test-bench .                                     # before a release: the pushed commit on clean Linux, macOS, Windows
+test-bench .                                     # before a release: the pushed commit on a clean Mac (`.test-bench.json`); add "--targets linux,macos,windows" for all three
 ```

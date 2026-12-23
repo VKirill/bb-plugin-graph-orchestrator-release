@@ -29,7 +29,7 @@ function setUp() {
   const events: unknown[] = [];
   const bridge = {
     kvGet: async (key: string) => kept.get(key), kvSet: async (key: string, value: unknown) => { kept.set(key, value); },
-    publishRealtime: (_channel: string, event: unknown) => { events.push(event); },
+    publishRealtime: (_channel: string, event: unknown) => { events.push(event); }, onPublished: () => undefined,
   } as unknown as CoreBridgeService;
   const service = createPmRoomService({ projectCardService: cardInMemory(),
     pmSqliteRepo: {} as never, codeIntelRepo: {} as never, memoryHubService: {} as never, coreBridgeService: bridge,

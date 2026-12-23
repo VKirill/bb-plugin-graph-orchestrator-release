@@ -1,10 +1,8 @@
-import { useCallback, useState } from "react";
-import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import { useState } from "react";
 import type { BigPlan } from "@/src/contracts/big-plan-schemas";
 import type { HandoffPipelineRecord } from "@/src/contracts/handoff-schemas";
 import type { PmGetProjectPassportOutput } from "@/src/contracts/pm-schemas";
-import type { rpcContract } from "@/src/contracts/rpc";
-import { bigPlanOfRun, howFar, needsOfOwner, PLAN_STATUS_WORDS, PlanInPanel, PlanNeedsInPanel, useEveryBigPlan } from "@/src/modules/big-plan/ui";
+import { bigPlanOfRun, howFar, needsOfOwner, PLAN_STATUS_WORDS, PlanInPanel, PlanNeedsInPanel } from "@/src/modules/big-plan/ui";
 import { BriefApprovalCard, placeOfProposals, useBriefApprovals } from "./brief-approval";
 import { MAIN_PAGE, subPathOf } from "./main-page-links";
 import { sortWork, type Work } from "./now-work";
@@ -14,8 +12,8 @@ import { RunMore, RunNow, useRunDetail } from "./run-in-panel";
 import { phaseOfRun, stepsOfRun } from "./run-phases";
 import { type PressControl, RunStop, useRunControl } from "./run-stop";
 import { plural, stateWordsOf } from "./run-words";
-import { changesWork, useEveryRun } from "./runs";
-import { useAction, useTargetData } from "./target-data";
+import { useWork } from "./runs";
+import { useAction } from "./target-data";
 import { lengthInWords, useNow } from "./time";
 import { toDoOf } from "./to-do";
 import { ToDoList } from "./to-do-list";
@@ -86,32 +84,21 @@ export function NowTab({ projectId, threadId, passport, promptAvailable, onPromp
   promptAvailable: boolean;
   onPrompt(text: string): void;
 }): React.JSX.Element {
-  const rpc = useRpc<typeof rpcContract>();
   const navigate = useOptionalNavigate();
   const now = useNow();
-  const everyRun = useEveryRun(projectId);
-  const everyPlan = useEveryBigPlan(projectId);
-  const proposals = useTargetData(projectId, () => rpc.call("pmListDiscoveryBriefs", { status: "awaiting_approval", projectId }), "Не удалось загрузить предложения");
-  const { refresh: refreshRuns } = everyRun;
-  const { refresh: refreshProposals } = proposals;
-  useRealtime("graph-orchestrator", useCallback((payload: unknown) => {
-    // An approved proposal leaves the list once its run is there.
-    if (changesWork(payload)) void refreshProposals();
-  }, [refreshProposals]));
-  const refresh = useCallback(async () => { await Promise.all([refreshRuns(), refreshProposals()]); }, [refreshProposals, refreshRuns]);
+  const { data, error, loading, refresh } = useWork(projectId);
   const action = useAction(projectId, "Не удалось изменить работу");
   const press = useRunControl(action, refresh);
   const approvals = useBriefApprovals({ targetKey: projectId, place: placeOfProposals(projectId, passport), parentThreadId: threadId, refresh });
   const [showsAllEnded, setShowsAllEnded] = useState(false);
 
-  const isLoading = [everyRun, everyPlan].some(({ data, error }) => data === null && error === "");
-  const work = sortWork(isLoading || everyRun.data === null ? { open: [], finished: [] } : everyRun.data, everyPlan.data ?? [], threadId, now);
-  const briefs = proposals.data ?? [];
+  const isLoading = data === null && error === "";
+  const { plans, proposals: briefs } = data ?? { plans: [], proposals: [] };
+  const work = sortWork(data ?? { open: [], finished: [] }, plans, threadId, now);
   const asked = briefs.length + work.needs.reduce((count, { plan }) => count + (plan === undefined ? 1 : needsOfOwner(plan).length), 0);
   const [first] = work.here;
   const { ahead } = passport === null ? { ahead: [] } : toDoOf(passport);
-  const problems = [everyRun, everyPlan, proposals].filter(({ error }) => error !== "");
-  const ofPlan = { action, refresh: everyPlan.refresh, threadId };
+  const ofPlan = { action, refresh, threadId };
   const ofRun = { isBusy: action.busy !== null, onPress: press };
 
   const toRun = ({ runId }: HandoffPipelineRecord) => (navigate === null ? null : () => navigate.toPluginPanel(MAIN_PAGE, { subPath: subPathOf({ tab: "runs", runId }) }));
@@ -124,17 +111,17 @@ export function NowTab({ projectId, threadId, passport, promptAvailable, onPromp
     <div className="go-panel-tab">
       {[action.notice, approvals.action.notice].filter((text) => text !== "").map((text) => <p key={text} className="go-sidebar-notice" role="status">{text}</p>)}
       {[action.error, approvals.action.error].filter((text) => text !== "").map((text) => <div key={text} className="go-sidebar-error" role="alert">{text}</div>)}
-      {problems.map(({ error, loading, refresh: again }) => (
-        <div key={error} className="go-sidebar-error" role="alert">
-          {error} <button type="button" className="go-sidebar-small-btn" disabled={loading} onClick={() => void again()}>Загрузить ещё раз</button>
+      {error === "" ? null : (
+        <div className="go-sidebar-error" role="alert">
+          {error} <button type="button" className="go-sidebar-small-btn" disabled={loading} onClick={() => void refresh()}>Загрузить ещё раз</button>
         </div>
-      ))}
+      )}
       {isLoading ? <p className="go-sidebar-muted">Узнаём, что сейчас происходит…</p> : null}
 
       {asked === 0 ? null : (
         <PanelGroup title="Нужно от вас" side={asked}>
           {work.needs.map((need) => (need.plan === undefined
-            ? <RunNeed key={keyOf(need)} listed={need.run} title={bigPlanOfRun(need.run, everyPlan.data ?? [])?.title ?? need.run.title} threadId={threadId} {...ofRun} />
+            ? <RunNeed key={keyOf(need)} listed={need.run} title={bigPlanOfRun(need.run, plans)?.title ?? need.run.title} threadId={threadId} {...ofRun} />
             : <PlanNeedsInPanel key={keyOf(need)} plan={need.plan} onPrompt={promptAvailable ? onPrompt : null} {...ofPlan} />))}
           {briefs.map((brief) => (
             <BriefApprovalCard
@@ -145,11 +132,11 @@ export function NowTab({ projectId, threadId, passport, promptAvailable, onPromp
         </PanelGroup>
       )}
 
-      {isLoading || everyRun.data === null ? null : (
+      {data === null || (first === undefined && data.unread.length > 0) ? null : (
         <PanelGroup title="В этом чате" side={first === undefined ? undefined : sinceOf(first.plan ?? first.run)}>
           {work.here.map((item) => (item.plan === undefined
             ? <RunInPanel key={keyOf(item)} listed={item.run} {...ofRun} />
-            : <PlanInPanel key={keyOf(item)} plan={item.plan} runs={everyRun.data?.open ?? []} {...ofPlan} />))}
+            : <PlanInPanel key={keyOf(item)} plan={item.plan} runs={data.open} {...ofPlan} />))}
           {first !== undefined ? null : (
             <div className="go-panel-card">
               <p>Здесь сейчас ничего не делается. Напишите в чат, что вам нужно{ahead.length === 0 ? "." : ", или возьмите что-нибудь из списка дел."}</p>
@@ -180,7 +167,7 @@ export function NowTab({ projectId, threadId, passport, promptAvailable, onPromp
       {work.ended.length + work.forgotten.length === 0 ? null : (
         <div className="go-panel-card go-panel-folds">
           {work.ended.length === 0 ? null : (
-            <Fold title="Закончено" side={(everyRun.data?.isCut === true ? "больше " : "") + plural(work.ended.length, "работа", "работы", "работ")}>
+            <Fold title="Закончено" side={(data?.isCut === true ? "больше " : "") + plural(work.ended.length, "работа", "работы", "работ")}>
               {() => (
                 <>
                   {work.ended.slice(0, showsAllEnded ? undefined : ENDED_SHOWN).map((item) => (item.plan === undefined ? (

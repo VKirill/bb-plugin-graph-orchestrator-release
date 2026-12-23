@@ -52,6 +52,14 @@ const sidebar = async (): Promise<void> => {
   await screen.findByText("Подробнее");
   unfold("Подробнее");
 };
+it("says nothing about the plan of a run that could not be read by itself: the line in the list leaves out what is in it", async () => {
+  bb.answers["handoffGetStatus"] = () => { throw new Error("offline"); };
+  await sidebar();
+  await screen.findByText(/Не удалось узнать, на каком этапе работа/);
+  expect(screen.queryByText(/^План:/)).toBeNull();
+  expect(screen.queryByText(/в плане не сказано/)).toBeNull();
+});
+
 describe.each([
   ["chat card", () => { render(slot(GraphOrchDirectiveCard, { attributes: { run: "run" }, message: { id: "m" } })); }],
   ["full panel", () => { render(<HandoffPipelinePanel runId="run" />); }],

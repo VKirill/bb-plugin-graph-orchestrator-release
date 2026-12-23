@@ -110,6 +110,22 @@ describe("a button of a stopped run", () => {
 });
 
 describe("a run nobody needs", () => {
+  it("is not closed over a question the owner has not seen; one at work is, whatever has happened meanwhile", async () => {
+    const env = setUp();
+    const { pipelineId } = env.add("run-asks", { status: "paused" });
+    const seenUpdatedAt = env.repo.getPipelineById(pipelineId)!.updatedAt;
+    env.clock.now += 1000;
+    const { updatedAt } = env.repo.updatePipelineState({ pipelineId, status: "awaiting_human", humanStopReason: "owner_input", ownerNeed: "May the old prices go?" })!;
+    expect(await env.driver.pauseOrResume({ runId: "run-asks", action: "close", seenUpdatedAt })).toMatchObject({ ok: false, reasonCode: "run_moved_on", pipeline: { ownerNeed: "May the old prices go?" } });
+    expect(await env.driver.pauseOrResume({ runId: "run-asks", action: "close", seenUpdatedAt: updatedAt })).toMatchObject({ ok: true, reasonCode: "closed" });
+    const other = setUp();
+    const atWork = other.add("run-works", { status: "running" });
+    const seen = other.repo.getPipelineById(atWork.pipelineId)!.updatedAt;
+    other.clock.now += 1000;
+    other.repo.updatePipelineState({ pipelineId: atWork.pipelineId, stage: "review_fanout" });
+    expect(await other.driver.pauseOrResume({ runId: "run-works", action: "close", seenUpdatedAt: seen })).toMatchObject({ ok: true, reasonCode: "closed" });
+  });
+
   it("is closed whatever it was at: its agents stop, nothing is delivered and nobody is told", async () => {
     for (const status of ["running", "paused", "awaiting_human"] as const) {
       const env = setUp();

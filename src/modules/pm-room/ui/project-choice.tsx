@@ -63,7 +63,7 @@ export function useChosenSection(project: ScreenTarget | null): ChosenSection {
   const rpc = useRpc<typeof rpcContract>();
   const projectId = project?.projectId ?? null;
   // Without the list the page works as in a project with one section, so a failed reading needs no words.
-  const { data, refresh } = useTargetData(projectId, () => rpc.call("pmListConnectedSections", { projectId: projectId! }), "Не удалось загрузить разделы проекта");
+  const { data, refresh } = useTargetData("sections", projectId, () => rpc.call("pmListConnectedSections", { projectId: projectId! }), "Не удалось загрузить разделы проекта");
   useRealtime("graph-orchestrator", useCallback((payload: unknown) => {
     if ((payload as { kind?: unknown } | null)?.kind === "project-onboarded") void refresh();
   }, [refresh]));

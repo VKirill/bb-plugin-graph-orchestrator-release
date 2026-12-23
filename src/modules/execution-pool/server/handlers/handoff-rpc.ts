@@ -15,6 +15,7 @@ import {
 import { extractVkCaller, isTrustedOperatorCaller, type VkCallerInfo } from "@/src/modules/core-bridge";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import { runForScreen, stagesForScreen } from "../../models/for-screens";
 import type { HandoffDriverService } from "../services/handoff-driver-service";
 
 export const handoffRpcEndpoints = {
@@ -111,7 +112,8 @@ export function createHandoffRpcHandlers(deps: HandoffRpcHandlersDeps): HandoffR
           caller,
           runId: input.runId,
         });
-        return handoffDriverService.getStatus(input);
+        const { pipeline, stageThreads } = handoffDriverService.getStatus(input);
+        return { pipeline: pipeline === null ? null : runForScreen(pipeline), stageThreads: stagesForScreen(stageThreads) };
       } catch (error) {
         logger.error("rpc", "RPC handoffGetStatus failed", {
           caller,

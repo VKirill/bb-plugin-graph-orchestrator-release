@@ -3,9 +3,11 @@ import {
   experimental_useAppPanel,
   useBbContext,
   useComposer,
+  useRpc,
 } from "@get-bb/plugin-sdk/app";
 import type { ExperimentalPanelController } from "@get-bb/plugin-sdk/app";
 import type { ComposerPrefs, DialogMode } from "@/src/contracts/pm-schemas";
+import type { rpcContract } from "@/src/contracts/rpc";
 import { howFar, usePlansHere } from "@/src/modules/big-plan/ui";
 import {
   GRAPH_ORCHESTRATOR_NEW_THREAD_ACTION_ID,
@@ -13,11 +15,13 @@ import {
 } from "./right-sidebar-panel";
 import { sessionHears } from "@/src/modules/core-bridge";
 import { useComposerPrefs } from "./composer-prefs";
-import { targetOfComposer } from "./composer-target";
+import { keyOfTarget, type ScreenTarget, targetOfComposer } from "./composer-target";
 import { MAIN_PAGE } from "./main-page-links";
 import { useOptionalNavigate } from "./optional-bb";
 import { SeveralProjects } from "./project-facts";
-import { CONNECTION_WORDS, setupOf, useProjectPassport } from "./project-passport";
+import { CONNECTION_WORDS, readPassportAhead, setupOf, useProjectPassport } from "./project-passport";
+import { readWorkAhead } from "./runs";
+import { useNews } from "./target-data";
 import { inFolder } from "@/src/shared/sections";
 import { openChatWith, useReadyText, useUnsentReason, writeToChat } from "./write-to-chat";
 
@@ -369,6 +373,30 @@ export function PmComposerControlsPopup(): React.JSX.Element {
   return <PmComposerControlsPanel threadId={threadId} onClose={handleClose} />;
 }
 
+/** BB itself comes first when a chat is opened. */
+const AFTER_BB_MS = 1_200;
+
+/** What the window of the icon and the panel show first is read while nobody waits for it. */
+function useReadAhead(target: ScreenTarget | null, takesPart: boolean): () => void {
+  const rpc = useRpc<typeof rpcContract>();
+  const key = keyOfTarget(target);
+  const current = useRef(target);
+  current.current = target;
+  useNews();
+  useEffect(() => {
+    if (key === null) return;
+    const timer = setTimeout(() => {
+      if (current.current === null) return;
+      readWorkAhead(rpc, current.current.projectId);
+      // The machine of the project is asked only where its project is worked on.
+      if (takesPart) readPassportAhead(rpc, current.current);
+    }, AFTER_BB_MS);
+    return () => clearTimeout(timer);
+  }, [key, rpc, takesPart]);
+  // A finger or a mouse is there a moment before the press is done.
+  return useCallback(() => { if (current.current !== null) readPassportAhead(rpc, current.current); }, [rpc]);
+}
+
 export function PmComposerControls(): React.JSX.Element {
   const composer = useComposer();
   const threadId = composer.scope.kind === "thread" ? composer.scope.threadId : null;
@@ -376,6 +404,7 @@ export function PmComposerControls(): React.JSX.Element {
   const { prefs, known, saving } = useComposerPrefs(threadId);
   const unsent = useUnsentReason(composer);
   useReadyText(composer);
+  const readNow = useReadAhead(targetOfComposer(composer, useBbContext().projectId), known && prefs.participationMode !== "plain-chat");
   const [hostPopupOpen, setLocalHostPopupOpen] = useState(() => openPopupKeys.has(composerKey));
   const [fallbackOpen, setFallbackOpen] = useState(false);
   const fallbackPopoverId = useId();
@@ -481,6 +510,8 @@ export function PmComposerControls(): React.JSX.Element {
         data-participation-mode={prefs.participationMode}
         data-grill-me={grillMe ? "true" : "false"}
         data-ideas={ideas ? "true" : "false"}
+        onPointerEnter={readNow}
+        onPointerDown={readNow}
         onMouseDown={(event) => event.preventDefault()}
         onClick={handleToggle}
       >

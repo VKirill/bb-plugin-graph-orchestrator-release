@@ -2,7 +2,8 @@ import { useEffect, useSyncExternalStore } from "react";
 import type { BbNavigate, PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { inFolder } from "@/src/shared/sections";
 import { asDraft, asParts } from "./skill-pill";
-import { type ActionResult, describeFailure } from "./target-data";
+import { describeFailure } from "./shelves";
+import type { ActionResult } from "./target-data";
 
 /** The field needs a moment to take over the new text before it can be sent. */
 const FIELD_TAKES_TEXT_MS = 80;

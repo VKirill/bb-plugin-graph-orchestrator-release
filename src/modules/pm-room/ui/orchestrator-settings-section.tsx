@@ -32,6 +32,7 @@ import {
 } from "./settings-draft";
 import { ROLE_WORDS } from "./role-words";
 import { WHERE_OWN_SETTINGS_STAY } from "./run-words";
+import { changeCommonSettings } from "./settings-store";
 import { TabBar } from "./tab-bar";
 import { useAction, useTargetData } from "./target-data";
 
@@ -248,8 +249,8 @@ export function OrchestratorSettingsSection(): React.JSX.Element {
   const rpc = useRpc<typeof rpcContract>();
   const providersState = experimental_useProviders();
   const [activeTab, setActiveTab] = useState<SettingsTabId>("roles");
-  const stored = useTargetData("settings", () => rpc.call("settingsGet", null), "Не удалось загрузить настройки");
-  const runtime = useTargetData("status", () => rpc.call("status", null), "Не удалось узнать возможности BB");
+  const stored = useTargetData("settings", "", () => rpc.call("settingsGet", null), "Не удалось загрузить настройки");
+  const runtime = useTargetData("status", "", () => rpc.call("status", null), "Не удалось узнать возможности BB");
   const [draft, setDraft] = useState<SettingsDraft>(NO_CHANGES);
   const action = useAction("settings", "Не удалось сохранить настройки");
   const { data: saved, refresh } = stored;
@@ -279,8 +280,7 @@ export function OrchestratorSettingsSection(): React.JSX.Element {
         const issue = parsed.error.issues[0];
         return { ok: false, error: "Не сохранено: проверьте поле " + (issue?.path.join(".") ?? "") + ". " + (issue?.message ?? "") };
       }
-      const next = await rpc.call("settingsUpdate", parsed.data);
-      stored.put({ ...next, envCatalogStatus: saved.envCatalogStatus });
+      await stored.write(() => changeCommonSettings(rpc, parsed.data, saved), (now) => now);
       setDraft(NO_CHANGES);
       return { ok: true, notice: "Настройки сохранены." };
     });

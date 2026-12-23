@@ -4,6 +4,7 @@
  * No person is that fast, so waiting for the end of the update belongs here and not into every test.
  */
 import { configure, getConfig } from "@testing-library/react";
+import { beforeEach } from "vitest";
 
 /** Taken before a test replaces the clock. React plans the end of an update with the same function. */
 const afterWhatIsPlanned = setImmediate;
@@ -17,4 +18,10 @@ if (typeof document !== "undefined") {
       return found;
     },
   });
+}
+
+// Screens keep what they know while BB is open. Every test begins with a page that was just loaded.
+if (typeof document !== "undefined") {
+  const { forgetWhatIsKnown } = await import("@/src/modules/pm-room/ui/shelves");
+  beforeEach(() => { forgetWhatIsKnown(); });
 }

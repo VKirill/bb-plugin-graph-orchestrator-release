@@ -104,7 +104,7 @@ describe("a section inside a repository that is set up", () => {
     const { root, bot } = shop(notes);
     const plugin = wholePlugin({ bot: { projectId: "P", folder: bot } });
     cleanups.push(plugin.close);
-    return { root, bot, plugin, passport: () => plugin.rpc<PmGetProjectPassportOutput>("pmGetProjectPassport", { projectId: "P", threadId: "bot" }) };
+    return { root, bot, plugin, passport: async () => await plugin.tool("graph_orchestrator_pm_passport", { projectId: "P" }, "bot") as unknown as PmGetProjectPassportOutput };
   }
 
   it("counts as connected, and shows what holds there and where it is written", async () => {

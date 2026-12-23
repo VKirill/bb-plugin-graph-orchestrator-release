@@ -109,7 +109,7 @@ export function SleepDistillerTab({ onRefreshRuns }: SleepDistillerTabProps): Re
   const [route, setRoute] = useState<RouteFilter>("all");
   const [lessonsRefresh, setLessonsRefresh] = useState(0);
   const reading = useTargetData(
-    route, () => rpc.call("distillerGetOverview", { limit: 50, ...(route === "all" ? {} : { routeKind: route }) }), "Не удалось загрузить разбор",
+    "night", route, () => rpc.call("distillerGetOverview", { limit: 50, ...(route === "all" ? {} : { routeKind: route }) }), "Не удалось загрузить разбор",
   );
   const { refresh, data } = reading;
   useRealtime("graph-orchestrator", useCallback((payload: unknown) => {

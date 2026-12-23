@@ -18,6 +18,8 @@ import { lengthInWords, useNow } from "./time";
 export interface RunDetail {
   /** The latest state known, from the list or from the run itself. Null until one of them is here. */
   run: HandoffPipelineRecord | null;
+  /** The run as it was last read by itself. A list leaves out what its plan says. */
+  inFull: HandoffPipelineRecord | null;
   stageThreads: readonly HandoffStageThreadRecord[];
   /** Whether run and stages are of one state and of the latest one. Only then do they say what a button would do. */
   isCurrent: boolean;
@@ -27,18 +29,18 @@ export interface RunDetail {
 
 export function useRunDetail(runId: string, listed: HandoffPipelineRecord | null): RunDetail {
   const rpc = useRpc<typeof rpcContract>();
-  const { data, error, refresh } = useTargetData<HandoffGetStatusOutput>(
-    runId, () => rpc.call("handoffGetStatus", { runId }), "Не удалось узнать, на каком этапе работа",
+  const { data, error, refresh, hear } = useTargetData<HandoffGetStatusOutput>(
+    "run", runId, () => rpc.call("handoffGetStatus", { runId }), "Не удалось узнать, на каком этапе работа",
   );
   useRealtime("graph-orchestrator", useCallback((payload: unknown) => {
     const { runId: changed } = (payload ?? {}) as { runId?: unknown };
-    if (changesWork(payload) && (changed === undefined || changed === runId)) void refresh();
-  }, [refresh, runId]));
+    if (changesWork(payload) && (changed === undefined || changed === runId)) hear(payload);
+  }, [hear, runId]));
   const known = data?.pipeline ?? null;
   const isBehind = known !== null && listed !== null && known.updatedAt < listed.updatedAt;
   // The list may hear of a new state when the event of this run was missed.
   useEffect(() => { if (isBehind) void refresh(); }, [isBehind, listed?.updatedAt, refresh]);
-  return { run: known === null || isBehind ? listed : known, stageThreads: data?.stageThreads ?? [], isCurrent: known !== null && !isBehind && error === "", error, refresh };
+  return { run: known === null || isBehind ? listed : known, inFull: known, stageThreads: data?.stageThreads ?? [], isCurrent: known !== null && !isBehind && error === "", error, refresh };
 }
 
 /** At which stage a run is and who works on it. For a run by itself and for the part of a plan it carries out. */
@@ -87,7 +89,7 @@ const lookOf = ({ status, verdict }: HandoffStageThreadRecord): keyof typeof CHI
   status === "running" ? "running" : status === "failed" || verdict === "fail" || verdict === "blocked" ? "warn" : "done";
 
 /** Everything somebody may want to know who understands the work: every chat, the tasks with their points, what went wrong. */
-export function RunMore({ detail: { run, stageThreads } }: { detail: RunDetail }): React.JSX.Element | null {
+export function RunMore({ detail: { run, inFull, stageThreads } }: { detail: RunDetail }): React.JSX.Element | null {
   const navigate = useOptionalNavigate();
   const providers = useOptionalProviderCatalog();
   if (run === null) return null;
@@ -100,7 +102,7 @@ export function RunMore({ detail: { run, stageThreads } }: { detail: RunDetail }
           {run.error === null ? null : <p className="go-sidebar-error">{run.error}</p>}
           {liveCheckLines(run).map((line) => <p key={line} className="go-sidebar-muted">{line}</p>)}
           {run.revert ? <p className="go-sidebar-muted">{revertNotice(run)}</p> : null}
-          <RunPlan pipeline={run} stageThreads={stageThreads} />
+          {inFull === null ? null : <RunPlan pipeline={inFull} stageThreads={stageThreads} />}
           {navigate === null || chats.length === 0 ? null : (
             <div className="go-live-step-threads go-sidebar-stage-links" role="group" aria-label="Чаты этапов">
               {chats.map((record) => {

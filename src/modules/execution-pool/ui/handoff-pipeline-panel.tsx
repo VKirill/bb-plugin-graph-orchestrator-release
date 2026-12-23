@@ -224,18 +224,18 @@ export function HandoffPipelinePanel(props: HandoffPipelinePanelProps): React.JS
   const { runId } = props;
   const rpc = useRpc<typeof handoffPanelRpcContract>();
   const idPrefix = useId();
-  const reading = useTargetData(runId, () => rpc.call("handoffGetStatus", { runId }), "Не удалось узнать состояние работы");
-  const { refresh } = reading;
+  const reading = useTargetData("run", runId, () => rpc.call("handoffGetStatus", { runId }), "Не удалось узнать состояние работы");
+  const { refresh, hear } = reading;
   const action = useAction(runId, "Не удалось выполнить действие");
   const press = useRunControl(action, refresh);
 
   const handleRealtime = useCallback(
     (payload: unknown) => {
       if (isHandoffRefreshPayload(payload, runId)) {
-        void refresh();
+        hear(payload);
       }
     },
-    [refresh, runId],
+    [hear, runId],
   );
   useRealtime("graph-orchestrator", handleRealtime);
 

@@ -1,8 +1,9 @@
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import type { ExperimentalBadge } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "@/src/contracts/rpc";
 import { plural } from "./run-words";
+import { changesProposals, changesWork, readWorkAhead } from "./runs";
 import { useTargetData } from "./target-data";
 
 export { mountStageMessageFormatter } from "./stage-message-formatter";
@@ -66,16 +67,29 @@ export { CARD_SEARCH_PROMPT, cleanupPrompt, NEXT_STEP_PROMPT, PROJECT_ALIGN_PROM
 export { SetupSteps } from "./project-facts";
 export { useProjectPassport } from "./project-passport";
 export { hasRefusalWords, plural, refusalWords, ROUTE_WORDS, STAGE_WORDS, STATUS_WORDS } from "./run-words";
-export { type Action, describeFailure, type TargetData, useAction, useTargetData } from "./target-data";
+export { describeFailure, forgetWhatIsKnown, readAhead, readNewsNow } from "./shelves";
+export { type Action, type TargetData, useAction, useTargetData } from "./target-data";
+export { useWork } from "./runs";
 export { PmAbcInteractionForm } from "./pm-abc-interaction-form";
 export { OrchestratorSettingsSection } from "./orchestrator-settings-section";
 export { PmWorldModelTab } from "./pm-world-model-tab";
 
+const AFTER_BB_HAS_OPENED_MS = 4_000;
+
 export function usePendingDecisionsBadge(): ExperimentalBadge | null {
   const rpc = useRpc<typeof rpcContract>();
-  const { data, refresh } = useTargetData("status", () => rpc.call("status", null), "Не удалось узнать, что ждёт одобрения");
+  const { data, error, hear } = useTargetData("status", "", () => rpc.call("status", null), "Не удалось узнать, что ждёт одобрения");
   const count = data?.pendingDecisionCount ?? 0;
-  useRealtime("graph-orchestrator", useCallback(() => { void refresh(); }, [refresh]));
+  // This number is there as long as BB is open, so the page behind it can be read before anybody goes there.
+  useEffect(() => {
+    const timer = setTimeout(() => readWorkAhead(rpc, null), AFTER_BB_HAS_OPENED_MS);
+    return () => clearTimeout(timer);
+  }, [rpc]);
+  // A run that begins takes its proposal off the list. Without any there is nothing to take off, and a run at work reports often.
+  const mayHaveSome = count > 0 || error !== "";
+  useRealtime("graph-orchestrator", useCallback((payload: unknown) => {
+    if (changesProposals(payload) || (mayHaveSome && changesWork(payload))) hear(payload);
+  }, [hear, mayHaveSome]));
 
   if (count <= 0) {
     return null;

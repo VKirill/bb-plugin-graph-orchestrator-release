@@ -71,7 +71,7 @@ describe("a decision of the owner", () => {
     const approveDiscoveryBrief = vi.fn(async () => ({ ok: true }));
     const handlers = createPmRpcHandlers({
       modelChoiceService: {} as never,
-      pmRoomService: { approveDiscoveryBrief } as never, settingsService: {} as never, coreBridgeService: { beginOperation: () => () => undefined } as never,
+      pmRoomService: { approveDiscoveryBrief } as never, settingsService: {} as never, coreBridgeService: { beginOperation: () => () => undefined, onPublished: () => undefined } as never,
       logger: createLogger("Probe", { sink: () => undefined }),
     });
     await expect(handlers.pmApproveDiscoveryBrief({} as never, caller("agent") as never)).rejects.toThrow("operator_caller_forbidden");

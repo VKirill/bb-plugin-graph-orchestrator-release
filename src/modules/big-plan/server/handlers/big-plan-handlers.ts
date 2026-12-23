@@ -3,6 +3,7 @@ import { type BigPlanAnswer, bigPlanChangeInputSchema, bigPlanStartInputSchema }
 import type { bigPlanRpcEndpoints } from "@/src/contracts/rpc";
 import { extractVkCaller, isTrustedOperatorCaller } from "@/src/modules/core-bridge";
 import type { BigPlanService } from "../services/big-plan-service";
+import type { WorkService } from "../services/work-service";
 
 export const BIG_PLAN_TOOL_NAMES = ["graph_orchestrator_plan_start", "graph_orchestrator_plan_change"] as const;
 
@@ -50,8 +51,9 @@ export function registerBigPlanTools(bb: Pick<BbPluginApi, "agents">, service: B
 
 type BigPlanRpcHandlers = ExperimentalPluginRpcHandlersWithContext<typeof bigPlanRpcEndpoints>;
 
-export function createBigPlanRpcHandlers(service: BigPlanService): BigPlanRpcHandlers {
+export function createBigPlanRpcHandlers(service: BigPlanService, workService: WorkService): BigPlanRpcHandlers {
   return {
+    workGet: async (input) => workService.get(input),
     bigPlanList: async (input) => service.list(input),
     bigPlanGet: async ({ planId }) => service.get(planId),
     async bigPlanChange(input, ctx) {

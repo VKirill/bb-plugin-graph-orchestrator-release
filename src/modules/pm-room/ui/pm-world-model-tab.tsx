@@ -1,6 +1,3 @@
-import { useCallback } from "react";
-import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
-import type { rpcContract } from "@/src/contracts/rpc";
 import { BriefApprovalCard, placeOfProposals, useBriefApprovals } from "./brief-approval";
 import { keyOfTarget, type ScreenTarget } from "./composer-target";
 import { useOptionalNavigate } from "./optional-bb";
@@ -11,18 +8,8 @@ import { ProjectFacts, SetupSteps, SeveralProjects } from "./project-facts";
 import { CONNECTION_WORDS, type ProjectPassport, setupOf, useProjectPassport } from "./project-passport";
 import { PROJECT_ALIGN_PROMPT } from "../models/ready-requests";
 import { plural } from "./run-words";
-import { useTargetData } from "./target-data";
+import { useWork } from "./runs";
 import { openChatWith } from "./write-to-chat";
-
-function isBriefPayload(payload: unknown): boolean {
-  const kind = (payload as { kind?: unknown } | null)?.kind;
-  return kind === "brief-updated" || kind === "g1-approved";
-}
-
-function isRunPayload(payload: unknown): boolean {
-  const type = (payload as { type?: unknown } | null)?.type;
-  return typeof type === "string" && type.startsWith("handoff.");
-}
 
 const MILESTONE_WORDS = { done: "готово", in_progress: "в работе", pending: "ждёт" } as const;
 
@@ -106,7 +93,6 @@ function PlanAndIdeas({ reading, target }: { reading: ProjectPassport; target: S
 
 /** One door to the setup of a project: a chat in which the agent looks, asks and writes. This page only shows what came of it. */
 export function PmWorldModelTab(): React.JSX.Element {
-  const rpc = useRpc<typeof rpcContract>();
   const navigate = useOptionalNavigate();
   const project = useChosenProject();
   const section = useChosenSection(project.target);
@@ -114,20 +100,9 @@ export function PmWorldModelTab(): React.JSX.Element {
   const targetKey = keyOfTarget(target);
   const passportReading = useProjectPassport(target);
   const { data: passport, connection } = passportReading;
-  const briefsReading = useTargetData(
-    targetKey ?? "every project",
-    () => rpc.call("pmListDiscoveryBriefs", {
-      status: "awaiting_approval", ...(target === null ? {} : { projectId: target.projectId }),
-    }),
-    "Не удалось загрузить предложения",
-  );
-  const briefs = briefsReading.data ?? [];
-  const waitsForRun = briefs.some(({ startPending }) => startPending === true);
+  const briefsReading = useWork(target?.projectId ?? null);
+  const briefs = briefsReading.data?.proposals ?? [];
   const refreshBriefs = briefsReading.refresh;
-  useRealtime("graph-orchestrator", useCallback((payload: unknown) => {
-    // An approved proposal leaves the list once its run is there.
-    if (isBriefPayload(payload) || (waitsForRun && isRunPayload(payload))) void refreshBriefs();
-  }, [refreshBriefs, waitsForRun]));
   const approvals = useBriefApprovals({ targetKey: targetKey ?? "every project", place: placeOfProposals(target?.projectId ?? null, passport), parentThreadId: null, refresh: refreshBriefs });
 
   const setup = setupOf(connection);
@@ -211,7 +186,7 @@ export function PmWorldModelTab(): React.JSX.Element {
         {[briefsReading.error, approvals.action.error].filter((text) => text !== "").map((text) => (
           <div key={text} className="go-error" role="alert">{text}</div>
         ))}
-        {briefsReading.data !== null && briefs.length === 0 ? <p className="go-empty">Сейчас одобрять нечего.</p> : null}
+        {briefsReading.data !== null && briefs.length === 0 && briefsReading.error === "" ? <p className="go-empty">Сейчас одобрять нечего.</p> : null}
         {briefs.map((brief) => (
           <BriefApprovalCard
             key={brief.briefId} brief={brief} approvals={approvals} canOnlyApprove

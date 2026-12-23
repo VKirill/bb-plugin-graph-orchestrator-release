@@ -86,7 +86,8 @@ export function RunStop({ pipeline, stageThreads, busy, onPress, buttonClass, ma
   const draft = answerDrafts.useDraft(pipeline.runId);
   const answer = isWaiting && !isForAnotherQuestion(pipeline, draft) ? draft.text : "";
   const problem = answerProblem(answer);
-  const [asked, setAsked] = useState<RunControl["effect"] | null>(null);
+  /** The second question of a button, and the state of the run it was asked about: a yes to that is no answer to what came since. */
+  const [asked, setAsked] = useState<{ effect: RunControl["effect"]; seen: SeenRun } | null>(null);
   const { decision, controls } = controlsOf(pipeline, stageThreads ?? []);
   const releasedAt = pipeline.pullRequest?.releasedAt ?? null;
   if (pipeline.status === "failed" && isAttemptOfPlan(pipeline)) {
@@ -100,7 +101,7 @@ export function RunStop({ pipeline, stageThreads, busy, onPress, buttonClass, ma
   // Somebody who has written an answer wants an agent to read it.
   const main = isAnswered ? controls.find(({ effect }) => effect !== "finish") ?? controls[0] : controls[0];
   // Nobody reads it in a closed run, so there it stays with the owner.
-  const send = (control: RunControl): void => onPress(pipeline, control, control.action === "close" ? "" : answer);
+  const send = (control: RunControl, seen: SeenRun = pipeline): void => onPress(seen, control, control.action === "close" ? "" : answer);
   return (
     <div className={isWaiting ? "go-run-stop go-run-stop-waiting" : "go-run-stop"} role="group" aria-label="Управление работой">
       {decision === null ? null : (
@@ -124,14 +125,14 @@ export function RunStop({ pipeline, stageThreads, busy, onPress, buttonClass, ma
             className={(isWaiting || isFinished) && control === main ? mainButtonClass : buttonClass}
             disabled={busy || problem !== null}
             title={control.says}
-            onClick={() => (control.asks === undefined ? send(control) : setAsked(asked === control.effect ? null : control.effect))}
+            onClick={() => (control.asks === undefined ? send(control) : setAsked(asked?.effect === control.effect ? null : { effect: control.effect, seen: pipeline }))}
           >
             {control.label}
           </button>
-          {control.asks === undefined || asked !== control.effect ? null : (
+          {control.asks === undefined || asked?.effect !== control.effect ? null : (
             <div className="go-run-answer-old" role="alert">
               <span>{control.asks.question}</span>
-              <button type="button" className={buttonClass} disabled={busy || problem !== null} onClick={() => { setAsked(null); send(control); }}>{control.asks.yes}</button>
+              <button type="button" className={buttonClass} disabled={busy || problem !== null} onClick={() => { setAsked(null); send(control, asked.seen); }}>{control.asks.yes}</button>
               <button type="button" className={buttonClass} onClick={() => setAsked(null)}>Нет</button>
             </div>
           )}

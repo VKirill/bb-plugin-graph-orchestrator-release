@@ -1,5 +1,5 @@
 import {
-  BIG_PLAN_MIGRATION_STATEMENTS, BIG_PLAN_TOOL_NAMES, createBigPlanRpcHandlers, createBigPlanService, createBigPlanSqliteRepo, openPlanBranch, registerBigPlanTools,
+  BIG_PLAN_MIGRATION_STATEMENTS, BIG_PLAN_TOOL_NAMES, createBigPlanRpcHandlers, createBigPlanService, createBigPlanSqliteRepo, createWorkService, openPlanBranch, registerBigPlanTools,
 } from "@/src/modules/big-plan/server";
 import type { GitDeliverySettings } from "@/src/contracts/pm-schemas";
 import type { SectionOrProject } from "@/src/contracts/section-schemas";
@@ -685,8 +685,13 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     onPipelineSettled: (input) => learningLoopService.recordRunLearningAndSyncWiki(input),
     nowFn,
   } satisfies ConnectedHandoffDriverDeps);
+  const bigPlanRepo = createBigPlanSqliteRepo(bb);
+  const workService = createWorkService({
+    listRuns: (of) => handoffDriverService.listPipelines(of), listPlans: (of) => bigPlanRepo.list(of), stateOfStore: () => bigPlanRepo.stateOfStore(),
+    listProposals: (of) => pmRoomService.listDiscoveryBriefs({ ...of, status: "awaiting_approval" }), logger: createLogger("WorkService"),
+  });
   const bigPlanService = createBigPlanService({
-    repo: createBigPlanSqliteRepo(bb),
+    repo: bigPlanRepo,
     startRun: (input, ofPlan) => handoffDriverService.startPipeline(input, ofPlan),
     readRun: (runId) => handoffSqliteRepo.getPipelineByRunId(runId),
     changeRun: (input) => handoffDriverService.pauseOrResume(input),
@@ -886,7 +891,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     ...createMemoryRpcHandlers({ memoryHubService, coreBridgeService }),
     ...createPmRpcHandlers({ pmRoomService, settingsService, modelChoiceService, coreBridgeService, includeOnboardingHandlers: true }),
     ...createHandoffRpcHandlers({ handoffDriverService, coreBridgeService }),
-    ...createBigPlanRpcHandlers(bigPlanService),
+    ...createBigPlanRpcHandlers(bigPlanService, workService),
     ...createDistillerRpcHandlers({ distillerService, coreBridgeService }),
     ...createPlaybookDreamerRpcHandlers({ service: playbookDreamerService, coreBridgeService }),
     ...createNightReviewerRpcHandlers({ nightReviewerService, coreBridgeService }),

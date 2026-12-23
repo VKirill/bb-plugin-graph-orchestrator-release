@@ -27,8 +27,8 @@ export function GraphThreadHeaderRow(props: ExperimentalThreadHeaderRowProps) {
   const rpc = useRpc<typeof rpcContract>();
   const panel = experimental_useAppPanel();
   const { threadId } = props;
-  const { data: badge, refresh } = useTargetData(
-    threadId || null,
+  const { data: badge, hear } = useTargetData(
+    "work of a chat", threadId || null,
     async () => (await rpc.call("handoffSidebarThreadStatuses", { keys: [threadId] }))[threadId] ?? null,
     "Не удалось узнать состояние работы",
   );
@@ -40,10 +40,10 @@ export function GraphThreadHeaderRow(props: ExperimentalThreadHeaderRowProps) {
       }
       const type = (payload as { type?: unknown }).type;
       if (typeof type === "string" && type.startsWith("handoff.")) {
-        void refresh();
+        hear(payload);
       }
     },
-    [refresh],
+    [hear],
   );
   useRealtime("graph-orchestrator", handleRealtime);
 

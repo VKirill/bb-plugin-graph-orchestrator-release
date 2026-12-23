@@ -1,4 +1,4 @@
-export { useEveryBigPlan, usePlansHere } from "./big-plans";
+export { usePlansHere } from "./big-plans";
 export { GraphPlanDirectiveCard } from "./plan-card";
 export { PlanInPanel, PlanNeedsInPanel } from "./plan-in-panel";
 export { PlanView } from "./plan-view";

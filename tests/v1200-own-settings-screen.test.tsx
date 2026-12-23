@@ -5,7 +5,7 @@ import type { ProjectSettingsChanges, ProjectSettingsUpdateInput } from "@/src/c
 import { orchestratorSettingsSchema, projectSettingsUpdateInputSchema } from "@/src/contracts/pm-schemas";
 import { sectionSchema } from "@/src/contracts/section-schemas";
 import { MODEL_ROLES, ROLE_GROUPS, withChanges } from "@/src/modules/pm-room";
-import { NewThreadRightSidebarPanel, OrchestratorSettingsSection, ThreadRightSidebarPanel } from "@/src/modules/pm-room/ui";
+import { forgetWhatIsKnown, NewThreadRightSidebarPanel, OrchestratorSettingsSection, ThreadRightSidebarPanel } from "@/src/modules/pm-room/ui";
 import { announce, bb, callsOf, composerOf, later, resetBb, slot } from "./fixtures/app-sdk";
 
 vi.mock("@get-bb/plugin-sdk/app", async () => (await import("./fixtures/app-sdk")).appSdk);
@@ -42,7 +42,8 @@ beforeEach(() => {
   bb.providers = [{ id: "p1" }];
   Object.assign(bb.answers, {
     settingsGet: { ...COMMON, envCatalogStatus: {} },
-    settingsUpdate: (changes: object) => withChanges(COMMON, changes),
+    settingsUpdate: ({ shownIn, ...changes }: { shownIn?: { projectId: string } }) =>
+      (shownIn !== undefined && of(shownIn.projectId).isOwn ? { ok: false, reasonCode: "own_settings_hold" } : withChanges(COMMON, changes)),
     projectSettingsGet: ({ projectId }: { projectId: string }) => answer(projectId),
     projectSettingsUpdate: (input: ProjectSettingsUpdateInput) => {
       const { section: { projectId }, isOwn, changes, reset } = projectSettingsUpdateInputSchema.parse(input);
@@ -63,7 +64,7 @@ it("a change goes where the switch says, and is marked there", async () => {
   expect((await button("Для всех проектов")).getAttribute("aria-pressed")).toBe("true");
   fireEvent.click(await button("Агентов одновременно: больше"));
   await screen.findByText("Сохранено для всех проектов.");
-  expect(callsOf("settingsUpdate")).toEqual([{ maxParallelWorkers: 4 }]);
+  expect(callsOf("settingsUpdate")).toEqual([{ maxParallelWorkers: 4, shownIn: place("P") }]);
 
   fireEvent.click(await button("Только здесь"));
   await screen.findByText("Теперь здесь действуют свои настройки.");
@@ -99,7 +100,7 @@ it("counts the rounds a run really makes, and one round is the quick way", async
   const rounds = () => screen.getByRole("group", { name: "Кругов исправлений" }).textContent;
   expect(rounds()).toContain("2");
   fireEvent.click(await button("Кругов исправлений: меньше"));
-  await waitFor(() => expect(callsOf("settingsUpdate")).toEqual([{ coderFixAttempts: 1, fixerEscalationAttempts: 0 }]));
+  await waitFor(() => expect(callsOf("settingsUpdate")).toEqual([{ coderFixAttempts: 1, fixerEscalationAttempts: 0, shownIn: place("P") }]));
 });
 
 describe("models", () => {
@@ -133,9 +134,9 @@ describe("models", () => {
     fireEvent.click(await within(row("Код")).findByRole("button", { name: /Выбор модели/ }));
     expect(callsOf("settingsUpdate")).toEqual([]);
     fireEvent.click(await within(row("Код")).findByRole("button", { name: "Выбрать M New" }));
-    await waitFor(() => expect(callsOf("settingsUpdate")).toEqual([{ roleModels: Object.fromEntries(ROLE_GROUPS.code.map((role) => [role, { providerId: "p1", model: "m-new", reasoningLevel: "high" }])) }]));
+    await waitFor(() => expect(callsOf("settingsUpdate")).toEqual([{ roleModels: Object.fromEntries(ROLE_GROUPS.code.map((role) => [role, { providerId: "p1", model: "m-new", reasoningLevel: "high" }])), shownIn: place("P") }]));
     fireEvent.click(await within(row("Код")).findByRole("button", { name: "Пусть подберёт сам" }));
-    await waitFor(() => expect(callsOf("settingsUpdate").at(-1)).toEqual({ roleModels: Object.fromEntries(ROLE_GROUPS.code.map((role) => [role, null])) }));
+    await waitFor(() => expect(callsOf("settingsUpdate").at(-1)).toEqual({ roleModels: Object.fromEntries(ROLE_GROUPS.code.map((role) => [role, null])), shownIn: place("P") }));
   });
 
   it("forgets the owner's choice only after a question", async () => {
@@ -146,7 +147,7 @@ describe("models", () => {
     expect(callsOf("settingsUpdate")).toEqual([]);
     fireEvent.click(await button("Подобрать заново"));
     fireEvent.click(await button("Да, подобрать"));
-    await waitFor(() => expect(callsOf("settingsUpdate")).toEqual([{ roleModels: Object.fromEntries(MODEL_ROLES.map((role) => [role, null])) }]));
+    await waitFor(() => expect(callsOf("settingsUpdate")).toEqual([{ roleModels: Object.fromEntries(MODEL_ROLES.map((role) => [role, null])), shownIn: place("P") }]));
   });
 
   it.each([["Только здесь", "Для всех проектов", true], ["Для всех проектов", "Только здесь", false]])(
@@ -269,6 +270,7 @@ it("names the folder they are for, and says when they were made for the whole pr
   await openSettings();
   expect(document.body.textContent).toContain("Свои настройки действуют только в папке /work/P.");
   cleanup();
+  forgetWhatIsKnown();
   kept["P"] = { isOwn: true, changes: { maxParallelWorkers: 7 } };
   bb.answers["projectSettingsGet"] = { ...answer("P"), isOfWholeProject: true };
   await openSettings();
@@ -313,6 +315,18 @@ it("a branch name typed for this project is not saved for all when the scope cha
   expect(callsOf("settingsUpdate")).toEqual([]);
 });
 
+it("a value of the common settings is not changed for every project when this one has its own by now", async () => {
+  await openSettings();
+  expect((await button("Для всех проектов")).getAttribute("aria-pressed")).toBe("true");
+  // Switched on in another window, and nothing was heard of it here.
+  kept["P"] = { isOwn: true, changes: { maxParallelWorkers: 6 } };
+  fireEvent.click(await button("Агентов одновременно: больше"));
+  await screen.findByText(/здесь уже включили свои настройки/);
+  expect((await button("Только здесь")).getAttribute("aria-pressed")).toBe("true");
+  expect(workers().textContent).toContain("6");
+  expect(screen.queryByText("Сохранено для всех проектов.")).toBeNull();
+});
+
 it("nothing can be changed while a failed reading leaves open whose settings these are", async () => {
   await openSettings();
   bb.answers["projectSettingsGet"] = () => { throw new Error("offline"); };
@@ -336,7 +350,7 @@ it("the same when it is the common settings that could not be read", async () =>
   fireEvent.click(await button("Загрузить ещё раз"));
   await waitFor(() => expect(workers().textContent).toContain("8"));
   fireEvent.click(await button("Агентов одновременно: больше"));
-  await waitFor(() => expect(callsOf("settingsUpdate")).toEqual([{ maxParallelWorkers: 9 }]));
+  await waitFor(() => expect(callsOf("settingsUpdate")).toEqual([{ maxParallelWorkers: 9, shownIn: place("P") }]));
 });
 
 it("does not claim that a value holds when the answer says that the common ones do", async () => {

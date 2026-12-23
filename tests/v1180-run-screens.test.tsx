@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { HandoffPipelinePanel } from "@/src/modules/execution-pool/ui";
 import { GraphOrchDirectiveCard, GraphThreadHeaderRow } from "@/src/modules/pm-room/ui";
 import { announce, bb, callsOf, later, pipeline, resetBb, slot, stageThread } from "./fixtures/app-sdk";
@@ -41,6 +41,20 @@ describe.each([["chat card", card], ["full panel", panel]])("a stopped run on th
     fireEvent.click(screen.getByRole("button", { name: "Да, закрыть" }));
     await screen.findByText("Работа закрыта.");
     expect(callsOf("handoffPauseOrResume")).toEqual([{ runId: "run", action: "close", seenUpdatedAt: 1 }]);
+  });
+
+  it("sends a yes for the state it was asked about, and not for a question that came since", async () => {
+    const waiting = (updatedAt: number, ownerNeed: string) => pipeline({ runId: "run", status: "awaiting_human", humanStopReason: "owner_input", ownerNeed, updatedAt });
+    bb.answers["handoffGetStatus"] = { pipeline: waiting(10, "Blue or green?"), stageThreads: [] };
+    bb.answers["handoffPauseOrResume"] = { ok: false, reasonCode: "run_moved_on", pipeline: waiting(20, "May the old prices go?") };
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Закрыть, больше не нужно" }));
+    bb.answers["handoffGetStatus"] = { pipeline: waiting(20, "May the old prices go?"), stageThreads: [] };
+    vi.setSystemTime(20_000);
+    await announce({ type: "handoff.pipeline.updated", runId: "run", projectId: "P" });
+    await screen.findByText("May the old prices go?");
+    fireEvent.click(screen.getByRole("button", { name: "Да, закрыть" }));
+    await waitFor(() => expect(callsOf("handoffPauseOrResume")).toMatchObject([{ action: "close", seenUpdatedAt: 10 }]));
   });
 
   it("says that checks would be left out before anybody agrees to it", async () => {

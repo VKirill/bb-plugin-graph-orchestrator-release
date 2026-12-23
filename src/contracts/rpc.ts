@@ -1,3 +1,4 @@
+import { workGetInputSchema, workGetOutputSchema } from "./work-schemas";
 import { listConnectedSectionsInputSchema, listConnectedSectionsOutputSchema } from "./section-schemas";
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
@@ -101,7 +102,7 @@ import {
   projectSettingsUpdateInputSchema,
   settingsGetInputSchema,
   settingsGetOutputSchema,
-  settingsUpdateInputSchema,
+  settingsUpdateCallSchema,
   settingsUpdateOutputSchema,
 } from "./pm-schemas";
 
@@ -159,6 +160,7 @@ export const handoffRpcEndpoints = {
 
 /** An agent starts a plan with its tool. The screens show it and offer what the owner may do with it. */
 export const bigPlanRpcEndpoints = {
+  workGet: { input: workGetInputSchema, output: workGetOutputSchema },
   bigPlanList: { input: bigPlanListInputSchema, output: bigPlanListOutputSchema },
   bigPlanGet: { input: bigPlanGetInputSchema, output: bigPlanGetOutputSchema },
   bigPlanChange: { input: bigPlanScreenChangeInputSchema, output: bigPlanAnswerSchema },
@@ -276,7 +278,7 @@ const memoryAndPmRpcEndpoints = {
     output: settingsGetOutputSchema,
   },
   settingsUpdate: {
-    input: settingsUpdateInputSchema,
+    input: settingsUpdateCallSchema,
     output: settingsUpdateOutputSchema,
   },
   modelsInUse: {

@@ -3,7 +3,7 @@ import type { BigPlan } from "@/src/contracts/big-plan-schemas";
 import type { HandoffPipelineRecord } from "@/src/contracts/handoff-schemas";
 import { bigPlanOfRun, isOpenPlan, needsOfOwner } from "@/src/modules/big-plan/ui";
 import { waitsForRelease } from "./run-controls";
-import { type EveryRun, isForgotten } from "./runs";
+import { isForgotten } from "./runs";
 
 export type Work = { plan: BigPlan; run?: undefined } | { run: HandoffPipelineRecord; plan?: undefined };
 
@@ -23,7 +23,7 @@ const endOf = ({ plan, run }: Work): number => (plan === undefined ? run.complet
  * The runs of a plan stand nowhere by themselves: when one of them asks something, the agent of the chat answers it first.
  * Only what it has finished is released by the owner, like any other work.
  */
-export function sortWork({ open, finished }: Pick<EveryRun, "open" | "finished">, plans: readonly BigPlan[], threadId: string | null, now: number): NowWork {
+export function sortWork({ open, finished }: { open: readonly HandoffPipelineRecord[]; finished: readonly HandoffPipelineRecord[] }, plans: readonly BigPlan[], threadId: string | null, now: number): NowWork {
   const loose = (runs: readonly HandoffPipelineRecord[]): HandoffPipelineRecord[] => runs.filter((run) => bigPlanOfRun(run, plans) === null);
   const forgotten = loose(open).filter((run) => isForgotten(run, now));
   const live = loose(open).filter((run) => !forgotten.includes(run));

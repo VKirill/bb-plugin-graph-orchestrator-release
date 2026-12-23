@@ -6,6 +6,28 @@ Format: `[version] — YYYY-MM-DD` · Every release MUST update this file and re
 
 ---
 
+## [1.24.0] — 2026-12-24
+
+### Why this release exists
+The owner opened the panel on his phone and looked at "Узнаём, что сейчас происходит…". He asked for measurements and was sure that more data travels than is needed. It was a hundred times more. See [ADR-036](docs/adr/ADR-036-screens-ask-for-little-and-keep-what-they-know.md), with the measurements before and after.
+
+### Changed
+- **The panel and its tabs are there at once.** What is known is shown with the first picture, and the latest is read behind it. On a phone with a slow network the panel opens in 26 ms instead of 799, and coming back takes 12 ms instead of 559.
+- **One small answer instead of ten.** Runs, plans and proposals come together and without the texts for agents. When nothing has changed, the answer is 79 bytes instead of 157 KB.
+- **A run at work no longer sends all of itself to every open window** with every step: under 400 bytes instead of 39 KB on average.
+- **Data is read while nobody waits for it,** when a chat is opened or a finger touches the icon.
+- **A release is tested on a clean Mac only** (`.test-bench.json`): for now the owner is the only user. 1.24.0 before its last repairs also passed on clean Linux and Windows.
+
+### Fixed
+- **A list that could not be read is named,** and is not taken for an empty one while the others are shown.
+- **An open screen no longer stays behind when the phone has slept or the connection was lost.** BB does not repeat what it said meanwhile, so the screens ask when they are seen again. Before, a panel left open could show a finished run as running for hours.
+- **A run is not closed over a question the owner has not seen,** and a value changed on the screen of a project does not reach every project when it has got its own settings in another window.
+- **A saved idea is in the list at once,** also when an agent has saved it.
+
+A second look by two other models found 16 weak places in what screens keep; 15 were real, all of them are repaired and each has a test.
+
+---
+
 ## [1.23.3] — 2026-12-23
 
 ### Why this release exists

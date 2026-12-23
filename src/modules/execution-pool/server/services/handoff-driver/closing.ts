@@ -310,8 +310,9 @@ export function createClosing(run: DriverParts): ClosingPart {
           pipeline: handoffRepo.getPipelineById(pipeline.pipelineId),
         };
       }
-      if (parsed.action === "close") return closeRun(pipeline);
       const stale = movedOn(pipeline, parsed.seenUpdatedAt);
+      // Closing cannot be undone, so a question the owner has not seen is shown first. A run at work changes all the time and can be closed at any.
+      if (parsed.action === "close") return (pipeline.status === "awaiting_human" ? stale : null) ?? closeRun(pipeline);
       if (stale !== null) return stale;
       return withAnswer(pipeline, parsed.answer, () => goOnAs(pipeline, parsed.action));
     });

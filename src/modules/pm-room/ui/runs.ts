@@ -1,73 +1,63 @@
 import { useCallback } from "react";
 import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
-import { ENDED_STATUSES, type HandoffPipelineRecord, type HandoffPipelineStatus } from "@/src/contracts/handoff-schemas";
+import type { HandoffPipelineRecord } from "@/src/contracts/handoff-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
+import type { Work } from "@/src/contracts/work-schemas";
 import { waitsForRelease } from "./run-controls";
+import { readAhead } from "./shelves";
 import { type TargetData, useTargetData } from "./target-data";
 
 type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
-
-/** What an owner may still act on, the waiting runs first. Every list of runs has this order. */
-const OPEN_STATUSES: readonly HandoffPipelineStatus[] = ["awaiting_human", "running", "paused"];
-const FINISHED_STATUSES: readonly HandoffPipelineStatus[] = ENDED_STATUSES;
-/** The most one call of the list returns. */
-const OPEN_PER_STATUS = 200;
-const FINISHED_PER_STATUS = 50;
-
-/** Asked by status: a list cut to the newest runs would lose an older one that still waits. */
-async function readRuns(
-  rpc: Rpc, statuses: readonly HandoffPipelineStatus[], limit: number, projectId: string | null,
-): Promise<HandoffPipelineRecord[][]> {
-  return Promise.all(statuses.map((status) =>
-    rpc.call("handoffListPipelines", { status, limit, ...(projectId === null ? {} : { projectId }) })));
-}
-
-async function readOpenRuns(rpc: Rpc, projectId: string | null): Promise<HandoffPipelineRecord[]> {
-  return (await readRuns(rpc, OPEN_STATUSES, OPEN_PER_STATUS, projectId)).flat();
-}
-
-/** Finished runs that the owner has not released yet. */
-async function readRunsToRelease(rpc: Rpc, projectId: string | null): Promise<HandoffPipelineRecord[]> {
-  return rpc.call("handoffListPipelines", { waitsForRelease: true, limit: OPEN_PER_STATUS, ...(projectId === null ? {} : { projectId }) });
-}
 
 const FORGOTTEN_AFTER_MS = 3 * 24 * 60 * 60_000;
 /** Stopped for days, so nobody waits for it either. It stays in reach without asking for attention. */
 export const isForgotten = (run: Pick<HandoffPipelineRecord, "status" | "updatedAt" | "pullRequest">, now: number): boolean =>
   (run.status === "awaiting_human" || run.status === "paused" || waitsForRelease(run)) && now - run.updatedAt > FORGOTTEN_AFTER_MS;
 
+const partsOf = (payload: unknown) => (payload ?? {}) as { type?: unknown; kind?: unknown; projectId?: unknown };
+
+/** Whether an event is about a proposal. */
+export function changesProposals(payload: unknown): boolean {
+  const { kind } = partsOf(payload);
+  return kind === "brief-updated" || kind === "g1-approved";
+}
+
 /** Whether an event may have changed a list of runs or of proposals. */
 export function changesWork(payload: unknown): boolean {
-  const { type, kind } = (payload ?? {}) as { type?: unknown; kind?: unknown };
-  return (typeof type === "string" && type.startsWith("handoff.")) || kind === "brief-updated" || kind === "g1-approved";
+  const { type } = partsOf(payload);
+  return (typeof type === "string" && type.startsWith("handoff.")) || changesProposals(payload);
 }
 
-export interface EveryRun {
-  open: HandoffPipelineRecord[];
-  /** The latest first. */
-  finished: HandoffPipelineRecord[];
-  /** There are finished runs that are not in the list. */
-  isCut: boolean;
+type Known = Work & { version: string };
+const WORK_FAILED = "Не удалось загрузить список работ";
+const PART_FAILED: Record<Work["unread"][number]["what"], string> = {
+  runs: WORK_FAILED, plans: "Не удалось загрузить большие планы", proposals: "Не удалось загрузить предложения",
+};
+
+async function readWork(rpc: Rpc, projectId: string | null, last: Known | null): Promise<Known> {
+  const { version, work } = await rpc.call("workGet", { projectId, ...(last === null ? {} : { known: last.version }) });
+  if (work !== null) return { version, ...work };
+  if (last === null) throw new Error("The list is missing in the answer");
+  return last;
 }
 
-/** Of one project, or of all of them. */
-export function useEveryRun(projectId: string | null = null): TargetData<EveryRun> {
+/**
+ * All work of one project, or of all of them (null): runs, big plans and proposals. Undefined where no project is chosen. One request for every list on the screens,
+ * and an answer of a few bytes when nothing has changed.
+ */
+export function useWork(projectId: string | null | undefined): TargetData<Known> {
   const rpc = useRpc<typeof rpcContract>();
-  const reading = useTargetData<EveryRun>(projectId ?? "every run", async () => {
-    const [open, finished, toRelease] = await Promise.all([
-      readOpenRuns(rpc, projectId), readRuns(rpc, FINISHED_STATUSES, FINISHED_PER_STATUS, projectId), readRunsToRelease(rpc, projectId),
-    ]);
-    // One that waits for its release may be older than the latest ones.
-    const every = new Map([...toRelease, ...finished.flat()].map((run) => [run.runId, run]));
-    return {
-      open,
-      finished: [...every.values()].sort((left, right) => (right.completedAt ?? right.updatedAt) - (left.completedAt ?? left.updatedAt)),
-      isCut: finished.some((list) => list.length === FINISHED_PER_STATUS),
-    };
-  }, "Не удалось загрузить список работ");
-  const { refresh } = reading;
+  const reading = useTargetData<Known>("work", projectId === undefined ? null : projectId ?? "", (last) => readWork(rpc, projectId ?? null, last), WORK_FAILED);
+  const { hear } = reading;
   useRealtime("graph-orchestrator", useCallback((payload: unknown) => {
-    if (changesWork(payload)) void refresh();
-  }, [refresh]));
-  return reading;
+    const { projectId: changed } = partsOf(payload);
+    if (typeof projectId === "string" && typeof changed === "string" && changed !== projectId) return;
+    if (changesWork(payload) || partsOf(payload).type === "big-plan.updated") hear(payload);
+  }, [hear, projectId]));
+  const { data, error } = reading;
+  const problems = error !== "" ? [error] : (data?.unread ?? []).map(({ what, why }) => PART_FAILED[what] + ": " + why);
+  return { ...reading, error: problems.join(" ") };
 }
+
+/** What the panel and the page of the plugin show first. Read while nobody waits for it, so it is there when they are. */
+export const readWorkAhead = (rpc: Rpc, projectId: string | null): void => readAhead<Known>("work", projectId ?? "", (last) => readWork(rpc, projectId, last), WORK_FAILED);

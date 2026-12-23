@@ -5,6 +5,7 @@ import type { rpcContract } from "@/src/contracts/rpc";
 import { isShelfOfProjects } from "../models/project-folder";
 import { keyOfTarget, placeOfTarget, type ScreenTarget } from "./composer-target";
 import { PROJECT_AUDIT_PROMPT, PROJECT_CONNECT_PROMPT } from "../models/ready-requests";
+import { readAhead } from "./shelves";
 import { type TargetData, useTargetData } from "./target-data";
 
 /**
@@ -46,17 +47,22 @@ function connectionOf(target: ScreenTarget | null, reading: TargetData<PmGetProj
   return reading.error !== "" && !reading.loading ? "unknown" : "checking";
 }
 
+const PASSPORT_FAILED = "Не удалось загрузить паспорт проекта";
+
+type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
+
+/** Read when a chat is opened, so it is there when a screen is. */
+export const readPassportAhead = (rpc: Rpc, target: ScreenTarget): void =>
+  readAhead("passport", keyOfTarget(target)!, () => rpc.call("pmGetProjectPassport", placeOfTarget(target)), PASSPORT_FAILED);
+
 export function useProjectPassport(target: ScreenTarget | null): ProjectPassport {
   const rpc = useRpc<typeof rpcContract>();
-  const reading = useTargetData(
-    keyOfTarget(target),
-    () => rpc.call("pmGetProjectPassport", placeOfTarget(target!)),
-    "Не удалось загрузить паспорт проекта",
-  );
-  const { refresh } = reading;
+  const reading = useTargetData("passport", keyOfTarget(target), () => rpc.call("pmGetProjectPassport", placeOfTarget(target!)), PASSPORT_FAILED);
+  const { hear } = reading;
   useRealtime("graph-orchestrator", useCallback((payload: unknown) => {
-    const kind = (payload as { kind?: unknown } | null)?.kind;
-    if (kind === "project-onboarded" || kind === "wiki-synced" || kind === "setup-step-changed" || kind === "project-card-changed") void refresh();
-  }, [refresh]));
+    const { kind, type } = (payload ?? {}) as { kind?: unknown; type?: unknown };
+    // The costly places of a project stand in its settings.
+    if (type === "settings.updated" || kind === "project-onboarded" || kind === "wiki-synced" || kind === "setup-step-changed" || kind === "project-card-changed" || kind === "project-read-again") hear(payload);
+  }, [hear]));
   return { ...reading, connection: connectionOf(target, reading), problem: unreadProject(reading.data?.problem) };
 }

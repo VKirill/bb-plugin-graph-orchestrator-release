@@ -350,16 +350,16 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
 
   const [expandedStages, setExpandedStages] = useState<Record<string, boolean>>({});
   const targetKey = runId === undefined && briefId === undefined ? null : JSON.stringify([runId, briefId]);
-  const reading = useTargetData(targetKey, () => readCard(rpc, runId, briefId), "Не удалось узнать состояние работы");
-  const { refresh, loading, error: readingError } = reading;
+  const reading = useTargetData("card in a chat", targetKey, () => readCard(rpc, runId, briefId), "Не удалось узнать состояние работы");
+  const { refresh, hear, loading, error: readingError } = reading;
   const action = useAction(targetKey, "Не удалось выполнить действие");
   const press = useRunControl(action, refresh);
 
   const handleRealtime = useCallback((payload: unknown) => {
     if (isRelevantRealtimeEvent(payload, runId, briefId)) {
-      void refresh();
+      hear(payload);
     }
-  }, [briefId, refresh, runId]);
+  }, [briefId, hear, runId]);
   useRealtime("graph-orchestrator", handleRealtime);
 
   if (!parsedAttributes.success || (runId === undefined && briefId === undefined)) {

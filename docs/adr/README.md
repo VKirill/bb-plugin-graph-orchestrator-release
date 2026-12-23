@@ -44,3 +44,4 @@ Every architectural decision in `bb-plugin-graph-orchestrator` is recorded here 
 | [ADR-033](ADR-033-models-nobody-chose.md) | Accepted | Models Nobody Chose Are Picked by the Program | Wish of the owner, a clean BB 0.52.0 without a signed-in provider, 2026-12-23 |
 | [ADR-034](ADR-034-the-card-says-who-a-rule-comes-from.md) | Accepted | The Card of a Project Says Who a Rule Comes From | A ban nobody had asked for in six files of SelfyStudio, wish of the owner, 2026-12-23 |
 | [ADR-035](ADR-035-a-switch-reaches-the-agent.md) | Accepted | A Switch in a Chat Reaches Its Agent With the Next Message | Trial of the setup by a real agent, code of stock BB 0.52.0, 2026-12-23 |
+| [ADR-036](ADR-036-screens-ask-for-little-and-keep-what-they-know.md) | Accepted | Screens Ask for Little and Keep What They Know | Picture of the owner's phone, measurements in a real browser on a copy of the live data, 2026-12-23 |

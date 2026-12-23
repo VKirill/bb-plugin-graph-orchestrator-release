@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
-  asDraft, asParts, PmComposerControls, PmWorldModelTab, PROJECT_ALIGN_PROMPT, PROJECT_AUDIT_PROMPT, PROJECT_CONNECT_PROMPT, ThreadRightSidebarPanel,
+  asDraft, asParts, forgetWhatIsKnown, PmComposerControls, PmWorldModelTab, PROJECT_ALIGN_PROMPT, PROJECT_AUDIT_PROMPT, PROJECT_CONNECT_PROMPT, ThreadRightSidebarPanel,
 } from "@/src/modules/pm-room/ui";
 import { bb, brief, callsOf, composerOf, passport, resetBb, slot, unfold } from "./fixtures/app-sdk";
 
@@ -134,6 +134,7 @@ it.each([["project page", async () => { render(<PmWorldModelTab />); }], ["side 
     await screen.findByText(/Общие для всей программы, частью которой является эта папка/);
     expect(document.body.textContent).toContain("Они записаны в папке /work.");
     cleanup();
+    forgetWhatIsKnown();
     bb.answers["pmGetProjectPassport"] = passport("P");
     await open();
     await screen.findByText("/work/P");
@@ -194,6 +195,7 @@ it("says what is missing, and nothing about what nobody has looked at", async ()
   expect((await card()).textContent).toContain("Как разложен кодПока не описано.");
   expect(screen.queryByRole("button", { name: "Привести код к этой схеме" })).toBeNull();
   view.unmount();
+  forgetWhatIsKnown();
   bb.answers["pmGetProjectPassport"] = passport("P");
   render(<PmWorldModelTab />);
   await screen.findByText(/^Пока не написано, что это за проект/);
@@ -209,10 +211,10 @@ it("without a project it lists the proposals of all, and a chosen one is asked a
   expect(callsOf("pmGetProjectPassport")).toEqual([]);
   fireEvent.change(screen.getByLabelText("Проект"), { target: { value: "Q" } });
   await screen.findByRole("button", { name: "Проверить настройку" });
-  expect(callsOf("pmListDiscoveryBriefs").at(-1)).toEqual({ status: "awaiting_approval", projectId: "Q" });
+  expect(callsOf("workGet").at(-1)).toEqual({ projectId: "Q" });
   fireEvent.change(screen.getByLabelText("Проект"), { target: { value: "" } });
   await act(async () => undefined);
-  expect(callsOf("pmListDiscoveryBriefs").at(-1)).toEqual({ status: "awaiting_approval" });
+  expect(callsOf("workGet")[0]).toEqual({ projectId: null });
 });
 
 it.each([

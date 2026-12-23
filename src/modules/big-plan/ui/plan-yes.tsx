@@ -9,7 +9,7 @@ import type { PlanNeedProps } from "./plan-view";
 /** How the work of a plan is delivered was settled when its last run began, and only that run knows it. */
 function useDeliveryOf(plan: BigPlan, runId: string | null) {
   const rpc = useRpc<typeof rpcContract>();
-  return useTargetData<DeliveryWords>(runId, async () => {
+  return useTargetData<DeliveryWords>("yes of a plan", runId, async () => {
     const { pipeline } = await rpc.call("handoffGetStatus", { runId: runId! });
     const delivery = pipeline !== null && belongsToPlan(plan, pipeline) ? pipeline.runWorkspace?.delivery : null;
     if (delivery?.ofPlan !== "whole") throw new Error("последней работы этого плана не видно");

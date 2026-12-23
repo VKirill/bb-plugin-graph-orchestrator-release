@@ -105,6 +105,8 @@ export interface SettingsService {
   getSettingsWithEnvStatus(signal?: AbortSignal): Promise<SettingsGetOutput>;
   /** Takes only what is to change. */
   updateSettings(changes: SettingsUpdateInput): Promise<OrchestratorSettings>;
+  /** The same from the screen of a section that showed the common ones. Null when it has its own by now: nothing is changed then. */
+  updateSettingsShownIn(section: SectionOrProject, changes: SettingsUpdateInput): Promise<OrchestratorSettings | null>;
   getComposerPrefs(threadId: string | null): Promise<ComposerPrefs>;
   /** The settings that hold for a chat right now, null when nothing is known about it. Reads only what is in memory. */
   resolveComposerPrefs(request: ResolveComposerPrefsRequest): ComposerPrefs | null;
@@ -342,6 +344,10 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
     return oneAfterAnother(() => applyChanges(changes));
   }
 
+  function updateSettingsShownIn(section: SectionOrProject, changes: SettingsUpdateInput): Promise<OrchestratorSettings | null> {
+    return oneAfterAnother(async () => ((await getProjectSettings(section)).isOwn ? null : applyChanges(changes)));
+  }
+
   async function applyChanges(changes: SettingsUpdateInput): Promise<OrchestratorSettings> {
     const current = await getCommonSettings();
     const validated = orchestratorSettingsSchema.parse(withChanges(current, settingsUpdateInputSchema.parse(changes)));
@@ -451,6 +457,7 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
     languagesOfChat,
     getSettingsWithEnvStatus,
     updateSettings,
+    updateSettingsShownIn,
     getComposerPrefs,
     resolveComposerPrefs,
     setComposerPrefs,

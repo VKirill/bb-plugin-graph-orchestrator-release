@@ -581,6 +581,6 @@ it("an agent starts a plan for its own chat and gets it back in short; a strange
   expect(answer.plan.parts[0]).not.toHaveProperty("task");
   await env.clock.now;
   expect(env.clock.now).toBeGreaterThan(HOUR);
-  const { bigPlanChange } = createBigPlanRpcHandlers(env.service);
+  const { bigPlanChange } = createBigPlanRpcHandlers(env.service, null as never);
   expect(await bigPlanChange({ planId: "shop-1", action: "close" }, { experimental_caller: { kind: "plugin" } } as never)).toMatchObject({ ok: false, reasonCode: "operator_caller_forbidden" });
 });

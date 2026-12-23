@@ -1,10 +1,11 @@
-import { useCallback, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   experimental_useActiveComposer,
   experimental_useAppPanel,
   experimental_useThread,
   useBbContext,
   useComposer,
+  useRpc,
 } from "@get-bb/plugin-sdk/app";
 import type {
   ExperimentalPanelController,
@@ -13,6 +14,7 @@ import type {
   PluginComposerApi,
   PluginNewThreadPanelProps,
 } from "@get-bb/plugin-sdk/app";
+import type { rpcContract } from "@/src/contracts/rpc";
 import { composerBelongsTo, keyOfTarget, targetOfScreen } from "./composer-target";
 import { MorningDigest, Playbooks } from "./panel-extras";
 import { NowTab } from "./panel-now";
@@ -20,6 +22,7 @@ import { Fold } from "./panel-parts";
 import { ProjectTab } from "./panel-project";
 import { newOnCard } from "./project-card-words";
 import { useProjectPassport } from "./project-passport";
+import { readSettingsAhead } from "./settings-store";
 import { SettingsTab } from "./settings-tab";
 import { TabBar } from "./tab-bar";
 import { useAction } from "./target-data";
@@ -65,6 +68,8 @@ function useComposerOfScreen(screen: { projectId: string | null; threadId: strin
   return [own, active].find((composer) => composerBelongsTo(screen, composer)) ?? null;
 }
 
+const AFTER_THE_FIRST_TAB_MS = 300;
+
 function GraphOrchestratorSidebarView(props: {
   projectId: string | null;
   threadId: string | null;
@@ -77,6 +82,14 @@ function GraphOrchestratorSidebarView(props: {
   const composer = useComposerOfScreen(props);
   const target = targetOfScreen(props, composer);
   const passport = useProjectPassport(target);
+  const rpc = useRpc<typeof rpcContract>();
+  const settingsKey = keyOfTarget(target);
+  const latest = useRef(target);
+  latest.current = target;
+  useEffect(() => {
+    const timer = setTimeout(() => readSettingsAhead(rpc, latest.current), AFTER_THE_FIRST_TAB_MS);
+    return () => clearTimeout(timer);
+  }, [rpc, settingsKey]);
   const panel = useOptionalAppPanel();
   const prompt = useAction(keyOfTarget(target), "Не удалось написать в чат");
 

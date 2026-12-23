@@ -61,6 +61,18 @@ describe("settings of a section", () => {
     expect(await settings.updateProjectSettings({ section: cakes, reset: true })).toMatchObject({ isOwn: true, changes: {} });
   });
 
+  it("keep a change that was meant for what holds there from reaching every project", async () => {
+    const { settings } = hub();
+    expect(await settings.updateSettingsShownIn(cakes, { maxParallelWorkers: 5 })).toMatchObject({ maxParallelWorkers: 5 });
+    await settings.updateProjectSettings({ section: cakes, isOwn: true });
+    expect(await settings.updateSettingsShownIn(cakes, { maxParallelWorkers: 9 })).toBeNull();
+    // A switch that is on its way already counts too.
+    const switching = settings.updateProjectSettings({ section: tents, isOwn: true });
+    expect(await settings.updateSettingsShownIn(tents, { maxParallelWorkers: 9 })).toBeNull();
+    await switching;
+    expect((await settings.getSettings(wholeProject())).maxParallelWorkers).toBe(5);
+  });
+
   it("do not take what belongs to the owner or the machine, and one unreadable value costs only itself", async () => {
     const { settings, kv } = hub();
     await expect(settings.updateProjectSettings({ section: cakes, changes: { nightlyDistillerEnabled: false } as never })).rejects.toThrow();

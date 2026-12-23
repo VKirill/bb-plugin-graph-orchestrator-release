@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-graph-orchestrator",
-  "version": "1.23.3",
+  "version": "1.24.0",
   "type": "module",
   "description": "BB plugin: agree with one agent on a task or a whole product, and it is planned, built, checked by another model and delivered.",
   "keywords": [

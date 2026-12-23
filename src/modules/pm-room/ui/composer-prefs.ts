@@ -2,7 +2,7 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import type { ComposerPrefs } from "@/src/contracts/pm-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
-import { describeFailure } from "./target-data";
+import { describeFailure, whenNewsMayBeMissing } from "./shelves";
 
 /** Shown while nothing is known; `known` says that it is only that. */
 const DEFAULT_PREFS: ComposerPrefs = {
@@ -89,15 +89,17 @@ export function useComposerPrefs(threadId: string | null): ComposerPrefsState {
   const key = threadId ?? "__new-thread__";
   const { confirmed, pending, reading, error } = useSyncExternalStore(subscribe, () => prefsOf(key));
 
+  const read = useCallback(() => { void readPrefs(key, () => rpc.call("pmGetComposerPrefs", { threadId })); }, [key, rpc, threadId]);
   useEffect(() => {
-    void readPrefs(key, () => rpc.call("pmGetComposerPrefs", { threadId }));
-  }, [key, rpc, threadId]);
+    read();
+    return whenNewsMayBeMissing(read);
+  }, [read]);
 
   // A request that needs the orchestrator switches it on by itself, and the icon has to say so.
   useRealtime("graph-orchestrator", useCallback((payload: unknown) => {
     const { type, threadId: changed } = payload as { type?: unknown; threadId?: unknown } ?? {};
-    if (type === "composer-prefs.updated" && changed === threadId) void readPrefs(key, () => rpc.call("pmGetComposerPrefs", { threadId }));
-  }, [key, rpc, threadId]));
+    if (type === "composer-prefs.updated" && changed === threadId) read();
+  }, [read, threadId]));
 
   const updatePrefs = useCallback((patch: (current: ComposerPrefs) => Partial<ComposerPrefs>) => {
     const { confirmed: saved, pending: unsaved } = prefsOf(key);

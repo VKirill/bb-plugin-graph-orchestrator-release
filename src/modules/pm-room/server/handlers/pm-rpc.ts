@@ -13,6 +13,7 @@ import type {
 import type { RpcContract } from "@/src/contracts/rpc";
 import { extractVkCaller, requireOperator } from "@/src/modules/core-bridge";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
+import { createPassportForScreens } from "../services/passport-for-screens";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
 import type { ModelChoiceService } from "../services/model-choice-service";
 import type { PmRoomService } from "../services/pm-room-service";
@@ -80,6 +81,11 @@ export function createPmRpcHandlers(options: PmRpcHandlerOptions): PmRpcHandlers
   const settingsService = options.settingsService;
   const modelChoiceService = options.modelChoiceService;
   const coreBridgeService = options.coreBridgeService;
+  const passportForScreens = createPassportForScreens({
+    read: (input, signal) => pmRoomService.getProjectPassport({ ...input, ...(signal === undefined ? {} : { signal }) }),
+    tellScreens: (event) => coreBridgeService.publishRealtime("graph-orchestrator", event), nowFn: () => Date.now(),
+  });
+  coreBridgeService.onPublished((payload) => passportForScreens.hear(payload));
 
   const handlers: PmRpcHandlers = {
     async pmGetWorldModel(input, ctx) {
@@ -111,7 +117,7 @@ export function createPmRpcHandlers(options: PmRpcHandlerOptions): PmRpcHandlers
           caller,
           projectId: input.projectId,
         });
-        return await pmRoomService.getProjectPassport({ ...input, signal: operationSignal(ctx) });
+        return await passportForScreens.get(input, operationSignal(ctx));
       } catch (error) {
         logger.error("rpc", "RPC pmGetProjectPassport failed", {
           caller,
@@ -362,12 +368,13 @@ export function createPmRpcHandlers(options: PmRpcHandlerOptions): PmRpcHandlers
       return settingsService.updateProjectSettings(input);
     },
 
-    async settingsUpdate(input, ctx) {
+    async settingsUpdate({ shownIn, ...changes }, ctx) {
       const caller = extractVkCaller(ctx);
       const endOp = coreBridgeService.beginOperation("rpc:pm:settingsUpdate");
       try {
         logger.debug("rpc", "RPC settingsUpdate called", { caller });
-        return await settingsService.updateSettings(input);
+        return shownIn === undefined ? await settingsService.updateSettings(changes)
+          : await settingsService.updateSettingsShownIn(shownIn, changes) ?? { ok: false, reasonCode: "own_settings_hold" };
       } catch (error) {
         logger.error("rpc", "RPC settingsUpdate failed", {
           caller,

@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import type { HandoffPipelineRecord } from "@/src/contracts/handoff-schemas";
-import { bigPlanOfRun, PlansOnPage, useEveryBigPlan } from "@/src/modules/big-plan/ui";
+import { bigPlanOfRun, PlansOnPage } from "@/src/modules/big-plan/ui";
 import { HandoffPipelinePanel } from "@/src/modules/execution-pool/ui";
 import { SleepDistillerTab, WikiGraphTab } from "@/src/modules/memory-hub/ui";
 import { type MainPagePlace, MAIN_PAGE, placeInMainPage, subPathOf } from "./main-page-links";
@@ -10,7 +10,7 @@ import { PmWorldModelTab } from "./pm-world-model-tab";
 import { type KnownProject, projectName, useKnownProjects } from "./projects";
 import { STAGE_WORDS, stateWordsOf } from "./run-words";
 import { waitsForRelease } from "./run-controls";
-import { isForgotten, useEveryRun } from "./runs";
+import { isForgotten, useWork } from "./runs";
 import { type Tab, TabBar } from "./tab-bar";
 
 const TABS: readonly Tab<MainPagePlace["tab"]>[] = [
@@ -58,14 +58,11 @@ function RunRows(props: {
 }
 
 function RunsTab({ chosen, onOpen }: { chosen: string | null; onOpen(place: MainPagePlace): void }): React.JSX.Element {
-  const reading = useEveryRun();
-  const everyPlan = useEveryBigPlan();
+  const { data, error, loading, refresh } = useWork(null);
   const projects = useKnownProjects();
   const [showsAll, setShowsAll] = useState(false);
-  // Until the plans are known nobody can say which runs are theirs, and a run that jumps to another place is hard to follow.
-  const isLoading = (reading.data === null && reading.loading) || (everyPlan.data === null && everyPlan.loading);
-  const plans = everyPlan.data ?? [];
-  const every = isLoading || reading.data === null ? { open: [], finished: [], isCut: false } : reading.data;
+  const isLoading = data === null && loading;
+  const { plans, unread, ...every } = data ?? { open: [], finished: [], plans: [], isCut: false, unread: [] };
   const isLoose = (run: HandoffPipelineRecord): boolean => bigPlanOfRun(run, plans) === null;
   const { isCut } = every;
   const unfinished = every.open.filter(isLoose);
@@ -78,7 +75,7 @@ function RunsTab({ chosen, onOpen }: { chosen: string | null; onOpen(place: Main
   const ended = every.finished.filter((run) => isLoose(run) && isEnded(run));
   const shown = showsAll ? ended : ended.slice(0, FINISHED_SHOWN);
   const group = { projects, chosen, onChoose: (runId: string) => onOpen({ tab: "runs", runId }) };
-  const isEmpty = !isLoading && reading.data !== null && plans.length + unfinished.length + every.finished.length === 0;
+  const isEmpty = data !== null && unread.length === 0 && plans.length + unfinished.length + every.finished.length === 0;
   const detail = useRef<HTMLDivElement>(null);
   useEffect(() => {
     // List and run scroll together, so a run chosen far down the list would open with its beginning out of sight.
@@ -89,12 +86,12 @@ function RunsTab({ chosen, onOpen }: { chosen: string | null; onOpen(place: Main
   return (
     <div className={chosen === null ? "go-runs" : "go-runs go-runs-chosen"}>
       <div className="go-runs-list">
-        {[everyPlan, reading].filter(({ error }) => error !== "").map(({ error, loading, refresh }) => (
-          <div key={error} className="go-error" role="alert">
+        {error === "" ? null : (
+          <div className="go-error" role="alert">
             {error}{" "}
             <button type="button" className="go-btn" disabled={loading} onClick={() => void refresh()}>Загрузить ещё раз</button>
           </div>
-        ))}
+        )}
         {isLoading ? <p className="go-loading">Загружаем работы…</p> : null}
         {isEmpty ? (
           <div className="go-card">
@@ -108,7 +105,7 @@ function RunsTab({ chosen, onOpen }: { chosen: string | null; onOpen(place: Main
         ) : null}
         {isLoading ? null : (
           <PlansOnPage
-            plans={plans} refresh={everyPlan.refresh} nameOfProject={(projectId) => projectName(projects, projectId)}
+            plans={plans} refresh={refresh} nameOfProject={(projectId) => projectName(projects, projectId)}
             runsOf={(plan) => {
               const runs = [...every.open, ...every.finished.filter(isEnded)].filter((run) => bigPlanOfRun(run, plans) === plan);
               return { count: runs.length, holdsChosen: runs.some(({ runId }) => runId === chosen), rows: <RunRows {...group} title={null} runs={runs} /> };

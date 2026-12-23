@@ -35,21 +35,22 @@ interface Changes {
   refused: { at: string; why: string } | null;
 }
 
-function useCardChanges(place: { projectId: string; workspaceRoot: string; hostId: string }, stored: (card: ProjectCard) => void, readAgain: () => Promise<void>): Changes {
+function useCardChanges(place: { projectId: string; workspaceRoot: string; hostId: string }, { passport, reading }: Pick<AboutProjectProps, "passport" | "reading">): Changes {
   const rpc = useRpc<typeof rpcContract>();
   const action = useAction("card", "Не удалось сохранить");
   const [at, setAt] = useState("");
   const send: Send = (about, change, done) => {
     setAt(about);
     void action.run(about, async () => {
-      const answer = await rpc.call("pmChangeProjectCard", { ...place, change });
+      const answer = await reading.write(
+        () => rpc.call("pmChangeProjectCard", { ...place, change }), (reply) => (reply.ok ? { ...passport, card: reply.card } : null),
+      );
       if (!answer.ok) {
         // The card on the screen is an old one then.
-        if (answer.reasonCode === "not_on_the_card") void readAgain();
+        if (answer.reasonCode === "not_on_the_card") void reading.refresh();
         return { ok: false, error: CARD_REFUSALS[answer.reasonCode] };
       }
       done?.();
-      stored(answer.card);
       return { ok: true, notice: "" };
     });
   };
@@ -230,7 +231,7 @@ function Card({ passport, card, place, reading, onAsk, buttonClass, mainButtonCl
   const key = JSON.stringify(place);
   const draft = cardDrafts.useDraft(key);
   const put = (part: Partial<CardDraft>): void => cardDrafts.keep(key, { ...cardDrafts.of(key), ...part });
-  const changes = useCardChanges(place, (stored) => reading.put({ ...passport, card: stored }), reading.refresh);
+  const changes = useCardChanges(place, { passport, reading });
   const { isBusy, send, refused } = changes;
   const { link: newLink, rule: newRule } = draft;
   const [left, setLeft] = useState<readonly LeftInFiles[]>([]);
@@ -344,7 +345,7 @@ function Card({ passport, card, place, reading, onAsk, buttonClass, mainButtonCl
 
 interface AboutProjectProps extends Looks {
   passport: PmGetProjectPassportOutput;
-  reading: Pick<ProjectPassport, "put" | "refresh">;
+  reading: Pick<ProjectPassport, "write" | "refresh">;
   /** Writes a request into the chat. Null where there is none to write into. */
   onAsk: ((prompt: string, options?: { autoSubmit?: boolean }) => void) | null;
   /** What else is known about the project, below its card. */

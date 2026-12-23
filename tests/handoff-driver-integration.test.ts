@@ -507,6 +507,8 @@ describe("handoff driver SQLite, RPC, and tool integration", () => {
       state = statusFor(env, "run-handoff-waves");
       expect(state.pipeline).toMatchObject({ stage: "done", status: "completed" });
       expect(env.sentNotices.length).toBeGreaterThan(0);
+      // Every open window of BB gets every event, a phone too. It names what changed; the screens ask for the rest.
+      for (const { payload } of env.host.harness.inspection.realtimeSignals) expect(JSON.stringify(payload).length).toBeLessThan(400);
       expect(env.host.harness.inspection.realtimeSignals.some(signal =>
         signal.channel === "graph-orchestrator" &&
         typeof signal.payload === "object" &&

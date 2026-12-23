@@ -1,11 +1,12 @@
 import { cardFrom } from "@/src/modules/pm-room/server";
-import { type ComponentType, createElement, useEffect } from "react";
+import { type ComponentType, createElement, useEffect, useSyncExternalStore } from "react";
 import { act, fireEvent, screen } from "@testing-library/react";
 import { vi } from "vitest";
 import type { BigPlan, PlanPart } from "@/src/contracts/big-plan-schemas";
 import type { HandoffPipelineRecord, HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
 import type { DiscoveryBriefRecord, GitDeliverySettings, PmGetProjectPassportOutput } from "@/src/contracts/pm-schemas";
 import { gitDeliverySettingsSchema } from "@/src/contracts/pm-schemas";
+import type { Work, WorkGetOutput } from "@/src/contracts/work-schemas";
 
 /**
  * BB's side of a screen. Use it with
@@ -13,6 +14,10 @@ import { gitDeliverySettingsSchema } from "@/src/contracts/pm-schemas";
  */
 type Answer = unknown | ((input: never) => unknown);
 const listeners = new Set<(payload: unknown) => void>();
+/** Taken before a test replaces the clock. */
+const afterWhatIsPlanned = setImmediate;
+/** Taken before a test loads the page anew: the screens it imported stay with these. */
+const screensUnderTest = import("@/src/modules/pm-room/ui/shelves");
 
 export const bb = {
   answers: {} as Record<string, Answer>,
@@ -24,6 +29,8 @@ export const bb = {
   /** The field of the surface itself, and the one that has the caret. */
   composer: null as FakeComposer | null,
   activeComposer: null as FakeComposer | null,
+  /** Whether the events of the hub arrive. Changed with `setConnection`. */
+  connection: "connected" as "connected" | "connecting" | "reconnecting",
   providers: [] as { id: string }[],
   projects: [] as { id: string; name: string }[],
   /** The files the screens lead to. */
@@ -42,6 +49,7 @@ export function resetBb(): void {
   bb.threadStatus = "ready";
   bb.composer = null;
   bb.activeComposer = null;
+  bb.connection = "connected";
   bb.providers = [];
   bb.projects = [];
   bb.fileLinks = [];
@@ -65,7 +73,19 @@ export const callsOf = (method: string) => bb.calls.filter((call) => call.method
 
 /** Tells every screen that something changed, as the hub does. */
 export const announce = (payload: unknown): Promise<void> =>
-  act(async () => { for (const listener of [...listeners]) listener(payload); });
+  act(async () => {
+    for (const listener of [...listeners]) listener(payload);
+    // The screens gather news for a moment. No test has to wait for it.
+    (await screensUnderTest).readNewsNow();
+    await new Promise<void>((resolve) => { afterWhatIsPlanned(() => resolve()); });
+  });
+
+const onConnection = new Set<() => void>();
+export const setConnection = (state: typeof bb.connection): Promise<void> =>
+  act(async () => {
+    bb.connection = state;
+    for (const listener of [...onConnection]) listener();
+  });
 
 /** Opens a line of the panel as a press on it does. What is inside is built only then. */
 export function unfold(title: string): void {
@@ -91,12 +111,39 @@ export function composerOf(threadId: string | null, projectId: string, extra: Re
   };
 }
 
+const answerTo = async (method: string, input: Record<string, unknown>): Promise<unknown> => {
+  const answer = bb.answers[method];
+  if (answer === undefined) throw new Error("nobody answers " + method);
+  return typeof answer === "function" ? (answer as (given: unknown) => unknown)(input) : answer;
+};
+
+/** The hub puts one answer together from the runs, plans and proposals a test has given. Its own rules are tested with it. */
+async function workGet({ projectId, known }: { projectId: string | null; known?: string }): Promise<WorkGetOutput> {
+  const of = projectId === null ? {} : { projectId };
+  const runs = async (input: object): Promise<HandoffPipelineRecord[]> => await answerTo("handoffListPipelines", { ...input, ...of }) as HandoffPipelineRecord[];
+  const statuses = ["awaiting_human", "running", "paused", "completed", "failed", "closed"];
+  const unread: Work["unread"] = [];
+  const part = async <T,>(what: Work["unread"][number]["what"], read: Promise<T>, none: T): Promise<T> => read.catch((error: Error) => {
+    unread.push({ what, why: error.message });
+    return none;
+  });
+  const [byStatus, toRelease, plans, proposals] = await Promise.all([
+    part("runs", Promise.all(statuses.map((status) => runs({ status, limit: ["awaiting_human", "running", "paused"].includes(status) ? 200 : 50 }))), []), runs({ waitsForRelease: true, limit: 200 }).catch(() => []),
+    part("plans", answerTo("bigPlanList", of) as Promise<BigPlan[]>, []), part("proposals", answerTo("pmListDiscoveryBriefs", { status: "awaiting_approval", ...of }) as Promise<DiscoveryBriefRecord[]>, []),
+  ]);
+  const finished = new Map([...toRelease, ...byStatus.slice(3).flat()].map((run) => [run.runId, run]));
+  const work = {
+    open: byStatus.slice(0, 3).flat(), isCut: byStatus.slice(3).some((list) => list.length === 50), plans, proposals, unread,
+    finished: [...finished.values()].sort((left, right) => (right.completedAt ?? right.updatedAt) - (left.completedAt ?? left.updatedAt)),
+  };
+  const version = JSON.stringify(work);
+  return { version, work: version === known ? null : work };
+}
+
 const rpc = {
   call: async (method: string, input: Record<string, unknown>) => {
     bb.calls.push({ method, input });
-    const answer = bb.answers[method];
-    if (answer === undefined) throw new Error("nobody answers " + method);
-    return typeof answer === "function" ? (answer as (given: unknown) => unknown)(input) : answer;
+    return method === "workGet" && bb.answers[method] === undefined ? workGet(input as never) : answerTo(method, input);
   },
 };
 
@@ -124,6 +171,8 @@ export const appSdk = {
   }),
   useRealtime: (_channel: string, listener: (payload: unknown) => void) =>
     useEffect(() => { listeners.add(listener); return () => { listeners.delete(listener); }; }, [listener]),
+  useRealtimeConnectionState: () =>
+    useSyncExternalStore((listener) => { onConnection.add(listener); return () => { onConnection.delete(listener); }; }, () => bb.connection),
   experimental_ProviderModelPicker: function ModelPicker({ value, onChange }: { value: { providerId: string; model: string }; onChange: (next: unknown) => void }) {
     // The real one does this too: shown without a model it knows, it reports its first one by itself.
     useEffect(() => { if (value.model === "") onChange({ ...value, model: "m-first", reasoningLevel: "high" }); });

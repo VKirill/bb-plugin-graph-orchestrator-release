@@ -7,7 +7,7 @@ import { useAction, useTargetData } from "./target-data";
 /** The corrections and the praise of the owner from their chats. What they accept, agents follow. */
 export function MorningDigest(props: { projectId: string | null }): React.JSX.Element {
   const rpc = useRpc<typeof rpcContract>();
-  const reading = useTargetData("digest", () => rpc.call("dreamerGetDigest", { limit: 6 }), "Не удалось загрузить сводку");
+  const reading = useTargetData("digest", "", () => rpc.call("dreamerGetDigest", { limit: 6 }), "Не удалось загрузить сводку");
   const { data: digest, refresh } = reading;
   const action = useAction(props.projectId, "Не удалось выполнить действие");
 
@@ -89,7 +89,7 @@ export function MorningDigest(props: { projectId: string | null }): React.JSX.El
 /** The ways of working an agent may choose from, and the form for a new one. */
 export function Playbooks(): React.JSX.Element {
   const rpc = useRpc<typeof rpcContract>();
-  const reading = useTargetData("playbooks", () => rpc.call("playbookList", { status: "active" }), "Не удалось загрузить сценарии");
+  const reading = useTargetData("playbooks", "", () => rpc.call("playbookList", { status: "active" }), "Не удалось загрузить сценарии");
   const { refresh } = reading;
   const playbooks = reading.data ?? [];
   const action = useAction("playbooks", "Не удалось сохранить сценарий");

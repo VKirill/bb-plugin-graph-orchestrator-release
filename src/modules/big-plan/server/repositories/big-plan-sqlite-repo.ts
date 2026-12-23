@@ -18,12 +18,19 @@ export interface BigPlanSqliteRepo {
   /** Refuses a planId that is taken. */
   add(plan: BigPlan): void;
   save(plan: BigPlan): void;
+  /**
+   * Another value whenever anything in the database of this plugin has been written, by whatever part of it. The plugin
+   * has one connection, and SQLite counts what was changed over it.
+   */
+  stateOfStore(): string;
 }
 
 interface Row { plan_id: string; plan_json: string }
 
 export function createBigPlanSqliteRepo(bb: Pick<BbPluginApi, "storage">, logger: Pick<StructuredLogger, "warn"> = createLogger("BigPlanRepo")): BigPlanSqliteRepo {
   const db = (): Database.Database => bb.storage.database() as Database.Database;
+  /** A connection that was opened anew counts from the beginning. */
+  const opened = { connection: null as Database.Database | null, times: 0 };
   const planOf = ({ plan_json }: Row): BigPlan => bigPlanSchema.parse(JSON.parse(plan_json));
   /** One that cannot be read holds no other: every start, every screen and every sweep reads the list. */
   const readable = (rows: Row[]): BigPlan[] => rows.flatMap((row) => {
@@ -38,6 +45,12 @@ export function createBigPlanSqliteRepo(bb: Pick<BbPluginApi, "storage">, logger
     get(planId) {
       const row = db().prepare("SELECT plan_id, plan_json FROM big_plans WHERE plan_id = ?").get(planId) as Row | undefined;
       return row === undefined ? null : planOf(row);
+    },
+    stateOfStore() {
+      const connection = db();
+      if (opened.connection !== connection) Object.assign(opened, { connection, times: opened.times + 1 });
+      const { written } = connection.prepare("SELECT total_changes() AS written").get() as { written: number };
+      return [opened.times, written, connection.pragma("data_version", { simple: true })].join(":");
     },
     list({ projectId, isOpen } = {}) {
       const conditions = [

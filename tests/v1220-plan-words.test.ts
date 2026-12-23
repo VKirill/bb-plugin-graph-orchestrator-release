@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { bigPlanChangeInputSchema, type PlanPart } from "@/src/contracts/big-plan-schemas";
 import { nextSteps, type RunState } from "@/src/modules/big-plan";
+import { planForList } from "@/src/modules/execution-pool";
 import {
   bigPlanOfRun, howFar, needsOfOwner, partsAtWork, planRefusal, plansOfPlace, stateOfPart, timeInWords,
 } from "@/src/modules/big-plan/ui";
@@ -66,6 +67,15 @@ describe("a part", () => {
 });
 
 describe("what the owner is asked for", () => {
+  it("say the same from a list as from the plan itself", () => {
+    const parts = (["build", "outside", "owner"] as const).flatMap((kind) => [null, "needs_yes", "Blue or green?"].map((note, index) =>
+      planPart(kind + String(index), { kind, note, status: "working", waitsFor: "owner", task: "Point the domain at the server " + kind + String(index) })));
+    const plan = bigPlan({ status: "running", parts });
+    const said = (of: typeof plan) => needsOfOwner(of).map(({ part, kind, says, details }) => [part.partId, kind, says, details]);
+    expect(said(planForList(plan))).toEqual(said(plan));
+    expect(said(plan)).toHaveLength(9);
+  });
+
   const needOf = (part: Partial<PlanPart>) => needsOfOwner(bigPlan({ parts: [planPart("P1", { waitsFor: "owner", ...part })] }))[0]!;
 
   it("is the task of a part only a person can do, and the question of a run", () => {

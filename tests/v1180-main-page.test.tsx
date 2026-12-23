@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { HandoffPipelineRecord } from "@/src/contracts/handoff-schemas";
-import { GraphOrchDirectiveCard, MainPage, placeInMainPage, subPathOf } from "@/src/modules/pm-room/ui";
+import { forgetWhatIsKnown, GraphOrchDirectiveCard, MainPage, placeInMainPage, subPathOf } from "@/src/modules/pm-room/ui";
 import { announce, bb, brief, callsOf, pipeline, resetBb, slot } from "./fixtures/app-sdk";
 
 vi.mock("@get-bb/plugin-sdk/app", async () => (await import("./fixtures/app-sdk")).appSdk);
@@ -102,6 +102,7 @@ describe("the runs of every project", () => {
     fireEvent.click(screen.getByRole("button", { name: "Посмотреть предложения" }));
     expect(await screen.findByText("Ждут вашего одобрения")).toBeTruthy();
     cleanup();
+    forgetWhatIsKnown();
     bb.answers["handoffListPipelines"] = () => { throw new Error("offline"); };
     openPage();
     expect((await screen.findByRole("alert")).textContent).toContain("Не удалось загрузить список работ: offline");

@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { asParts, PmComposerControls, PROJECT_CONNECT_PROMPT } from "@/src/modules/pm-room/ui";
-import { announce, bb, bigPlan, callsOf, composerOf, later, passport, planPart, resetBb } from "./fixtures/app-sdk";
+import { announce, bb, bigPlan, callsOf, composerOf, later, passport, planPart, resetBb, setConnection } from "./fixtures/app-sdk";
 
 vi.mock("@get-bb/plugin-sdk/app", async () => (await import("./fixtures/app-sdk")).appSdk);
 
@@ -98,6 +98,14 @@ describe("the settings of a chat", () => {
     await waitFor(() => expect(icon().dataset["stateOfGraph"]).toBe("on"));
   });
 
+  it("are read again when BB is reached again: they may have been changed on another device", async () => {
+    await open();
+    await setConnection("reconnecting");
+    bb.answers["pmGetComposerPrefs"] = prefs("plain-chat");
+    await setConnection("connected");
+    await waitFor(() => expect(icon().dataset["stateOfGraph"]).toBe("off"));
+  });
+
   it("are not undone on the screen by a reading that started before the change", async () => {
     const late = later();
     await open();
@@ -172,7 +180,7 @@ describe("a big plan of this project", () => {
     bb.answers["bigPlanList"] = [bigPlan({ parts })];
     await open();
     const line = await button("План: сделано 1 из 3");
-    expect(callsOf("bigPlanList")).toEqual([{ projectId: "P", isOpen: true }]);
+    expect(callsOf("workGet")).toEqual([{ projectId: "P" }]);
     bb.answers["bigPlanList"] = [bigPlan({ parts: parts.map((part) => ({ ...part, status: "done" })) })];
     await announce({ type: "big-plan.updated", planId: "shop" });
     expect(line.textContent).toBe("План: сделано 3 из 3");
