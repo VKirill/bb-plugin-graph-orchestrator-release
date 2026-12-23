@@ -62,6 +62,8 @@ export interface SaveThreadKeyParams {
 
 export interface ResolvedComposerAgentConfig {
   tools: readonly string[];
+  /** Skills of this plugin the agent is offered. BB hides those nobody names here. */
+  skills?: readonly string[];
   instructions?: string;
 }
 
@@ -754,9 +756,8 @@ export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOpti
               providerId: extractConfigureProviderId(ctx),
             });
             if (composerCfg !== null) {
-              return composerCfg.instructions !== undefined
-                ? { tools: [...composerCfg.tools], skills: [], instructions: composerCfg.instructions }
-                : { tools: [...composerCfg.tools], skills: [] };
+              const { instructions } = composerCfg;
+              return { tools: [...composerCfg.tools], skills: [...(composerCfg.skills ?? [])], ...(instructions === undefined ? {} : { instructions }) };
             }
           }
           return { tools: [...pluginToolNames], skills: [] };

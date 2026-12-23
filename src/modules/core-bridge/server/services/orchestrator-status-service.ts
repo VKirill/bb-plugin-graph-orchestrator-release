@@ -3,7 +3,7 @@ import type { OrchestratorStatus } from "@/src/contracts/rpc";
 import type { CoreBridgeService } from "./core-bridge-service";
 
 /** Kept equal to package.json by tests/plugin-version.test.ts. */
-export const PLUGIN_VERSION = "1.23.2";
+export const PLUGIN_VERSION = "1.23.3";
 
 export interface OrchestratorStatusDeps {
   coreBridgeService: Pick<CoreBridgeService, "inspectRuntime">;

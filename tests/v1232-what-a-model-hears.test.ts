@@ -30,17 +30,55 @@ describe("a chat and the switch of its icon", () => {
     expect([await isToldOfLater("devin"), await isToldOfLater("claude-code"), await isToldOfLater("codex")]).toEqual([true, false, false]);
   });
 
+  it("is offered the skill of the setup only where the orchestrator takes part, and no helper of a run is", async () => {
+    await turn("thr-1", "pm-and-graph");
+    expect((await plugin.agentOf("thr-1")).skills).toEqual(["graph-project-setup"]);
+    await turn("thr-1", "plain-chat");
+    expect((await plugin.agentOf("thr-1")).skills).toEqual([]);
+  });
+
+  it("is switched on by the pill of the skill, whatever stands beside it, but not by another skill or by its bare name", async () => {
+    await turn(null, "plain-chat");
+    const call = (threadId: string, name: string, visibility?: string) => plugin.send(threadId, "", {
+      thread: { status: "pending" },
+      input: { text: "/" + name + " посмотри проект", blocks: [{ type: "text", text: "/" + name + " посмотри проект", ...(visibility === undefined ? {} : { visibility }),
+        mentions: [{ start: 0, end: name.length + 1, resource: { kind: "command", trigger: "/", name, source: "skill", origin: "user", label: name, argumentHint: null } }] }] as never },
+    });
+    await call("thr-1", "aif-plan");
+    await plugin.send("thr-1", "/graph-project-setup посмотри проект");
+    await call("thr-1", "graph-project-setup", "agent-only");
+    expect(await modeOf("thr-1")).toBe("plain-chat");
+    await call("thr-2", "graph-project-setup");
+    expect(await modeOf("thr-2")).toBe("pm-and-graph");
+  });
+
+  it.each([["devin", true], ["claude-code", false]])("in the middle of a chat with %s: the first passport tells how to work without being asked: %s", async (providerId, isTold) => {
+    await turn(null, "plain-chat");
+    await plugin.send("thr-1", "привет", { thread: { providerId } });
+    await turn("thr-1", "pm-and-graph");
+    const waits = { queuedMessages: [{ waitingOn: { kind: "plugin" as const, pluginId: "graph-orchestrator", reason: "" } }], thread: { providerId } };
+    const asked = plugin.recheckCount();
+    await plugin.send("thr-1", "готово", { thread: { providerId } });
+    await vi.waitFor(() => expect(plugin.recheckCount()).toBeGreaterThan(asked));
+    expect(await plugin.send("thr-1", "готово", waits)).toEqual(PROCEED);
+    const first = await plugin.tool("graph_orchestrator_pm_passport", { projectId: "P" }, "thr-1");
+    expect("howToWork" in first).toBe(isTold);
+    expect(await plugin.tool("graph_orchestrator_pm_passport", { projectId: "P" }, "thr-1")).not.toHaveProperty("howToWork");
+  });
+
   it("learns from the passport how to work when its session began with other instructions", async () => {
     await turn("thr-1", "pm-and-graph", { grillMeEnabled: true });
     const passport = await plugin.tool("graph_orchestrator_pm_passport", { projectId: "P", howToWork: true }, "thr-1");
     expect(passport["howToWork"]).toContain("Core workflow: (1)");
     expect(passport["howToWork"]).toContain("Grill-Me layer is ON");
     expect(passport["howToWork"]).toContain("projectId=P");
+    expect(passport["howToWork"]).toContain("`bb skill show <id>` prints it");
+    expect(await toldTo("devin")).not.toContain("bb skill show");
     // Another chat named beside it changes nothing: this is about the one that asks.
     expect(await plugin.tool("graph_orchestrator_pm_passport", { projectId: "P", threadId: "thr-3", howToWork: true }, "thr-1")).toEqual(passport);
     expect(await plugin.tool("graph_orchestrator_pm_passport", { projectId: "P" }, "thr-1")).not.toHaveProperty("howToWork");
     await turn("thr-1", "plain-chat");
-    expect((await plugin.tool("graph_orchestrator_pm_passport", { projectId: "P", howToWork: true }, "thr-1"))["howToWork"]).toMatch(/^Graph Orchestrator is switched off/);
+    expect((await plugin.tool("graph_orchestrator_pm_passport", { projectId: "P", howToWork: true }, "thr-1"))["howToWork"]).toMatch(/^Graph Orchestrator is switched off(?!.*bb skill show)/);
   });
 
   it("with Codex is not started anew for a change it cannot hear, nor said to be on when it is not", async () => {

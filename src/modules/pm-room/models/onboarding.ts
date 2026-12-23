@@ -1220,6 +1220,10 @@ export const switchedOffRule = (hears: SessionHears): string => hears === "nothi
 export const SWITCHED_OFF_LATER_RULE =
   "When BB answers that a graph_orchestrator_* tool does not exist, the owner has switched the orchestrator off in this chat: go on without it. A tool that is only missing in your list may be behind bb_search_tools.";
 
+/** BB lists skills in the first message of a chat only. Said to an agent whose chat began without the orchestrator. */
+export const SKILL_BY_COMMAND_RULE =
+  "The skill graph-project-setup is not among those you were told of, because this chat began without it. `bb skill list --json` gives its id, `bb skill show <id>` prints it, and with `--path references/next-step.md` one of its other files. Do not search the disk for it.";
+
 /** Where the orchestrator only answers when it is asked. */
 export function buildOnDemandInstructions(prefs: Pick<ComposerPrefs, "routeOverride" | "appetitePreset">): string {
   return [

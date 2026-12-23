@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { PmGetProjectPassportOutput } from "@/src/contracts/pm-schemas";
 import { setupProgressOf } from "@/src/modules/pm-room";
-import { PmWorldModelTab, SETUP_STEP_PROMPTS } from "@/src/modules/pm-room/ui";
+import { asParts, PmWorldModelTab, SETUP_STEP_PROMPTS } from "@/src/modules/pm-room/ui";
 import { bb, callsOf, passport, resetBb } from "./fixtures/app-sdk";
 
 vi.mock("@get-bb/plugin-sdk/app", async () => (await import("./fixtures/app-sdk")).appSdk);
@@ -64,7 +64,7 @@ describe("the steps on the page of the project", () => {
     expect(steps.textContent).toContain("Без них ошибку заметит только проверяющий агент.");
     expect(screen.getByText("Готово: ещё 6 шагов").closest("details")!.open).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Сделать: Включить автоматические проверки" }));
-    expect(bb.navigate.toCompose).toHaveBeenCalledWith({ projectId: "P", hostId: "host-P", initialPrompt: SETUP_STEP_PROMPTS.checks + "\n\nПапка проекта: /work/P", focusPrompt: true });
+    expect(bb.navigate.toCompose).toHaveBeenCalledWith({ projectId: "P", hostId: "host-P", initialPrompt: asParts(SETUP_STEP_PROMPTS.checks + "\n\nПапка проекта: /work/P"), focusPrompt: true });
   });
 
   it("can be put aside and taken back", async () => {

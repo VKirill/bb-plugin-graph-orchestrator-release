@@ -2,29 +2,33 @@
 import type { SetupStepId } from "@/src/contracts/pm-schemas";
 import type { CardRule } from "@/src/contracts/project-card-schemas";
 
-const SKILL = "по навыку graph-project-setup";
+/** The skill of this plugin, by the name in skills/<name>/SKILL.md. BB offers it to an agent only where the plugin names it. */
+export const SETUP_SKILL = "graph-project-setup";
+
+/** How a message calls it. The screens make a pill of it, and BB hands that to every model in the model's own way. */
+export const SETUP_SKILL_CALL = "/" + SETUP_SKILL;
 
 export const PROJECT_CONNECT_PROMPT =
-  `Подключи этот проект к Graph Orchestrator ${SKILL}. Я не программист: изучи проект сам и спрашивай карточками с понятными вариантами. ` +
+  `${SETUP_SKILL_CALL} Подключи этот проект к Graph Orchestrator. Я не программист: изучи проект сам и спрашивай карточками с понятными вариантами. ` +
   "Скажи, как ты понял программу, спроси, где ошибка обойдётся дороже всего, и помоги выбрать, как разложить код: у каждого варианта объясни, что он значит в моём проекте. " +
   "Потом покажи одну сводку простыми словами. " +
   "Согласие спроси такой же карточкой и до моего ответа ничего не записывай.";
 
 export const PROJECT_AUDIT_PROMPT =
-  `Проверь настройку этого проекта в Graph Orchestrator ${SKILL}. Скажи простыми словами, что устарело, чего не хватает ` +
+  `${SETUP_SKILL_CALL} Проверь настройку этого проекта в Graph Orchestrator. Скажи простыми словами, что устарело, чего не хватает ` +
   "и сколько мест в коде не подходит под выбранную схему. Что исправлять, спроси карточкой с вариантами и до ответа ничего не меняй.";
 
 export const PROJECT_ALIGN_PROMPT =
-  `Помоги привести старый код этого проекта к выбранной схеме ${SKILL}. Предложи не больше трёх частей кода, с которых стоит начать, ` +
+  `${SETUP_SKILL_CALL} Помоги привести старый код этого проекта к выбранной схеме. Предложи не больше трёх частей кода, с которых стоит начать, ` +
   "и скажи про каждую: что станет проще и что может сломаться. Дай мне выбрать на карточке и начинай только с выбранной.";
 
 /** The button for the next step, wherever a screen has one. The way is in references/next-step.md of the skill. */
 export const NEXT_STEP_PROMPT =
-  `Посоветуй следующий шаг по плану этого проекта ${SKILL}, раздел «Choose the next step». Посмотри план, список идей и работы, которые уже идут. ` +
+  `${SETUP_SKILL_CALL} Посоветуй следующий шаг по плану этого проекта, раздел «Choose the next step». Посмотри план, список идей и работы, которые уже идут. ` +
   "Скажи простыми словами, что это даст и почему именно сейчас, и предложи варианты карточкой. До моего ответа ничего не начинай.";
 
 const oneStep = (what: string): string =>
-  `Сделай один шаг настройки этого проекта ${SKILL}: ${what} Я не программист, поэтому говори простыми словами. ` +
+  `${SETUP_SKILL_CALL} Сделай один шаг настройки этого проекта: ${what} Я не программист, поэтому говори простыми словами. ` +
   "Согласие спроси карточкой и до моего ответа ничего не меняй. Остальные шаги не трогай.";
 
 /** One request for every step of models/setup-steps.ts. */

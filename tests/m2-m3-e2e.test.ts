@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { STAGE_RESULT_TOOL_NAME } from "@/src/contracts/stage-result-schemas";
+import { SKILLS_OF_PLUGIN } from "./support/skills-of-plugin";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -75,6 +76,7 @@ function createComposedEnv(): ComposedEnv {
     experimental_call: (method: string, input: unknown) => Promise<unknown>;
   };
   const host = createFakePluginHost({
+    agentSkillIds: SKILLS_OF_PLUGIN,
     dataDir,
     pluginId: "graph-orchestrator",
     experimental_callHostRpc: async (call) => forward.experimental_call(call.method, call.input),

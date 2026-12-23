@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { BbNavigate, PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { inFolder } from "@/src/shared/sections";
+import { asDraft, asParts } from "./skill-pill";
 import { type ActionResult, describeFailure } from "./target-data";
 
 /** The field needs a moment to take over the new text before it can be sent. */
@@ -41,8 +42,8 @@ export async function writeToChat(
   noteUnsent(composer.key, null);
   const wasEmpty = composer.isEmpty;
   try {
-    if (wasEmpty) composer.replace({ text, mentions: [] });
-    else composer.insert(text, { at: "end", block: true });
+    if (wasEmpty) composer.replace(asDraft(text));
+    else composer.insert(asParts(text), { at: "end", block: true });
     options.onWritten?.();
     composer.focus();
   } catch (error) {
@@ -78,7 +79,7 @@ export function openChatWith(
   const text = inFolder(prompt, workspaceRoot);
   handedOut.add(text);
   onItsWay = { projectId, text, until: Date.now() + NEW_CHAT_OPENS_MS };
-  navigate.toCompose({ projectId, ...(hostId === null ? {} : { hostId }), initialPrompt: text, focusPrompt: true });
+  navigate.toCompose({ projectId, ...(hostId === null ? {} : { hostId }), initialPrompt: asParts(text), focusPrompt: true });
 }
 
 /** For the control inside the message field: a draft of the owner stays, and the ready text goes below it. */
@@ -90,7 +91,7 @@ export function useReadyText(composer: PluginComposerApi): void {
     const { text: ready, until } = onItsWay;
     onItsWay = null;
     if (Date.now() > until || text.trim() === ready) return;
-    if (handedOut.has(text.trim())) composer.replace({ text: ready, mentions: [] });
-    else composer.insert(ready, { at: "end", block: true });
+    if (handedOut.has(text.trim())) composer.replace(asDraft(ready));
+    else composer.insert(asParts(ready), { at: "end", block: true });
   }, [composer, isEmpty, projectId, text]);
 }

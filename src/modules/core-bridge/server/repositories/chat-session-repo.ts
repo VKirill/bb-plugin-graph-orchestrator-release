@@ -5,6 +5,8 @@ export interface MessageOnItsWay {
   threadId: string;
   /** What the sender wrote, without what plugins add for the agent only. */
   text: string;
+  /** The skills called in it by a pill. */
+  skills: string[];
   /** Written by the owner in a chat of their own, not sent by an agent, a plugin or BB. */
   isOfOwner: boolean;
   /** The first message of a chat: it has no session yet. */
@@ -43,12 +45,15 @@ export function onMessageOnItsWay(bb: BbPluginApi, decide: (message: MessageOnIt
       const { thread, input, initiator, senderThreadId, originPluginId, parentThreadId, host, queuedMessages } = asJson(context);
       const [{ id, status, providerId }, { id: hostId, status: hostStatus }] = [asJson(thread), asJson(host)];
       if (typeof id !== "string") return { action: "proceed" };
+      const written = list(asJson(input)["blocks"]).filter(({ type, visibility }) => type === "text" && visibility !== "agent-only");
       const queued = list(queuedMessages);
       const waitingOn = asJson(queued[0]?.["waitingOn"]);
       return decide({
         threadId: id, hostId: typeof hostId === "string" ? hostId : null, providerId: typeof providerId === "string" ? providerId : null,
         isRoot: (parentThreadId ?? null) === null, isFirst: status === "pending", isChatFree: isFree(status) && hostStatus === "connected",
-        text: list(asJson(input)["blocks"]).flatMap(({ type, text, visibility }) => type === "text" && visibility !== "agent-only" && typeof text === "string" ? [text] : []).join("\n"),
+        text: written.flatMap(({ text }) => typeof text === "string" ? [text] : []).join("\n"),
+        skills: written.flatMap(({ mentions }) => list(mentions)).map(({ resource }) => asJson(resource))
+          .flatMap(({ kind, source, name }) => kind === "command" && source === "skill" && typeof name === "string" ? [name] : []),
         isOfOwner: initiator === "user" && [senderThreadId, originPluginId, parentThreadId].every((value) => (value ?? null) === null),
         isHeldHere: waitingOn["kind"] === "plugin" && waitingOn["pluginId"] === asJson(bb)["pluginId"],
         isForLater: queued.some(({ sendAt }) => typeof sendAt === "number" && sendAt > Date.now()),

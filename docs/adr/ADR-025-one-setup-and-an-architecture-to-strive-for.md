@@ -35,9 +35,11 @@ Accepted. The owner asked for it on 2026-12-23: take the skills for setup and ar
 - **The program holds the rules.** `.orchestrator/architecture.json` names areas, what each may import, forbidden packages and the entries of modules. Stage-0 reads the imports of the start and of the result with `git grep` and compares them. Only what is new holds the run, so the start is the list of exceptions and nobody has to keep one. The rules come from the start commit or the owner's folder, never from the change.
 - **A preview shows how many places break the rules today** before anything is agreed. Many mean that the rules are wrong for this code.
 - **Old code moves only when the owner asks,** in small steps that do not mix moving and changing.
+- **BB hands the skill to an agent, and only in chats with the orchestrator** *(v1.23.3)*. The plugin names it for each chat in `agents.configure`, and the buttons write it as a pill of BB, which every program behind BB loads in its own way: Claude as a command, Codex as a file of the skill, the others by its name. Until then the plugin told agents to follow a skill it hid from them. They searched the disk and found the sources of this plugin, which only the owner's machine has.
 
 ## Rejected
 
+- **Installing the skill into every project, as AI Factory does.** Looked at on the owner's question, 2026-12-23. The setup begins before anything lies in the project, a copy of 450 KB would stand in every repository and grow old with each release, and it would be offered in chats without the orchestrator as well. AI Factory needs it because its skills are all there is; here the plugin is always present. What remains: BB's own menu lists the skill for people in every project.
 - **Taking the whole `/aif`.** About ten technical questions, third-party skills and MCP servers, which are managed centrally here.
 - **Copying single rules out of the skills instead of the skills.** They would drift from the source, and the owner wanted the steps as they are.
 - **dependency-cruiser, import-linter, Deptrac in every project.** Good tools, but one per language, a dependency and a list of old violations in each project, and they do not read Astro. A project that has one keeps it; it runs as one of its checks.

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { PmComposerControls } from "@/src/modules/pm-room/ui";
+import { asParts, PmComposerControls, PROJECT_CONNECT_PROMPT } from "@/src/modules/pm-room/ui";
 import { announce, bb, bigPlan, callsOf, composerOf, later, passport, planPart, resetBb } from "./fixtures/app-sdk";
 
 vi.mock("@get-bb/plugin-sdk/app", async () => (await import("./fixtures/app-sdk")).appSdk);
@@ -66,7 +66,7 @@ describe("the settings of a chat", () => {
     screen.getByText(/Эта модель узнаёт об оркестраторе только в начале чата/);
     // The request goes to a chat that can still learn of it.
     fireEvent.click(await button("Подключить проект"));
-    expect(bb.navigate.toCompose).toHaveBeenCalledWith(expect.objectContaining({ projectId: "P", initialPrompt: expect.stringContaining("Подключи этот проект") }));
+    expect(bb.navigate.toCompose).toHaveBeenCalledWith(expect.objectContaining({ projectId: "P", initialPrompt: asParts(PROJECT_CONNECT_PROMPT + "\n\nПапка проекта: /work/P") }));
     expect(bb.composer!.replace).not.toHaveBeenCalled();
   });
 

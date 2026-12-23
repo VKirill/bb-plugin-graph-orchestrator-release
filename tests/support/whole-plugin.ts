@@ -5,6 +5,7 @@ import { createFakePluginHost, makeMessageDispatchHookContext } from "@get-bb/pl
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import hostEntry from "@/host";
 import registerPluginServer from "@/server";
+import { SKILLS_OF_PLUGIN } from "./skills-of-plugin";
 import { createRunWorkspaceOnHost } from "@/src/modules/execution-pool/server/host";
 
 /**
@@ -22,7 +23,7 @@ export function wholePlugin(chats: Record<string, { projectId: string; folder: s
   const state = { isAway: false, isMute: false, said: {} as Record<string, string[]>, atWork: [] as string[], withCard: [] as string[], busy: [] as string[], stop: async (): Promise<void> => undefined };
   const stopped: string[] = [];
   const host = createFakePluginHost({
-    dataDir, pluginId: "graph-orchestrator",
+    dataDir, pluginId: "graph-orchestrator", agentSkillIds: SKILLS_OF_PLUGIN,
     experimental_callHostRpc: async ({ method, input }) => {
       if (state.isAway) throw new Error("host is offline");
       // As shipped, the copies of runs lie in the home folder: here that of whoever runs the tests, and nobody would clear them away.
@@ -68,13 +69,13 @@ export function wholePlugin(chats: Record<string, { projectId: string; folder: s
     ...host.bb, events: { on(event: string, handler: (payload: unknown) => Promise<void>) { if (event === "thread.deleted") onDeleted = handler; } },
     sdk: { threads, hosts: { get: async ({ hostId }: { hostId: string }) => ({ id: hostId, status: state.isAway ? "disconnected" : "connected" }) }, environments: { get: (args: never) => sdk.environments.get(args) }, plugins: { callRpc: (args: never) => sdk.plugins.callRpc(args) } },
   } as never);
-  const agentOf = async (threadId: string, hostId = "host", providerId = "claude-code"): Promise<{ tools: unknown[]; instructions?: string | null }> => {
+  const agentOf = async (threadId: string, hostId = "host", providerId = "claude-code"): Promise<{ tools: unknown[]; skills: string[]; instructions?: string | null }> => {
     const { projectId, folder } = chats[threadId]!;
     return await host.harness.behavior.resolveAgentConfiguration({
       pluginMetadata: {}, thread: { id: threadId, title: null, parentThreadId: null, sourceThreadId: null }, project: { id: projectId, kind: "standard", name: "P", gitRemoteUrl: null },
       environment: { id: "env:" + threadId, name: null, path: folder, branchName: null, workspaceProvisionType: null }, host: { id: hostId, name: hostId },
       provider: { id: providerId, model: "m", capabilities: { supportsNativeUserQuestion: true } },
-    } as never) as { tools: unknown[]; instructions?: string | null };
+    } as never) as { tools: unknown[]; skills: string[]; instructions?: string | null };
   };
   return {
     state, prompts, stopped, bb: host.bb,

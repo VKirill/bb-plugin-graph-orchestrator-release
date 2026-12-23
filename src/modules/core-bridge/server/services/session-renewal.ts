@@ -22,6 +22,8 @@ export interface SessionRenewal {
   settingsChanged(threadId: string): void;
   /** The chat was deleted. */
   forget(threadId: string): void;
+  /** Whether the agent of a chat has new tools but still its first instructions. Asked once, it is told and forgotten. */
+  takeUnbriefed(threadId: string): boolean;
   /** Answers from memory. */
   passageOf(message: Pick<MessageOnItsWay, "threadId" | "hostId" | "providerId" | "isFirst" | "isChatFree" | "isHeldHere">): Passage;
 }
@@ -46,8 +48,9 @@ export function createSessionRenewal(deps: {
   };
   keep(deps.marks.read().then((threadIds) => { for (const threadId of threadIds) outdated.add(threadId); }));
   const renewals = new Map<string, Renewal>();
+  const unbriefed = new Set<string>();
 
-  async function renew(chat: { threadId: string; hostId: string | null }, renewal: Renewal): Promise<void> {
+  async function renew({ providerId, ...chat }: { threadId: string; hostId: string | null; providerId: string | null }, renewal: Renewal): Promise<void> {
     const { threadId } = chat;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const tooLong = new Promise<never>((_, reject) => {
@@ -57,7 +60,10 @@ export function createSessionRenewal(deps: {
     outdated.delete(threadId);
     try {
       if (await Promise.race([deps.release(chat), tooLong]) === "kept") outdated.add(threadId);
-      else if (!outdated.has(threadId)) keep(deps.marks.remove(threadId));
+      else {
+        if (!outdated.has(threadId)) keep(deps.marks.remove(threadId));
+        if (sessionHears(providerId) === "tools") unbriefed.add(threadId);
+      }
     } catch (error) {
       outdated.add(threadId);
       deps.logger.warn("renewSession", "The session of a chat could not be renewed", { threadId, error: error instanceof Error ? error.message : String(error) });
@@ -78,8 +84,10 @@ export function createSessionRenewal(deps: {
     },
     forget(threadId) {
       renewals.delete(threadId);
+      unbriefed.delete(threadId);
       if (outdated.delete(threadId)) keep(deps.marks.remove(threadId));
     },
+    takeUnbriefed: (threadId) => unbriefed.delete(threadId),
     passageOf({ threadId, hostId, providerId, isFirst, isChatFree, isHeldHere }) {
       // A session that hears nothing new is not worth starting anew.
       if ((isFirst || sessionHears(providerId) === "nothing") && outdated.delete(threadId)) keep(deps.marks.remove(threadId));
@@ -95,7 +103,7 @@ export function createSessionRenewal(deps: {
         if (!outdated.has(threadId) || !isChatFree) return PROCEED;
         renewal = { askedAt: now, doneAt: null };
         renewals.set(threadId, renewal);
-        void renew({ threadId, hostId }, renewal);
+        void renew({ threadId, hostId, providerId }, renewal);
       }
       renewal.askedAt = now;
       return { action: "wait", reason: "Передаю агенту новые настройки оркестратора", recheckAt: now + ASK_AGAIN_MS };

@@ -9,7 +9,7 @@ export * from "./models/careful-places";
 export * from "./models/setup-steps";
 export * from "./models/project-folder";
 export * from "./models/project-rules";
-export { asksForOrchestrator } from "./models/ready-requests";
+export { asksForOrchestrator, SETUP_SKILL } from "./models/ready-requests";
 export * from "./models/section-notes";
 export * from "./models/settings-changes";
 export * from "./models/stage-message-format";

@@ -90,7 +90,7 @@ import {
   registerPlaybookDreamerTools,
 } from "@/src/modules/memory-hub/server";
 import { sessionHears } from "@/src/modules/core-bridge";
-import { asksForOrchestrator, SWITCHED_OFF_LATER_RULE, switchedOffRule, buildDialogModeInstructions, buildOnDemandInstructions, DEFAULT_GIT_DELIVERY, docsLanguageOfRun, isShelfOfProjects, modelOfRole, projectRulesNotice } from "@/src/modules/pm-room";
+import { asksForOrchestrator, SETUP_SKILL, SKILL_BY_COMMAND_RULE, SWITCHED_OFF_LATER_RULE, switchedOffRule, buildDialogModeInstructions, buildOnDemandInstructions, DEFAULT_GIT_DELIVERY, docsLanguageOfRun, isShelfOfProjects, modelOfRole, projectRulesNotice } from "@/src/modules/pm-room";
 import {
   PM_ONBOARDING_TOOL_NAMES,
   PM_ROOM_MIGRATION_STATEMENTS,
@@ -292,10 +292,10 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
   // after a server restart or plugin update uses persisted owner preferences immediately.
   void settingsService.getCommonSettings().catch(() => undefined);
   void settingsService.getComposerPrefs(null).catch(() => undefined);
-  coreBridgeService.watchMessages(({ threadId, text, providerId, isOfOwner, isFirst, isRoot, isForLater }) => {
+  coreBridgeService.watchMessages(({ threadId, text, skills, providerId, isOfOwner, isFirst, isRoot, isForLater }) => {
     if (isRoot) settingsService.keepAsBegun(threadId);
     const canHear = isFirst || sessionHears(providerId) !== "nothing";
-    if (isOfOwner && !isForLater && canHear && asksForOrchestrator(text)) settingsService.switchOn(threadId);
+    if (isOfOwner && !isForLater && canHear && (skills.includes(SETUP_SKILL) || asksForOrchestrator(text))) settingsService.switchOn(threadId);
   });
   const executionHostClientRepo = createExecutionHostClientRepo(bb);
   const modelChoiceService = createModelChoiceService({ catalog: createProviderCatalogRepo(bb), nowFn });
@@ -732,6 +732,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     if (prefs.participationMode === "on-demand") {
       return {
         tools: [...ALL_PLUGIN_TOOL_NAMES],
+        skills: [SETUP_SKILL],
         instructions: buildOnDemandInstructions(prefs),
       };
     }
@@ -745,6 +746,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     ];
     return {
       tools: [...ALL_PLUGIN_TOOL_NAMES],
+        skills: [SETUP_SKILL],
       instructions: [
         buildDialogModeInstructions(prefs, languages, isCertain),
         ...(contextBits.length > 0 ? [`Active thread context for the graph_orchestrator_* tools (each takes only the fields it has; parentThreadId is for starting a run or a plan): ${contextBits.join(", ")}.`] : []),
@@ -895,7 +897,10 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
   });
   registerPmTools(bb, {
     pmRoomService, coreBridgeService, includeOnboardingTools: true,
-    howToWork: (threadId, place) => agentOfChat(threadId, { ...place, allowDefaultFallback: true })?.instructions ?? null,
+    howToWork: (threadId, place) => {
+      const { instructions, skills = [] } = agentOfChat(threadId, { ...place, allowDefaultFallback: true }) ?? {};
+      return instructions === undefined ? null : [instructions, ...(skills.length > 0 ? [SKILL_BY_COMMAND_RULE] : [])].join("\n");
+    },
   });
   registerHandoffTools(bb, { handoffDriverService, coreBridgeService });
   registerBigPlanTools(bb, bigPlanService);

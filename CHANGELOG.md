@@ -6,6 +6,18 @@ Format: `[version] — YYYY-MM-DD` · Every release MUST update this file and re
 
 ---
 
+## [1.23.3] — 2026-12-23
+
+### Why this release exists
+The owner saw that the buttons only wrote the name of the skill into the chat, and asked for it the way BB does it. Looking into his chat showed more: the agent had searched the whole disk for the skill, because the plugin hid it.
+
+### Fixed
+- **The skill of the setup is a real one of BB.** The buttons write it as a pill, every model loads it in its own way, and an agent is offered it only in chats with the orchestrator, so it is in nobody's way elsewhere. Before, agents found it only where the sources of this plugin lie on the same machine. See [ADR-025](docs/adr/ADR-025-one-setup-and-an-architecture-to-strive-for.md).
+- **Calling the skill switches the orchestrator on for that chat,** also when the owner picks it from BB's menu and writes the request in their own words.
+- **Devin, Gemini and others hear how to work after a switch in the middle of a chat.** They overlooked the field that asks for it, so the first passport now brings it by itself, with the way to the skill.
+
+---
+
 ## [1.23.2] — 2026-12-23
 
 ### Why this release exists

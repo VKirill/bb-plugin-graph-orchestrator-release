@@ -151,7 +151,7 @@ export function registerPmTools(bb: BbPluginApi, options: PmToolsOptions): void 
       name: "graph_orchestrator_pm_passport",
       description: "Read the compact project passport: connection mode, stacks, architecture target, No-Gos, roadmap, ideas, and wiki paths. Set howToWork only when your instructions say that the orchestrator is switched off although its tools are here.",
       parameters: pmGetProjectPassportInputSchema.extend({ howToWork: z.boolean().optional() }),
-      async execute({ howToWork, ...params }, ctx) {
+      async execute({ howToWork: isAsked, ...params }, ctx) {
         const caller = extractVkCaller(ctx);
         const endOp = coreBridgeService.beginOperation("tool:graph_orchestrator_pm_passport");
         try {
@@ -159,8 +159,10 @@ export function registerPmTools(bb: BbPluginApi, options: PmToolsOptions): void 
             caller,
             projectId: params.projectId,
           });
-          const passport = await pmRoomService.getProjectPassport({ ...inOwnChat(howToWork === true ? { ...params, threadId: ownThreadId(ctx) } : params, ctx), signal: ctx.signal });
-          return JSON.stringify(howToWork !== true ? passport : {
+          // Agents overlook the field, and without these instructions they have the tools but not the way of working.
+          const howToWork = coreBridgeService.takeUnbriefed(ctx.threadId) || isAsked === true;
+          const passport = await pmRoomService.getProjectPassport({ ...inOwnChat(howToWork ? { ...params, threadId: ownThreadId(ctx) } : params, ctx), signal: ctx.signal });
+          return JSON.stringify(!howToWork ? passport : {
             ...passport, howToWork: options.howToWork?.(ctx.threadId, { projectId: passport.projectId, hostId: passport.hostId, workspacePath: passport.workspaceRoot }),
           });
         } catch (error) {

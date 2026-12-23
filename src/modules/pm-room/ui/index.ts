@@ -61,6 +61,7 @@ export { useOptionalNavigate } from "./optional-bb";
 export { ProjectChoice, useChosenProject } from "./project-choice";
 export { CARD_REFUSALS, originWords } from "./project-card-words";
 export { shownAddress } from "./shown-address";
+export { asDraft, asParts } from "./skill-pill";
 export { CARD_SEARCH_PROMPT, cleanupPrompt, NEXT_STEP_PROMPT, PROJECT_ALIGN_PROMPT, PROJECT_AUDIT_PROMPT, PROJECT_CONNECT_PROMPT, SETUP_STEP_PROMPTS } from "../models/ready-requests";
 export { SetupSteps } from "./project-facts";
 export { useProjectPassport } from "./project-passport";

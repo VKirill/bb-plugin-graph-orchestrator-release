@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
-  PmComposerControls, PmWorldModelTab, PROJECT_ALIGN_PROMPT, PROJECT_AUDIT_PROMPT, PROJECT_CONNECT_PROMPT, ThreadRightSidebarPanel,
+  asDraft, asParts, PmComposerControls, PmWorldModelTab, PROJECT_ALIGN_PROMPT, PROJECT_AUDIT_PROMPT, PROJECT_CONNECT_PROMPT, ThreadRightSidebarPanel,
 } from "@/src/modules/pm-room/ui";
 import { bb, brief, callsOf, composerOf, passport, resetBb, slot, unfold } from "./fixtures/app-sdk";
 
@@ -64,7 +64,7 @@ it.each([
   bb.answers["pmGetProjectPassport"] = passport("P", known);
   render(<PmWorldModelTab />);
   fireEvent.click(await screen.findByRole("button", { name: label }));
-  expect(bb.navigate.toCompose.mock.calls).toEqual([[{ projectId: "P", hostId: "host-P", initialPrompt: text + IN_P, focusPrompt: true }]]);
+  expect(bb.navigate.toCompose.mock.calls).toEqual([[{ projectId: "P", hostId: "host-P", initialPrompt: asParts(text + IN_P), focusPrompt: true }]]);
   expect(screen.queryByRole("button", { name: /Изучить/ })).toBeNull();
   expect(screen.queryByLabelText(/Номер|Папка|Главная цель|Как устроить код/)).toBeNull();
   expect(callsOf("pmGetWorldModel")).toEqual([]);
@@ -94,7 +94,7 @@ it.each([
   const connect = await screen.findByRole<HTMLButtonElement>("button", { name: "Подключить проект", hidden: true });
   await waitFor(() => expect(connect.disabled).toBe(false));
   await act(async () => { fireEvent.click(connect); });
-  expect(bb.composer!.replace.mock.calls).toEqual([[{ text: PROJECT_CONNECT_PROMPT + IN_P, mentions: [] }]]);
+  expect(bb.composer!.replace.mock.calls).toEqual([[asDraft(PROJECT_CONNECT_PROMPT + IN_P)]]);
 });
 
 it("shows what is known in plain words, and one line for a check in several folders", async () => {
@@ -111,7 +111,7 @@ it("shows what is known in plain words, and one line for a check in several fold
   expect(textContent).toContain("it starts a watcher");
   expect(textContent).toContain("Vertical Slices. Описано в файле .ai-factory/ARCHITECTURE.md.");
   fireEvent.click(screen.getByRole("button", { name: "Привести код к этой схеме" }));
-  expect(bb.navigate.toCompose).toHaveBeenCalledWith({ projectId: "P", hostId: "host-P", initialPrompt: PROJECT_ALIGN_PROMPT + IN_P, focusPrompt: true });
+  expect(bb.navigate.toCompose).toHaveBeenCalledWith({ projectId: "P", hostId: "host-P", initialPrompt: asParts(PROJECT_ALIGN_PROMPT + IN_P), focusPrompt: true });
 });
 
 it("shows the words the owner agreed to instead of the notes for agents", async () => {
@@ -227,7 +227,7 @@ it.each([
   const ready = PROJECT_AUDIT_PROMPT + IN_P;
   await askFor("Проверить настройку");
   const { insert, replace } = await fieldWith(typed === "my draft" ? typed : ready + typed);
-  expect(insert.mock.calls).toEqual(place === "below" ? [[ready, { at: "end", block: true }]] : []);
+  expect(insert.mock.calls).toEqual(place === "below" ? [[asParts(ready), { at: "end", block: true }]] : []);
   expect(replace.mock.calls).toEqual([]);
   // It was on its way once. Later chats have nothing to do with it.
   expect((await fieldWith("another draft")).insert.mock.calls).toEqual([]);
@@ -237,7 +237,7 @@ it("a ready text that nobody touched makes room for the next one, but not in a c
   await askFor("Привести код к этой схеме");
   await askFor("Проверить настройку");
   expect((await fieldWith(PROJECT_ALIGN_PROMPT + IN_P, "Q")).replace.mock.calls).toEqual([]);
-  expect((await fieldWith(PROJECT_ALIGN_PROMPT + IN_P)).replace.mock.calls).toEqual([[{ text: PROJECT_AUDIT_PROMPT + IN_P, mentions: [] }]]);
+  expect((await fieldWith(PROJECT_ALIGN_PROMPT + IN_P)).replace.mock.calls).toEqual([[asDraft(PROJECT_AUDIT_PROMPT + IN_P)]]);
 });
 
 it.each([["project page", async () => { render(<PmWorldModelTab />); }], ["side panel", openFactsInPanel]])(

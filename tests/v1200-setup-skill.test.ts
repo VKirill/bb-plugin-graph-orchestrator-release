@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { pmGetProjectPassportOutputSchema, pmOnboardProjectInputSchema } from "@/src/contracts/pm-schemas";
-import { NEXT_STEP_PROMPT, PROJECT_ALIGN_PROMPT, PROJECT_AUDIT_PROMPT, PROJECT_CONNECT_PROMPT, SETUP_STEP_PROMPTS } from "@/src/modules/pm-room/ui";
+import { asDraft, asParts, CARD_SEARCH_PROMPT, NEXT_STEP_PROMPT, PROJECT_ALIGN_PROMPT, PROJECT_AUDIT_PROMPT, PROJECT_CONNECT_PROMPT, SETUP_STEP_PROMPTS } from "@/src/modules/pm-room/ui";
 
 vi.mock("@get-bb/plugin-sdk/app", async () => (await import("./fixtures/app-sdk")).appSdk);
 
@@ -51,9 +51,15 @@ describe("the skill that sets a project up", () => {
 
   it("is what every setup button asks for, and the owner answers by pressing before anything is written", () => {
     for (const prompt of [PROJECT_CONNECT_PROMPT, PROJECT_AUDIT_PROMPT, PROJECT_ALIGN_PROMPT, NEXT_STEP_PROMPT, ...Object.values(SETUP_STEP_PROMPTS)]) {
-      expect(prompt).toContain("graph-project-setup");
+      // A pill of BB, not a name in the text: only so every model loads the skill in its own way.
+      const { text, mentions } = asDraft(prompt);
+      expect(mentions).toEqual([{ kind: "command", trigger: "/", name: "graph-project-setup", source: "skill", origin: "user", argumentHint: null, label: "graph-project-setup", from: 0, to: 20 }]);
+      expect(text.slice(0, 21)).toBe("/graph-project-setup ");
+      expect(asParts(prompt)).toEqual([mentions[0], prompt.slice(20)]);
+      expect(prompt.slice(1)).not.toContain("/graph-project-setup");
       expect(prompt).toMatch(/карточк/);
       expect(prompt).not.toMatch(/«да»/);
     }
+    expect([asDraft(CARD_SEARCH_PROMPT), asParts(CARD_SEARCH_PROMPT)]).toEqual([{ text: CARD_SEARCH_PROMPT, mentions: [] }, CARD_SEARCH_PROMPT]);
   });
 });

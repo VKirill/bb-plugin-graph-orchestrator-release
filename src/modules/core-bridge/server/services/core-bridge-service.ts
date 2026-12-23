@@ -130,6 +130,8 @@ export interface CoreBridgeService {
   watchMessages(listener: (message: MessageOnItsWay) => void): void;
   /** The agent of a chat hears of its new settings with the next message, in a session started anew. */
   chatSettingsChanged(threadId: string): void;
+  /** True once after a switch that gave the agent of a chat new tools but no new instructions. */
+  takeUnbriefed(threadId: string): boolean;
   /** Nothing of a deleted chat is kept. */
   chatForgotten(threadId: string): void;
   inspectThreadCompletion(params: InspectThreadCompletionParams): Promise<ThreadCompletionSnapshot>;
@@ -393,6 +395,7 @@ export function createCoreBridgeService(
     },
 
     chatSettingsChanged: (threadId) => sessionRenewal.settingsChanged(threadId),
+    takeUnbriefed: (threadId) => sessionRenewal.takeUnbriefed(threadId),
     chatForgotten: (threadId) => sessionRenewal.forget(threadId),
 
     resolveThreadWorkspace(params: ResolveThreadWorkspaceParams): Promise<ResolvedThreadWorkspace> {

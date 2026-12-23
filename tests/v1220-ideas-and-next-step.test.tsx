@@ -8,7 +8,7 @@ import { BIG_PLAN_TOOL_NAMES } from "@/src/modules/big-plan/server";
 import { HANDOFF_TOOL_NAMES } from "@/src/modules/execution-pool/server";
 import { appendIdeaMarkdown, buildDialogModeInstructions, buildOnDemandInstructions, buildProjectPassport, NOTE_IDEAS_RULE } from "@/src/modules/pm-room";
 import { DEFAULT_COMPOSER_PREFS, PM_ONBOARDING_TOOL_NAMES } from "@/src/modules/pm-room/server";
-import { NEXT_STEP_PROMPT, ThreadRightSidebarPanel } from "@/src/modules/pm-room/ui";
+import { asDraft, NEXT_STEP_PROMPT, ThreadRightSidebarPanel } from "@/src/modules/pm-room/ui";
 import { bb, composerOf, resetBb, slot } from "./fixtures/app-sdk";
 
 vi.mock("@get-bb/plugin-sdk/app", async () => (await import("./fixtures/app-sdk")).appSdk);
@@ -82,6 +82,6 @@ describe("the next step of the plan", () => {
     const next = await screen.findByRole<HTMLButtonElement>("button", { name: "Что лучше сделать дальше?" });
     await waitFor(() => expect(next.disabled).toBe(false));
     fireEvent.click(next);
-    expect(bb.composer.replace.mock.calls).toEqual([[{ text: NEXT_STEP_PROMPT + "\n\nПапка проекта: /work/P", mentions: [] }]]);
+    expect(bb.composer.replace.mock.calls).toEqual([[asDraft(NEXT_STEP_PROMPT + "\n\nПапка проекта: /work/P")]]);
   });
 });
