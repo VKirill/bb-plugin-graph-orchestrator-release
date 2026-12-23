@@ -21,6 +21,7 @@ export {
   tokens,
   type NightLessonTextual,
 } from "./models/similarity";
+export { lessonRequest, type LessonRequest } from "./models/lesson-request";
 export {
   NIGHT_REVIEWER_CHECK_PROMPT,
   NIGHT_REVIEWER_CONFIRM_PROMPT,

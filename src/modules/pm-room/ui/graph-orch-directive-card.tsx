@@ -10,6 +10,7 @@ import type { PluginMessageDirectiveProps } from "@get-bb/plugin-sdk/app";
 import { z } from "zod";
 import type { DagRunDetail } from "@/src/contracts/dag-schemas";
 import type {
+  HandoffLiveCheck,
   HandoffPauseOrResumeCallInput,
   HandoffPipelineRecord,
   HandoffPipelineStatus,
@@ -20,6 +21,7 @@ import type {
 import type { DiscoveryBriefRecord, QualityLoopMode } from "@/src/contracts/pm-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
 import type { SpecGetRunArtifactsOutput } from "@/src/contracts/spec-schemas";
+import { cardsOfRepair, REPEATED_AFTER_A_STOP, retryNumberOf, STARTED_AGAIN_ON_THE_MACHINE, textHasOnlyRemarksLeft } from "@/src/contracts/stage-keys";
 import {
   ModelDisplayChip,
   ModelProviderLogo,
@@ -133,6 +135,14 @@ export function extractStage0ChangedFiles(
   return files;
 }
 
+/** A round answers new findings of a review, so it is not called another attempt at the same work. */
+function repairLabel({ stageKey, nodeId }: Pick<HandoffStageThreadRecord, "stageKey" | "nodeId">): string {
+  const [, kind, round] = /^fixer:([rc])(\d+)/.exec(stageKey) ?? [];
+  const cards = cardsOfRepair(stageKey)?.nodeIds.join(", ") ?? nodeId;
+  return (cards === null ? "" : cards + " · ") + (kind === "c" ? "завершающий круг " : "круг ") + (round ?? "1") +
+    (retryNumberOf(stageKey) > 0 ? " · повтор" : "");
+}
+
 export function formatStageThreadChipLabel(
   record: Pick<HandoffStageThreadRecord, "stage" | "stageKey" | "nodeId" | "modelRole">,
   indexInStage: number,
@@ -149,7 +159,7 @@ export function formatStageThreadChipLabel(
     return CRITIC_LABELS[record.modelRole] ?? record.modelRole;
   }
   if (record.stage === "fixer") {
-    return "попытка " + String(indexInStage + 1);
+    return repairLabel(record);
   }
   if (totalInStage > 1) {
     return "раунд " + String(indexInStage + 1);
@@ -225,6 +235,23 @@ function stageOrderForPipeline(
     ...(hasRecovery ? [{ stage: "recovery_architect" as const, label: "Спасатель-архитектор" }] : []),
     ...(hasJudge ? [{ stage: "merge_judge" as const, label: "Решение о слиянии" }] : []),
   ];
+}
+
+/** Null while the delivered work still stands. */
+export function revertNotice(pipeline: Pick<HandoffPipelineRecord, "revert">): string | null {
+  return pipeline.revert ? "Эту работу потом отменили, коммит " + pipeline.revert.commit.slice(0, 7) + "." : null;
+}
+
+const LIVE_CHECK_LABELS: Record<HandoffLiveCheck["state"], string> = {
+  waiting: "Жду, когда появится",
+  seen: "Уже видно",
+  not_seen: "Не появилось за час",
+  for_owner: "Проверьте сами",
+};
+
+/** One line per result people meet on the running product. */
+export function liveCheckLines(pipeline: Pick<HandoffPipelineRecord, "liveChecks">): string[] {
+  return (pipeline.liveChecks ?? []).map(({ state, look }) => LIVE_CHECK_LABELS[state] + ": " + look);
 }
 
 export function formatWaveExecutionDetail(
@@ -332,7 +359,8 @@ function buildLiveStageRows(
       if (latest.blockers.length > 0) {
         detail = "замечаний: " + String(latest.blockers.length);
       } else if (matching.length > 1 && (item.stage === "content_voice_review" || item.stage === "content_revise" || item.stage === "fixer")) {
-        detail = "круг " + String(matching.length);
+        const rounds = new Set(matching.map((record) => /:[rc]\d+/.exec(record.stageKey)?.[0] ?? record.stageKey));
+        detail = "круг " + String(rounds.size);
       } else if (item.stage === "wave_exec" && pipeline.waveTasks.length > 0) {
         detail = formatWaveExecutionDetail(pipeline, matching);
       }
@@ -567,9 +595,9 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
               ? "Работа продолжена."
               : action === "retry"
                 ? "Этап перезапущен — работа продолжается."
-                : handoffPipeline.stage === "merge_judge" || handoffPipeline.stage === "review_fanout"
+                : result.pipeline?.status === "completed"
                   ? "Задача подтверждена и завершена."
-                  : "Работа переведена на следующий этап.",
+                  : "Работа продолжается.",
         );
       }
       await refresh();
@@ -610,7 +638,11 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
     const canPauseOrResume = handoffPipeline.status === "running" || handoffPipeline.status === "paused";
     const canAdvance = handoffPipeline.status === "awaiting_human";
     const canRetry = handoffPipeline.status === "failed";
-    const checksStopped = handoffPipeline.humanStopReason === "infrastructure_offline";
+    const machineStopped = handoffPipeline.humanStopReason === "infrastructure_offline";
+    const checksStopped = machineStopped && handoffPipeline.stage === "stage0_verify";
+    // Such a stage has not done its work yet, so there is nothing to confirm or to improve: only to repeat.
+    const onlyRepeat = !checksStopped && (machineStopped ? STARTED_AGAIN_ON_THE_MACHINE.has(handoffPipeline.stage)
+      : REPEATED_AFTER_A_STOP.has(handoffPipeline.stage) && !textHasOnlyRemarksLeft(handoffPipeline, stageThreads));
     const advanceLabel =
       checksStopped
         ? "Продолжить без этих проверок"
@@ -620,7 +652,9 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
           ? "Продолжить к проверке"
           : handoffPipeline.stage === "spec_architect"
             ? "Повторить планирование"
-            : "Подтвердить и завершить";
+            : handoffPipeline.stage === "fixer" || handoffPipeline.stage === "recovery_architect"
+              ? "Продолжить к проверке"
+              : "Подтвердить и завершить";
 
     return (
       <div className="go-directive-card go-live-card" data-message-id={props.message.id} role="region" aria-label="Живая карточка граф-оркестратора">
@@ -654,6 +688,8 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
             <div className="go-sidebar-error" role="alert">{handoffPipeline.error}</div>
           )
         ) : null}
+        {liveCheckLines(handoffPipeline).map((line) => <p key={line} className="go-sidebar-muted">{line}</p>)}
+        {handoffPipeline.revert ? <p className="go-sidebar-muted">{revertNotice(handoffPipeline)}</p> : null}
 
         <ol className="go-live-steps" aria-label="Этапы работы">
           {rows.map((row, index) => {
@@ -806,7 +842,7 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
 
         <div className="go-live-card-foot">
           <div className="go-live-card-actions">
-            {canAdvance ? (
+            {canAdvance && !onlyRepeat && (!machineStopped || checksStopped) ? (
               <button
                 type="button"
                 className="go-live-btn go-live-btn-primary"
@@ -819,11 +855,11 @@ export function GraphOrchDirectiveCard(props: PluginMessageDirectiveProps): Reac
             {canAdvance ? (
               <button
                 type="button"
-                className="go-live-btn"
+                className={onlyRepeat ? "go-live-btn go-live-btn-primary" : "go-live-btn"}
                 disabled={busyAction}
                 onClick={() => void runPipelineControl("continue")}
               >
-                {checksStopped ? "Повторить проверки" : "Доработать и проверить"}
+                {checksStopped ? "Повторить проверки" : onlyRepeat ? "Продолжить этот этап" : "Доработать и проверить"}
               </button>
             ) : null}
             {canRetry ? (

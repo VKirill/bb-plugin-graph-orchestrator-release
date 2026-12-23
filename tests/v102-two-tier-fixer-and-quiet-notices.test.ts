@@ -153,9 +153,13 @@ describe("v1.0.2 two-tier N-coder -> M-fixer escalation, quiet notices, Node ski
       expect(r1Spawn.threads[0]?.prompt).toContain("coder fix attempt 1/2");
     }
 
+    const repair = (round: number, modelRole = "frontend-worker") =>
+      makeReviewThread({ stage: "fixer", stageKey: "fixer:r" + String(round), modelRole, verdict: "pass", blockers: [] });
+
     // Round 1 still fails with the SAME blocker -> MUST NOT skip to recovery_architect yet; gives coder attempt 2/2!
     const r1ReviewThreads: HandoffStageThreadRecord[] = [
       ...r0ReviewThreads,
+      repair(1),
       makeReviewThread({ stageKey: "review_fanout:r1:spec-critic", modelRole: "spec-critic", verdict: "pass", blockers: [] }),
       makeReviewThread({ stageKey: "review_fanout:r1:code-critic", modelRole: "code-critic", verdict: "fail", blockers: ["mobile layout overflows 390px viewport"] }),
       makeReviewThread({ stageKey: "review_fanout:r1:visual-critic", modelRole: "visual-critic", verdict: "pass", blockers: [] }),
@@ -165,7 +169,7 @@ describe("v1.0.2 two-tier N-coder -> M-fixer escalation, quiet notices, Node ski
       r1ReviewThreads,
       {
         type: "thread.idle",
-        threadId: r1ReviewThreads[4]!.threadId,
+        threadId: r1ReviewThreads.at(-2)!.threadId,
         lastAssistantText: "HANDOFF_STATUS: fail\nHANDOFF_BLOCKERS: [\"mobile layout overflows 390px viewport\"]",
       },
     );
@@ -180,6 +184,7 @@ describe("v1.0.2 two-tier N-coder -> M-fixer escalation, quiet notices, Node ski
     // Round 2 fails -> Coder exhausted all N=2 attempts -> MUST escalate to the strong fixer (attempt 1/2)!
     const r2ReviewThreads: HandoffStageThreadRecord[] = [
       ...r1ReviewThreads,
+      repair(2),
       makeReviewThread({ stageKey: "review_fanout:r2:spec-critic", modelRole: "spec-critic", verdict: "pass", blockers: [] }),
       makeReviewThread({ stageKey: "review_fanout:r2:code-critic", modelRole: "code-critic", verdict: "fail", blockers: ["mobile layout overflows 390px viewport"] }),
       makeReviewThread({ stageKey: "review_fanout:r2:visual-critic", modelRole: "visual-critic", verdict: "pass", blockers: [] }),
@@ -189,7 +194,7 @@ describe("v1.0.2 two-tier N-coder -> M-fixer escalation, quiet notices, Node ski
       r2ReviewThreads,
       {
         type: "thread.idle",
-        threadId: r2ReviewThreads[7]!.threadId,
+        threadId: r2ReviewThreads.at(-2)!.threadId,
         lastAssistantText: "HANDOFF_STATUS: fail\nHANDOFF_BLOCKERS: [\"mobile layout overflows 390px viewport\"]",
       },
     );
@@ -205,6 +210,7 @@ describe("v1.0.2 two-tier N-coder -> M-fixer escalation, quiet notices, Node ski
     // Round 3 (after first escalated fixer attempt) still repeats the exact same blocker -> recovery_architect steps in!
     const r3ReviewThreads: HandoffStageThreadRecord[] = [
       ...r2ReviewThreads,
+      repair(3, "fixer-strong"),
       makeReviewThread({ stageKey: "review_fanout:r3:spec-critic", modelRole: "spec-critic", verdict: "pass", blockers: [] }),
       makeReviewThread({ stageKey: "review_fanout:r3:code-critic", modelRole: "code-critic", verdict: "fail", blockers: ["mobile layout overflows 390px viewport"] }),
       makeReviewThread({ stageKey: "review_fanout:r3:visual-critic", modelRole: "visual-critic", verdict: "pass", blockers: [] }),
@@ -214,7 +220,7 @@ describe("v1.0.2 two-tier N-coder -> M-fixer escalation, quiet notices, Node ski
       r3ReviewThreads,
       {
         type: "thread.idle",
-        threadId: r3ReviewThreads[10]!.threadId,
+        threadId: r3ReviewThreads.at(-2)!.threadId,
         lastAssistantText: "HANDOFF_STATUS: fail\nHANDOFF_BLOCKERS: [\"mobile layout overflows 390px viewport\"]",
       },
     );

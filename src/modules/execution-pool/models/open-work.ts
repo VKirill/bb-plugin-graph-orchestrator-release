@@ -1,4 +1,5 @@
 import type { HandoffPipelineRecord, HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
+import { cardsOfRepair } from "@/src/contracts/stage-keys";
 import { repairedWaveNodeIds } from "./handoff-state-machine";
 import { idsOfSetAside } from "./set-aside";
 
@@ -19,8 +20,11 @@ function taskOf(pipeline: HandoffPipelineRecord, { stage, stageKey, nodeId }: Ha
 
 /** The chats of a run without tasks that left or were put right, and of every other task only the latest attempt. */
 export function openWork(pipeline: HandoffPipelineRecord, stageThreads: readonly HandoffStageThreadRecord[]): OpenWork[] {
-  const settled = new Set([...idsOfSetAside(pipeline), ...repairedWaveNodeIds(pipeline, stageThreads)]);
-  const all = stageThreads.map((record) => ({ record, nodeId: taskOf(pipeline, record) }));
+  const left = new Set(idsOfSetAside(pipeline));
+  const settled = new Set([...left, ...repairedWaveNodeIds(pipeline, stageThreads)]);
+  const ofLeftCards = ({ stageKey }: HandoffStageThreadRecord): boolean =>
+    cardsOfRepair(stageKey)?.nodeIds.every((nodeId) => left.has(nodeId)) === true;
+  const all = stageThreads.filter((record) => !ofLeftCards(record)).map((record) => ({ record, nodeId: taskOf(pipeline, record) }));
   const latest = new Map(all.filter(({ nodeId }) => nodeId !== null).map((work) => [work.nodeId, work.record]));
   return all.filter(({ record, nodeId }) => nodeId === null || (!settled.has(nodeId) && latest.get(nodeId) === record));
 }

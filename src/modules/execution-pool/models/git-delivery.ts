@@ -2,9 +2,13 @@ import type {
   HandoffPipelineRecord,
   HandoffRouteKind,
   HandoffStageThreadRecord,
+  HandoffWaveTask,
   HandoffWorkType,
 } from "@/src/contracts/handoff-schemas";
 import type { GitDeliverySettings } from "@/src/contracts/pm-schemas";
+import { joinRelated } from "./join-related";
+import { handoffOwnsPathsOverlap } from "./route-plan";
+import { pathRootsOf } from "./set-aside";
 import { redactForProject } from "./stage0-checks";
 
 export interface GitDeliveryReceipt {
@@ -70,7 +74,12 @@ export function buildConventionalCommitMessage(
   routeKind: HandoffRouteKind,
   title: string,
   runId: string,
-  details: { cards?: ReadonlyArray<{ nodeId: string; title: string }>; passportPath?: string | null } = {},
+  details: {
+    cards?: ReadonlyArray<{ nodeId: string; title: string }>;
+    passportPath?: string | null;
+    /** The cards this commit was made for, when it holds only their files. */
+    onlyFor?: readonly string[];
+  } = {},
 ): string {
   const type = routeKind === "fix" ? "fix" : routeKind === "docs" ? "docs" : "feat";
   const singleLineTitle = redactForProject(title).replace(/\s+/g, " ").trim().slice(0, 72) || "autonomous orchestrator update";
@@ -80,8 +89,42 @@ export function buildConventionalCommitMessage(
   return [
     `${type}(orchestrator): ${singleLineTitle}`,
     ...(cards.length === 0 ? [] : [cards.join("\n")]),
-    `Graph-Orchestrator-Run: ${runId}` + (details.passportPath ? `\nRun-Passport: ${details.passportPath}` : ""),
+    `Graph-Orchestrator-Run: ${runId}` +
+      (details.onlyFor === undefined ? "" : `\nGraph-Orchestrator-Card: ${redactForProject(details.onlyFor.join(", ")).replace(/\s+/g, " ")}`) +
+      (details.passportPath ? `\nRun-Passport: ${details.passportPath}` : ""),
   ].join("\n\n");
+}
+
+/** Files of one commit and its message. */
+export interface CardCommit {
+  roots: string[];
+  message: string;
+}
+
+/**
+ * One commit per card, in the order of the plan. Cards that own the same file share one: nobody can tell afterwards
+ * which of them wrote which line. Empty when there is nothing to divide.
+ */
+export function cardCommitsOf(
+  pipeline: Pick<HandoffPipelineRecord, "waveTasks" | "routeKind" | "runId">,
+  passportPath: string | null,
+): CardCommit[] {
+  const inOrder = [...pipeline.waveTasks].sort((left, right) => left.waveIndex - right.waveIndex);
+  const groups = joinRelated<HandoffWaveTask[]>(
+    inOrder.map(task => [task]),
+    (left, right) => left.some(a => right.some(b => handoffOwnsPathsOverlap(a.ownsPaths, b.ownsPaths))),
+    group => group.flat(),
+  );
+  const commits = groups.flatMap((cards) => {
+    const roots = pathRootsOf(cards);
+    return roots.length === 0 ? [] : [{
+      roots,
+      message: buildConventionalCommitMessage(pipeline.routeKind, cards.map(({ title }) => title).join("; "), pipeline.runId, {
+        cards, passportPath, onlyFor: cards.map(({ nodeId }) => nodeId),
+      }),
+    }];
+  });
+  return commits.length < 2 ? [] : commits;
 }
 
 export function shouldIsolateWorktree(

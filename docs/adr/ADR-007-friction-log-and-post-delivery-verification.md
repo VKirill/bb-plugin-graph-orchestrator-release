@@ -1,6 +1,6 @@
 # ADR-007: Structured Friction Log & Post-Delivery Outcome Verification
 
-- **Status:** Accepted
+- **Status:** Accepted; point 2 replaced by [ADR-020](ADR-020-prevention-at-the-earliest-stage.md) in v1.17.0, the hook was never connected
 - **Date:** 2026-12-21 (`v1.6.0`)
 - **Sources:** Cognition *Do it All with Devin* (`G5HSZdJKzCQ`), Kent C. Dodds *Closing the Agentic Loop* (`Zo4hSRXD1Ww`), Google DeepMind *AFK Engineering Part 1* (`GURwzKssTnk`).
 

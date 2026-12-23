@@ -256,11 +256,5 @@ export function buildDefaultProjectRulesMarkdown(input: {
     "- Always run narrow empirical verification (`typecheck`, `lint`, `test`) and cite exit codes.",
     "- Keep project-specific skills inside `.agents/skills/` of this repository, never in the global BB hub.",
     "",
-    "## Distilled Prevention Rules (Auto-Updated from Patches)",
-    "",
-    "<!-- distilled-rules:start -->",
-    "_No distilled prevention rules recorded yet._",
-    "<!-- distilled-rules:end -->",
-    "",
   ].join("\n");
 }

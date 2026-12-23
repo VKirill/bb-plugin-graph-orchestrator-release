@@ -1,0 +1,226 @@
+/** Delivers the reviewed files and repairs a delivery that failed. */
+import type {
+  HandoffPauseOrResumeOutput,
+  HandoffPipelineRecord,
+  HandoffStageThreadRecord,
+} from "@/src/contracts/handoff-schemas";
+import {
+  type GitDeliveryReceipt,
+  MAX_CLOSING_ROUNDS,
+  renderRunPassport,
+  reviewedTreeToKeep,
+  runPassportPath,
+} from "@/src/modules/execution-pool";
+import {
+  classifyDeliveryFailure,
+  evaluateDeliveryClosingProgress,
+  WORKING_COPY_FAULT_MARKER,
+} from "../../../models/delivery-recovery";
+import type { DriverParts } from "./parts";
+import { normalizeError } from "./shared";
+
+/** What the other parts and the service use of this one. */
+export interface DeliveryPart {
+  refuseUncheckedEdits: (pipeline: HandoffPipelineRecord) => Promise<HandoffPauseOrResumeOutput | null>;
+  putReviewedFilesBackAfter: (record: HandoffStageThreadRecord) => Promise<void>;
+  executeGitDeliveryWithRecovery: (
+    pipeline: HandoffPipelineRecord,
+  ) => Promise<{ pipeline: HandoffPipelineRecord; receipt: GitDeliveryReceipt | null; canComplete: boolean }>;
+}
+
+export function createDelivery(run: DriverParts): DeliveryPart {
+  const { handoffRepo, deps, logger, nowFn } = run;
+
+  async function markDeliveryOwnerStop(
+    pipeline: HandoffPipelineRecord,
+    message: string,
+    ownerNeed: string,
+  ): Promise<HandoffPipelineRecord> {
+    const updated = await run.executeMarkStatus(pipeline, {
+      type: "mark_status",
+      status: "awaiting_human",
+      humanStopReason: "owner_input",
+      ownerNeed,
+      error: message,
+    });
+    await run.executeNotifyParent(updated, {
+      type: "notify_parent",
+      level: "error",
+      title: "Git delivery needs owner input",
+      body: ownerNeed,
+      whole: true,
+    });
+    return updated;
+  }
+
+  async function markDeliveryProgressStop(
+    pipeline: HandoffPipelineRecord,
+    message: string,
+    stopReason: "cap_reached" | "no_progress",
+  ): Promise<HandoffPipelineRecord> {
+    const reasonText = stopReason === "cap_reached"
+      ? "Delivery recovery stopped because the four-round closing cap was reached with the failure still open: " + message
+      : "Delivery recovery stopped because the same failure remained open for two consecutive closing rounds: " + message;
+    const updated = await run.executeMarkStatus(pipeline, {
+      type: "mark_status",
+      status: "awaiting_human",
+      humanStopReason: "no_progress",
+      ownerNeed: null,
+      error: message,
+    });
+    await run.executeNotifyParent(updated, {
+      type: "notify_parent",
+      level: "error",
+      title: "Autonomous closing rounds stopped without progress",
+      body: reasonText,
+    });
+    return updated;
+  }
+
+  async function recoverDeliveryFailure(
+    pipeline: HandoffPipelineRecord,
+    message: string,
+  ): Promise<HandoffPipelineRecord> {
+    const classification = classifyDeliveryFailure(message);
+    if (classification.kind === "owner-only") {
+      return markDeliveryOwnerStop(
+        pipeline,
+        message,
+        classification.ownerNeed ?? "Owner action is required for delivery: " + message,
+      );
+    }
+    const progress = evaluateDeliveryClosingProgress(pipeline, classification.openItem, MAX_CLOSING_ROUNDS);
+    if (!progress.canStart && progress.stopReason !== null) {
+      return markDeliveryProgressStop(pipeline, message, progress.stopReason);
+    }
+    const updated = await run.startClosingRoundAndSpawnFixer(pipeline, [classification.openItem]);
+    await run.executeNotifyParent(updated, {
+      type: "notify_parent",
+      level: "warn",
+      title: "Git delivery failed; closing round started",
+      body: classification.openItem,
+    });
+    return updated;
+  }
+
+  /** What is delivered is what was checked: edits a reviewer made on the way are taken out again. */
+  async function putReviewedFilesBack(pipelineId: string): Promise<void> {
+    const pipeline = handoffRepo.getPipelineById(pipelineId);
+    if (pipeline === null || deps.restoreReviewedFiles === undefined) return;
+    const tree = reviewedTreeToKeep(pipeline, handoffRepo.listStageThreads(pipelineId));
+    if (tree === null) return;
+    const { files, savedAs } = await deps.restoreReviewedFiles(pipeline, tree);
+    if (files.length === 0) return;
+    await run.executeNotifyParent(pipeline, {
+      type: "notify_parent",
+      level: "warn",
+      title: "Unchecked edits were left out",
+      body: "Kept in " + String(savedAs) + ". Files: " + files.slice(0, 5).join(", ") +
+        (files.length > 5 ? " and " + String(files.length - 5) + " more" : ""),
+    }).catch((error: unknown) => {
+      logger.warn("putReviewedFilesBack", "The owner was not told where the unchecked edits are", {
+        pipelineId, savedAs, error: normalizeError(error),
+      });
+    });
+  }
+
+  /**
+   * While a run waits for its owner no agent works, so edits in its copy are the owner's. Delivery would
+   * take them out as unchecked; the owner has to know that before the run is let through.
+   */
+  async function refuseUncheckedEdits(pipeline: HandoffPipelineRecord): Promise<HandoffPauseOrResumeOutput | null> {
+    if (deps.findUncheckedFiles === undefined) return null;
+    const tree = reviewedTreeToKeep(pipeline, handoffRepo.listStageThreads(pipeline.pipelineId));
+    if (tree === null) return null;
+    let files: string[];
+    try {
+      files = await deps.findUncheckedFiles(pipeline, tree);
+    } catch (error) {
+      return {
+        ok: false, reasonCode: "working_copy_unavailable", pipeline,
+        message: "The run's working copy could not be read: " + normalizeError(error).slice(0, 300) + ". Nothing was delivered.",
+      };
+    }
+    if (files.length === 0) return null;
+    return {
+      ok: false, reasonCode: "unchecked_edits", pipeline,
+      message: "The working copy has edits made after the last checks: " + files.slice(0, 5).join(", ") +
+        (files.length > 5 ? " and " + String(files.length - 5) + " more" : "") +
+        ". Continue the run to have them checked, or undo them and try again.",
+    };
+  }
+
+  /** A fixer must not start on top of a reviewer's edits either. Delivery tries again if this fails. */
+  async function putReviewedFilesBackAfter(record: HandoffStageThreadRecord): Promise<void> {
+    if (record.stage !== "review_fanout" && record.stage !== "merge_judge") return;
+    await putReviewedFilesBack(record.pipelineId).catch((error: unknown) => {
+      logger.warn("putReviewedFilesBack", "The copy may still hold edits of a reviewer", {
+        pipelineId: record.pipelineId, error: normalizeError(error),
+      });
+    });
+  }
+
+  function passportOf(
+    pipeline: HandoffPipelineRecord,
+    stageThreads: readonly HandoffStageThreadRecord[],
+  ): { path: string; text: string } | null {
+    if (pipeline.runWorkspace?.mode !== "own") return null;
+    try {
+      const text = renderRunPassport({ pipeline, stageThreads, forms: run.formsOf(stageThreads), nowMs: nowFn() });
+      return { path: runPassportPath(pipeline.runId), text };
+    } catch (error) {
+      logger.warn("runPassport", "The work is delivered without its passport", {
+        pipelineId: pipeline.pipelineId, error: normalizeError(error),
+      });
+      return null;
+    }
+  }
+
+  async function executeGitDeliveryWithRecovery(
+    pipeline: HandoffPipelineRecord,
+  ): Promise<{ pipeline: HandoffPipelineRecord; receipt: GitDeliveryReceipt | null; canComplete: boolean }> {
+    if (deps.deliverAndCleanup === undefined) {
+      return { pipeline, receipt: null, canComplete: true };
+    }
+    const invokeDelivery = async (): Promise<{ receipt: GitDeliveryReceipt | null; error: string | null }> => {
+      try {
+        await run.takeOutSetAside(pipeline.pipelineId);
+        await putReviewedFilesBack(pipeline.pipelineId);
+      } catch (error) {
+        return { receipt: null, error: WORKING_COPY_FAULT_MARKER + ": " + normalizeError(error) };
+      }
+      try {
+        const stageThreads = handoffRepo.listStageThreads(pipeline.pipelineId);
+        return {
+          receipt: await deps.deliverAndCleanup!({ pipeline, stageThreads, passport: passportOf(pipeline, stageThreads) }),
+          error: null,
+        };
+      } catch (error) {
+        return { receipt: null, error: "Git delivery exception: " + normalizeError(error) };
+      }
+    };
+    let attempt = await invokeDelivery();
+    let message = attempt.error ?? attempt.receipt?.error ?? attempt.receipt?.summary ?? "Git delivery failed";
+    let classification = classifyDeliveryFailure(message);
+    if (attempt.receipt?.ok !== true && classification.retryOnce) {
+      logger.warn("gitDelivery", "Transient git delivery failure; retrying once before recovery", {
+        pipelineId: pipeline.pipelineId,
+        error: message,
+      });
+      attempt = await invokeDelivery();
+      message = attempt.error ?? attempt.receipt?.error ?? attempt.receipt?.summary ?? message;
+      classification = classifyDeliveryFailure(message);
+    }
+    if (attempt.receipt?.ok === true) {
+      return { pipeline, receipt: attempt.receipt, canComplete: true };
+    }
+    const recovered = await recoverDeliveryFailure(pipeline, message);
+    return { pipeline: recovered, receipt: attempt.receipt, canComplete: false };
+  }
+
+  return {
+    refuseUncheckedEdits,
+    putReviewedFilesBackAfter,
+    executeGitDeliveryWithRecovery,
+  };
+}

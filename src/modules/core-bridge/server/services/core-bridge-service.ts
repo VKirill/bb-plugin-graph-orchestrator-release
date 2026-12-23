@@ -17,6 +17,7 @@ import {
   type DisconnectWorkingCopyResult,
   type EnvCatalogKeyStatus,
   type InspectThreadCompletionParams,
+  type LocateProjectFolderParams,
   type ProbeEnvCatalogKeysParams,
   type RegisterIsolatedScheduleResult,
   type RegisterSessionPoliciesOptions,
@@ -117,6 +118,7 @@ export interface CoreBridgeService {
   inspectThreadCompletion(params: InspectThreadCompletionParams): Promise<ThreadCompletionSnapshot>;
   resolveEnvironmentWorkspace(params: ResolveEnvironmentWorkspaceParams): Promise<ResolvedEnvironmentWorkspace>;
   resolveProjectWorkspace(params: ResolveProjectWorkspaceParams): Promise<ResolvedProjectWorkspace>;
+  locateProjectFolder(params: LocateProjectFolderParams): Promise<ResolvedProjectWorkspace | null>;
   connectWorkingCopy(params: ConnectWorkingCopyParams): Promise<ConnectWorkingCopyResult>;
   disconnectWorkingCopy(params: DisconnectWorkingCopyParams): Promise<DisconnectWorkingCopyResult>;
   updateThreadPluginMetadata(params: UpdateThreadPluginMetadataParams): Promise<boolean>;
@@ -354,6 +356,10 @@ export function createCoreBridgeService(
 
     resolveEnvironmentWorkspace(params: ResolveEnvironmentWorkspaceParams): Promise<ResolvedEnvironmentWorkspace> {
       return runTrackedOperation("resolveEnvironmentWorkspace", () => repo.resolveEnvironmentWorkspace(params));
+    },
+
+    locateProjectFolder(params: LocateProjectFolderParams): Promise<ResolvedProjectWorkspace | null> {
+      return runTrackedOperation("locateProjectFolder", () => repo.locateProjectFolder(params));
     },
 
     resolveProjectWorkspace(params: ResolveProjectWorkspaceParams): Promise<ResolvedProjectWorkspace> {

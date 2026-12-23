@@ -121,6 +121,7 @@ export function cardsToWaveTasks(cards: readonly HandoffTaskCard[]): HandoffWave
     doneWhen: cardPoints(card),
     ...(card.sizeException === undefined ? {} : { sizeException: card.sizeException }),
     ...(card.workType === undefined ? {} : { workType: card.workType }),
+    ...(card.live === undefined ? {} : { live: card.live }),
   }));
 }
 

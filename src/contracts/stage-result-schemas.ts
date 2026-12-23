@@ -18,20 +18,43 @@ export const FINDING_EFFECTS = [
 ] as const;
 export type FindingEffect = (typeof FINDING_EFFECTS)[number];
 
+export const FINDING_EFFECT_MEANINGS: Record<FindingEffect, string> = {
+  ordinary_use: "somebody meets it when using this change in the ordinary way",
+  breaks_existing: "something that worked before no longer does in ordinary use",
+  goal_point_missing: "a promised result is missing or a prohibition is broken",
+  data_loss: "work or data is lost",
+  secret_or_access: "a secret leaks or access opens",
+  rare_case: "wrong, but only for a spelling, input or state nobody meets in ordinary use, or only a test is missing",
+  outside_change: "this change neither made nor touched it",
+};
+
 export const reviewFindingSchema = z.strictObject({
   number: z.string().regex(/^[FC][1-9]\d*$/).optional().describe("The number of the listed finding this one continues, for example F2. Leave it out for a new one"),
   problem: z.string().trim().min(1).max(2500).describe("file:line and what is wrong there"),
   scenario: z.string().trim().min(1).max(1200).describe("Who does what, and what happens then"),
   effect: z.enum(FINDING_EFFECTS).describe(
-    "What the scenario proves. ordinary_use: somebody meets it when using this change in the ordinary way. breaks_existing: something that worked before no longer does in ordinary use. " +
-      "goal_point_missing: a promised result is missing or a prohibition is broken. data_loss: work or data is lost. secret_or_access: a secret leaks or access opens. " +
-      "rare_case: wrong, but only for a spelling, input or state nobody meets in ordinary use, or only a test is missing. outside_change: this change neither made nor touched it",
+    "What the scenario proves. " + FINDING_EFFECTS.map((effect) => effect + ": " + FINDING_EFFECT_MEANINGS[effect]).join(". "),
   ),
   task: z.string().trim().min(1).max(160).optional().describe(
     "In a plan of several tasks: the nodeId of the task it belongs to, or " + WHOLE_CHANGE + " when it belongs to no single one. A task no finding names counts as accepted",
   ),
 });
 export type ReviewFinding = z.infer<typeof reviewFindingSchema>;
+
+/** Where a defect could have been stopped, the earliest place first. */
+export const PREVENTION_STAGES = ["structure", "check", "rule"] as const;
+export type PreventionStage = (typeof PREVENTION_STAGES)[number];
+
+export const preventionSchema = z.strictObject({
+  stage: z.enum(PREVENTION_STAGES).describe(
+    "The earliest one that works. structure: architecture, a data structure or a type makes the mistake impossible. " +
+      "check: an automatic test, a static check or validation up front catches it. rule: only a written rule for agents is left",
+  ),
+  how: z.string().trim().min(1).max(600).describe("The root cause, and what now prevents this type of mistake, with file:line when it is in this change"),
+  /** Models leave it empty with structure, where nothing is earlier. */
+  whyNotEarlier: z.string().trim().max(400).optional().describe("With check or rule: why no earlier stage works here"),
+});
+export type Prevention = z.infer<typeof preventionSchema>;
 
 /**
  * What an agent of a run hands in at the end. Fields instead of lines in its text: a wrong form comes
@@ -58,6 +81,9 @@ export const stageResultInputSchema = z.strictObject({
   waveTasks: z.array(handoffWaveTaskSchema).max(200).optional().describe("Only the architect: the tasks of the plan"),
   why: z.string().trim().max(600).optional().describe(
     "Only when you had a real choice: what you chose, what you decided against and the reason, in one or two sentences. It is kept with the code for later readers",
+  ),
+  prevention: preventionSchema.optional().describe(
+    "Only a repair: how mistakes of this type are kept from happening again, at the earliest stage that works",
   ),
   decisionRecord: z.strictObject({
     state: z.enum(["not_needed", "recorded", "missing"]),

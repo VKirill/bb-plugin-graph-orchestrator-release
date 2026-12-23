@@ -166,8 +166,11 @@ describe("v1.9.0 loop breakers: wave origin survives recovery and budget exhaust
       stage: "fixer", stageKey: "fixer:r2", threadId: "thr-fixer-r2", nodeId: "pilot", waveIndex: 0,
       verdict: "fail", blockers: ["src/invented-pilot.ts:40 still drops the trailing invented record"],
     });
+    const fixer1 = {
+      ...fixer2, stageKey: "fixer:r1", threadId: "thr-fixer-r1", stageThreadId: "st-fixer-r1", blockers: ["src/invented-pilot.ts:12 rejects an empty input"],
+    };
 
-    const actions = planNextHandoffTransition(pipeline, [pilotWorker(), fixer2], RESUME);
+    const actions = planNextHandoffTransition(pipeline, [pilotWorker(), fixer1, fixer2], RESUME);
     expect(spawnedThreads(actions).some((thread) => thread.stageKey.startsWith("merge_judge"))).toBe(false);
     const mark = markActions(actions)[0];
     expect(mark).toMatchObject({ stage: "fixer", closingRound: 1 });
@@ -182,7 +185,7 @@ describe("v1.9.0 loop breakers: wave origin survives recovery and budget exhaust
     const closingFixer = makeStageThread({
       stage: "fixer", stageKey: "fixer:c1", threadId: "thr-fixer-c1", verdict: "pass", blockers: [], createdAt: 1400,
     });
-    const resumed = planNextHandoffTransition(closingPipeline, [pilotWorker(), fixer2, closingFixer], RESUME);
+    const resumed = planNextHandoffTransition(closingPipeline, [pilotWorker(), fixer1, fixer2, closingFixer], RESUME);
     expect(resumed.some((action) => action.type === "run_host_stage0")).toBe(false);
     expect(spawnedThreads(resumed).map((thread) => thread.nodeId)).toEqual(["child"]);
   });

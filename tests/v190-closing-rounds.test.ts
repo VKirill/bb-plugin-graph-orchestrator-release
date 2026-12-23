@@ -6,6 +6,7 @@ import type {
   HandoffStage,
   HandoffStageThreadRecord,
 } from "@/src/contracts/handoff-schemas";
+import { OWNER_NEED_MAX_CHARS } from "@/src/contracts/handoff-schemas";
 import {
   HANDOFF_MIGRATION_STATEMENTS,
   HANDOFF_RESEARCH_FANOUT_MIGRATION_STATEMENTS,
@@ -565,7 +566,7 @@ describe("v1.9.0 closing rounds", () => {
     const harness = createClosingHarness();
     try {
       const pipeline = seedMergeJudgePipeline(harness, "run-invented-long-schema-fields").pipeline;
-      const longOwnerNeed = "owner need ".repeat(120);
+      const longOwnerNeed = "owner need ".repeat(1200);
       const longOpenItem = "open item ".repeat(220);
       harness.handoffRepo.updatePipelineState({
         pipelineId: pipeline.pipelineId,
@@ -577,7 +578,7 @@ describe("v1.9.0 closing rounds", () => {
       const reloadedRepo = createHandoffSqliteRepo(harness.bb, { nowFn: () => TEST_NOW_MS });
       const reloaded = reloadedRepo.getPipelineByRunId("run-invented-long-schema-fields");
       expect(reloaded).not.toBeNull();
-      expect(reloaded?.ownerNeed?.length).toBeLessThanOrEqual(1000);
+      expect(reloaded?.ownerNeed?.length).toBeLessThanOrEqual(OWNER_NEED_MAX_CHARS);
       expect(reloaded?.closingHistory?.[0]?.openItems[0]?.length).toBeLessThanOrEqual(2000);
     } finally {
       harness.close();

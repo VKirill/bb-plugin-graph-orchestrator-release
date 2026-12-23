@@ -46,6 +46,10 @@ import {
   HANDOFF_V160_MIGRATION_STATEMENTS,
   HANDOFF_TOOL_NAMES,
   createAutonomyLedgerSqliteRepo,
+  createGeminiDecisionsRepo,
+  createShadowDecisionsService,
+  createShadowDecisionsSqliteRepo,
+  SHADOW_DECISIONS_MIGRATION_STATEMENTS,
   createExecutionHostClientRepo,
   createExecutionPoolService,
   createExecutionPoolSqliteRepo,
@@ -210,6 +214,7 @@ export const ALL_MIGRATION_STATEMENTS = [
   ...HANDOFF_RESEARCH_FANOUT_MIGRATION_STATEMENTS,
   ...HANDOFF_V160_MIGRATION_STATEMENTS,
   ...NIGHT_REVIEWER_MIGRATION_STATEMENTS,
+  ...SHADOW_DECISIONS_MIGRATION_STATEMENTS,
 ] as const;
 const logger = createLogger("GraphOrchestratorServer");
 let activeLifecycleHandler: LifecycleHandler | null = null;
@@ -493,6 +498,12 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     nowFn,
   });
   const autonomyLedgerRepo = createAutonomyLedgerSqliteRepo(bb, { nowFn });
+  const shadowDecisionsService = createShadowDecisionsService({
+    repo: createShadowDecisionsSqliteRepo(bb),
+    model: createGeminiDecisionsRepo({ getKey: (signal) => coreBridgeService.getEnvCatalogSecret("GEMINI_API_KEY", signal) }),
+    isOn: async () => (await settingsService.getSettings()).shadowDecisionsEnabled,
+    nowFn,
+  });
   const handoffDriverService = createHandoffDriverService({
     handoffRepo: handoffSqliteRepo,
     executionPoolService,
@@ -516,7 +527,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
         allowGreenAutoAdvance: settings.allowGreenAutoAdvance,
       };
     },
-    runStage0Check: async ({ pipeline, stageKey }) => {
+    runStage0Check: async ({ pipeline, stageKey, onChangeReady }) => {
       let workspaceRoot: string | null = null;
       let hostId = pipeline.hostId;
       let workspaceSource: Stage0WorkspaceSource = "pipeline-workspace-fallback";
@@ -581,8 +592,17 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
         };
       }
 
+      const ownBase = (pipeline.runWorkspace?.mode === "own" ? pipeline.runWorkspace.baseCommit : null) ?? null;
+      const writeChange = (baseCommit: string) => executionHostClientRepo.writeReviewChange(
+        { workspacePath: resolvedWorkspaceRoot, baseCommit, round: reviewRoundOf(stageKey) },
+        { hostId: resolvedHostId, timeoutMs: 120000 },
+      );
       const startingCode = runWorkspaceService.openStartingCode(pipeline);
       try {
+        if (onChangeReady !== undefined && ownBase !== null && pipeline.routeKind !== "research") {
+          const { change } = await writeChange(ownBase);
+          if (change !== null) onChangeReady(change);
+        }
         const result = await runStage0DeterministicChecks({
           routeKind: pipeline.routeKind,
           workspaceRoot: resolvedWorkspaceRoot,
@@ -615,17 +635,9 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
           },
           runOnStartingCode: (command) => startingCode.run(command),
         });
-        const ownBase = pipeline.runWorkspace?.mode === "own" ? pipeline.runWorkspace.baseCommit : null;
         const baseCommit = ownBase ?? result.changeBase ?? null;
         if (pipeline.routeKind === "research" || baseCommit === null || baseCommit.length < 7) return result;
-        const written = await executionHostClientRepo.writeReviewChange(
-          {
-            workspacePath: resolvedWorkspaceRoot,
-            baseCommit,
-            round: reviewRoundOf(stageKey),
-          },
-          { hostId: resolvedHostId, timeoutMs: 120000 },
-        ).catch((error: unknown) => {
+        const written = await writeChange(baseCommit).catch((error: unknown) => {
           // The machine did not answer, so the whole check waits for it.
           if (ownBase !== null) throw error;
           return { change: null, error: null };
@@ -773,6 +785,13 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
         { workspaceRoot: sourcePath, since: baseCommit, commit }, { hostId: pipeline.hostId, timeoutMs: 40_000 }));
     },
     autonomyLedgerRepo,
+    shadowDecisions: shadowDecisionsService,
+    readLivePage: (page, hostId) => executionHostClientRepo.readLivePage(page, { hostId, timeoutMs: 25_000 }),
+    findRevertedRuns: async ({ workspacePath, hostId }) => {
+      const { ok, error, runs } = await executionHostClientRepo.findRevertedRuns({ workspacePath }, { hostId, timeoutMs: 30_000 });
+      if (!ok) throw new Error(error ?? "git did not answer");
+      return runs;
+    },
     onPipelineSettled: (input) => learningLoopService.recordRunLearningAndSyncWiki(input),
     nowFn,
   });
@@ -973,6 +992,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     },
     playbookDreamer: playbookDreamerService,
     nightReviewer: nightReviewerService,
+    shadowDecisions: shadowDecisionsService,
     creativePortfolio: creativePortfolioService,
     growthPacks: growthPacksService,
     runWorkspaces: runWorkspaceService,

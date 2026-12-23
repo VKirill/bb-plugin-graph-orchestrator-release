@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { reviewChangeSchema, runWorkspaceSchema, startRefSchema, uncommittedChangesModeSchema } from "./run-workspace-schemas";
+import { livePageSchema, reviewChangeSchema, runRevertSchema, runWorkspaceSchema, startRefSchema, uncommittedChangesModeSchema } from "./run-workspace-schemas";
 
 export const handoffWorkTypeSchema = z.enum([
   "backend",
@@ -120,6 +120,17 @@ export const handoffQualityLoopModeSchema = z.enum(["blockers-only", "zero-bug-h
 export type HandoffQualityLoopMode = z.infer<typeof handoffQualityLoopModeSchema>;
 export type HandoffQualityLoopModeInput = z.input<typeof handoffQualityLoopModeSchema>;
 
+const LIVE_FIELD =
+  "Only when people meet the result on a running site, app or service after delivery: how to see there that it works. Leave it out for libraries, documents and inner changes";
+
+/** How to see on the running product that a result is there. Green checks before delivery cannot show that. */
+export const handoffLiveSchema = z.strictObject({
+  look: z.string().trim().min(1).max(200).describe("One sentence for the owner, in the owner's language: what to open and what has to be seen there"),
+  page: livePageSchema.optional().describe(
+    "Only when the page opens without signing in: the program then looks itself until the change is live, for an hour",
+  ),
+});
+
 export const handoffWaveTaskSchema = z.strictObject({
   nodeId: z.string().min(1).max(160),
   title: z.string().min(1).max(240),
@@ -133,6 +144,7 @@ export const handoffWaveTaskSchema = z.strictObject({
   doneWhen: z.array(z.string().min(1).max(4500)).max(60).optional(),
   /** Why this task may be larger than the limits of `task-cards.ts`. */
   sizeException: z.string().max(500).optional(),
+  live: handoffLiveSchema.optional().describe(LIVE_FIELD),
 });
 export type HandoffWaveTask = z.input<typeof handoffWaveTaskSchema>;
 export type HandoffWaveTaskInput = z.input<typeof handoffWaveTaskSchema>;
@@ -167,6 +179,7 @@ export const handoffTaskCardSchema = z.strictObject({
   dependsOn: z.array(z.string().min(1).max(40)).max(60).default([]).describe("Ids of cards whose result this one needs, not of cards that only touch the same file"),
   sizeException: z.string().max(500).optional().describe("Only when the card cannot be split, for example one rename in 12 files: the reason"),
   workType: handoffWorkTypeSchema.optional().describe("Only when it differs from the workType of the call"),
+  live: handoffLiveSchema.optional().describe(LIVE_FIELD),
 });
 export type HandoffTaskCard = z.infer<typeof handoffTaskCardSchema>;
 
@@ -206,6 +219,17 @@ export const handoffStartPipelineInputSchema = z.strictObject({
 export type HandoffStartPipelineInput = z.infer<typeof handoffStartPipelineInputSchema>;
 export type HandoffStartPipelineCallInput = z.input<typeof handoffStartPipelineInputSchema>;
 
+export const handoffLiveCheckSchema = handoffLiveSchema.extend({
+  nodeId: z.string().min(1).max(160),
+  /** waiting: the program still looks. for_owner: only a person can tell. */
+  state: z.enum(["waiting", "seen", "not_seen", "for_owner"]),
+  note: z.string().max(300).nullable(),
+});
+export type HandoffLiveCheck = z.infer<typeof handoffLiveCheckSchema>;
+
+/** One agent may write 1000 characters; several may need something at once, and none of it may be cut off. */
+export const OWNER_NEED_MAX_CHARS = 8000;
+
 export const handoffPipelineRecordSchema = z.strictObject({
   pipelineId: z.string().min(1),
   runId: z.string().min(1),
@@ -240,7 +264,7 @@ export const handoffPipelineRecordSchema = z.strictObject({
   infrastructureWaits: z.record(z.string().min(1), handoffInfrastructureWaitSchema).default({}),
   infrastructureInterruptionCounts: z.record(z.string().min(1), z.number().int().nonnegative()).default({}),
   humanStopReason: handoffHumanStopReasonSchema.nullable().default(null),
-  ownerNeed: z.string().min(1).max(1000).nullable().default(null),
+  ownerNeed: z.string().min(1).max(OWNER_NEED_MAX_CHARS).nullable().default(null),
   /** Null for runs stored before v1.11.0 and for texts, documents and research: they keep the fixed stages. */
   routePlan: handoffRoutePlanSchema.nullable().default(null),
   /** Null for runs stored before v1.10.0; they work in the source folder. */
@@ -250,6 +274,10 @@ export const handoffPipelineRecordSchema = z.strictObject({
   waveTasks: z.array(handoffWaveTaskSchema),
   /** No longer part of `waveTasks`. */
   setAside: z.array(handoffSetAsideSchema).max(60).default([]),
+  /** What is looked at on the running product after delivery. */
+  liveChecks: z.array(handoffLiveCheckSchema).max(200).default([]),
+  /** Set once somebody undid the delivered work in git. */
+  revert: runRevertSchema.nullable().default(null),
   error: z.string().min(1).nullable(),
   createdAt: z.number().int().nonnegative(),
   updatedAt: z.number().int().nonnegative(),
@@ -261,6 +289,7 @@ export type HandoffPipelineRecordInput = z.input<typeof handoffPipelineRecordSch
 /** What an agent itself said about stopping for the owner. */
 export const handoffOwnerStopSchema = z.strictObject({
   reason: handoffHumanStopReasonSchema,
+  /** Beside "none" it is a question the owner has answered. */
   need: z.string().nullable(),
 });
 export type HandoffOwnerStop = z.infer<typeof handoffOwnerStopSchema>;

@@ -3,13 +3,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { HandoffPipelineRecord, HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
+import { stageResultInputSchema } from "@/src/contracts/stage-result-schemas";
 import {
+  buildPostmortemPatchArtifact,
+  collectResolvedFixEpisodes,
+  cutLesson,
   detectRepeatedBlockerLoop,
   detectStage0ProjectChecks,
   extractPreventionRuleFromBlockers,
   formatStage0ChecksReceipt,
   markRoadmapMilestoneDoneIfMatched,
-  mergeDistilledRulesIntoMarkdown,
   planNextHandoffTransition,
   scanAddedLinesForSecretLeaks,
 } from "@/src/modules/execution-pool";
@@ -250,7 +253,7 @@ describe("v1.0.0 Recovery Architect, real Stage-0 checks, project-local skills, 
     }
   });
 
-  it("auto-writes postmortem patches, records memory/dead-ends, distills RULES.md, updates IN-FLIGHT/ROADMAP, and warms up next run", async () => {
+  it("auto-writes postmortem patches, records memory/dead-ends, leaves RULES.md alone, updates IN-FLIGHT/ROADMAP, and warms up next run", async () => {
     const workspaceRoot = mkdtempSync(join(tmpdir(), "go-v100-learning-"));
     const recordedEpisodes: Array<Record<string, unknown>> = [];
     const recordedDistillerEvents: Array<Record<string, unknown>> = [];
@@ -266,6 +269,9 @@ describe("v1.0.0 Recovery Architect, real Stage-0 checks, project-local skills, 
         join(workspaceRoot, ".orchestrator", "wiki", "IN-FLIGHT.md"),
         "# In-Flight Work\n\n## Active Runs\n\n- run_v100 active\n\n## Recently Completed Deliveries\n\n",
       );
+
+      const ownRules = "# Rules\n\n- Never log a signature.\n";
+      writeFileSync(join(workspaceRoot, ".orchestrator", "wiki", "RULES.md"), ownRules);
 
       const service = createLearningLoopService({
         memoryHub: {
@@ -314,13 +320,20 @@ describe("v1.0.0 Recovery Architect, real Stage-0 checks, project-local skills, 
           modelRole: "fixer",
           model: "gemini-4-neon",
           verdict: "pass",
+          threadId: "thr_repair",
           summary: "Check buffer lengths before calling crypto.timingSafeEqual.",
         }),
       ];
+      const lesson = "Signatures are compared by one helper that refuses timingSafeEqual on unequal lengths.";
 
       const result = await service.recordRunLearningAndSyncWiki({
         pipeline,
         stageThreads,
+        forms: new Map([["thr_repair", stageResultInputSchema.parse({
+          status: "pass",
+          summary: "Repaired.",
+          prevention: { stage: "structure", how: lesson },
+        })]]),
         deliveryReceipt: {
           ok: true,
           skipped: false,
@@ -341,32 +354,27 @@ describe("v1.0.0 Recovery Architect, real Stage-0 checks, project-local skills, 
       expect(result.patchesWritten[0]).toMatch(/^\.orchestrator\/patches\/2026-12-21-01\.15-/);
       expect(existsSync(join(workspaceRoot, result.patchesWritten[0]!))).toBe(true);
       expect(result.episodesRecorded).toBe(2);
-      expect(result.rulesUpdated).toBe(true);
-      expect(result.wikiUpdatedFiles).toContain(".orchestrator/wiki/RULES.md");
+      expect(readFileSync(join(workspaceRoot, result.patchesWritten[0]!), "utf8")).toContain(`**Stage:** structure\n\n- ${lesson}`);
+      expect(storedDeadEnds.map(({ avoidanceRule }) => avoidanceRule)).toEqual([lesson]);
+      expect(result.wikiUpdatedFiles).not.toContain(".orchestrator/wiki/RULES.md");
       expect(result.wikiUpdatedFiles).toContain(".orchestrator/wiki/IN-FLIGHT.md");
       expect(result.wikiUpdatedFiles).toContain(".orchestrator/wiki/ROADMAP.md");
       expect(recordedDistillerEvents.length).toBe(2);
 
-      // Verify RULES.md, IN-FLIGHT.md, and ROADMAP.md updated cleanly on disk
-      const rulesContent = readFileSync(join(workspaceRoot, ".orchestrator", "wiki", "RULES.md"), "utf8");
-      expect(rulesContent).toContain("timingSafeEqual");
+      // A lesson becomes a standing rule only after the owner's yes; the other pages are updated on disk.
+      expect(readFileSync(join(workspaceRoot, ".orchestrator", "wiki", "RULES.md"), "utf8")).toBe(ownRules);
       const roadmapContent = readFileSync(join(workspaceRoot, ".orchestrator", "wiki", "ROADMAP.md"), "utf8");
       expect(roadmapContent).toContain("- [x] Add billing webhook signature guard");
       expect(roadmapContent).toContain("- [ ] Add invoice export");
       const inFlightContent = readFileSync(join(workspaceRoot, ".orchestrator", "wiki", "IN-FLIGHT.md"), "utf8");
       expect(inFlightContent).toContain("abc1234");
 
-      // Verify next run warmup automatically recalls RULES.md + Dead-Ends!
+      // The next run is told the lesson and the standing rules.
       const warmup = await service.buildProjectWarmupContext(pipeline);
       expect(warmup).toContain("Known Project Dead-Ends");
       expect(warmup).toContain("timingSafeEqual");
       expect(warmup).toContain("Project Standing Rules (.orchestrator/wiki/RULES.md)");
 
-      // Also verify rules deduplication + roadmap pure helper
-      const deduped = mergeDistilledRulesIntoMarkdown(rulesContent, [
-        'Prevent recurrence of "timingSafeEqual throws on mismatched buffer length": Check buffer lengths before calling crypto.timingSafeEqual.',
-      ]);
-      expect(deduped.split("timingSafeEqual").length - 1).toBe(rulesContent.split("timingSafeEqual").length - 1);
       expect(markRoadmapMilestoneDoneIfMatched("- [ ] Build payments\n", "Build payments").updated).toBe(true);
     } finally {
       rmSync(workspaceRoot, { recursive: true, force: true });
@@ -374,14 +382,56 @@ describe("v1.0.0 Recovery Architect, real Stage-0 checks, project-local skills, 
   });
 });
 
+describe("a lesson belongs to the repair it came from", () => {
+  const review = mockStageThread({
+    threadId: "thr_review",
+    stage: "review_fanout",
+    stageKey: "review_fanout:r0:code-critic",
+    verdict: "fail",
+    blockers: ["src/a.ts:1 wrong sum — A total is off", "src/b.ts:2 lost name — The name is empty"],
+  });
+  const repair = (card: string): HandoffStageThreadRecord => mockStageThread({
+    threadId: `thr_${card}`,
+    stage: "fixer",
+    stageKey: `fixer:r1:card:${card}`,
+    role: "code-worker",
+    modelRole: "fixer",
+    verdict: "pass",
+    summary: `${card} repaired.`,
+  });
+  const openTasks = (threadId: string, tasks: string[], blockers: string[]) =>
+    [threadId, stageResultInputSchema.parse({ status: "fail", summary: "Two problems.", blockers, openTasks: tasks })] as const;
+
+  it("gives repairs that ran side by side their own problems only", () => {
+    const reviewOfB = { ...review, threadId: "thr_review_b", blockers: [review.blockers[1]!] };
+    const episodes = collectResolvedFixEpisodes(
+      [{ ...review, blockers: [review.blockers[0]!] }, reviewOfB, repair("K1"), repair("K2")],
+      new Map([
+        openTasks("thr_review", ["K1"], [review.blockers[0]!]),
+        openTasks("thr_review_b", ["K2"], [review.blockers[1]!]),
+      ]),
+    );
+    expect(episodes.map(({ blockers }) => blockers)).toEqual([[review.blockers[0]], [review.blockers[1]]]);
+  });
+
+  it("writes the lesson of a run from before the field existed as it did then", () => {
+    const patch = buildPostmortemPatchArtifact({
+      pipeline: mockPipeline(),
+      blockers: ["The sum is wrong."],
+      resolutionSummary: "Add the tax once.",
+      resolvedByModel: "m",
+      stageName: "fixer",
+      nowMs: 0,
+    });
+    expect(patch.preventionRule).toBe('Prevent recurrence of "The sum is wrong.": Add the tax once.');
+    expect(patch.content).not.toContain("**Stage:**");
+  });
+});
+
 describe("a distilled lesson never ends in the middle of a word", () => {
   /** Words of five letters, exactly `length` characters long. */
   const words = (length: number) => "abcde ".repeat(length).slice(0, length - 1) + "z";
-  const merged = (rule: string) =>
-    mergeDistilledRulesIntoMarkdown(null, [rule])
-      .split("\n")
-      .find((line) => line.startsWith("- "))
-      ?.slice(2);
+  const merged = (rule: string) => cutLesson(rule.trim(), 260);
 
   it("keeps a text that fits its limit exactly as it is", () => {
     const blocker = words(120);
@@ -406,7 +456,7 @@ describe("a distilled lesson never ends in the middle of a word", () => {
       const long = `${"abcde ".repeat(60)}end.`;
       const cut =
         limit === 260
-          ? merged(long)!
+          ? merged(long)
           : limit === 220
             ? extractPreventionRuleFromBlockers([long], "").slice("Guard against: ".length)
             : extractPreventionRuleFromBlockers([long], long)
@@ -421,7 +471,7 @@ describe("a distilled lesson never ends in the middle of a word", () => {
   it("counts the … inside the limit and does not split at a dot inside a name or number", () => {
     // The last word ends exactly at the limit, so there is no room for "…" after it.
     const exact = `${words(260)} tail`;
-    expect(merged(exact)!.length).toBeLessThanOrEqual(260);
+    expect(merged(exact).length).toBeLessThanOrEqual(260);
     expect(merged(exact)).toMatch(/abcde…$/);
     // A full word ending one character before the limit is kept.
     expect(merged(`${words(259)} tail`)).toBe(`${words(259)}…`);
@@ -433,13 +483,13 @@ describe("a distilled lesson never ends in the middle of a word", () => {
     const word = "x".repeat(300);
     expect(extractPreventionRuleFromBlockers([word], "")).toBe("Guard against: …");
     expect(extractPreventionRuleFromBlockers([], word)).toBe("Verified fix pattern: …");
-    expect(merged(word)).toBeUndefined();
+    expect(merged(word)).toBe("…");
     expect(merged(`Fix ${word}`)).toBe("Fix…");
   });
 
   it("keeps the quote closed and the fix when the rules file shortens a composed rule", () => {
     const blocker = `Crash. ${"retry ".repeat(15)}`;
-    const long = merged(extractPreventionRuleFromBlockers([blocker], "check ".repeat(30)))!;
+    const long = merged(extractPreventionRuleFromBlockers([blocker], "check ".repeat(30)));
     expect(long).toMatch(/^Prevent recurrence of "Crash\. (retry ){14}retry": (check )+check…$/);
     expect(long.length).toBeLessThanOrEqual(260);
     const fix = `Restart it. ${"check ".repeat(27)}`;

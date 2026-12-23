@@ -10,6 +10,7 @@ import {
   nightReviewerConfirmResponseSchema,
   nightReviewerExtractResponseSchema,
   nightReviewerHideLessonInputSchema,
+  nightReviewerTakeLessonInputSchema,
   nightReviewerJudgeResponseSchema,
   nightReviewerListLessonsInputSchema,
   nightReviewerRunInputSchema,
@@ -20,7 +21,10 @@ import {
   type NightLessonTarget,
   type NightReviewNightSummary,
   type NightReviewSkippedRun,
+  type NightReviewerCheckFix,
   type NightReviewerHideLessonCallInput,
+  type NightReviewerTakeLessonCallInput,
+  type NightReviewerTakeLessonOutput,
   type NightReviewerHideLessonOutput,
   type NightReviewerListLessonsCallInput,
   type NightReviewerListLessonsOutput,
@@ -87,6 +91,7 @@ export interface NightReviewerService {
   ): Promise<NightReviewerRunOutput>;
   listLessons(input?: NightReviewerListLessonsCallInput): NightReviewerListLessonsOutput;
   hideLesson(input: NightReviewerHideLessonCallInput): NightReviewerHideLessonOutput;
+  takeLesson(input: NightReviewerTakeLessonCallInput): NightReviewerTakeLessonOutput;
 }
 
 interface NightReviewWorkItem {
@@ -202,6 +207,7 @@ function draftFromProposal(proposal: NightLessonProposal): NightLessonDraft {
     target: proposal.target,
     scope: proposal.scope,
     evidence: [...proposal.evidence],
+    prevention: proposal.prevention ?? null,
   };
 }
 
@@ -577,7 +583,7 @@ export function createNightReviewerService(deps: NightReviewerServiceDeps): Nigh
 
   function applyCheckFix(
     lesson: NightLessonProposal,
-    fix: { title?: string; cause?: string; rule?: string; ownerRu?: string },
+    fix: NightReviewerCheckFix,
   ): { lesson: NightLessonProposal; changedFields: string[] } {
     const corrected: NightLessonProposal = { ...lesson };
     const changedFields: string[] = [];
@@ -591,6 +597,12 @@ export function createNightReviewerService(deps: NightReviewerServiceDeps): Nigh
         corrected[field] = trimmed;
         changedFields.push(field);
       }
+    }
+    // The checker changed the advice and wrote down no usable prevention for it: the old one may contradict it now.
+    if (fix.prevention === null && changedFields.includes("rule")) corrected.prevention = null;
+    if (fix.prevention && JSON.stringify(fix.prevention) !== JSON.stringify(corrected.prevention)) {
+      corrected.prevention = fix.prevention;
+      changedFields.push("prevention");
     }
     return { lesson: corrected, changedFields };
   }
@@ -631,6 +643,7 @@ export function createNightReviewerService(deps: NightReviewerServiceDeps): Nigh
             rule: state.lesson.rule,
             evidence: state.lesson.evidence,
             ownerRu: state.lesson.ownerRu,
+            prevention: state.lesson.prevention ?? null,
           })),
           NIGHT_REVIEW_MODEL_USER_TEXT_MAX_CHARS,
         ),
@@ -1515,6 +1528,18 @@ export function createNightReviewerService(deps: NightReviewerServiceDeps): Nigh
       const input = nightReviewerHideLessonInputSchema.parse(rawInput);
       const lesson = deps.nightLessonsRepo.hideLesson(input.lessonId);
       return { ok: lesson !== null, lesson };
+    },
+
+    takeLesson(rawInput: NightReviewerTakeLessonCallInput): NightReviewerTakeLessonOutput {
+      const { lessonId } = nightReviewerTakeLessonInputSchema.parse(rawInput);
+      const lesson = deps.nightLessonsRepo.takeLesson(lessonId);
+      // Its text tells what happened there and what to build there; repeats may be from other projects.
+      const from = lesson?.runIds[0];
+      return {
+        ok: lesson !== null,
+        lesson,
+        projectId: from === undefined ? null : deps.handoffRepo.getPipelineByRunId(from)?.projectId ?? null,
+      };
     },
   };
 }

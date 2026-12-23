@@ -42,6 +42,7 @@ import type {
 import type { M9OverviewOutput } from "@/src/contracts/m9-growth-packs-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
 import { extractComposerWorkspaceTarget, type ExtractedComposerWorkspaceTarget } from "./composer-target";
+import { liveCheckLines, revertNotice } from "./graph-orch-directive-card";
 import { ModelDisplayChip, ModelProviderLogo, resolveModelDisplay } from "./model-display";
 import { PROJECT_AUDIT_PROMPT, PROJECT_CONNECT_PROMPT } from "./project-setup-prompts";
 
@@ -1081,7 +1082,7 @@ function PipelineCard(props: {
           ) : null}
           {canAdvance || canRetry || canPause ? (
             <button type="button" className="go-sidebar-small-btn" disabled={props.busy} onClick={() => props.onPauseOrResume(pipeline)}>
-              {canAdvance ? "Продолжить" : canRetry ? "Повторить" : pipeline.status === "paused" ? "Продолжить" : "Пауза"}
+              {canAdvance ? (pipeline.stage === "merge_judge" ? "Завершить" : "Продолжить") : canRetry ? "Повторить" : pipeline.status === "paused" ? "Продолжить" : "Пауза"}
             </button>
           ) : null}
         </div>
@@ -1129,6 +1130,8 @@ function PipelineCard(props: {
         </div>
       ) : null}
       {pipeline.error !== null ? <p className="go-sidebar-error">{pipeline.error}</p> : null}
+      {liveCheckLines(pipeline).map((line) => <p key={line} className="go-sidebar-muted">{line}</p>)}
+      {pipeline.revert ? <p className="go-sidebar-muted">{revertNotice(pipeline)}</p> : null}
     </article>
   );
 }

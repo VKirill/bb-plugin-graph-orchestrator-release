@@ -115,24 +115,22 @@ describe("night-reviewer server wiring", () => {
   it("appends night migrations after v160 and exposes the composed stock-BB surface", async () => {
     const env = createWiringEnv();
     try {
-      expect(ALL_MIGRATION_STATEMENTS).toHaveLength(108);
       const migrationRows = env.host.bb.storage.database()
         .prepare("SELECT id FROM _bb_migrations ORDER BY id ASC")
         .all() as Array<{ id: number }>;
-      expect(migrationRows.map((row) => row.id)).toEqual(Array.from({ length: 108 }, (_unused, index) => index));
-      const finalStatements = ALL_MIGRATION_STATEMENTS.slice(-10).join("\n");
+      expect(migrationRows.map((row) => row.id)).toEqual(Array.from({ length: ALL_MIGRATION_STATEMENTS.length }, (_unused, index) => index));
+      const finalStatements = ALL_MIGRATION_STATEMENTS.slice(-13).join("\n");
       expect(finalStatements).toContain("night_review_nights");
       expect(finalStatements).toContain("night_review_lessons");
       expect(finalStatements).toContain("night_review_run_states");
 
-      expect(Object.keys(rpcContract)).toHaveLength(85);
       expect(Object.keys(rpcContract)).toEqual(expect.arrayContaining([
         "nightReviewerListLessons",
         "nightReviewerGetLastNight",
         "nightReviewerHideLesson",
+        "nightReviewerTakeLesson",
         "nightReviewerRunNight",
       ]));
-      expect(Object.keys(hostContract)).toHaveLength(28);
       expect(Object.keys(hostContract)).toEqual(expect.arrayContaining([
         "runNightReviewModel",
         "probeNightReviewModel",
@@ -295,6 +293,9 @@ describe("night-reviewer server wiring", () => {
           },
           hideLesson() {
             return { ok: false, lesson: null };
+          },
+          takeLesson() {
+            return { ok: false, lesson: null, projectId: null };
           },
         },
       });

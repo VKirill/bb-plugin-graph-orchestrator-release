@@ -17,6 +17,12 @@ import type {
   WriteReviewChangeHostOutput,
   AddRunPassportHostInput,
   AddRunPassportHostOutput,
+  FindRevertedRunsHostInput,
+  FindRevertedRunsHostOutput,
+  LivePageAnswer,
+  ReadLivePageHostInput,
+  SplitCommitByCardsHostInput,
+  SplitCommitByCardsHostOutput,
   TakeOutTaskFilesHostInput,
   TakeOutTaskFilesHostOutput,
   WriteRunPlanHostInput,
@@ -34,9 +40,12 @@ import {
   restoreReviewedFilesOnHost,
   writeReviewChangeOnHost,
   addRunPassportOnHost,
+  splitCommitByCardsOnHost,
   takeOutTaskFilesOnHost,
   writeRunPlanOnHost,
 } from "../repositories/run-workspace-host-repo";
+import { findRevertedRunsOnHost } from "../repositories/run-reverts-host-repo";
+import { readLivePageOnHost } from "../repositories/live-page-host-repo";
 
 export interface ExecutionHostHandlerOptions {
   logger?: StructuredLogger;
@@ -82,6 +91,18 @@ export interface ExecutionHostHandlers {
     input: AddRunPassportHostInput,
     context?: ExecutionHostHandlerContext,
   ): Promise<AddRunPassportHostOutput>;
+  findRevertedRuns(
+    input: FindRevertedRunsHostInput,
+    context?: ExecutionHostHandlerContext,
+  ): Promise<FindRevertedRunsHostOutput>;
+  readLivePage(
+    input: ReadLivePageHostInput,
+    context?: ExecutionHostHandlerContext,
+  ): Promise<LivePageAnswer>;
+  splitCommitByCards(
+    input: SplitCommitByCardsHostInput,
+    context?: ExecutionHostHandlerContext,
+  ): Promise<SplitCommitByCardsHostOutput>;
   takeOutTaskFiles(
     input: TakeOutTaskFilesHostInput,
     context?: ExecutionHostHandlerContext,
@@ -121,6 +142,15 @@ export function createExecutionHostHandlers(
     },
     async addRunPassport(input, context) {
       return addRunPassportOnHost(input, { logger: options?.logger, signal: context?.signal });
+    },
+    async findRevertedRuns(input, context) {
+      return findRevertedRunsOnHost(input, { signal: context?.signal });
+    },
+    async readLivePage(input, context) {
+      return readLivePageOnHost(input, { signal: context?.signal });
+    },
+    async splitCommitByCards(input, context) {
+      return splitCommitByCardsOnHost(input, { logger: options?.logger, signal: context?.signal });
     },
     async takeOutTaskFiles(input, context) {
       return takeOutTaskFilesOnHost(input, { logger: options?.logger, signal: context?.signal });

@@ -7,6 +7,7 @@ import {
   buildFeatureBranchName,
   buildPrBody,
   buildPrReviewComment,
+  cardCommitsOf,
   redactForProject,
   reviewedTreeToKeep,
   shouldAutoCleanupWorktreeAfterDelivery,
@@ -25,7 +26,7 @@ export interface DeliverPipelineInput {
 
 export interface GitDeliveryServiceDeps {
   coreBridgeService: Partial<Pick<CoreBridgeService, "resolveEnvironmentWorkspace">>;
-  hostCaller: Pick<ExecutionHostCaller, "runZeroLeakWorker"> & Partial<Pick<ExecutionHostCaller, "scanAddedSecrets" | "addRunPassport">>;
+  hostCaller: Pick<ExecutionHostCaller, "runZeroLeakWorker"> & Partial<Pick<ExecutionHostCaller, "scanAddedSecrets" | "addRunPassport" | "splitCommitByCards">>;
   getGitDeliverySettings: () => Promise<GitDeliverySettings> | GitDeliverySettings;
   /** Removes the run's own working copy after its work was delivered. */
   releaseRunWorkspace?: (pipeline: HandoffPipelineRecord) => Promise<{ released: boolean; reason: string | null }>;
@@ -557,6 +558,34 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
     return tree === null || passportPath === null ? null : { tree, path: passportPath };
   }
 
+  /** One commit per card is a help for later readers; the delivery goes on with one commit when it cannot be done. */
+  async function divideByCards(
+    root: string,
+    hostId: string,
+    pipeline: HandoffPipelineRecord,
+    reviewedTree: string,
+    message: string,
+    passportPath: string | null,
+  ): Promise<void> {
+    const groups = cardCommitsOf(pipeline, passportPath);
+    if (groups.length < 2 || deps.hostCaller.splitCommitByCards === undefined) return;
+    try {
+      const commit = await resolveOid(root, hostId, "HEAD^{commit}");
+      if (commit === null) return;
+      const { ok, error, keptBecause } = await deps.hostCaller.splitCommitByCards(
+        { workspacePath: root, commit, message, groups, deliveredRef: deliveredCommitRef(reviewedTree) },
+        { hostId, timeoutMs: 60000 },
+      );
+      if (!ok || keptBecause !== null) {
+        logger.info("divideByCards", "The cards share one commit", { pipelineId: pipeline.pipelineId, reason: error ?? keptBecause });
+      }
+    } catch (error) {
+      logger.warn("divideByCards", "The cards share one commit", {
+        pipelineId: pipeline.pipelineId, error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   async function releaseWorkspace(
     pipeline: HandoffPipelineRecord,
     policy: GitDeliverySettings,
@@ -842,6 +871,9 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
             notes.push("the project's commit hooks changed " + committed.changedByHooks.slice(0, 5).join(", ") +
               (committed.changedByHooks.length > 5 ? " and " + String(committed.changedByHooks.length - 5) + " more" : "") +
               " after the checks");
+          }
+          if (committed.kind === "committed" && own !== null && reviewedTree !== null && !onlyPassport) {
+            await divideByCards(workspaceRoot, hostId, pipeline, reviewedTree, commitMsg, added?.path ?? null);
           }
         }
       }

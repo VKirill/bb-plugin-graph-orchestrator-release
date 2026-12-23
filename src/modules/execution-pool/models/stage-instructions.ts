@@ -34,9 +34,23 @@ export const CHOOSING_STAGES: ReadonlySet<HandoffStage> = new Set([
   "spec_architect", "wave_exec", "fixer", "recovery_architect",
 ]);
 
+/** These agents repair a defect, so they also say what keeps its type from coming back. */
+export const REPAIRING_STAGES: ReadonlySet<HandoffStage> = new Set(["fixer", "recovery_architect"]);
+
+/** The owner's rule, sentence by sentence. It is not shortened or reworded: every stage that needs it gets this text. */
+export const SHIFT_LEFT_RULE =
+  "Follow the Shift Left principle: every time the owner corrects a mistake of yours or you discover a problem yourself, do not stop at removing the current problem. " +
+  "Analyse the root cause of the mistake and move the mechanism that corrects it to earlier stages of the workflow. " +
+  "First of all remove the possibility of mistakes with architecture, data structures and type constraints, then catch mistakes with automatic tests, static checks and validation up front, and only after that consider recording the experience gained in AGENTS.md or a skill. " +
+  "Without allowing excessive complexity, create mechanisms that prevent mistakes, last long, can be reused and can be verified, so that mistakes of the same type are not repeated wherever that is possible.";
+
+/** What the rule means inside a run, where files outside the task and the owner's own pages are off limits. */
+const SHIFT_LEFT_IN_A_REPAIR =
+  "Hand the outcome in as prevention. Build it only inside the files you may edit; what belongs elsewhere, and any text for AGENTS.md or a skill, you propose there in words instead of editing the file.";
+
 /** Later runs and other agents read these fields, so they share one language. Only ownerNeed is for the owner. */
 const RECORD_LANGUAGE_RULE =
-  "Write summary, blockers, findings, why and the reason of decisionRecord in English, whatever the language of the goal. Write ownerNeed in the language of the goal, because the owner reads it. This rule does not touch the text a content run delivers: that keeps its own language.";
+  "Write summary, blockers, findings, why, prevention and the reason of decisionRecord in English, whatever the language of the goal. Write ownerNeed in the language of the goal, because the owner reads it. This rule does not touch the text a content run delivers: that keeps its own language.";
 
 /** The one place that says how a stage hands in its result; the rest of the instructions names the fields. */
 export function resultLines(stage: HandoffStage): string[] {
@@ -45,10 +59,13 @@ export function resultLines(stage: HandoffStage): string[] {
     : "blockers, one entry per problem, empty with pass"];
   if (stage === "merge_judge") fields.push("lane green, yellow or red");
   if (stage === "spec_architect") {
-    fields.push("waveTasks, the whole plan; every task has nodeId, title, prompt, waveIndex, ownsPaths, dependsOn, workType and doneWhen, sizeException only when needed");
+    fields.push("waveTasks, the whole plan; every task has nodeId, title, prompt, waveIndex, ownsPaths, dependsOn, workType and doneWhen, sizeException only when needed, live when people meet the result on a running product");
   }
   if (CHOOSING_STAGES.has(stage)) {
     fields.push("why, only when you had a real choice: what you chose, what you decided against and the reason, in one or two sentences for whoever reads this code in half a year");
+  }
+  if (REPAIRING_STAGES.has(stage)) {
+    fields.push("prevention, required with pass: stage structure, check or rule, the earliest one that works; how, the root cause and what now prevents this type of mistake; whyNotEarlier with check or rule");
   }
   return [
     "When your work is done, hand in the result with the tool " + STAGE_RESULT_TOOL_NAME +
@@ -79,7 +96,11 @@ const NO_CODE_MAPS_RULE =
   "Do not read code through code-map MCP tools such as gitnexus or repowise: they show another copy of the project.";
 
 const REVIEW_THE_PATCH_RULE =
-  "Read the patch file named under Change under review to its end, in parts when it is long: it is the complete change, so do not rebuild it with git. Then open the changed files and their callers in the Shared workspace root. Do not run builds, tests or anything else that writes: the checks have already run, and whatever you leave there is taken out again before the next stage. Do not read code through code-map MCP tools such as gitnexus or repowise: they show another copy of the project, not this change.";
+  "Read the patch file named under Change under review to its end, in parts when it is long: it is the complete change, so do not rebuild it with git. Then open the changed files and their callers in the Shared workspace root. Do not run builds, tests or anything else that writes: the orchestrator runs the checks itself, and whatever you leave there is taken out again before the next stage. Do not read code through code-map MCP tools such as gitnexus or repowise: they show another copy of the project, not this change.";
+
+/** For reviewers that start before the checks of their round have ended. */
+const CHECKS_STILL_RUN_RULE =
+  "The automatic checks of this round (types, tests, build, secret scan) run right now, beside you, on the same files. Do not wait for them, do not ask for their result and do not report it as missing: when they fail, your answer is not used and you are asked again after the repair.";
 
 const REVIEW_THE_GOAL_TOO_RULE =
   "No spec reviewer runs beside you: also go through the goal point by point. A promised result that is missing from the change, or an explicit prohibition the change breaks, is a finding with the effect goal_point_missing; quote the point.";
@@ -183,6 +204,11 @@ function criticMission(
   ];
 }
 
+/** Reviewers that start beside the checks see their record still running. */
+function checksStillRun(stageThreads: readonly HandoffStageThreadRecord[] = []): boolean {
+  return stageThreads.some((record) => record.stage === "stage0_verify" && record.status === "running");
+}
+
 /** True when this reviewer is the one that answers for the goal, because no spec reviewer was needed. */
 function reviewerCoversGoal(
   pipeline: HandoffPipelineRecord,
@@ -266,6 +292,8 @@ export function stageMission(
       "When the goal makes a choice that is hard to reverse or changes how the parts fit together and the project keeps decision records (often docs/adr), the task that makes the choice also writes the record.",
       "Every node must declare an accurate workType: backend, frontend-design, content-post, marketing-ads, or research-docs. Parallel nodes must have disjoint ownsPaths. Shared integration work belongs in a later dependent wave. Tasks of one wave start at the same time, so add a dependsOn entry only when a task really needs the result of another one.",
       "Workspace isolation rule: Do NOT prescribe manual git worktree creation commands (such as git worktree add .worktrees/...) inside task prompts; the BB orchestrator manages workspace and branch isolation. Keep task prompts focused on files inside the Shared workspace root.",
+      SHIFT_LEFT_RULE,
+      "For the plan this means: where the goal repairs a defect, the task that repairs it also makes this type of mistake impossible or has a check catch it, and says so in its doneWhen. Add no task for it that the goal does not need.",
       ...(revRound > 0 && (context.blockers ?? []).length > 0
         ? [
             "Revision Mode: fix ONLY the blockers listed under Known blockers; the plan they belong to is under Current wave task graph. Preserve all unflagged tasks, shrink bloated prompts instead of expanding them, and do NOT introduce new scope.",
@@ -340,6 +368,7 @@ export function stageMission(
         context.criticKind ?? "unknown", pipeline.routeKind, (pipeline.reviewChange ?? null) !== null,
         reviewerCoversGoal(pipeline, context.criticKind ?? "unknown", context.upstreamStageThreads),
       ),
+      ...(checksStillRun(context.upstreamStageThreads) ? [CHECKS_STILL_RUN_RULE] : []),
       ...((pipeline.setAside ?? []).length > 0
         ? ["Take what the tasks named under Left this run would have delivered out of the goal first: that it is missing is right and no finding. What is still here has to work without them: anything that still refers to their results is a finding with the effect breaks_existing."]
         : []),
@@ -375,6 +404,8 @@ export function stageMission(
         "Stage: closing-round fixer c" + String(pipeline.closingRound) + "/4 (escalation model).",
         "You receive only the merge judge's open items in <handoff_context>. Close exactly those items — for example rerun the named check, commit already-validated fixes when the item asks for that, or record the missing evidence — and nothing else.",
         ...sameCause,
+        SHIFT_LEFT_RULE,
+        SHIFT_LEFT_IN_A_REPAIR,
         "Do not reopen the approved scope, fix unrelated findings, rewrite unaffected slices, or perform a broad refactor.",
         "Run ONE narrow meaningful verification command covering the closing item and report command plus exit-code evidence. Do NOT run git push, open pull requests, or switch branches.",
         "If an item is impossible because it genuinely requires owner-only input, say exactly what is needed in one sentence instead of guessing or bypassing it.",
@@ -384,15 +415,16 @@ export function stageMission(
       pipeline.coderFixAttempts !== undefined || pipeline.fixerEscalationAttempts !== undefined;
     const coderAttempts = Math.max(0, pipeline.coderFixAttempts ?? 0);
     const fixerAttempts = Math.max(0, pipeline.fixerEscalationAttempts ?? 0);
+    const attempt = context.repairAttempt ?? pipeline.fixRound;
     const tierLines = hasTwoTier
-      ? pipeline.fixRound <= coderAttempts
+      ? attempt <= coderAttempts
         ? [
-            "Stage: coder fix attempt " + String(pipeline.fixRound) + "/" + String(coderAttempts) + " (on coder model).",
+            "Stage: coder fix attempt " + String(attempt) + "/" + String(coderAttempts) + " (on coder model).",
             "If blockers remain after all " + String(coderAttempts) + " coder attempts, the pipeline escalates to the dedicated fixer model.",
           ]
         : [
             "Stage: escalated fixer attempt " +
-              String(pipeline.fixRound - coderAttempts) +
+              String(attempt - coderAttempts) +
               "/" +
               String(Math.max(1, fixerAttempts)) +
               " (dedicated fixer model).",
@@ -400,12 +432,21 @@ export function stageMission(
               String(coderAttempts) +
               " fix attempt(s). Inspect prior failed edits in <handoff_context> and fix the deeper root cause without repeating failed patches.",
           ]
-      : ["Stage: fixer round " + String(pipeline.fixRound) + "."];
+      : ["Stage: fixer round " + String(attempt) + "."];
     return [
       ...tierLines,
       "Repair the smallest root cause of the verified blockers in <handoff_context>. Each one starts with its number, F for a reviewer's finding and C for a failed check or unfinished work: in your report write one line per number, either what closed it with file:line, or the evidence that it is no defect.",
-      "Look for the same cause in the rest of this change and repair every such place now, so that the next review does not find it again. Name places outside this change in your summary instead of editing them.",
+      ...(context.cardRepair === undefined
+        ? ["Look for the same cause in the rest of this change and repair every such place now, so that the next review does not find it again. Name places outside this change in your summary instead of editing them."]
+        : [
+            "You repair only the cards named in <handoff_context>. Look for the same cause in all of their files and repair every such place now, so that the next review does not find it again.",
+            ...(context.cardRepair.others.length === 0 ? [] : [
+              "Other agents repair the other cards in this same folder at the same time. Leave their files alone, do not undo or restore changes you did not make, and run only the tests of your own files: a project-wide check would meet their half-finished work, and it runs by itself once all of you are done. If a finding can only be closed in one of their files, name the file and what it needs in your report.",
+            ]),
+          ]),
       ...sameCause,
+      SHIFT_LEFT_RULE,
+      SHIFT_LEFT_IN_A_REPAIR,
       "Jump directly to the cited file:line (use ast-grep outline on large files and rg for the callers of a shared signature before changing it) instead of dumping unrelated files. " + NO_CODE_MAPS_RULE,
       "Do not weaken tests, hide failures, rewrite unaffected slices, expand scope, or use blanket refactors to make the gate pass.",
       "Run ONE narrow meaningful verification command covering the fix and report command plus exit-code evidence. Do NOT run git push, open pull requests, or switch branches.",
@@ -417,6 +458,8 @@ export function stageMission(
       "Earlier fixer attempts repeated the same blockers or stalled. Treat prior failed edits as dead-ends.",
       "Inspect the actual workspace files and git diff directly, diagnose the deeper architectural or edge-case root cause that earlier attempts missed, revert any broken partial patch if needed, and implement a clean alternative root-cause fix.",
       ...((context.closedFindings ?? []).length > 0 ? [SAME_CAUSE_RULE] : []),
+      SHIFT_LEFT_RULE,
+      SHIFT_LEFT_IN_A_REPAIR,
       NO_CODE_MAPS_RULE,
       "Run real verification commands (typecheck, lint, tests) and cite exact exit codes.",
       "Only return status blocked if a genuine external dependency, missing secret, or ambiguous product decision prevents completion.",

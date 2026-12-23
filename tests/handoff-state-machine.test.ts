@@ -446,7 +446,8 @@ describe("review fanout, fixer escalation, failures, and human advance", () => {
       verdict: "blocked",
       blockers: ["unsafe migration remains"],
     });
-    const capped = planNextHandoffTransition(roundThreePipeline, [roundThreeFixer], { type: "manual.resume" });
+    const roundTwoFixer = { ...roundOneFixer, stageKey: "fixer:r2", threadId: "thr-fixer-r2" };
+    const capped = planNextHandoffTransition(roundThreePipeline, [roundOneFixer, roundTwoFixer, roundThreeFixer], { type: "manual.resume" });
     expect(markActions(capped)[0]).toMatchObject({ stage: "merge_judge" });
     expect(spawnActions(capped)[0]?.threads[0]?.modelRole).toBe("merge-judge");
     expect(spawnActions(capped).some(action => action.threads.some(thread => thread.modelRole.startsWith("fixer")))).toBe(false);
@@ -482,7 +483,10 @@ describe("review fanout, fixer escalation, failures, and human advance", () => {
 
     const capPipeline = { ...fixerPipeline, fixRound: 3 };
     const cappedFixer = { ...fixer, stageKey: "fixer:r3", threadId: "thr-fixer-r3" };
-    const failedAtCap = planNextHandoffTransition(capPipeline, [cappedFixer], {
+    const ended = { status: "completed" as const, verdict: "fail" as const };
+    const failedAtCap = planNextHandoffTransition(capPipeline, [
+      { ...fixer, ...ended }, { ...fixer, ...ended, stageKey: "fixer:r2", threadId: "thr-fixer-r2" }, cappedFixer,
+    ], {
       type: "thread.failed",
       threadId: "thr-fixer-r3",
       error: "provider exploded again",

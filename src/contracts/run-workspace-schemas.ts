@@ -181,6 +181,71 @@ export const addRunPassportHostOutputSchema = z.strictObject({
 });
 export type AddRunPassportHostOutput = z.infer<typeof addRunPassportHostOutputSchema>;
 
+/** Divides the commit delivery made into one commit per card. The files stay exactly the same. */
+export const splitCommitByCardsHostInputSchema = z.strictObject({
+  workspacePath: absolutePathSchema,
+  /** The commit delivery just made; it has to be the current one. */
+  commit: commitSchema,
+  /** What delivery wrote into it. A project whose hooks change messages keeps its one commit. */
+  message: z.string().min(1).max(20_000),
+  /** In the order of the plan. A file belongs to the first group that names it; the rest stays with `message`. */
+  groups: z.array(z.strictObject({
+    /** Files and folders in lower case, relative to the project folder. */
+    roots: z.array(z.string().min(1).max(500)).min(1).max(2000),
+    message: z.string().min(1).max(20_000),
+  })).min(2).max(100),
+  /** Moves to the new commit together with the branch, so that a repeated delivery finds its work. */
+  deliveredRef: z.string().max(200).regex(/^refs\/worktree\/graph-orchestrator\/delivery-[0-9a-f]{40,64}$/),
+});
+export type SplitCommitByCardsHostInput = z.infer<typeof splitCommitByCardsHostInputSchema>;
+
+export const splitCommitByCardsHostOutputSchema = z.strictObject({
+  ok: z.boolean(),
+  error: z.string().nullable(),
+  /** How many commits hold the work now; 1 when it stayed as it was. */
+  commits: z.number().int().positive(),
+  /** Why one commit was kept although there are several cards. */
+  keptBecause: z.string().nullable(),
+});
+export type SplitCommitByCardsHostOutput = z.infer<typeof splitCommitByCardsHostOutputSchema>;
+
+/** A public page and what it shows only once the change is live. */
+export const livePageSchema = z.strictObject({
+  url: z.url({ protocol: /^https?$/ }).max(1000).refine((url) => !/^https?:\/\/[^/]*@/i.test(url), "leave a login out of the address"),
+  expect: z.string().trim().min(1).max(300).describe("Text the page contains only after this change, word for word"),
+});
+export const readLivePageHostInputSchema = livePageSchema;
+export type ReadLivePageHostInput = z.infer<typeof readLivePageHostInputSchema>;
+
+export const livePageAnswerSchema = z.strictObject({
+  /** absent: the page was read and does not have the text. unknown: nobody can say, for example when nothing answered. */
+  result: z.enum(["shown", "absent", "unknown"]),
+  /** Null when nothing answered. */
+  status: z.number().int().nullable(),
+  detail: z.string().max(400),
+});
+export type LivePageAnswer = z.infer<typeof livePageAnswerSchema>;
+
+/** Runs whose delivered commits were undone in the history of a folder. */
+export const findRevertedRunsHostInputSchema = z.strictObject({
+  workspacePath: absolutePathSchema,
+});
+export type FindRevertedRunsHostInput = z.infer<typeof findRevertedRunsHostInputSchema>;
+
+/** The commit that undid the work of a run, and what it says about the reason. */
+export const runRevertSchema = z.strictObject({
+  commit: commitSchema,
+  message: z.string().max(1000),
+});
+export type RunRevert = z.infer<typeof runRevertSchema>;
+
+export const findRevertedRunsHostOutputSchema = z.strictObject({
+  ok: z.boolean(),
+  error: z.string().nullable(),
+  runs: z.array(runRevertSchema.extend({ runId: z.string().min(1).max(200) })).max(200),
+});
+export type FindRevertedRunsHostOutput = z.infer<typeof findRevertedRunsHostOutputSchema>;
+
 /** Takes the files of tasks that left the run out of its copy and keeps the whole state before that on a branch. */
 export const takeOutTaskFilesHostInputSchema = z.strictObject({
   workspacePath: absolutePathSchema,

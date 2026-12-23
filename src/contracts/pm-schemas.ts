@@ -271,6 +271,8 @@ export const orchestratorSettingsSchema = z.strictObject({
   nodeMemoryTokenCap: z.number().int().min(500).max(4500),
   nightlyDistillerEnabled: z.boolean(),
   nightReviewerModel: z.string().min(1).max(120).default("claude-haiku-5-5"),
+  /** Sends requests and findings to Google to compare its answers with today's rules. */
+  shadowDecisionsEnabled: z.boolean().default(false),
   repowiseUrl: z.string().min(1),
   gitnexusUrl: z.string().min(1),
   envCatalogBindings: z.array(z.string().min(1)),

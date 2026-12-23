@@ -25,6 +25,13 @@ export {
   type ExecutionHostCaller,
   type ExecutionHostClientRepoOptions,
 } from "./repositories/execution-host-client-repo";
+export { createGeminiDecisionsRepo, type GeminiDecisionsRepo } from "./repositories/gemini-decisions-repo";
+export {
+  createShadowDecisionsSqliteRepo,
+  SHADOW_DECISIONS_MIGRATION_STATEMENTS,
+  type ShadowDecisionsSqliteRepo,
+} from "./repositories/shadow-decisions-sqlite-repo";
+export { createShadowDecisionsService, type ShadowDecisionsService } from "./services/shadow-decisions-service";
 export {
   createExecutionPoolService,
   type ExecutionPoolService,
@@ -70,6 +77,7 @@ export {
   HANDOFF_NOTICE_OUTBOX_MIGRATION_STATEMENTS,
   HANDOFF_PENDING_SPAWN_MIGRATION_STATEMENTS,
   HANDOFF_RESEARCH_FANOUT_MIGRATION_STATEMENTS,
+  HANDOFF_DROPPED_CHATS_MIGRATION_STATEMENTS,
   HANDOFF_STAGE_RESULT_MIGRATION_STATEMENTS,
   HANDOFF_TWO_TIER_MIGRATION_STATEMENTS,
   createHandoffSqliteRepo,

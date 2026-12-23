@@ -146,6 +146,9 @@ export function filterAcceptedFindings(
   return { remaining, suppressed };
 }
 
+const EXTRA_CLEAN_RUNS_PER_SETBACK = 3;
+const MOST_COUNTED_SETBACKS = 3;
+
 export function evaluateAutonomyTrackRecord(input: {
   riskTier: AutonomyRiskTier;
   cleanStreak: number;
@@ -161,28 +164,23 @@ export function evaluateAutonomyTrackRecord(input: {
       reason: "High-risk work always stays at base autonomy and requires human merge approval.",
     };
   }
-  if (input.totalReverts > 0) {
+  // Work that was undone or failed ends the streak. After it trust takes longer to earn, but it can be earned again.
+  const setbacks = input.totalReverts + (input.riskTier === "medium" ? input.totalFailures : 0);
+  const streak = input.cleanStreak - EXTRA_CLEAN_RUNS_PER_SETBACK * Math.min(setbacks, MOST_COUNTED_SETBACKS);
+  if (input.riskTier === "low" && streak >= 3) {
     return {
-      level: "base",
-      autoMergeEligible: false,
-      directStage0DeliveryEligible: false,
-      reason: "Prior revert recorded; autonomy demoted to base until clean track record is re-earned.",
-    };
-  }
-  if (input.riskTier === "low" && input.cleanStreak >= 3) {
-    return {
-      level: input.cleanStreak >= 8 ? "ceiling" : "elevated",
+      level: streak >= 8 ? "ceiling" : "elevated",
       autoMergeEligible: true,
-      directStage0DeliveryEligible: input.cleanStreak >= 5,
+      directStage0DeliveryEligible: streak >= 5,
       reason: "Low-risk clean streak (" + String(input.cleanStreak) + ") earned autonomous delivery.",
     };
   }
-  if (input.riskTier === "medium" && input.cleanStreak >= 5 && input.totalFailures === 0) {
+  if (input.riskTier === "medium" && streak >= 5) {
     return {
       level: "elevated",
       autoMergeEligible: true,
       directStage0DeliveryEligible: false,
-      reason: "Zero-failure medium-risk streak (" + String(input.cleanStreak) + ") earned elevated autonomy.",
+      reason: "Medium-risk clean streak (" + String(input.cleanStreak) + ") earned elevated autonomy.",
     };
   }
   return {

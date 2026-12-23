@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { useRpc } from "@get-bb/plugin-sdk/app";
+import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
 import type { RpcContract } from "@/src/contracts/rpc";
 import type { NightLessonRecord, NightReviewerListLessonsOutput } from "@/src/contracts/night-reviewer-schemas";
+import { lessonRequest } from "../models/lesson-request";
 import { NightResult } from "./night-result";
 import { RunLink } from "./run-link";
 
@@ -47,10 +48,12 @@ function occurrences(count: number): string {
 
 export function NightLessonsCard({ refreshKey }: { refreshKey: number }): React.JSX.Element {
   const rpc = useRpc<RpcContract>();
+  const navigate = useBbNavigate();
   const [book, setBook] = useState<NightReviewerListLessonsOutput | null>(null);
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [hidden, setHidden] = useState(new Set<string>());
   const [error, setError] = useState("");
+  const [openedFor, setOpenedFor] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -84,6 +87,25 @@ export function NightLessonsCard({ refreshKey }: { refreshKey: number }): React.
     }
   }
 
+  /** Opens a new chat with the request; the owner reads it there and decides whether to send it. */
+  async function take(lesson: NightLessonRecord, prompt: string): Promise<void> {
+    setError("");
+    try {
+      const { ok, lesson: taken, projectId } = await rpc.call("nightReviewerTakeLesson", { lessonId: lesson.lessonId });
+      if (!ok || taken === null) throw new Error("Lesson is gone");
+      setBook((current) => current && {
+        ...current, lessons: current.lessons.map((entry) => entry.lessonId === taken.lessonId ? taken : entry),
+      });
+      navigate.toCompose({
+        initialPrompt: prompt, focusPrompt: true, split: true,
+        ...(projectId === null || lesson.target === "orchestrator" ? {} : { projectId }),
+      });
+      setOpenedFor(lesson.lessonId);
+    } catch {
+      setError("Не удалось открыть запрос. Попробуйте ещё раз.");
+    }
+  }
+
   const groups = book && groupLessons(book, hidden);
   function renderGroup(group: NightLessonRecord[]): React.JSX.Element {
     return (
@@ -91,17 +113,28 @@ export function NightLessonsCard({ refreshKey }: { refreshKey: number }): React.
         aria-label={group.length > 1 ? "Связанные уроки" : "Урок"}>
         {group.map((lesson) => {
           const runId = groups?.repeats.get(lesson.lessonId) ?? lesson.runIds.at(-1);
+          const request = lessonRequest(lesson);
           return (
             <article key={lesson.lessonId}>
               <p>{lesson.ownerRu}</p>
               <div className="go-night-meta go-sidebar-muted">
                 <span>{occurrences(lesson.runCount)}</span>
-                <span className="go-sidebar-count">не проверено</span>
+                <span className="go-sidebar-count">{lesson.takenAt ? "запрос уже открывали" : "не проверено"}</span>
                 {runId && <RunLink runId={runId} />}
+                {request && (
+                  <button type="button" className="go-sidebar-small-btn" onClick={() => void take(lesson, request.prompt)}>
+                    {request.button}
+                  </button>
+                )}
                 <button type="button" className="go-sidebar-small-btn" onClick={() => void reject(lesson.lessonId)}>
                   Неверно
                 </button>
               </div>
+              {openedFor === lesson.lessonId && (
+                <p className="go-sidebar-muted" role="status">
+                  Запрос открыт в новом чате. Если там остался ваш текст, запрос не вставился: уберите текст и нажмите ещё раз.
+                </p>
+              )}
             </article>
           );
         })}

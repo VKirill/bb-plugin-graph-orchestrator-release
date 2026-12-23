@@ -6,10 +6,10 @@ import { NightLessonsCard } from "@/src/modules/night-reviewer/ui";
 import { OrchestratorSettingsSection } from "@/src/modules/pm-room/ui";
 import type { NightLessonRecord, NightReviewNightSummary } from "@/src/contracts/night-reviewer-schemas";
 
-const { rpc, toThread } = vi.hoisted(() => ({ rpc: { call: vi.fn() }, toThread: vi.fn() }));
+const { rpc, toThread, toCompose } = vi.hoisted(() => ({ rpc: { call: vi.fn() }, toThread: vi.fn(), toCompose: vi.fn() }));
 vi.mock("@get-bb/plugin-sdk/app", () => ({
   useRpc: () => rpc,
-  useBbNavigate: () => ({ toThread }),
+  useBbNavigate: () => ({ toThread, toCompose }),
   useRealtime: () => undefined,
   experimental_useProviders: () => ({ providers: [], status: "ready" }),
   experimental_ProviderModelPicker: () => null,
@@ -105,6 +105,21 @@ describe("owner night review", () => {
     expect(rpc.call).toHaveBeenCalledWith("nightReviewerHideLesson", { lessonId: "one" });
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("article")).toBeNull();
+  });
+
+  it("opens a request the owner can send, without touching a draft, and says it was opened", async () => {
+    const prevention = { stage: "structure" as const, how: "One backup type that cannot be incomplete." };
+    rpc.call.mockResolvedValueOnce({ nightlyDistillerEnabled: true })
+      .mockResolvedValueOnce({ lessons: [lesson("one", { prevention })], variants: [], latestNight: night })
+      .mockResolvedValueOnce({ ok: true, lesson: lesson("one", { prevention, takenAt: 5 }), projectId: "proj-invented" });
+    render(<NightLessonsCard refreshKey={0} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Исключить ошибку" }));
+    await screen.findByText("запрос уже открывали");
+    expect(rpc.call).toHaveBeenCalledWith("nightReviewerTakeLesson", { lessonId: "one" });
+    const [options] = toCompose.mock.calls[0] as [Record<string, unknown>];
+    expect(options).toMatchObject({ projectId: "proj-invented", split: true });
+    expect(options["initialPrompt"]).toContain(prevention.how);
+    expect(options).not.toHaveProperty("experimental_replacePrompt");
   });
 
   it("distinguishes the first night, a disabled schedule, and a missing CLI login", async () => {

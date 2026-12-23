@@ -231,6 +231,8 @@ describe("v1.3.0 clean task-plan context hygiene and wave progress card", () => 
       const started = await callRpc<{ ok: boolean }>("handoffStartPipeline", {
         runId: "run_v130_clean_backend",
         projectId: "proj_treba",
+        workspaceRoot: dataDir,
+        hostId: "local",
         routeKind: "fix",
         workType: "backend",
         title: "PHP anti-spam guard",

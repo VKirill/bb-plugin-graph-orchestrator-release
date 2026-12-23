@@ -132,7 +132,9 @@ describe("v1.9.0 state-machine closing gaps", () => {
         completedAt: null,
       });
 
-      const actions = planNextHandoffTransition(pipeline, [waveWorker(), fixer], eventType === "thread.failed"
+      const earlier = { ...fixer, stageKey: "fixer:r1", threadId: "thr-fixer-r1", stageThreadId: "st-fixer-r1", status: "completed" as const, verdict: "fail" as const };
+
+      const actions = planNextHandoffTransition(pipeline, [waveWorker(), earlier, fixer], eventType === "thread.failed"
         ? { type: eventType, threadId: fixer.threadId, error: "invented provider crash" }
         : { type: eventType, threadId: fixer.threadId });
 

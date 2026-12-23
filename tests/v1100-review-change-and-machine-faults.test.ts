@@ -306,7 +306,8 @@ describe("what follows a failed check", () => {
 
   it("calls the strong fixer after the first failed repair", () => {
     const actions = planNextHandoffTransition(
-      makePipeline({ fixRound: 1 }), [stage0Record("stage0_verify:r1", [defect])],
+      makePipeline({ fixRound: 1 }),
+      [{ ...stage0Record("fixer:r1"), stage: "fixer", stageThreadId: "st-fixer", threadId: "thr-fixer" }, stage0Record("stage0_verify:r1", [defect])],
       { type: "stage0.completed", ok: false, blockers: [defect] },
     );
     expect(spawnsOf(actions).map((thread) => thread.modelRole)).toEqual(["fixer-strong"]);

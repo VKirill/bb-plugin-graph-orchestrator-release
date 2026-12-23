@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import type { HandoffPipelineRecord, HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
 import { RUN_PASSPORT_DIR } from "@/src/contracts/run-workspace-schemas";
-import type { StageResult } from "@/src/contracts/stage-result-schemas";
+import type { PreventionStage, StageResult } from "@/src/contracts/stage-result-schemas";
+import { cardsOfRepair } from "@/src/contracts/stage-keys";
 import { findingsOfRun } from "./handoff-state-machine";
+import { REPAIRING_STAGES } from "./stage-instructions";
 import { notedFindings } from "./stage-result";
 import { redactForProject } from "./stage0-checks";
 
@@ -16,6 +18,12 @@ export interface RunPassportInput {
   forms: ReadonlyMap<string, StageResult>;
   nowMs: number;
 }
+
+const PREVENTION_LABELS: Readonly<Record<PreventionStage, string>> = {
+  structure: "Made impossible",
+  check: "Caught by a check",
+  rule: "Only a rule",
+};
 
 interface Room {
   goal: number;
@@ -110,8 +118,15 @@ function render(input: RunPassportInput, room: Room): string {
   ]);
   const plan = threads.filter((thread) => thread.stage === "spec_architect" || thread.stage === "recovery_architect")
     .map(whyOf).filter(Boolean).map((why) => "- Plan: " + short(why, room.text));
-  const repairs = threads.filter((thread) => thread.stage === "fixer")
-    .map(whyOf).filter(Boolean).map((why) => "- Repair: " + short(why, room.text));
+  const repairs = threads.filter((thread) => thread.stage === "fixer").flatMap((thread) => {
+    const why = whyOf(thread);
+    const cards = cardsOfRepair(thread.stageKey)?.nodeIds ?? (thread.nodeId === null ? [] : [thread.nodeId]);
+    return why === "" ? [] : ["- Repair" + (cards.length === 0 ? "" : " of " + cards.join(", ")) + ": " + short(why, room.text)];
+  });
+  const preventions = threads.flatMap((thread) => {
+    const prevention = REPAIRING_STAGES.has(thread.stage) ? forms.get(thread.threadId)?.prevention : undefined;
+    return prevention === undefined ? [] : ["- " + PREVENTION_LABELS[prevention.stage] + ": " + short(prevention.how, room.text)];
+  });
   const findings = findingsOfRun(pipeline, input.stageThreads).map((finding) =>
     "- " + finding.id + " (" + finding.reviewers.join(", ") + ") " + short(finding.text, room.text) + " — " + endOf(finding.lastRound, pipeline));
   const noted = [...new Set(threads.filter((thread) => thread.stage === "review_fanout")
@@ -131,6 +146,7 @@ function render(input: RunPassportInput, room: Room): string {
     ...section("Not delivered", limited(left, room.items * 2)),
     ...section("Choices", limited([...plan, ...repairs], room.items)),
     ...section("Findings of the reviews", limited(findings, room.items)),
+    ...section("Kept from happening again", limited([...new Set(preventions)], room.items)),
     ...section("Noted, did not hold the run", limited(noted, Math.ceil(room.items / 2))),
     ...(decision === undefined ? [] : section("Decision record", [
       { not_needed: "Not needed: ", recorded: "Recorded: ", missing: "Still missing: " }[decision.state] + short(decision.reason, room.text),

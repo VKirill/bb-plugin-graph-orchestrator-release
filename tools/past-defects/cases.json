@@ -1,0 +1,413 @@
+{
+  "defects": [
+    {
+      "id": "last-wave-lost",
+      "kind": "stuck run",
+      "commit": "62b7b0d61d003baca22537c530f8d4743e01de2e",
+      "fix": "8a23f6af8b5e802075eb503f2126e79328b1a148",
+      "places": [
+        { "file": "src/modules/execution-pool/models/handoff-state-machine.ts", "lines": [2915, 2929] }
+      ],
+      "wrong": "When a card leaves the run, the current wave index is not moved, although its wave may be gone from the plan now.",
+      "hurts": "The only card of the last of three waves leaves after its repairs: the planner falls back to the first wave, finds nothing to start in the second and marks the run failed, although all remaining cards are done.",
+      "effect": "ordinary_use"
+    },
+    {
+      "id": "second-branch-not-made",
+      "kind": "lost work",
+      "commit": "62b7b0d61d003baca22537c530f8d4743e01de2e",
+      "fix": "8a23f6af8b5e802075eb503f2126e79328b1a148",
+      "places": [
+        { "file": "src/modules/execution-pool/server/repositories/run-workspace-host-repo.ts", "lines": [1032, 1041] },
+        { "file": "src/modules/execution-pool/server/repositories/run-workspace-host-repo.ts", "lines": [1073, 1075] }
+      ],
+      "wrong": "The branch that keeps the work of a card that left is recognised by the run alone, not by the card.",
+      "hurts": "A second card of the same run with a similar name leaves: the branch of the first one is taken for its own, its files are reset and its work is on no branch.",
+      "effect": "data_loss"
+    },
+    {
+      "id": "hidden-file-delivered",
+      "kind": "leak",
+      "commit": "8a23f6af8b5e802075eb503f2126e79328b1a148",
+      "fix": "4f27f70732e657d2c31fcca5d530266d49661e06",
+      "places": [
+        { "file": "src/modules/execution-pool/server/repositories/run-workspace-host-repo.ts", "lines": [1166, 1171] }
+      ],
+      "wrong": "Files that appear once a card's .gitignore is gone are found by comparing with the folder as this call met it, not as the first call did.",
+      "hurts": "The first call stops half way after it removed the .gitignore; the repeated one sees the .env as if it had always been there, leaves it in the copy and it is delivered.",
+      "effect": "secret_or_access"
+    },
+    {
+      "id": "continue-takes-other-card",
+      "kind": "wrong result",
+      "commit": "8a23f6af8b5e802075eb503f2126e79328b1a148",
+      "fix": "4f27f70732e657d2c31fcca5d530266d49661e06",
+      "places": [
+        { "file": "src/modules/execution-pool/server/services/handoff-driver-service.ts", "lines": [1167, 1183] }
+      ],
+      "wrong": "\"Continue\" takes the card of the active closing round or the one that failed last, not the one that asked the owner.",
+      "hurts": "Two cards stop and one of them asks the owner: after the owner answered and continued, the repair starts for the other card and the answer goes to the wrong agent.",
+      "effect": "ordinary_use"
+    },
+    {
+      "id": "passport-keeps-private-text",
+      "kind": "leak",
+      "commit": "1ef7ea3ebea3dd1c863560f32f9a918e660875c7",
+      "fix": "7904d6364944bcbe36324b1f51a53cae5b2d8dd3",
+      "places": [
+        { "file": "src/modules/execution-pool/models/run-passport.ts", "lines": [43, 49] },
+        { "file": "src/modules/execution-pool/models/run-passport.ts", "lines": [94, 109] }
+      ],
+      "wrong": "The passport of a run removes only keys of known shapes; a password, a mail address and the home folder in the request stay in it.",
+      "hurts": "The owner writes a password or an address into a request: it is committed into the project's history and pushed.",
+      "effect": "secret_or_access"
+    },
+    {
+      "id": "passport-stops-commit-hook",
+      "kind": "git state",
+      "commit": "1ef7ea3ebea3dd1c863560f32f9a918e660875c7",
+      "fix": "7904d6364944bcbe36324b1f51a53cae5b2d8dd3",
+      "places": [
+        { "file": "src/modules/execution-pool/server/services/git-delivery-service.ts", "lines": [209, 219] },
+        { "file": "src/modules/execution-pool/server/services/git-delivery-service.ts", "lines": [237, 243] }
+      ],
+      "wrong": "The passport is added only to git's index and does not lie in the folder while the project's commit hooks run.",
+      "hurts": "A project has a hook that opens the staged files, such as a formatter: it does not find the passport, fails, and the whole delivery is refused.",
+      "effect": "breaks_existing"
+    },
+    {
+      "id": "text-answer-skips-judge",
+      "kind": "no answer",
+      "commit": "a768b9011c7bc40ccf2262dc3c01e51b837e249d",
+      "fix": "97a4b0c1a82def5ec1c01ae9d4cdb857c2b24c7c",
+      "places": [
+        { "file": "src/modules/execution-pool/models/handoff-state-machine.ts", "lines": [3016, 3025] },
+        { "file": "src/modules/execution-pool/models/handoff-state-machine.ts", "lines": [3107, 3110] }
+      ],
+      "wrong": "A run ends without the judge also when a reviewer answered in free text instead of the form.",
+      "hurts": "A reviewer without the form tool is cut off after its first lines; the half answer reads as a pass and the change is delivered although nobody finished the review.",
+      "effect": "ordinary_use"
+    },
+    {
+      "id": "notes-push-out-goal",
+      "kind": "cut-off text",
+      "commit": "a768b9011c7bc40ccf2262dc3c01e51b837e249d",
+      "fix": "97a4b0c1a82def5ec1c01ae9d4cdb857c2b24c7c",
+      "places": [
+        { "file": "src/modules/execution-pool/models/handoff-prompts.ts", "lines": [1563, 1574] },
+        { "file": "src/modules/execution-pool/models/handoff-prompts.ts", "lines": [1701, 1701] }
+      ],
+      "wrong": "Up to twelve notes of 400 characters go into the required part of the text without a limit, before the goal and the change get their room.",
+      "hurts": "A repair after a review with many notes: the goal is shortened to make room for remarks that hold nothing, and the fixer works without the end of the request.",
+      "effect": "ordinary_use"
+    },
+    {
+      "id": "broken-repair-closes-findings",
+      "kind": "no answer",
+      "commit": "ef2238b5061346821e476ad699e254b96fbca53d",
+      "fix": "c2a9c3830faee469d982a94426c86ac057075c91",
+      "places": [
+        { "file": "src/modules/execution-pool/models/handoff-state-machine.ts", "lines": [1559, 1578] }
+      ],
+      "wrong": "Every earlier finding that is not on the list of this repair counts as closed, although no reviewer has looked again.",
+      "hurts": "A repair breaks off or its checks fail: the next one, which alone could settle the findings, reads that they are done.",
+      "effect": "ordinary_use"
+    },
+    {
+      "id": "owner-question-comes-back",
+      "kind": "stuck run",
+      "commit": "f162d67c82b63bc144de4d5e36ed89a8b17e81b6",
+      "fix": "67d15d7dba08026e2012968102d62f49d25d988c",
+      "places": [
+        { "file": "src/modules/execution-pool/models/handoff-state-machine.ts", "lines": [2115, 2139] },
+        { "file": "src/modules/execution-pool/models/handoff-state-machine.ts", "lines": [2691, 2699] }
+      ],
+      "wrong": "The question an agent put to the owner is stored with its stage and nothing clears it once the owner has answered.",
+      "hurts": "Two agents wait for the same login: every \"continue\" repairs one task and stops again for the stored question of the other, without end.",
+      "effect": "ordinary_use"
+    },
+    {
+      "id": "repeated-stage-reads-old-form",
+      "kind": "no answer",
+      "commit": "f162d67c82b63bc144de4d5e36ed89a8b17e81b6",
+      "fix": "67d15d7dba08026e2012968102d62f49d25d988c",
+      "places": [
+        { "file": "src/modules/execution-pool/server/repositories/handoff-sqlite-repo.ts", "lines": [935, 948] },
+        { "file": "src/modules/execution-pool/server/repositories/handoff-sqlite-repo.ts", "lines": [1240, 1262] },
+        { "file": "src/modules/execution-pool/server/services/handoff-driver-service.ts", "lines": [1753, 1756] }
+      ],
+      "wrong": "A handed-in form is kept by chat and is not dropped when the stage starts again.",
+      "hurts": "BB returns the same chat for a repeated task: its old form is read as the new answer, so the task counts as answered before anybody worked on it.",
+      "effect": "ordinary_use"
+    },
+    {
+      "id": "post-replaced-by-report",
+      "kind": "wrong result",
+      "commit": "f162d67c82b63bc144de4d5e36ed89a8b17e81b6",
+      "fix": "67d15d7dba08026e2012968102d62f49d25d988c",
+      "places": [
+        { "file": "src/modules/execution-pool/models/stage-result.ts", "lines": [9, 12] },
+        { "file": "src/modules/execution-pool/models/stage-result.ts", "lines": [89, 94] }
+      ],
+      "wrong": "The writer of a post is told, like a coder, to end with a full report, although its last message is taken as the text of the post.",
+      "hurts": "The owner orders a post: what reaches the editor and the owner is a report about the post.",
+      "effect": "ordinary_use"
+    },
+    {
+      "id": "cut-off-pass-counts",
+      "kind": "no answer",
+      "commit": "678149bc6a6cc0c3b47c297f4446749b76ee9c6b",
+      "fix": "0bb092df64006b906ff3a8aef7a26790442606b1",
+      "places": [
+        { "file": "src/modules/execution-pool/models/handoff-state-machine.ts", "lines": [1353, 1357] },
+        { "file": "src/modules/execution-pool/models/handoff-state-machine.ts", "lines": [3178, 3181] },
+        { "file": "src/modules/execution-pool/models/handoff-state-machine.ts", "lines": [3231, 3240] }
+      ],
+      "wrong": "Only a missing status line counts as no answer; a bare \"HANDOFF_STATUS: pass\" without lane, summary and list of blockers is a full verdict.",
+      "hurts": "The only reviewer stays silent and the judge that stands in for it is cut off after its first line: the run is completed and nobody has read the change.",
+      "effect": "ordinary_use"
+    },
+    {
+      "id": "draft-ends-with-status-lines",
+      "kind": "wrong result",
+      "commit": "0bb092df64006b906ff3a8aef7a26790442606b1",
+      "fix": "b0ffc39f1664b59425ba785355fb26dbc463e38d",
+      "places": [
+        { "file": "src/modules/execution-pool/models/handoff-state-machine.ts", "lines": [333, 337] },
+        { "file": "src/modules/execution-pool/models/handoff-state-machine.ts", "lines": [368, 371] },
+        { "file": "src/modules/execution-pool/models/handoff-state-machine.ts", "lines": [3508, 3515] },
+        { "file": "src/modules/execution-pool/server/services/handoff-driver-service.ts", "lines": [222, 229] }
+      ],
+      "wrong": "A status line in bold is accepted as an answer now, but the function that cuts the draft before that line knows only the plain spelling.",
+      "hurts": "A writer ends its post with \"**HANDOFF_STATUS**: pass\": the technical lines stay in the stored post and in what the editor reads.",
+      "effect": "ordinary_use"
+    },
+    {
+      "id": "judge-of-silent-reviewer-vetoed",
+      "kind": "stuck run",
+      "commit": "933dc93dd9efbc36cc29cdf3587129c143b0db78",
+      "fix": "678149bc6a6cc0c3b47c297f4446749b76ee9c6b",
+      "places": [
+        { "file": "src/modules/execution-pool/models/handoff-state-machine.ts", "lines": [2570, 2577] },
+        { "file": "src/modules/execution-pool/models/handoff-state-machine.ts", "lines": [3076, 3081] },
+        { "file": "src/modules/execution-pool/models/handoff-state-machine.ts", "lines": [3127, 3136] }
+      ],
+      "wrong": "The judge is told to do the review of a reviewer that stayed silent, but its green verdict is still blocked by that reviewer's empty record.",
+      "hurts": "One of two reviewers never answers: finished and clean code goes through closing rounds in which nobody has anything to repair.",
+      "effect": "ordinary_use"
+    },
+    {
+      "id": "returned-plan-not-shown",
+      "kind": "lost work",
+      "commit": "933dc93dd9efbc36cc29cdf3587129c143b0db78",
+      "fix": "678149bc6a6cc0c3b47c297f4446749b76ee9c6b",
+      "places": [
+        { "file": "src/modules/execution-pool/models/handoff-state-machine.ts", "lines": [2095, 2102] }
+      ],
+      "wrong": "A plan that the program sends back is neither stored nor given to the next architect.",
+      "hurts": "One of several tasks is too large: the new architect is told to correct it and keep the others, but sees only the complaint, so good tasks are lost or invented anew.",
+      "effect": "ordinary_use"
+    },
+    {
+      "id": "risk-from-cut-file-list",
+      "kind": "cut-off text",
+      "commit": "8c9ed69c43156d313dff99b71e4818ea27d0e2b4",
+      "fix": "678149bc6a6cc0c3b47c297f4446749b76ee9c6b",
+      "places": [
+        { "file": "src/modules/execution-pool/models/route-plan.ts", "lines": [159, 171] }
+      ],
+      "wrong": "The risk of a change is measured from the list made for display, which ends after 300 files and names only the new place of a moved file.",
+      "hurts": "A sensitive file is moved out of its folder or comes after 300 others: no security reviewer is started.",
+      "effect": "ordinary_use"
+    },
+    {
+      "id": "reviewer-gone-after-repair",
+      "kind": "lost work",
+      "commit": "8c9ed69c43156d313dff99b71e4818ea27d0e2b4",
+      "fix": "678149bc6a6cc0c3b47c297f4446749b76ee9c6b",
+      "places": [
+        { "file": "src/modules/execution-pool/models/route-plan.ts", "lines": [173, 182] }
+      ],
+      "wrong": "The reviewers of a round are worked out from the latest change only, so one that a larger change had added disappears again.",
+      "hurts": "A reviewer finds something and the repair makes the change smaller: that reviewer does not come back and nobody checks whether its finding is closed.",
+      "effect": "ordinary_use"
+    },
+    {
+      "id": "scan-trusts-old-tracking-refs",
+      "kind": "leak",
+      "commit": "3769e363f0eac5466720be37073c9a107f6eed59",
+      "fix": "f052bb033dd95cf4dd4606391cc25064916afe33",
+      "places": [
+        { "file": "src/modules/execution-pool/models/stage0-checks.ts", "lines": [117, 129] },
+        { "file": "src/modules/execution-pool/server/services/git-delivery-service.ts", "lines": [361, 370] }
+      ],
+      "wrong": "The scan before a push leaves out every commit that a local origin ref names; such refs can be stale or belong to another address.",
+      "hurts": "A branch with a key was deleted on the server, or origin points to a new repository: the old ref still names the commit, the scan skips it and the key is pushed.",
+      "effect": "secret_or_access"
+    },
+    {
+      "id": "refused-commit-already-merged",
+      "kind": "git state",
+      "commit": "3769e363f0eac5466720be37073c9a107f6eed59",
+      "fix": "f052bb033dd95cf4dd4606391cc25064916afe33",
+      "places": [
+        { "file": "src/modules/execution-pool/server/services/git-delivery-service.ts", "lines": [745, 750] },
+        { "file": "src/modules/execution-pool/server/services/git-delivery-service.ts", "lines": [786, 788] }
+      ],
+      "wrong": "With delivery by merge the commits are scanned only at the push, after the merge into the local base branch.",
+      "hurts": "The scan refuses a commit with a key: it is already in the owner's local main, and every later delivery is refused because of it.",
+      "effect": "breaks_existing"
+    },
+    {
+      "id": "parallel-fetch-collides",
+      "kind": "race",
+      "commit": "f052bb033dd95cf4dd4606391cc25064916afe33",
+      "fix": "302121b346554e2af2591a4d868f7082395a61df",
+      "places": [
+        { "file": "src/modules/execution-pool/server/services/git-delivery-service.ts", "lines": [389, 396] }
+      ],
+      "wrong": "The fetch before a push also moves the tracking ref that all runs of the repository share.",
+      "hurts": "Two runs of one project deliver at the same moment: git refuses to move the ref for the second one and its clean delivery fails.",
+      "effect": "breaks_existing"
+    },
+    {
+      "id": "windows-environment-missing",
+      "kind": "platform",
+      "commit": "f66849b66ccd37f4f26ec68b4d804f56d7fad601",
+      "fix": "bce1987817735e434ffa5b081cfe9ed753e54b8f",
+      "places": [
+        { "file": "src/modules/review-gate/server/repositories/review-host-repo.ts", "lines": [152, 164] },
+        { "file": "src/modules/review-gate/server/repositories/review-host-repo.ts", "lines": [441, 448] },
+        { "file": "src/modules/review-gate/server/repositories/review-host-repo.ts", "lines": [481, 488] }
+      ],
+      "wrong": "The checks get a reduced environment without the variables Windows needs to start programs, such as SystemRoot, ComSpec and PATHEXT.",
+      "hurts": "On Windows typecheck, tests and the secret scan do not start, so every review there fails for a reason that is not in the code.",
+      "effect": "breaks_existing"
+    },
+    {
+      "id": "secret-scan-sees-first-lines",
+      "kind": "cut-off text",
+      "commit": "06395af25ba738cc928ac117f49668926e87dddb",
+      "fix": "d66a269dd5b27c99b576297e78d8be8e845c0ddd",
+      "places": [
+        { "file": "server.ts", "lines": [572, 590] }
+      ],
+      "wrong": "The secret scan of committed work reads the output snippet of git diff, which holds only the first 2000 characters.",
+      "hurts": "An agent commits a key further down in an ordinary change: the check reports no secret and the work goes on to delivery.",
+      "effect": "secret_or_access"
+    },
+    {
+      "id": "commands-cut-in-middle",
+      "kind": "cut-off text",
+      "commit": "65ac6152ae56b744b60b610a25cd50e764f0eca1",
+      "fix": "b678748f3c8ce1fa2b97454b0114f96151565338",
+      "places": [
+        { "file": "src/modules/pm-room/models/onboarding.ts", "lines": [491, 497] }
+      ],
+      "wrong": "Commands from package.json are cut after 90 characters without a mark.",
+      "hurts": "A project with a longer test command is set up: its notes give every later agent half a command as the way to check the work.",
+      "effect": "ordinary_use"
+    },
+    {
+      "id": "bold-result-has-no-card",
+      "kind": "wrong result",
+      "commit": "3c20ed2bfabe1ac4cb1254d369d286559ee3e7a9",
+      "fix": "ef289d773ff170fedcfac7d05c55068033c07552",
+      "places": [
+        { "file": "src/modules/pm-room/models/stage-message-format.ts", "lines": [170, 173] }
+      ],
+      "wrong": "The result card is made only when the result lines are written plainly, not in bold or backticks.",
+      "hurts": "An agent writes \"**HANDOFF_STATUS:** pass\", as models often do: the owner sees raw technical lines instead of the card.",
+      "effect": "ordinary_use"
+    },
+    {
+      "id": "checks-in-other-folder",
+      "kind": "wrong folder or machine",
+      "commit": "0e3003594bb620ec10749a14910ff543c2266875",
+      "fix": "d66a269dd5b27c99b576297e78d8be8e845c0ddd",
+      "places": [
+        { "file": "server.ts", "lines": [279, 294] }
+      ],
+      "wrong": "The checks take the stored folder of the run, or that of the parent chat, and never look up the environment the agents work in.",
+      "hurts": "A run is started for an environment of its own: the checks read the shared folder, where nothing was changed, and report success.",
+      "effect": "ordinary_use"
+    },
+    {
+      "id": "skipped-checks-pass",
+      "kind": "no answer",
+      "commit": "0e3003594bb620ec10749a14910ff543c2266875",
+      "fix": "d66a269dd5b27c99b576297e78d8be8e845c0ddd",
+      "places": [
+        { "file": "server.ts", "lines": [295, 300] }
+      ],
+      "wrong": "When the folder or the machine cannot be found, the checks are skipped and reported as passed.",
+      "hurts": "The machine of the project is away for a moment: the run goes on to review and delivery as if its code had been checked.",
+      "effect": "ordinary_use"
+    },
+    {
+      "id": "windows-paths-not-seen",
+      "kind": "platform",
+      "commit": "074b921cd4e8172d94476bd5af89726543f04502",
+      "fix": "678149bc6a6cc0c3b47c297f4446749b76ee9c6b",
+      "places": [
+        { "file": "src/modules/execution-pool/models/auto-triage.ts", "lines": [19, 20] },
+        { "file": "src/modules/execution-pool/models/auto-triage.ts", "lines": [66, 78] }
+      ],
+      "wrong": "File names in a request are recognised only with a folder and forward slashes.",
+      "hurts": "Somebody on Windows writes \"fix src\\auth.ts\", or names auth.ts in the root folder: no file is counted, and size and risk of the request come out too low.",
+      "effect": "ordinary_use"
+    },
+    {
+      "id": "server-error-drops-limits",
+      "kind": "no answer",
+      "commit": "d47e3e146e5c3195f4d1607174790fd22b207bf5",
+      "fix": "86dfd9025c0c4fb50250f115078bb2ff962b5043",
+      "places": [
+        { "file": "src/modules/core-bridge/server/repositories/bb-runtime-repo.ts", "lines": [676, 685] },
+        { "file": "src/modules/core-bridge/server/repositories/bb-runtime-repo.ts", "lines": [738, 750] }
+      ],
+      "wrong": "Every HTTP 500 is read as \"this BB does not know the limits\", and the agent is started again without them.",
+      "hurts": "BB has a short fault while a read-only reviewer starts: the reviewer gets a shell and may write, and nobody is told.",
+      "effect": "secret_or_access"
+    },
+    {
+      "id": "reviewer-gets-part-of-change",
+      "kind": "cut-off text",
+      "commit": "e9fa89922794c18854f243538ab0832e723df15f",
+      "fix": "8c59a39c57e899555c4d6eaec070dd4bd19c2fcb",
+      "places": [
+        { "file": "server.ts", "lines": [318, 331] }
+      ],
+      "wrong": "Reviewers get the first 2400 characters of git diff without a word that it was cut; new and staged files are not in it.",
+      "hurts": "A coder adds a file or changes more than two screens: the reviewers judge a part of the work and take it for the whole.",
+      "effect": "ordinary_use"
+    }
+  ],
+  "clean": [
+    {
+      "id": "result-card-spellings",
+      "commit": "ef289d773ff170fedcfac7d05c55068033c07552",
+      "about": "The result card also for lines in bold or backticks"
+    },
+    {
+      "id": "same-second-edit",
+      "commit": "f8440ee3d31ea114dcc5906e17e8563348adf482",
+      "about": "An edit in the second in which git last read the file"
+    },
+    {
+      "id": "parallel-delivery",
+      "commit": "302121b346554e2af2591a4d868f7082395a61df",
+      "about": "Runs of one repository deliver at the same time"
+    },
+    {
+      "id": "history-marker-removed",
+      "commit": "7b5cfdc6f91c2db7cf0c2a507529531766944b21",
+      "about": "An old way to mark history entries is gone"
+    },
+    {
+      "id": "one-git-runner",
+      "commit": "83be68457d69b974703251487aeae9a0f06fcff6",
+      "about": "Two ways to call git become one, behaviour unchanged"
+    }
+  ]
+}

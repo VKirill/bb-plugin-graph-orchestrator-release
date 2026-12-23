@@ -2,8 +2,6 @@ import type { HandoffPipelineRecord } from "@/src/contracts/handoff-schemas";
 
 export type DeliveryFailureClass = "transient" | "agent-fixable" | "owner-only" | "unknown";
 
-export type DeliveryOperation = "git_delivery" | "post_delivery_verification";
-
 export interface DeliveryFailureClassification {
   kind: DeliveryFailureClass;
   retryOnce: boolean;
@@ -43,34 +41,25 @@ function bounded(value: string, maxChars: number): string {
   return value.length <= maxChars ? value : value.slice(0, maxChars - 1).trimEnd() + "…";
 }
 
-export function formatDeliveryOpenItem(operation: DeliveryOperation, message: string): string {
+function deliveryOpenItem(message: string): string {
   const summary = bounded(singleLine(message) || "unknown delivery failure", 700);
-  const prefix = operation === "post_delivery_verification"
-    ? "Resolve post-delivery verification failure"
-    : "Resolve git delivery failure";
+  const prefix = "Resolve git delivery failure";
   return summary.toLowerCase().startsWith(prefix.toLowerCase())
     ? summary
     : prefix + ": " + summary;
 }
 
-function buildOwnerNeed(operation: DeliveryOperation, message: string): string {
-  const target = operation === "post_delivery_verification"
-    ? "post-delivery verification"
-    : "git delivery";
+function buildOwnerNeed(message: string): string {
   return bounded(
-    "Owner action is required for " + target +
-      ": restore the required credential/access or adjust the repository policy, then continue the run. Evidence: " +
+    "Owner action is required for git delivery: restore the required credential/access or adjust the repository policy, then continue the run. Evidence: " +
       singleLine(message),
     800,
   );
 }
 
-export function classifyDeliveryFailure(input: {
-  operation: DeliveryOperation;
-  message: string;
-}): DeliveryFailureClassification {
-  const message = singleLine(input.message);
-  const openItem = formatDeliveryOpenItem(input.operation, message);
+export function classifyDeliveryFailure(rawMessage: string): DeliveryFailureClassification {
+  const message = singleLine(rawMessage);
+  const openItem = deliveryOpenItem(message);
   if (SECRET_FINDING_RE.test(message)) {
     return { kind: "agent-fixable", retryOnce: false, openItem, ownerNeed: null };
   }
@@ -93,7 +82,7 @@ export function classifyDeliveryFailure(input: {
       kind: "owner-only",
       retryOnce: false,
       openItem,
-      ownerNeed: buildOwnerNeed(input.operation, message),
+      ownerNeed: buildOwnerNeed(message),
     };
   }
   if (gitStepDidNotComplete || TRANSIENT_DELIVERY_FAILURE_RE.test(message)) {
@@ -104,7 +93,7 @@ export function classifyDeliveryFailure(input: {
       ownerNeed: null,
     };
   }
-  if (AGENT_FIXABLE_DELIVERY_FAILURE_RE.test(message) || input.operation === "post_delivery_verification") {
+  if (AGENT_FIXABLE_DELIVERY_FAILURE_RE.test(message)) {
     return {
       kind: "agent-fixable",
       retryOnce: false,

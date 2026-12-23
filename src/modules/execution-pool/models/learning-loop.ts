@@ -2,6 +2,10 @@ import type {
   HandoffPipelineRecord,
   HandoffStageThreadRecord,
 } from "@/src/contracts/handoff-schemas";
+import { cardsOfRepair } from "@/src/contracts/stage-keys";
+import type { Prevention, StageResult } from "@/src/contracts/stage-result-schemas";
+import { REPAIRING_STAGES } from "./stage-instructions";
+import { tasksByFinding } from "./stage-result";
 
 export interface PostmortemPatchArtifact {
   relPath: string;
@@ -11,13 +15,13 @@ export interface PostmortemPatchArtifact {
   tags: string[];
 }
 
-export interface DistilledRuleEntry {
-  ruleId: string;
-  text: string;
-  sourcePatch: string;
+export interface ResolvedFixEpisode {
+  stageName: string;
+  resolvedByModel: string;
+  blockers: string[];
+  resolutionSummary: string;
+  prevention: Prevention | null;
 }
-
-const MAX_DISTILLED_RULES = 25;
 
 function pad2(n: number): string {
   return String(n).padStart(2, "0");
@@ -42,7 +46,7 @@ const QUOTING_RULE_START = 'Prevent recurrence of "';
 const QUOTED_LIMIT = 120;
 
 /** Fits `text` into `limit` characters: whole sentences first, else whole words and "…". */
-function cutLesson(text: string, limit: number): string {
+export function cutLesson(text: string, limit: number): string {
   if (text.length <= limit) {
     return text;
   }
@@ -92,6 +96,8 @@ export function buildPostmortemPatchArtifact(input: {
   resolutionSummary: string;
   resolvedByModel: string;
   stageName: string;
+  /** What the repair handed in. Missing only in runs from before the field existed. */
+  prevention?: Prevention | null;
   nowMs: number;
 }): PostmortemPatchArtifact {
   const d = new Date(input.nowMs);
@@ -100,7 +106,9 @@ export function buildPostmortemPatchArtifact(input: {
     `${pad2(d.getUTCHours())}.${pad2(d.getUTCMinutes())}`;
   const slug = slugifyPatch(input.pipeline.title + "-" + input.stageName);
   const relPath = `.orchestrator/patches/${stamp}-${slug}.md`;
-  const preventionRule = extractPreventionRuleFromBlockers(input.blockers, input.resolutionSummary);
+  const prevention = input.prevention ?? null;
+  const preventionRule = prevention?.how.replace(/\s+/g, " ").trim() ??
+    extractPreventionRuleFromBlockers(input.blockers, input.resolutionSummary);
   const tags = [
     "#" + input.pipeline.routeKind,
     "#" + (input.pipeline.workType ?? "backend"),
@@ -125,7 +133,9 @@ export function buildPostmortemPatchArtifact(input: {
     "",
     "## Prevention",
     "",
+    ...(prevention === null ? [] : [`**Stage:** ${prevention.stage}`, ""]),
     `- ${preventionRule}`,
+    ...(!prevention?.whyNotEarlier ? [] : [`- Why not earlier: ${prevention.whyNotEarlier}`]),
     "",
     "## Tags",
     "",
@@ -140,81 +150,6 @@ export function buildPostmortemPatchArtifact(input: {
     content,
     tags,
   };
-}
-
-export function mergeDistilledRulesIntoMarkdown(
-  existingRulesMarkdown: string | null,
-  newRules: readonly string[],
-  productTitle = "Project",
-): string {
-  const startMarker = "<!-- distilled-rules:start -->";
-  const endMarker = "<!-- distilled-rules:end -->";
-  const base = existingRulesMarkdown !== null && existingRulesMarkdown.trim() !== ""
-    ? existingRulesMarkdown
-    : [
-        `# Project Engineering Rules — ${productTitle}`,
-        "",
-        "## Distilled Prevention Rules (Auto-Updated from Patches)",
-        "",
-        startMarker,
-        endMarker,
-        "",
-      ].join("\n");
-
-  const startIdx = base.indexOf(startMarker);
-  const endIdx = base.indexOf(endMarker);
-  const existingLines: string[] = [];
-  if (startIdx >= 0 && endIdx > startIdx) {
-    const inner = base.slice(startIdx + startMarker.length, endIdx);
-    for (const line of inner.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (trimmed.startsWith("- ")) {
-        existingLines.push(trimmed.slice(2).trim());
-      }
-    }
-  }
-
-  const seenNormalized = new Set<string>();
-  const combined: string[] = [];
-  for (const candidate of [...newRules, ...existingLines]) {
-    const clean = cutLesson(candidate.replace(/\s+/g, " ").trim(), 260);
-    if (clean === "") {
-      continue;
-    }
-    const key = clean.toLowerCase().replace(/[^a-zа-яё0-9]+/giu, " ").trim().slice(0, 90);
-    if (key === "" || seenNormalized.has(key)) {
-      continue;
-    }
-    seenNormalized.add(key);
-    combined.push(clean);
-    if (combined.length >= MAX_DISTILLED_RULES) {
-      break;
-    }
-  }
-
-  const bodyBlock = combined.length > 0
-    ? combined.map((rule) => `- ${rule}`).join("\n")
-    : "_No distilled prevention rules recorded yet._";
-
-  if (startIdx >= 0 && endIdx > startIdx) {
-    return (
-      base.slice(0, startIdx + startMarker.length) +
-      "\n" +
-      bodyBlock +
-      "\n" +
-      base.slice(endIdx)
-    );
-  }
-  return (
-    base.trimEnd() +
-    "\n\n## Distilled Prevention Rules (Auto-Updated from Patches)\n\n" +
-    startMarker +
-    "\n" +
-    bodyBlock +
-    "\n" +
-    endMarker +
-    "\n"
-  );
 }
 
 export function updateInFlightWikiAfterDelivery(
@@ -288,40 +223,31 @@ export function markRoadmapMilestoneDoneIfMatched(
   };
 }
 
+/** Every repair that worked, with the problems it was about. Repairs of several cards run side by side, each with its own. */
 export function collectResolvedFixEpisodes(
   stageThreads: readonly HandoffStageThreadRecord[],
-): Array<{
-  stageName: string;
-  resolvedByModel: string;
-  blockers: string[];
-  resolutionSummary: string;
-}> {
-  const episodes: Array<{
-    stageName: string;
-    resolvedByModel: string;
-    blockers: string[];
-    resolutionSummary: string;
-  }> = [];
+  forms: ReadonlyMap<string, StageResult> = new Map(),
+): ResolvedFixEpisode[] {
+  const episodes: ResolvedFixEpisode[] = [];
 
-  let accumulatedBlockers: string[] = [];
+  let open: Array<{ text: string; cards: readonly string[] | null }> = [];
   for (const record of stageThreads) {
-    if (
-      (record.stage === "review_fanout" || record.stage === "stage0_verify") &&
-      record.blockers.length > 0
-    ) {
-      accumulatedBlockers.push(...record.blockers);
-    } else if (
-      (record.stage === "fixer" || record.stage === "recovery_architect") &&
-      record.status === "completed" &&
-      record.verdict === "pass"
-    ) {
+    if (record.stage === "review_fanout" || record.stage === "stage0_verify") {
+      const form = forms.get(record.threadId);
+      const cardsOf = form === undefined ? null : tasksByFinding(form);
+      open.push(...record.blockers.map((text) => ({ text, cards: cardsOf?.get(text) ?? null })));
+    } else if (REPAIRING_STAGES.has(record.stage) && record.status === "completed" && record.verdict === "pass") {
+      const repaired = cardsOfRepair(record.stageKey)?.nodeIds ?? null;
+      const closed = open.filter(({ cards }) =>
+        repaired === null || cards === null || cards.some((card) => repaired.includes(card)));
       episodes.push({
         stageName: record.stage,
         resolvedByModel: record.model ?? record.providerId ?? record.modelRole,
-        blockers: [...new Set(accumulatedBlockers)],
+        blockers: [...new Set(closed.map(({ text }) => text))],
         resolutionSummary: record.summary ?? "Resolved verified blockers.",
+        prevention: forms.get(record.threadId)?.prevention ?? null,
       });
-      accumulatedBlockers = [];
+      open = open.filter((problem) => !closed.includes(problem));
     }
   }
   return episodes;

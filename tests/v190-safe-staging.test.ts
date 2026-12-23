@@ -136,7 +136,7 @@ describe("v1.9.0 safe staging", () => {
     expect(receipt.ok).toBe(false);
     expect(receipt.error).toContain("git add -A");
     expect(commands.some((command) => command.startsWith("git commit "))).toBe(false);
-    expect(classifyDeliveryFailure({ operation: "git_delivery", message: receipt.error! }).kind).toBe("transient");
+    expect(classifyDeliveryFailure(receipt.error!).kind).toBe("transient");
   });
 
   it.each([
@@ -153,7 +153,7 @@ describe("v1.9.0 safe staging", () => {
     expect(receipt.ok).toBe(false);
     expect(receipt.skipped).toBe(false);
     expect(commands.some((command) => command.startsWith("git push"))).toBe(false);
-    expect(classifyDeliveryFailure({ operation: "git_delivery", message: receipt.error! }).kind).toBe("transient");
+    expect(classifyDeliveryFailure(receipt.error!).kind).toBe("transient");
   });
 
   it.each(["commit-only", "push-branch", "open-pr"] as const)(
@@ -884,7 +884,7 @@ describe("v1.9.0 safe staging", () => {
     expect(commitMsg.ok).toBe(false);
     expect(commitMsg.error).toContain("invented commit-msg refusal");
     expect(git("rev-list", "--count", "HEAD").trim()).toBe("1");
-    expect(classifyDeliveryFailure({ operation: "git_delivery", message: commitMsg.error! }).kind)
+    expect(classifyDeliveryFailure(commitMsg.error!).kind)
       .not.toBe("owner-only");
   });
 
@@ -901,7 +901,7 @@ describe("v1.9.0 safe staging", () => {
 
       const cutOff = await deliver();
       expect(cutOff.ok).toBe(false);
-      expect(classifyDeliveryFailure({ operation: "git_delivery", message: cutOff.error! }).kind).toBe("transient");
+      expect(classifyDeliveryFailure(cutOff.error!).kind).toBe("transient");
       commitTimesOut = false;
       expect(git("status", "--porcelain").trim()).toBe("");
 
@@ -923,7 +923,7 @@ describe("v1.9.0 safe staging", () => {
     const receipt = await service.deliverAndCleanup({ pipeline: makePipeline(root), stageThreads: [] });
 
     expect(receipt.ok).toBe(false);
-    expect(classifyDeliveryFailure({ operation: "git_delivery", message: receipt.error! }).kind).toBe("transient");
+    expect(classifyDeliveryFailure(receipt.error!).kind).toBe("transient");
     expect(existsSync(lockPath)).toBe(true);
     expect(git("rev-list", "--count", "HEAD").trim()).toBe("1");
     rmSync(lockPath);

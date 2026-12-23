@@ -324,6 +324,17 @@ export function buildEvidence(
     headerLines.push(redactSingleLine(`[run.error] ${runErrorText}`));
   }
 
+  // What came out after the run had ended: the strongest sign that something was missed.
+  const unseen = (pipeline.liveChecks ?? []).filter(({ state }) => state === "not_seen").map(({ look, note }) => `${look} ${note ?? ""}`.trim());
+  const afterwards: Array<[id: string, text: string]> = [
+    ...(pipeline.revert ? [["run.undone", redactValue(`This work was undone later: ${pipeline.revert.message}`, 500)] as [string, string]] : []),
+    ...(unseen.length === 0 ? [] : [["run.live", redactValue(`Delivered, but never seen live (${String(unseen.length)}): ` + unseen.join(" | "), 1500)] as [string, string]]),
+  ];
+  for (const [id, text] of afterwards) {
+    ids.set(id, text);
+    headerLines.push(redactSingleLine(`[${id}] ${text}`));
+  }
+
   let realRemarks = 0;
   let hasStageError = false;
   const stageBlocks: StageEvidenceBlock[] = [];
@@ -492,7 +503,7 @@ export function buildEvidence(
     ids,
     realRemarks,
     hash: hashEvidenceText(text, fullEvidenceFingerprint),
-    needsReview: realRemarks > 0 || Boolean(pipeline.error) || hasStageError,
+    needsReview: realRemarks > 0 || Boolean(pipeline.error) || hasStageError || afterwards.length > 0,
   };
 }
 

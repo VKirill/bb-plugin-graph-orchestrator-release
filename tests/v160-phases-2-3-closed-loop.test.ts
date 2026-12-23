@@ -232,7 +232,7 @@ describe("v1.6.0 Phases 1-3: Finding Ledger, Quick-Loop, CI Classifier, Watchdog
     ).toEqual(["vitest stdout exceeded 256KB", "missing ast-grep in host PATH"]);
   });
 
-  it("reconciles hung silent threads via staleThreadTimeoutMs, records friction & track record, and runs verifyPostDelivery", async () => {
+  it("reconciles hung silent threads via staleThreadTimeoutMs and records friction & track record", async () => {
     const db = new Database(":memory:");
     for (const sql of [
       ...HANDOFF_MIGRATION_STATEMENTS,
@@ -256,14 +256,12 @@ describe("v1.6.0 Phases 1-3: Finding Ledger, Quick-Loop, CI Classifier, Watchdog
       });
     }
     let spawnCount = 0;
-    const verifyPostDelivery = vi.fn(async () => ({ ok: false, summary: "HTTP 503 on /health" }));
 
     const driver = createHandoffDriverService({
       handoffRepo,
       autonomyLedgerRepo,
       staleThreadTimeoutMs: 60_000,
       nowFn: () => now,
-      verifyPostDelivery,
       executionPoolService: {
         spawnRoleThread: vi.fn(async (params) => {
           spawnCount += 1;
@@ -332,19 +330,14 @@ describe("v1.6.0 Phases 1-3: Finding Ledger, Quick-Loop, CI Classifier, Watchdog
       expect(autonomyLedgerRepo.listFrictionEntries("proj_v160").map((f) => f.summary)).toContain("slow fixture setup");
       expect(spawnCount).toBe(3);
 
-      // The single critic passes -> the run is done -> verifyPostDelivery fails twice -> a closing round starts.
+      // The single critic passes -> the run is done.
       expect(driver.submitStageResult("thr_s_3", { status: "pass", summary: "Read the change, found nothing.", findings: [] })).toMatchObject({ ok: true });
       await driver.handleThreadIdle({
         threadId: "thr_s_3",
         lastAssistantText: "HANDOFF_STATUS: pass\nHANDOFF_SUMMARY: Clean\nHANDOFF_BLOCKERS: []",
       });
-      expect(verifyPostDelivery).toHaveBeenCalledTimes(2);
-      const recovered = handoffRepo.getPipelineByRunId("run_v160_e2e");
-      expect(recovered?.status).toBe("running");
-      expect(recovered?.stage).toBe("fixer");
-      expect(recovered?.closingRound).toBe(1);
-      expect(recovered?.closingHistory?.[0]?.openItems[0]).toContain("HTTP 503 on /health");
-      expect(spawnCount).toBe(4);
+      expect(handoffRepo.getPipelineByRunId("run_v160_e2e")?.status).toBe("completed");
+      expect(spawnCount).toBe(3);
     } finally {
       db.close();
     }

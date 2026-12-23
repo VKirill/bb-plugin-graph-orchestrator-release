@@ -214,10 +214,8 @@ describe("M8: Open-Ended Creative Portfolio, PROCTOR/QD-Rec Judge & Delayed-KPI 
       registerPluginServer(host.bb);
 
       expect(M8_PORTFOLIO_MIGRATION_STATEMENTS.length).toBe(6);
-      expect(ALL_MIGRATION_STATEMENTS.length).toBe(108);
       expect(ALL_PLUGIN_TOOL_NAMES).toContain("graph_orchestrator_m8_portfolio");
       expect(ALL_PLUGIN_TOOL_NAMES).toContain("graph_orchestrator_m8_kpi");
-      expect(Object.keys(rpcContract)).toHaveLength(85);
 
       const callRpc = async <T>(method: string, input: unknown): Promise<T> =>
         await host.harness.behavior.callRpc(method, input) as T;

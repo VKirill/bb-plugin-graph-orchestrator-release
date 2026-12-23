@@ -524,8 +524,8 @@ describe("night-reviewer prompts and prompt formatters", () => {
   it("keeps the tuned prompts character-for-character stable", () => {
     expect(maxPerRun).toBe(5);
     expect(pool).toBe(20);
-    expect(sha256(extract)).toBe("2ab4b675e4e43243a5e4a7cbd70ca0c495c1a310b783227485209ce5d1a19102");
-    expect(sha256(check)).toBe("aff0c02ee35a04f5cfba387b4749ddbf28a71216ff4bf151e83460c22de43523");
+    expect(sha256(extract)).toBe("d1a8e5d851e5b976b69cd241d0374876d3c986b6d7f8e0636f8c2571825f7113");
+    expect(sha256(check)).toBe("49d98884e872c519c8e83c40c566923706fb9afc22e022ac5dee51d213537898");
     expect(sha256(judge)).toBe("46eedfcc917166e604b1d20f32e52b9081c21c19f48e12b8cfc442fe86d8f5db");
     expect(sha256(confirm)).toBe("40da1c6d1cb65064c139e36c8933b6ff93ea284ffe0735fffc47a5e90a58b735");
   });
@@ -593,6 +593,7 @@ describe("night-reviewer prompts and prompt formatters", () => {
         rule: "Run and inspect the focused test suite before reporting completion.",
         evidence: ["s1.b1"],
         ownerRu: "Исполнитель не запустил проверку. Урок: сначала смотреть результат проверки.",
+        prevention: null,
       }],
       budget,
     );

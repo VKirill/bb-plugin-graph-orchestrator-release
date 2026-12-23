@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
 import {
@@ -15,6 +14,7 @@ import {
   restoreReviewedFilesHostInputSchema,
   writeReviewChangeHostInputSchema,
   addRunPassportHostInputSchema,
+  splitCommitByCardsHostInputSchema,
   takeOutTaskFilesHostInputSchema,
   writeRunPlanHostInputSchema,
   type CreateRunWorkspaceHostInput,
@@ -30,6 +30,8 @@ import {
   type WriteReviewChangeHostOutput,
   type AddRunPassportHostInput,
   type AddRunPassportHostOutput,
+  type SplitCommitByCardsHostInput,
+  type SplitCommitByCardsHostOutput,
   type TakeOutTaskFilesHostInput,
   type TakeOutTaskFilesHostOutput,
   type WriteRunPlanHostInput,
@@ -40,7 +42,9 @@ import {
 } from "@/src/contracts/run-workspace-schemas";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
 import { matchSecretLeakRules, redactSecrets, scanAddedLinesForSecretLeaks } from "../../models/stage0-checks";
-import { projectZeroLeakEnv } from "../../models/watchdog-failover";
+import {
+  errorText, git, gitBytes, gitCommitOrNull, gitDirOf, GitError, runGit, runGitBytes, splitNul, type GitCallOptions,
+} from "./git-commands";
 
 const RUN_META_FILE = "graph-orchestrator-run.json";
 /** Next to a copy while it is being built. Only a copy with this file may be removed as unfinished. */
@@ -69,104 +73,10 @@ export interface RunWorkspaceHostOptions {
   worktreesRoot?: string;
 }
 
-interface GitOutput<T> {
-  code: number;
-  stdout: T;
-  stderr: string;
-}
-
-type GitResult = GitOutput<string>;
-
-interface GitCallOptions {
-  env?: Record<string, string>;
-  signal?: AbortSignal | undefined;
-  timeoutMs?: number;
-}
-
-class GitError extends Error {}
-
 class MissingPathsError extends Error {
   constructor(readonly paths: string[]) {
     super("the starting point does not have these files: " + paths.join(", "));
   }
-}
-
-function runGitBytes(
-  cwd: string,
-  args: readonly string[],
-  options: GitCallOptions = {},
-): Promise<GitOutput<Buffer>> {
-  return new Promise((resolve, reject) => {
-    execFile(
-      "git",
-      // No hooks: creating or reading a working copy must not run a project's scripts.
-      ["-c", "core.hooksPath=" + path.join(cwd, ".git", "graph-orchestrator-no-hooks"), "-c", "core.longpaths=true",
-        "-c", "core.quotePath=false", ...args],
-      {
-        cwd,
-        env: {
-          ...projectZeroLeakEnv(process.env).env,
-          LC_ALL: "C",
-          GIT_TERMINAL_PROMPT: "0",
-          GIT_OPTIONAL_LOCKS: "0",
-          ...options.env,
-        },
-        encoding: "buffer",
-        maxBuffer: 256 * 1024 * 1024,
-        timeout: options.timeoutMs ?? 120000,
-        windowsHide: true,
-        ...(options.signal === undefined ? {} : { signal: options.signal }),
-      },
-      (error, stdout, stderr) => {
-        if (error === null) {
-          resolve({ code: 0, stdout, stderr: stderr.toString("utf8") });
-          return;
-        }
-        if (typeof error.code === "number" && error.killed !== true) {
-          resolve({ code: error.code, stdout, stderr: stderr.toString("utf8") });
-          return;
-        }
-        reject(new GitError("git " + args.slice(0, 2).join(" ") + " did not finish: " + error.message.slice(0, 300)));
-      },
-    );
-  });
-}
-
-async function runGit(cwd: string, args: readonly string[], options?: GitCallOptions): Promise<GitResult> {
-  const result = await runGitBytes(cwd, args, options);
-  return { ...result, stdout: result.stdout.toString("utf8") };
-}
-
-function requireSuccess<T>(args: readonly string[], result: GitOutput<T>): T {
-  if (result.code !== 0) {
-    throw new GitError(
-      "git " + args.slice(0, 2).join(" ") + " failed (exit " + String(result.code) + "): " +
-        (result.stderr || String(result.stdout)).trim().slice(0, 500),
-    );
-  }
-  return result.stdout;
-}
-
-async function git(cwd: string, args: readonly string[], options?: GitCallOptions): Promise<string> {
-  return requireSuccess(args, await runGit(cwd, args, options));
-}
-
-/** For content that must come back byte for byte: not every text file is UTF-8. */
-async function gitBytes(cwd: string, args: readonly string[], options?: GitCallOptions): Promise<Buffer> {
-  return requireSuccess(args, await runGitBytes(cwd, args, options));
-}
-
-async function gitCommitOrNull(cwd: string, rev: string, options?: GitCallOptions): Promise<string | null> {
-  const result = await runGit(cwd, ["rev-parse", "--verify", "--quiet", rev + "^{commit}"], options);
-  return result.code === 0 ? result.stdout.trim() : null;
-}
-
-async function gitDirOf(cwd: string, options?: GitCallOptions): Promise<string> {
-  return path.resolve(cwd, (await git(cwd, ["rev-parse", "--git-dir"], options)).trim());
-}
-
-function splitNul(value: string): string[] {
-  return value.split("\0").filter((entry) => entry !== "");
 }
 
 async function pathExists(target: string): Promise<boolean> {
@@ -176,10 +86,6 @@ async function pathExists(target: string): Promise<boolean> {
 function isInside(parent: string, child: string): boolean {
   const relative = path.relative(parent, child);
   return relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** Puts a file in place without ever writing through a link that stands there. */
@@ -1025,6 +931,101 @@ export async function addRunPassportOnHost(
     }
   } catch (error) {
     return { ok: false, error: errorText(error), tree: null, passportPath: null };
+  }
+}
+
+/** Whether the project's own check of commit messages takes this one as it is. A git too old to ask it says no. */
+async function hookTakesMessage(copyRoot: string, message: string, call: GitCallOptions): Promise<boolean> {
+  const file = path.join(await gitDirOf(copyRoot, call), "graph-orchestrator-message-" + randomBytes(6).toString("hex"));
+  await writeFile(file, message);
+  try {
+    const { code } = await runGit(copyRoot, ["hook", "run", "--ignore-missing", "commit-msg", "--", file], { ...call, withHooks: true });
+    return code === 0 && (await readFile(file, "utf8")).trim() === message.trim();
+  } finally {
+    await unlink(file).catch(() => undefined);
+  }
+}
+
+/**
+ * Divides the commit delivery made into one commit per card, so that every line leads to the card it was written
+ * for. Only the last commit is a state somebody checked, and it holds exactly the same files as before. A commit
+ * that is signed, was changed by a hook of the project or is not the current one stays as it is.
+ */
+export async function splitCommitByCardsOnHost(
+  input: SplitCommitByCardsHostInput,
+  options: RunWorkspaceHostOptions = {},
+): Promise<SplitCommitByCardsHostOutput> {
+  const { workspacePath, commit, message, groups, deliveredRef } = splitCommitByCardsHostInputSchema.parse(input);
+  const call = { signal: options.signal };
+  const keep = (keptBecause: string): SplitCommitByCardsHostOutput => ({ ok: true, error: null, commits: 1, keptBecause });
+  try {
+    const copyRoot = (await git(workspacePath, ["rev-parse", "--show-toplevel"], call)).replace(/\r?\n$/, "");
+    if (await readRunMeta(copyRoot, call) === null) throw new GitError("the folder was not created by the orchestrator");
+    const prefix = (await git(workspacePath, ["rev-parse", "--show-prefix"], call)).replace(/\r?\n$/, "");
+    if (await gitCommitOrNull(copyRoot, "HEAD", call) !== commit) return keep("the branch moved on");
+    const raw = await git(copyRoot, ["cat-file", "commit", commit], call);
+    const headers = raw.slice(0, raw.indexOf("\n\n")).split("\n");
+    const parents = headers.flatMap((line) => line.startsWith("parent ") ? [line.slice("parent ".length)] : []);
+    if (parents.length !== 1) return keep("it does not follow exactly one commit");
+    if (headers.some((line) => /^gpgsig/.test(line))) return keep("the commit is signed");
+    // Git itself takes spaces off the ends of lines, for example where a long title was cut.
+    const [stored, given] = await Promise.all([raw.slice(raw.indexOf("\n\n") + 2), message]
+      .map((text) => git(copyRoot, ["stripspace"], { ...call, stdin: text })));
+    if (stored !== given) return keep("a hook of the project changed the message");
+
+    const parent = parents[0]!;
+    const entries = splitNul(await git(copyRoot, ["diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", parent, commit], call));
+    const files = entries.flatMap((entry, index) => {
+      if (index % 2 !== 0) return [];
+      const [, mode, , object] = entry.split(" ");
+      const file = entries[index + 1]!;
+      const key = file.startsWith(prefix) ? file.slice(prefix.length).toLowerCase() : null;
+      const group = key === null ? -1
+        : groups.findIndex(({ roots }) => roots.some((root) => key === root || key.startsWith(root + "/")));
+      return [{ line: `${mode} ${object}\t${file}\0`, group }];
+    });
+    const parts = groups.flatMap((group, index) => {
+      const lines = files.filter((file) => file.group === index).map(({ line }) => line);
+      return lines.length === 0 ? [] : [{ lines, message: group.message }];
+    });
+    if (parts.length < 2) return keep("only one card changed files");
+    for (const part of parts) {
+      if (!await hookTakesMessage(copyRoot, part.message, call)) return keep("a hook of the project does not take the messages of the cards");
+    }
+    const hasRest = files.some(({ group }) => group === -1);
+
+    const who = splitNul((await git(copyRoot, ["log", "-1", "--format=%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI", commit], call)).replace(/\r?\n$/, ""));
+    if (who.length !== 6) return keep("its author has no name");
+    const env = {
+      GIT_AUTHOR_NAME: who[0]!, GIT_AUTHOR_EMAIL: who[1]!, GIT_AUTHOR_DATE: who[2]!,
+      GIT_COMMITTER_NAME: who[3]!, GIT_COMMITTER_EMAIL: who[4]!, GIT_COMMITTER_DATE: who[5]!,
+    };
+    const indexFile = path.join(await gitDirOf(copyRoot, call), "graph-orchestrator-index-" + randomBytes(6).toString("hex"));
+    const own = { ...call, env: { GIT_INDEX_FILE: indexFile } };
+    const wholeTree = await treeOf(copyRoot, commit, call);
+    let tip = parent;
+    const add = async (tree: string, text: string): Promise<void> => {
+      tip = (await git(copyRoot, ["commit-tree", "--no-gpg-sign", tree, "-p", tip, "-F", "-"], { ...call, env, stdin: text })).trim();
+    };
+    try {
+      await git(copyRoot, ["read-tree", parent], own);
+      for (const [index, part] of parts.entries()) {
+        await git(copyRoot, ["update-index", "-z", "--index-info"], { ...own, stdin: part.lines.join("") });
+        // The last one takes the checked files as they are, not what was put together here.
+        await add(!hasRest && index === parts.length - 1 ? wholeTree : await writeTree(copyRoot, own), part.message);
+      }
+      if (hasRest) await add(wholeTree, message);
+    } finally {
+      await unlink(indexFile).catch(() => undefined);
+      await unlink(indexFile + ".lock").catch(() => undefined);
+    }
+    // Both or none: a delivery that is repeated must not find one of them at the old commit.
+    await git(copyRoot, ["update-ref", "-m", "graph-orchestrator: one commit per card", "--stdin"], {
+      ...call, stdin: `update HEAD ${tip} ${commit}\nupdate ${deliveredRef} ${tip}\n`,
+    });
+    return { ok: true, error: null, commits: parts.length + (hasRest ? 1 : 0), keptBecause: null };
+  } catch (error) {
+    return { ok: false, error: errorText(error), commits: 1, keptBecause: null };
   }
 }
 

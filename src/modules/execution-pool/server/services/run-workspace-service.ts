@@ -160,7 +160,9 @@ export function createRunWorkspaceService(deps: RunWorkspaceServiceDeps): RunWor
         ? "runs of this kind do not change code"
         : "own working copies are switched off in the settings");
     }
-    if (sourcePath === null) return shared(null, "no source folder is known for this run");
+    if (sourcePath === null) {
+      return refused("source_folder_unknown", "The folder of this project is unknown. Pass workspaceRoot with hostId, or the environmentId of a folder this project has in BB.");
+    }
     if (hostId === null) {
       return refused("machine_unknown", "The machine of " + sourcePath + " is unknown. Pass environmentId or hostId.");
     }

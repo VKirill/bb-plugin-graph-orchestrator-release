@@ -8,7 +8,7 @@ import {
   type StageResult,
 } from "@/src/contracts/stage-result-schemas";
 import { z } from "zod";
-import { CHOOSING_STAGES } from "./stage-instructions";
+import { CHOOSING_STAGES, REPAIRING_STAGES } from "./stage-instructions";
 import { planProblems, validateHandoffWaveTaskGraph, type StructuredHandoffVerdict } from "./handoff-state-machine";
 
 /** After this many refusals a plan that is only too large goes through: a slow run is better than none. */
@@ -25,12 +25,16 @@ const DRAFT_STAGES: ReadonlySet<HandoffStage> = new Set(["content_draft", "conte
 /** These are written down for later. A repair round for each of them would never end: there is always a rarer input. */
 const EFFECTS_THAT_HOLD_NOTHING: ReadonlySet<FindingEffect> = new Set(["rare_case", "outside_change"]);
 
+export function holdsTheRun(effect: FindingEffect): boolean {
+  return !EFFECTS_THAT_HOLD_NOTHING.has(effect);
+}
+
 function textOfFinding({ number, problem, scenario }: ReviewFinding): string {
   return (number === undefined ? "" : number + " ") + problem + " — " + scenario;
 }
 
 function findingsOf(result: StageResult, holding: boolean): ReviewFinding[] {
-  return (result.findings ?? []).filter(finding => EFFECTS_THAT_HOLD_NOTHING.has(finding.effect) !== holding);
+  return (result.findings ?? []).filter(finding => holdsTheRun(finding.effect) === holding);
 }
 
 /** What a reviewer wrote down that holds nothing. The fixer may take it along, the passport of the run keeps it. */
@@ -59,7 +63,7 @@ export function tasksByFinding(result: StageResult): Map<string, string[]> {
 
 /** Every stage sees only the fields it may fill in. */
 export function stageResultParameters(stage: HandoffStage): Record<string, unknown> {
-  const { lane, waveTasks, why, decisionRecord, openTasks: _openTasks, findings, blockers, status, summary, ...common } = stageResultInputSchema.shape;
+  const { lane, waveTasks, why, prevention, decisionRecord, openTasks: _openTasks, findings, blockers, status, summary, ...common } = stageResultInputSchema.shape;
   const isReview = stage === "review_fanout";
   const shape = z.strictObject({
     status: isReview
@@ -71,6 +75,7 @@ export function stageResultParameters(stage: HandoffStage): Record<string, unkno
     ...(stage === "merge_judge" ? { lane: lane.unwrap() } : {}),
     ...(stage === "spec_architect" ? { waveTasks } : {}),
     ...(CHOOSING_STAGES.has(stage) ? { why } : {}),
+    ...(REPAIRING_STAGES.has(stage) ? { prevention } : {}),
     ...(isReview ? { decisionRecord } : {}),
   });
   return z.toJSONSchema(shape, { io: "input" }) as Record<string, unknown>;
@@ -139,6 +144,13 @@ export function stageResultProblems(
   }
   if (stopsForOwner && result.status === "pass") {
     problems.push(`stopReason is ${result.stopReason ?? ""}, but status is pass: a run that waits for the owner is blocked`);
+  }
+  if (REPAIRING_STAGES.has(stage) && result.status === "pass") {
+    if (result.prevention === undefined) {
+      problems.push("prevention is missing: name the earliest stage that keeps this type of mistake from coming back (structure, check or rule) and how it does");
+    } else if (result.prevention.stage !== "structure" && (result.prevention.whyNotEarlier ?? "") === "") {
+      problems.push(`prevention.stage is ${result.prevention.stage}, but whyNotEarlier is missing: say why no earlier stage works here`);
+    }
   }
   if (stage === "merge_judge") {
     if (result.lane === undefined) {

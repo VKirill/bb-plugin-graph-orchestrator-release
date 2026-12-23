@@ -49,6 +49,12 @@ import {
   writeReviewChangeHostOutputSchema,
   addRunPassportHostInputSchema,
   addRunPassportHostOutputSchema,
+  findRevertedRunsHostInputSchema,
+  findRevertedRunsHostOutputSchema,
+  livePageAnswerSchema,
+  readLivePageHostInputSchema,
+  splitCommitByCardsHostInputSchema,
+  splitCommitByCardsHostOutputSchema,
   takeOutTaskFilesHostInputSchema,
   takeOutTaskFilesHostOutputSchema,
   writeRunPlanHostInputSchema,
@@ -199,6 +205,18 @@ export const execHostEndpoints = {
   addRunPassport: {
     input: addRunPassportHostInputSchema,
     output: addRunPassportHostOutputSchema,
+  },
+  findRevertedRuns: {
+    input: findRevertedRunsHostInputSchema,
+    output: findRevertedRunsHostOutputSchema,
+  },
+  readLivePage: {
+    input: readLivePageHostInputSchema,
+    output: livePageAnswerSchema,
+  },
+  splitCommitByCards: {
+    input: splitCommitByCardsHostInputSchema,
+    output: splitCommitByCardsHostOutputSchema,
   },
   takeOutTaskFiles: {
     input: takeOutTaskFilesHostInputSchema,

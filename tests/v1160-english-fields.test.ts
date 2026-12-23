@@ -3,7 +3,7 @@ import { handoffPipelineRecordSchema, handoffStageSchema } from "@/src/contracts
 import { buildHierarchicalStagePrompt } from "@/src/modules/execution-pool";
 
 const ENGLISH_FIELDS =
-  "Write summary, blockers, findings, why and the reason of decisionRecord in English, whatever the language of the goal.";
+  "Write summary, blockers, findings, why, prevention and the reason of decisionRecord in English, whatever the language of the goal.";
 const OWNER_NEED = "Write ownerNeed in the language of the goal, because the owner reads it.";
 const CONTENT_TEXT = "This rule does not touch the text a content run delivers: that keeps its own language.";
 

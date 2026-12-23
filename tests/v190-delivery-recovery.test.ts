@@ -245,11 +245,8 @@ async function completeJudge(harness: DeliveryHarness, runId: string): Promise<H
 describe("v1.9.0 delivery recovery classifier", () => {
   it("sends a found secret to the fixer whatever its line number, with the advice before the list", () => {
     const list = Array.from({ length: 9 }, (_, i) => "src/modules/invented/fixtures/file-" + String(i) + ".ts:403 (AWS access key, commit 0123456789ab)");
-    const result = classifyDeliveryFailure({
-      operation: "git_delivery",
-      message: "nothing was pushed: secret scan found 9 possible secret(s) in commits of branch feat/x that are not on origin yet" +
-        ". Remove each value from the listed commit itself, not only from the latest version of the file: " + list.join(", "),
-    });
+    const result = classifyDeliveryFailure("nothing was pushed: secret scan found 9 possible secret(s) in commits of branch feat/x that are not on origin yet" +
+        ". Remove each value from the listed commit itself, not only from the latest version of the file: " + list.join(", "));
     expect(result.kind).toBe("agent-fixable");
     expect(result.ownerNeed).toBeNull();
     expect(result.openItem).toContain("Remove each value from the listed commit itself");
@@ -261,7 +258,7 @@ describe("v1.9.0 delivery recovery classifier", () => {
       "network timeout during TLS connection",
       "temporary failure resolving the invented git host",
     ]) {
-      const classified = classifyDeliveryFailure({ operation: "git_delivery", message });
+      const classified = classifyDeliveryFailure(message);
       expect(classified.kind).toBe("transient");
       expect(classified.retryOnce).toBe(true);
     }
@@ -275,17 +272,11 @@ describe("v1.9.0 delivery recovery classifier", () => {
       "failing check: invented composer smoke exited 1",
       "post-verify check failure: invented health check returned 500",
     ]) {
-      const classified = classifyDeliveryFailure({ operation: "git_delivery", message });
+      const classified = classifyDeliveryFailure(message);
       expect(classified.kind).toBe("agent-fixable");
       expect(classified.retryOnce).toBe(false);
       expect(classified.openItem).toContain("Resolve git delivery failure");
     }
-    const postVerify = classifyDeliveryFailure({
-      operation: "post_delivery_verification",
-      message: "invented health endpoint still returns the old version",
-    });
-    expect(postVerify.kind).toBe("agent-fixable");
-    expect(postVerify.openItem).toContain("Resolve post-delivery verification failure");
   });
 
   it("classifies auth, permission, missing credential, and protected-branch failures as owner-only", () => {
@@ -295,17 +286,14 @@ describe("v1.9.0 delivery recovery classifier", () => {
       "missing credential for the git remote",
       "protected-branch policy rejects direct pushes to main",
     ]) {
-      const classified = classifyDeliveryFailure({ operation: "git_delivery", message });
+      const classified = classifyDeliveryFailure(message);
       expect(classified.kind).toBe("owner-only");
       expect(classified.ownerNeed).toContain("Owner action is required");
     }
   });
 
   it("leaves unrecognized failures unknown and applies the two-round no-progress rule", () => {
-    const classified = classifyDeliveryFailure({
-      operation: "git_delivery",
-      message: "invented porcelain invariant exploded",
-    });
+    const classified = classifyDeliveryFailure("invented porcelain invariant exploded");
     expect(classified.kind).toBe("unknown");
 
     const repeated = "Resolve git delivery failure: invented porcelain invariant exploded";

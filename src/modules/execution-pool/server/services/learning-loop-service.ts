@@ -1,3 +1,4 @@
+import type { StageResult } from "@/src/contracts/stage-result-schemas";
 import type {
   HandoffPipelineRecord,
   HandoffStageThreadRecord,
@@ -7,8 +8,8 @@ import {
   buildPostmortemPatchArtifact,
   collectResolvedFixEpisodes,
   composeProjectContext,
+  cutLesson,
   markRoadmapMilestoneDoneIfMatched,
-  mergeDistilledRulesIntoMarkdown,
   updateInFlightWikiAfterDelivery,
   type GitDeliveryReceipt,
 } from "@/src/modules/execution-pool";
@@ -88,12 +89,13 @@ export interface RecordRunLearningInput {
   pipeline: HandoffPipelineRecord;
   stageThreads: readonly HandoffStageThreadRecord[];
   deliveryReceipt?: GitDeliveryReceipt | null;
+  /** The forms the agents handed in, by chat. */
+  forms?: ReadonlyMap<string, StageResult>;
 }
 
 export interface RecordRunLearningResult {
   patchesWritten: string[];
   episodesRecorded: number;
-  rulesUpdated: boolean;
   wikiUpdatedFiles: string[];
 }
 
@@ -118,14 +120,12 @@ export function createLearningLoopService(deps: LearningLoopServiceDeps): Learni
   ): Promise<RecordRunLearningResult> {
     const { pipeline, stageThreads, deliveryReceipt } = input;
     const nowMs = nowFn();
-    const resolvedFixes = collectResolvedFixEpisodes(stageThreads);
+    const resolvedFixes = collectResolvedFixEpisodes(stageThreads, input.forms);
     const patchesWritten: string[] = [];
     const wikiUpdatedFiles: string[] = [];
     let episodesRecorded = 0;
-    let rulesUpdated = false;
 
     const patchFiles: Array<{ relPath: string; content: string }> = [];
-    const newPreventionRules: string[] = [];
 
     for (const fix of resolvedFixes) {
       const patch = buildPostmortemPatchArtifact({
@@ -134,11 +134,11 @@ export function createLearningLoopService(deps: LearningLoopServiceDeps): Learni
         resolutionSummary: fix.resolutionSummary,
         resolvedByModel: fix.resolvedByModel,
         stageName: fix.stageName,
+        prevention: fix.prevention,
         nowMs,
       });
       patchFiles.push({ relPath: patch.relPath, content: patch.content });
       patchesWritten.push(patch.relPath);
-      newPreventionRules.push(patch.preventionRule);
 
       try {
         deps.memoryHub.recordEpisode({
@@ -146,12 +146,12 @@ export function createLearningLoopService(deps: LearningLoopServiceDeps): Learni
           runId: pipeline.runId,
           role: fix.stageName,
           taskArchetype: pipeline.workType ?? "backend",
-          summary: `${pipeline.title}: ${fix.resolutionSummary.slice(0, 260)}`,
+          summary: `${pipeline.title}: ${cutLesson(fix.resolutionSummary, 260)}`,
           outcome: "pass",
           stackTags: [pipeline.routeKind, pipeline.workType ?? "backend"],
           deadEnd: fix.blockers.length > 0
             ? {
-                symptom: fix.blockers[0]!.slice(0, 220),
+                symptom: cutLesson(fix.blockers[0]!, 220),
                 failedApproach: `Initial ${pipeline.routeKind} implementation before ${fix.stageName}`,
                 avoidanceRule: patch.preventionRule,
               }
@@ -214,14 +214,6 @@ export function createLearningLoopService(deps: LearningLoopServiceDeps): Learni
         { hostId, timeoutMs: 15000 },
       );
       const pages: Array<{ relPath: string; content: string; basedOn: string | null }> = [];
-      if (newPreventionRules.length > 0) {
-        const rules = grounding.rulesMarkdown ?? null;
-        pages.push({
-          relPath: ".orchestrator/wiki/RULES.md",
-          content: mergeDistilledRulesIntoMarkdown(rules, newPreventionRules, pipeline.title),
-          basedOn: rules,
-        });
-      }
       if (pipeline.status === "completed") {
         const inFlight = grounding.inFlightMarkdown ?? null;
         pages.push({
@@ -251,12 +243,12 @@ export function createLearningLoopService(deps: LearningLoopServiceDeps): Learni
         });
         return result.reasonCode ?? "unknown";
       }
-      rulesUpdated = newPreventionRules.length > 0;
       wikiUpdatedFiles.push(...pages.map((page) => page.relPath));
       return null;
     };
 
-    // Update RULES.md, IN-FLIGHT.md, ROADMAP.md and write patch files inside bound workspace.
+    // Update IN-FLIGHT.md, ROADMAP.md and write patch files inside bound workspace.
+    // RULES.md goes to every agent, so a lesson enters it only after the owner's yes, never from here.
     // Not for a run with its own copy: the copy is delivered or gone by now, and edits in the source
     // folder would be uncommitted changes in the way of the next run. Lessons stay in the database.
     if (pipeline.workspaceRoot !== null && pipeline.hostId !== null && pipeline.runWorkspace?.mode !== "own") {
@@ -276,7 +268,6 @@ export function createLearningLoopService(deps: LearningLoopServiceDeps): Learni
     return {
       patchesWritten,
       episodesRecorded,
-      rulesUpdated,
       wikiUpdatedFiles,
     };
   }
@@ -291,7 +282,7 @@ export function createLearningLoopService(deps: LearningLoopServiceDeps): Learni
         warmup.deadEnds =
           "Known Project Dead-Ends (DO NOT REPEAT):\n" +
           deadEnds
-            .map((de) => `- Symptom: ${de.symptom.slice(0, 120)} -> Rule: ${de.avoidanceRule.slice(0, 180)}`)
+            .map((de) => `- Symptom: ${cutLesson(de.symptom, 160)} -> Rule: ${cutLesson(de.avoidanceRule, 300)}`)
             .join("\n");
       }
     } catch {

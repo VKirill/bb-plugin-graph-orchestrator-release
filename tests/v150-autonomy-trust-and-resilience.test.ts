@@ -354,7 +354,7 @@ describe("v1.5.0 autonomy, trust, review filtering, transient retries, and Opus 
     expect(inferReviewModelFamily("claude-opus-5-6")).toBe("anthropic");
   });
 
-  it("does not inherit environmentId or workspacePath from a parent thread belonging to a different project", async () => {
+  it.each(["host_target", null])("asks the project for its machine when the chat belongs to another one, and finds %s", async (projectHost) => {
     const db = new Database(":memory:");
     for (const sql of [
       ...HANDOFF_MIGRATION_STATEMENTS,
@@ -393,9 +393,12 @@ describe("v1.5.0 autonomy, trust, review filtering, transient retries, and Opus 
           projectId: "proj_personal",
           environmentId: "env_personal_wrong",
           workspacePath: "/tmp/personal-wrong",
-          hostId: "host_mac",
+          hostId: "host_of_the_chat",
           isGitRepo: false,
           branchName: null,
+        })),
+        locateProjectFolder: vi.fn(async ({ projectId }) => projectHost === null ? null : ({
+          projectId, environmentId: "env_target", workspacePath: "/tmp/target-repo", hostId: projectHost,
         })),
       },
       prepareRunWorkspace,
@@ -428,7 +431,7 @@ describe("v1.5.0 autonomy, trust, review filtering, transient retries, and Opus 
         expect.objectContaining({
           projectId: "proj_target",
           sourcePath: "/tmp/target-repo",
-          hostId: "host_mac",
+          hostId: projectHost,
         }),
       );
       expect(started.pipeline?.environmentId).toBe("env_wt_target");

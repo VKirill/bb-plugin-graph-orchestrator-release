@@ -125,6 +125,8 @@ import {
 import {
   nightReviewerHideLessonInputSchema,
   nightReviewerHideLessonOutputSchema,
+  nightReviewerTakeLessonInputSchema,
+  nightReviewerTakeLessonOutputSchema,
   nightReviewerListLessonsInputSchema,
   nightReviewerListLessonsOutputSchema,
   nightReviewerRunInputSchema,
@@ -559,6 +561,10 @@ export const nightReviewerRpcEndpoints = {
   nightReviewerHideLesson: {
     input: nightReviewerHideLessonInputSchema,
     output: nightReviewerHideLessonOutputSchema,
+  },
+  nightReviewerTakeLesson: {
+    input: nightReviewerTakeLessonInputSchema,
+    output: nightReviewerTakeLessonOutputSchema,
   },
   nightReviewerRunNight: {
     input: nightReviewerRunInputSchema,

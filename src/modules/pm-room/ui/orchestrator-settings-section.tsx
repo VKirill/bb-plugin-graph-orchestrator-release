@@ -915,6 +915,18 @@ export function OrchestratorSettingsSection(): React.JSX.Element {
               onChange={(event) => patchSettings({ nightReviewerModel: event.target.value })}
             />
           </div>
+          <div className="go-checkbox-row">
+            <input
+              id="go-shadow-decisions"
+              type="checkbox"
+              checked={settings.shadowDecisionsEnabled}
+              disabled={disabled}
+              onChange={(event) => patchSettings({ shadowDecisionsEnabled: event.target.checked })}
+            />
+            <label htmlFor="go-shadow-decisions">
+              Пробовать быструю модель Gemini. Её ответы только записываются. Тексты заявок и замечаний уходят в Google, нужен платный ключ GEMINI_API_KEY.
+            </label>
+          </div>
           <div className="go-field">
             <label htmlFor="go-repowise-url">RepoWise URL</label>
             <input

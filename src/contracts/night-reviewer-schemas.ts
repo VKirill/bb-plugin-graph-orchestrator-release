@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { preventionSchema, type Prevention } from "./stage-result-schemas";
 
 export const nightLessonTargetSchema = z.enum(["agent", "orchestrator"]);
 export type NightLessonTarget = z.infer<typeof nightLessonTargetSchema>;
@@ -9,8 +10,8 @@ export type NightLessonScope = z.infer<typeof nightLessonScopeSchema>;
 export type NightLessonScopeInput = z.input<typeof nightLessonScopeSchema>;
 
 export const nightEvidenceIdSchema = z.string().min(1).max(120).regex(
-  /^(run\.error|s\d+(?:\.(?:b\d+|error|junk))?)$/,
-  "evidence ids use run.error, sN, sN.bK, sN.error, or sN.junk",
+  /^(run\.(?:error|undone|live)|s\d+(?:\.(?:b\d+|error|junk))?)$/,
+  "evidence ids use run.error, run.undone, run.live, sN, sN.bK, sN.error, or sN.junk",
 );
 export type NightEvidenceId = z.infer<typeof nightEvidenceIdSchema>;
 
@@ -22,6 +23,14 @@ export const NIGHT_LESSON_FIELD_MAX_LENGTHS = {
   ownerRu: 800,
 } as const;
 
+/** Null when the model named no usable one: the lesson is still worth reading, it only leads to no work. */
+const nightLessonPreventionSchema = preventionSchema
+  // With structure there is nothing earlier, and the model writes null or an empty text there instead of leaving it out.
+  .extend({ whyNotEarlier: preventionSchema.shape.whyNotEarlier.nullable() })
+  .transform(({ whyNotEarlier, ...prevention }): Prevention => (whyNotEarlier ? { ...prevention, whyNotEarlier } : prevention))
+  .refine(({ stage, whyNotEarlier }) => stage === "structure" || whyNotEarlier !== undefined)
+  .nullable().catch(null).optional();
+
 export const nightLessonDraftSchema = z.strictObject({
   title: z.string().min(1).max(NIGHT_LESSON_FIELD_MAX_LENGTHS.title),
   when: z.string().min(1).max(NIGHT_LESSON_FIELD_MAX_LENGTHS.when),
@@ -31,6 +40,7 @@ export const nightLessonDraftSchema = z.strictObject({
   target: nightLessonTargetSchema,
   scope: nightLessonScopeSchema,
   evidence: z.array(nightEvidenceIdSchema).min(1).max(20),
+  prevention: nightLessonPreventionSchema,
 });
 export type NightLessonDraft = z.infer<typeof nightLessonDraftSchema>;
 export type NightLessonDraftInput = z.input<typeof nightLessonDraftSchema>;
@@ -53,6 +63,10 @@ export const nightLessonRecordSchema = z.strictObject({
   scope: nightLessonScopeSchema,
   evidence: z.array(z.string().min(1)).min(1),
   relatedTo: z.string().min(1).nullable(),
+  /** The earliest stage that keeps this mistake from coming back. Null in lessons from before v1.17. */
+  prevention: nightLessonPreventionSchema,
+  /** When the owner opened the request for it. Empty again once the mistake comes back. */
+  takenAt: z.number().int().nonnegative().nullable().optional(),
   hidden: z.boolean(),
   runCount: z.number().int().nonnegative(),
   runIds: z.array(z.string().min(1)),
@@ -174,6 +188,15 @@ export const nightReviewerHideLessonOutputSchema = z.strictObject({
 export type NightReviewerHideLessonOutput = z.infer<typeof nightReviewerHideLessonOutputSchema>;
 export type NightReviewerHideLessonOutputInput = z.input<typeof nightReviewerHideLessonOutputSchema>;
 
+export const nightReviewerTakeLessonInputSchema = nightReviewerHideLessonInputSchema;
+export type NightReviewerTakeLessonCallInput = z.input<typeof nightReviewerTakeLessonInputSchema>;
+
+export const nightReviewerTakeLessonOutputSchema = nightReviewerHideLessonOutputSchema.extend({
+  /** The project of the run the lesson was written from, when that run is still known here. */
+  projectId: z.string().min(1).nullable(),
+});
+export type NightReviewerTakeLessonOutput = z.infer<typeof nightReviewerTakeLessonOutputSchema>;
+
 export const nightReviewerCliLessonsInputSchema = nightReviewerListLessonsInputSchema.extend({
   json: z.boolean().default(false),
 });
@@ -194,25 +217,27 @@ export const nightReviewerExtractSkippedSchema = z.looseObject({
 }).catch({});
 export type NightReviewerExtractSkipped = z.infer<typeof nightReviewerExtractSkippedSchema>;
 
+// What the model writes is read with z.object: a field nobody asked for is left out instead of costing the whole answer.
 // The model-written lists carry no fixed length cap: a valid answer for a run
 // with many remarks can list more skipped entries than any fixed number, and
 // the service trims lessons to NIGHT_REVIEWER_MAX_PER_RUN and only logs skipped
 // entries, so a cap here would reject a correct answer and leave the run unreviewed.
-export const nightReviewerExtractResponseSchema = z.strictObject({
-  lessons: z.array(nightLessonProposalSchema),
+export const nightReviewerExtractResponseSchema = z.object({
+  lessons: z.array(z.object(nightLessonProposalSchema.shape)),
   skipped: z.array(nightReviewerExtractSkippedSchema).catch([]),
 });
 export type NightReviewerExtractResponse = z.infer<typeof nightReviewerExtractResponseSchema>;
 
-export const nightReviewerCheckFixSchema = z.strictObject({
+export const nightReviewerCheckFixSchema = z.object({
   title: z.string().optional(),
   cause: z.string().optional(),
   rule: z.string().optional(),
   ownerRu: z.string().optional(),
+  prevention: nightLessonPreventionSchema,
 });
 export type NightReviewerCheckFix = z.infer<typeof nightReviewerCheckFixSchema>;
 
-export const nightReviewerCheckResultSchema = z.strictObject({
+export const nightReviewerCheckResultSchema = z.object({
   id: z.string().min(1),
   ok: z.boolean(),
   wrong: z.string(),
@@ -221,12 +246,12 @@ export const nightReviewerCheckResultSchema = z.strictObject({
 });
 export type NightReviewerCheckResult = z.infer<typeof nightReviewerCheckResultSchema>;
 
-export const nightReviewerCheckResponseSchema = z.strictObject({
+export const nightReviewerCheckResponseSchema = z.object({
   results: z.array(nightReviewerCheckResultSchema),
 });
 export type NightReviewerCheckResponse = z.infer<typeof nightReviewerCheckResponseSchema>;
 
-export const nightReviewerJudgeResponseSchema = z.strictObject({
+export const nightReviewerJudgeResponseSchema = z.object({
   newMistake: z.string().min(1),
   closest: z.string().min(1),
   oldMistake: z.string().min(1),
@@ -235,7 +260,7 @@ export const nightReviewerJudgeResponseSchema = z.strictObject({
 });
 export type NightReviewerJudgeResponse = z.infer<typeof nightReviewerJudgeResponseSchema>;
 
-export const nightReviewerConfirmResponseSchema = z.strictObject({
+export const nightReviewerConfirmResponseSchema = z.object({
   stepInA: z.string().min(1),
   stepInB: z.string().min(1),
   same: z.boolean(),

@@ -100,12 +100,12 @@ Native BB `0.52.0+` plugin (`@get-bb/plugin-sdk@0.6.255`) for cross-project AI P
 - The `night-reviewer-nightly` isolated job runs at `03:30` after the `03:00` dreamer, is gated by `nightlyDistillerEnabled`, uses a 600 second timeout, passes the abort signal into the service, and allows only one running night. A normal night stops starting new runs after 10 new lessons; `--backfill` is the explicit exception.
 - Terminal `completed`, `failed`, and `awaiting_human` runs are reviewed only when their evidence hash changes. Runs without real remarks or errors are marked reviewed without a model call; running and paused runs wait.
 - `claude-haiku-5-5` (configurable through `nightReviewerModel`) runs through the Claude Code CLI on a connected enrolled host with no tools, strict MCP config, no setting sources, and an empty working directory. If no host passes the login probe, the night is skipped visibly instead of using another provider.
-- Lessons are owner-visible evidence summaries only: rejection hides a lesson while keeping it in repeat detection, `relatedTo` groups unconfirmed near-duplicates, and lessons are intentionally not fed into prompts, skills, `RULES.md`, or memory-hub episodes yet.
-- CLI: `bb graph-orchestrator lessons [--json]` and `bb graph-orchestrator night-review [--run <runId>] [--backfill] [--dry-run]`; RPC: `nightReviewerListLessons`, `nightReviewerGetLastNight`, `nightReviewerHideLesson`, and `nightReviewerRunNight`.
+- Lessons are owner-visible evidence summaries only: rejection hides a lesson while keeping it in repeat detection, `relatedTo` groups unconfirmed near-duplicates, and lessons are intentionally not fed into prompts, skills, `RULES.md`, or memory-hub episodes. Each names the earliest stage that prevents the mistake (structure, check or rule) and has a button that opens a ready request in a new chat.
+- CLI: `bb graph-orchestrator lessons [--json]` and `bb graph-orchestrator night-review [--run <runId>] [--backfill] [--dry-run]`; RPC: `nightReviewerListLessons`, `nightReviewerGetLastNight`, `nightReviewerHideLesson`, `nightReviewerTakeLesson`, and `nightReviewerRunNight`.
 
 ## Runtime Surface
 
-### Typed server RPC (`src/contracts/rpc.ts`, 85 methods)
+### Typed server RPC (`src/contracts/rpc.ts`, 86 methods)
 
 | Area | Methods |
 |---|---|

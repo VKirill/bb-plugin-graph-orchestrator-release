@@ -229,6 +229,15 @@ export interface ResolveProjectWorkspaceParams {
   signal?: AbortSignal;
 }
 
+export interface LocateProjectFolderParams {
+  projectId: string;
+  /** Null when the folder itself is what is looked for. */
+  folder: string | null;
+  hostId: string | null;
+  /** The environment the caller named. No other one is taken for it. */
+  environmentId?: string | null;
+}
+
 export interface ResolvedProjectWorkspace {
   projectId: string;
   environmentId: string | null;
@@ -314,6 +323,8 @@ export interface BbRuntimeRepo {
   inspectThreadCompletion(params: InspectThreadCompletionParams): Promise<ThreadCompletionSnapshot>;
   resolveEnvironmentWorkspace(params: ResolveEnvironmentWorkspaceParams): Promise<ResolvedEnvironmentWorkspace>;
   resolveProjectWorkspace(params: ResolveProjectWorkspaceParams): Promise<ResolvedProjectWorkspace>;
+  /** Where a project lives, and null as soon as that is not certain: a project may have many folders on many machines. */
+  locateProjectFolder(params: LocateProjectFolderParams): Promise<ResolvedProjectWorkspace | null>;
   connectWorkingCopy(params: ConnectWorkingCopyParams): Promise<ConnectWorkingCopyResult>;
   disconnectWorkingCopy(params: DisconnectWorkingCopyParams): Promise<DisconnectWorkingCopyResult>;
   updateThreadPluginMetadata(params: UpdateThreadPluginMetadataParams): Promise<boolean>;
@@ -1859,6 +1870,33 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     }
   }
 
+  async function locateProjectFolder({ projectId, folder, hostId, environmentId: named = null }: LocateProjectFolderParams): Promise<ResolvedProjectWorkspace | null> {
+    const listFn = asFn(asRecord(safeRead(() => bb.sdk)?.environments)?.["list"]);
+    const rows = listFn === undefined ? [] : await listFn({ projectId, limit: 200 });
+    const comparable = (raw: string): string => {
+      const plain = raw.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+      return /^[a-z]:/i.test(plain) ? plain.toLowerCase() : plain;
+    };
+    const known = (Array.isArray(rows) ? rows : []).flatMap((row) => {
+      const { id, path, hostId: host, status, isWorktree, environmentProviderId, kind } = asRecord(row) ?? {};
+      return typeof id === "string" && typeof path === "string" && typeof host === "string" && path.trim() !== "" && host.trim() !== "" &&
+        (status === undefined || status === "ready") && (hostId === null || host.trim() === hostId) && (id === named ||
+          (isWorktree !== true && environmentProviderId !== "git-worktree" && kind !== "git-worktree" && !isRunWorkspacePath(path)))
+        ? [{ environmentId: id, workspacePath: path.trim(), hostId: host.trim(), key: comparable(path) }] : [];
+    });
+    const chosen = known.find(({ environmentId }) => environmentId === named);
+    if (chosen !== undefined) return { projectId, environmentId: chosen.environmentId, workspacePath: chosen.workspacePath, hostId: chosen.hostId };
+    if (named !== null && folder === null) return null;
+    const wanted = folder === null ? null : comparable(folder);
+    const holding = wanted === null ? known : known.filter(({ key }) => wanted === key || wanted.startsWith(key + "/"));
+    // The closest one says most: a home folder holds everything on every machine.
+    const closest = wanted === null ? holding : holding.filter(({ key }) => key.length === Math.max(...holding.map((entry) => entry.key.length)));
+    const places = new Set(closest.map((entry) => entry.hostId + " " + entry.key));
+    if (places.size !== 1) return null;
+    const { environmentId, workspacePath, hostId: host } = closest[0]!;
+    return { projectId, environmentId, workspacePath, hostId: host };
+  }
+
   async function resolveProjectWorkspace(
     params: ResolveProjectWorkspaceParams,
   ): Promise<ResolvedProjectWorkspace> {
@@ -2196,6 +2234,7 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     inspectThreadCompletion,
     resolveEnvironmentWorkspace,
     resolveProjectWorkspace,
+    locateProjectFolder,
     connectWorkingCopy,
     disconnectWorkingCopy,
     updateThreadPluginMetadata,

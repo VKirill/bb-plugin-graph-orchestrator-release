@@ -190,12 +190,12 @@ describe("what is counted before a task leaves after a review", () => {
     "review_fanout", "review_fanout:c" + String(round) + ":" + kind, { modelRole: kind, blockers, verdict: blockers.length > 0 ? "fail" : "pass" },
   );
 
-  it("is two repairs of the whole, also when a coder's repair used up the regular ones", () => {
+  it("is two repairs of the card, and the repair of another card's coder is none of them", () => {
     const first = review(2, "code-critic", finding);
     const records = [coder("K1"), coder("K2"), coder("K3"), fixer(1, { nodeId: "K1", waveIndex: 0 }), fixer(2), review(2, "spec-critic"), first];
     const once = plan(run(), records, { [first.threadId]: ["K3"] });
     expect(once.aside).toBeUndefined();
-    expect(once.threads.map(({ stageKey }) => stageKey)).toEqual(["merge_judge:r2"]);
+    expect(once.threads.map(({ stageKey }) => stageKey)).toEqual(["fixer:r3:card:K3"]);
 
     const second = closingReview(1, "code-critic", finding);
     const twice = plan(

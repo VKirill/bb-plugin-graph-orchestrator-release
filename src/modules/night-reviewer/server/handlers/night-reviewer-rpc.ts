@@ -16,6 +16,7 @@ export type NightReviewerRpcHandlers = Pick<
   | "nightReviewerListLessons"
   | "nightReviewerGetLastNight"
   | "nightReviewerHideLesson"
+  | "nightReviewerTakeLesson"
   | "nightReviewerRunNight"
 >;
 
@@ -141,6 +142,20 @@ export function createNightReviewerRpcHandlers(deps: NightReviewerRpcHandlersDep
           lessonId: input.lessonId,
           code: errorCode(error),
         });
+        throw error;
+      } finally {
+        endOp();
+      }
+    },
+
+    nightReviewerTakeLesson(input, ctx) {
+      const caller = extractVkCaller(ctx);
+      const endOp = coreBridgeService.beginOperation("rpc.nightReviewerTakeLesson");
+      try {
+        logger.debug("rpc", "RPC nightReviewerTakeLesson called", { caller, lessonId: input.lessonId });
+        return service.takeLesson(input);
+      } catch (error) {
+        logger.error("rpc", "RPC nightReviewerTakeLesson failed", { caller, lessonId: input.lessonId, code: errorCode(error) });
         throw error;
       } finally {
         endOp();

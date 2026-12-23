@@ -1,6 +1,7 @@
 import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import type { NightReviewerService } from "@/src/modules/night-reviewer/server";
+import type { ShadowDecisionsService } from "../services/shadow-decisions-service";
 import { describeRunTimes } from "../../models/run-times";
 import type { RunWorkspaceService } from "../services/run-workspace-service";
 import type { HandoffDriverService } from "../services/handoff-driver-service";
@@ -44,6 +45,7 @@ export interface HandoffCliDeps {
     };
   };
   nightReviewer?: NightReviewerService;
+  shadowDecisions?: Pick<ShadowDecisionsService, "report">;
   runWorkspaces?: Pick<RunWorkspaceService, "releaseFinished">;
 }
 
@@ -423,6 +425,34 @@ export function registerHandoffCli(bb: BbPluginApi, deps: HandoffCliDeps): void 
                 lines.push("  rule: " + lesson.rule.replace(/\s+/g, " "));
               }
               return { exitCode: 0, stdout: lines.join("\n") + "\n" };
+            } finally {
+              endOp();
+            }
+          },
+        }),
+
+        shadow: cliCommand({
+          summary: "Compare the stored answers of the fast model with what the rules decided",
+          options: {
+            limit: { type: "integer", min: 1, max: 5000, default: 1000, description: "How many of the latest answers to read" },
+            json: { type: "boolean", description: "Output JSON" },
+          },
+          run({ options }) {
+            const endOp = deps.coreBridgeService.beginOperation("cli.graph-orchestrator.shadow");
+            try {
+              const { summary, different } = deps.shadowDecisions?.report(options.limit ?? 1000) ?? { summary: [], different: [] };
+              if (options.json) return { exitCode: 0, stdout: JSON.stringify({ summary, different }, null, 2) + "\n" };
+              if (summary.length === 0) return { exitCode: 0, stdout: "No answers stored. The setting is off, or no run has started since.\n" };
+              return {
+                exitCode: 0,
+                stdout: [
+                  ...summary.map((line) =>
+                    `${line.kind}: asked ${String(line.asked)}, answered ${String(line.answered)}, same ${String(line.same)}, slowest ${String(line.slowestMs)} ms` +
+                      (line.kind === "finding_effect" ? `, would let go ${String(line.released)}, would hold ${String(line.held)}` : "")),
+                  ...different.slice(0, 40).map((entry) =>
+                    `- ${entry.runId} ${entry.kind} ${entry.subject}: ${entry.today} -> ${String(entry.proposed)} (${String(entry.answer)}, ${(entry.confidence ?? 0).toFixed(2)})`),
+                ].join("\n") + "\n",
+              };
             } finally {
               endOp();
             }

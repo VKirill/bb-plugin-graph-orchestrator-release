@@ -27,3 +27,6 @@ Every architectural decision in `bb-plugin-graph-orchestrator` is recorded here 
 | [ADR-016](ADR-016-the-effect-decides.md) | Accepted | The Effect of a Finding Decides What Holds a Run | 49 repeated review rounds and 15 judge calls on the live hub, first run with four cards |
 | [ADR-017](ADR-017-collisions-from-live-runs.md) | Accepted | Collision Warnings Come From the Runs That Are at Work | Run `live-collisions-and-reports-20261222` |
 | [ADR-018](ADR-018-a-repair-removes-the-condition.md) | Accepted | A Repair Removes the Condition That Failed | Run `notes-roadmap-english-20261222`, 149 findings of later review rounds, a trial with nine fixers |
+| [ADR-019](ADR-019-each-card-has-its-own-repairs.md) | Accepted | Each Card Has Its Own Repairs and Its Own Commit | Timings of 25 rounds with checks, first four live runs with cards |
+| [ADR-020](ADR-020-prevention-at-the-earliest-stage.md) | Accepted | A Mistake Is Prevented at the Earliest Stage, and What Happens After Delivery Counts | Shift-left rule of the owner, 2026-12-23 |
+| [ADR-021](ADR-021-a-fast-model-in-the-shadow.md) | Accepted as a trial | A Fast Model Is Tried in the Shadow First | Trial with 24 invented requests and 14 findings |

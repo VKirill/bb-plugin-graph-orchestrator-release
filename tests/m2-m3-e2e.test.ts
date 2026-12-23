@@ -10,7 +10,7 @@ import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import pluginApp from "@/app";
 import hostEntry from "@/host";
-import registerPluginServer, { ALL_PLUGIN_TOOL_NAMES, experimental_vkLifecycle } from "@/server";
+import registerPluginServer, { ALL_MIGRATION_STATEMENTS, ALL_PLUGIN_TOOL_NAMES, experimental_vkLifecycle } from "@/server";
 import type { CompiledWaveDagOutput } from "@/src/contracts/dag-schemas";
 import type {
   CompiledContextPack,
@@ -262,7 +262,7 @@ describe("m2-m3 composed server host and UI end-to-end", () => {
         .prepare("SELECT id FROM _bb_migrations ORDER BY id ASC")
         .all() as Array<{ id: number }>;
       const migrationIds = migrationRows.map((row) => row.id);
-      expect(migrationIds).toEqual(Array.from({ length: 108 }, (_unused, index) => index));
+      expect(migrationIds).toEqual(Array.from({ length: ALL_MIGRATION_STATEMENTS.length }, (_unused, index) => index));
       expect(migrationIds.slice(0, 25)).toEqual(Array.from({ length: 25 }, (_unused, index) => index));
 
       const allNames = env.host.harness.inspection.registrations.agentTools.map((tool) => tool.name);

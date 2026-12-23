@@ -23,6 +23,12 @@ import type {
   WriteReviewChangeHostOutput,
   AddRunPassportHostInput,
   AddRunPassportHostOutput,
+  FindRevertedRunsHostInput,
+  FindRevertedRunsHostOutput,
+  LivePageAnswer,
+  ReadLivePageHostInput,
+  SplitCommitByCardsHostInput,
+  SplitCommitByCardsHostOutput,
   TakeOutTaskFilesHostInput,
   TakeOutTaskFilesHostOutput,
   WriteRunPlanHostInput,
@@ -36,6 +42,7 @@ import {
 } from "./execution-host-repo";
 import {
   addRunPassportOnHost,
+  splitCommitByCardsOnHost,
   takeOutTaskFilesOnHost,
   createRunWorkspaceOnHost,
   inspectRunSourceOnHost,
@@ -45,6 +52,8 @@ import {
   writeRunPlanOnHost,
   type RunWorkspaceHostOptions,
 } from "./run-workspace-host-repo";
+import { findRevertedRunsOnHost } from "./run-reverts-host-repo";
+import { readLivePageOnHost } from "./live-page-host-repo";
 
 export interface ExecutionHostCallOptions {
   hostId: string;
@@ -93,6 +102,18 @@ export interface ExecutionHostCaller {
     input: AddRunPassportHostInput,
     options: ExecutionHostCallOptions,
   ): Promise<AddRunPassportHostOutput>;
+  findRevertedRuns(
+    input: FindRevertedRunsHostInput,
+    options: ExecutionHostCallOptions,
+  ): Promise<FindRevertedRunsHostOutput>;
+  readLivePage(
+    input: ReadLivePageHostInput,
+    options: ExecutionHostCallOptions,
+  ): Promise<LivePageAnswer>;
+  splitCommitByCards(
+    input: SplitCommitByCardsHostInput,
+    options: ExecutionHostCallOptions,
+  ): Promise<SplitCommitByCardsHostOutput>;
   takeOutTaskFiles(
     input: TakeOutTaskFilesHostInput,
     options: ExecutionHostCallOptions,
@@ -435,6 +456,12 @@ export function createExecutionHostClientRepo(
       (input, call) => client.call("writeRunPlan", input, call)),
     addRunPassport: hostMethod("addRunPassport", addRunPassportOnHost,
       (input, call) => client.call("addRunPassport", input, call)),
+    findRevertedRuns: hostMethod("findRevertedRuns", findRevertedRunsOnHost,
+      (input, call) => client.call("findRevertedRuns", input, call)),
+    readLivePage: hostMethod("readLivePage", readLivePageOnHost,
+      (input, call) => client.call("readLivePage", input, call)),
+    splitCommitByCards: hostMethod("splitCommitByCards", splitCommitByCardsOnHost,
+      (input, call) => client.call("splitCommitByCards", input, call)),
     takeOutTaskFiles: hostMethod("takeOutTaskFiles", takeOutTaskFilesOnHost,
       (input, call) => client.call("takeOutTaskFiles", input, call)),
     probeWorkerProcess(

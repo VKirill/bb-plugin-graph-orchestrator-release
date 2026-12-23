@@ -48,6 +48,8 @@ export const NIGHT_REVIEWER_MIGRATION_STATEMENTS: readonly string[] = [
   "CREATE INDEX IF NOT EXISTS idx_night_review_lesson_runs_run ON night_review_lesson_runs (run_id, lesson_id)",
   "CREATE INDEX IF NOT EXISTS idx_night_review_variants_lesson ON night_review_lesson_variants (lesson_id, created_at)",
   "ALTER TABLE night_review_nights ADD COLUMN heartbeat_at INTEGER",
+  "ALTER TABLE night_review_lessons ADD COLUMN prevention_json TEXT",
+  "ALTER TABLE night_review_lessons ADD COLUMN taken_at INTEGER",
 ];
 
 export const NIGHT_REVIEWER_ALL_MIGRATION_STATEMENTS: readonly string[] = [
@@ -158,6 +160,8 @@ export interface NightLessonsSqliteRepo {
   listRepeatPoolLessons(target?: NightLessonTarget): NightLessonRecord[];
   listVariants(lessonIds?: readonly string[]): NightLessonVariant[];
   hideLesson(lessonId: string): NightLessonRecord | null;
+  /** The owner opened the request that comes from this lesson. */
+  takeLesson(lessonId: string): NightLessonRecord | null;
 }
 
 interface NightRow {
@@ -189,6 +193,8 @@ interface LessonRow {
   scope: string;
   evidence_json: string;
   related_to: string | null;
+  prevention_json: string | null;
+  taken_at: number | null;
   hidden: number;
   created_at: number;
   updated_at: number;
@@ -222,7 +228,7 @@ const NIGHT_COLUMNS =
   "skipped_runs_json, skip_reason, error, dry_run, heartbeat_at";
 const LESSON_COLUMNS =
   "lesson_id, night_id, title, when_text, cause, rule, owner_ru, target, scope, evidence_json, " +
-  "related_to, hidden, created_at, updated_at";
+  "related_to, prevention_json, taken_at, hidden, created_at, updated_at";
 const VARIANT_COLUMNS =
   "variant_id, lesson_id, run_id, night_id, title, when_text, cause, rule, owner_ru, target, scope, " +
   "evidence_json, created_at";
@@ -271,6 +277,8 @@ function toLessonRecord(database: Database.Database, row: LessonRow): NightLesso
     scope: row.scope,
     evidence: parseJson(row.evidence_json),
     relatedTo: row.related_to,
+    prevention: row.prevention_json === null ? null : parseJson(row.prevention_json),
+    takenAt: row.taken_at,
     hidden: row.hidden !== 0,
     runCount: runIds.length,
     runIds,
@@ -510,8 +518,8 @@ export function createNightLessonsSqliteRepo(
           database
             .prepare(
               "INSERT INTO night_review_lessons (lesson_id, night_id, title, when_text, cause, rule, owner_ru, " +
-                "target, scope, evidence_json, related_to, hidden, created_at, updated_at) " +
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)",
+                "target, scope, evidence_json, prevention_json, related_to, hidden, created_at, updated_at) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)",
             )
             .run(
               lessonId,
@@ -524,6 +532,7 @@ export function createNightLessonsSqliteRepo(
               lesson.target,
               lesson.scope,
               stringifyJson(lesson.evidence),
+              lesson.prevention ? stringifyJson(lesson.prevention) : null,
               now,
               now,
             );
@@ -550,7 +559,7 @@ export function createNightLessonsSqliteRepo(
           if (existingLesson.target !== merge.variant.target) {
             throw new Error("night lessons with different targets cannot be merged");
           }
-          database
+          const { changes: cameBack } = database
             .prepare("INSERT OR IGNORE INTO night_review_lesson_runs (lesson_id, run_id, created_at) VALUES (?, ?, ?)")
             .run(merge.lessonId, input.runId, now);
           database
@@ -574,6 +583,13 @@ export function createNightLessonsSqliteRepo(
               stringifyJson(merge.variant.evidence),
               now,
             );
+          // In another run the mistake came back, so what was done about it did not hold: it is offered to the owner again.
+          database
+            .prepare(
+              "UPDATE night_review_lessons SET taken_at = CASE WHEN ? THEN NULL ELSE taken_at END, " +
+                "prevention_json = COALESCE(prevention_json, ?) WHERE lesson_id = ?",
+            )
+            .run(cameBack, merge.variant.prevention ? stringifyJson(merge.variant.prevention) : null, merge.lessonId);
           affectedIds.add(merge.lessonId);
           mergedIds.push(merge.lessonId);
         }
@@ -686,18 +702,27 @@ export function createNightLessonsSqliteRepo(
     return rows.map(toVariantRecord);
   }
 
-  function hideLesson(lessonId: string): NightLessonRecord | null {
+  function markLesson(lessonId: string, column: "hidden" | "taken_at", value: number, now: number): NightLessonRecord | null {
     const database = ensureDb();
     return database
       .transaction((): NightLessonRecord | null => {
         const existing = readLessonRow(database, lessonId);
         if (existing === null) return null;
         database
-          .prepare("UPDATE night_review_lessons SET hidden = 1, updated_at = ? WHERE lesson_id = ?")
-          .run(nowFn(), lessonId);
+          .prepare("UPDATE night_review_lessons SET " + column + " = ?, updated_at = ? WHERE lesson_id = ?")
+          .run(value, now, lessonId);
         return toLessonRecord(database, requireLessonRow(database, lessonId));
       })
       .immediate();
+  }
+
+  function hideLesson(lessonId: string): NightLessonRecord | null {
+    return markLesson(lessonId, "hidden", 1, nowFn());
+  }
+
+  function takeLesson(lessonId: string): NightLessonRecord | null {
+    const now = nowFn();
+    return markLesson(lessonId, "taken_at", now, now);
   }
 
   migrate();
@@ -719,5 +744,6 @@ export function createNightLessonsSqliteRepo(
     listRepeatPoolLessons,
     listVariants,
     hideLesson,
+    takeLesson,
   };
 }

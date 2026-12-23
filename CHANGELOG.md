@@ -8,6 +8,37 @@ Format: `[version] — YYYY-MM-DD` · Every release MUST update this file and re
 
 ## [Unreleased]
 
+## [1.17.0] — 2026-12-23
+
+### Why this release exists
+Coders worked card by card, but after them everything was one queue: reviewers waited for the checks, one fixer got the findings of all cards. And the orchestrator repaired mistakes without keeping their type from coming back. See [ADR-019](docs/adr/ADR-019-each-card-has-its-own-repairs.md), [ADR-020](docs/adr/ADR-020-prevention-at-the-earliest-stage.md) and [ADR-021](docs/adr/ADR-021-a-fast-model-in-the-shadow.md).
+
+### Added
+- **The owner's shift-left rule is part of the work.** The architect, the fixer, the recovery architect and the night reviewer get it sentence by sentence. A repair is taken only when it says how its type of mistake is prevented: by structure, by a check, or by a rule when nothing earlier works.
+- **A night lesson leads to work.** It names the earliest stage that prevents the mistake and has a button that opens a new chat with a ready request. A rule is offered only after a second run made the mistake. Nothing is sent or changed without the owner.
+- **Work that was undone is noticed.** When a run starts, git is asked which earlier runs were reverted. That costs trust, the screen of the run names the commit, and the night review reads the run again.
+- **The program looks whether a result is live.** A card may name what to see on the running product and, for a public page, its address and a text that is there only after the change. The program looks for an hour and tells the owner when it does not appear. Until then the run does not count for trust.
+- **A set of 30 real past defects** to try a model or an instruction on before it goes live: `node tools/past-defects/run.mjs`.
+- **A fast model is tried next to today's rules,** off by default. Its answers are only stored; `bb graph-orchestrator shadow` shows where they differ.
+
+### Changed
+- **Reviewers start together with the checks.** Their answers count only when the checks pass and leave the files as they were.
+- **Findings are repaired card by card.** Cards that share nothing are repaired side by side, each with its own number of repairs. The limit of agents grows with the cards.
+- **Every card has its own commit,** so a line leads to the card it was written for.
+- **Trust can be earned again.** One revert, or one failed run of medium risk, used to block it for ever. Now each asks for three more clean runs in a row.
+- **The planner and the driver are split into their parts,** each below 500 lines, so cards about the orchestrator itself no longer wait for each other.
+
+### Fixed
+- **Lessons no longer go into `RULES.md` by themselves.** One of them ended in the middle of a word and was given to every agent.
+- **What the next run is told about earlier lessons is shortened at a whole sentence.**
+- **"Continue" no longer finishes a run nobody has looked at.** At any stop it did not know, the button in the side panel ended the run with whatever was in the files: a repair without checks, a review that was still running, research without a plan, a post without its editors. A run is done now only when the last edit was checked and read; otherwise the work goes on where it stopped. Research and texts are repeated as often as the owner asks. A text with nothing but remarks left can be taken as it is. Findings of a reviewer that asked nothing are repaired first, and those beside a question are named with it. A task that had been repaired is not given to a coder again.
+- **Work that a lost machine broke off starts again.** After a day without the machine, "Continue" answered that the work goes on, and nothing started. An architect, a reviewer or the judge now goes on itself instead of a repair agent. The buttons in the chat now say what they do at each stop.
+- **The owner hears every question.** When several agents needed something different, only the first question was shown and the others counted as answered. One that comes up after the run has stopped is sent at once. A question is no longer cut off after 257 characters.
+- **A run no longer guesses where to work.** Started from a chat of another project it took the machine of that chat, and without a folder it worked in the one all chats share, without checks. BB is asked where the project lives; when that is not certain, the run does not start and says what to pass.
+
+### Removed
+- **The unconnected hook for a check after delivery.** It would have started a repair when the run's own copy was gone.
+
 ## [1.16.0] — 2026-12-23
 
 ### Why this release exists

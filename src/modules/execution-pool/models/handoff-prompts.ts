@@ -7,6 +7,7 @@ import type {
 } from "@/src/contracts/handoff-schemas";
 import type { OrchestratorRole } from "@/src/modules/core-bridge";
 import { RUN_PLAN_FILE, RUN_TASK_FILE } from "@/src/contracts/run-workspace-schemas";
+import { baseStageKeyOf, cardsOfRepair } from "@/src/contracts/stage-keys";
 import { splitFindingLabel } from "./autonomy-and-feedback";
 import { PROJECT_CONTEXT_CHAR_LIMIT } from "./project-context";
 import { CODE_OVER_DOCUMENTS_RULE, NO_DESKTOP_RULE, resultLines, roleRuleLines, stageMission } from "./stage-instructions";
@@ -194,6 +195,10 @@ export interface HierarchicalHandoffPromptContext {
     error: string | null;
     partialEditsInTree: true;
   };
+  /** The first, second, ... repair of the same thing; the number of the round counts repairs of other things too. */
+  repairAttempt?: number;
+  /** Set when this agent repairs some cards while others may repair the rest. */
+  cardRepair?: { tasks: readonly HandoffWaveTask[]; others: readonly HandoffWaveTask[] };
 }
 
 /** Longest text BB takes as the first message of a stage. */
@@ -497,10 +502,6 @@ interface ReviewRoundSelection {
   records: HandoffStageThreadRecord[];
 }
 
-function stripStageRetrySuffix(stageKey: string): string {
-  return stageKey.replace(/:retry\d+$/, "");
-}
-
 function legacyRoundIdentity(): EvidenceRoundIdentity {
   return { token: "legacy", prefix: "legacy", round: null };
 }
@@ -519,7 +520,7 @@ function parseRoundIdentity(match: RegExpMatchArray | null): EvidenceRoundIdenti
 }
 
 function reviewRoundIdentity(stageKey: string): EvidenceRoundIdentity {
-  const baseKey = stripStageRetrySuffix(stageKey);
+  const baseKey = baseStageKeyOf(stageKey);
   const parsed =
     parseRoundIdentity(baseKey.match(/^review_fanout:([rc])(\d+):.+$/)) ??
     parseRoundIdentity(baseKey.match(/^review_fanout:.+:([rc])(\d+)$/));
@@ -528,7 +529,7 @@ function reviewRoundIdentity(stageKey: string): EvidenceRoundIdentity {
 
 function singletonRoundIdentity(stageKey: string, stage: HandoffStage): EvidenceRoundIdentity {
   const parsed = parseRoundIdentity(
-    stripStageRetrySuffix(stageKey).match(new RegExp("^" + stage + ":([rc])(\\d+)$")),
+    baseStageKeyOf(stageKey).match(new RegExp("^" + stage + ":([rc])(\\d+)(?::card:.+)?$")),
   );
   return parsed ?? legacyRoundIdentity();
 }
@@ -565,7 +566,7 @@ function newestUniqueStageAttempts(
 ): HandoffStageThreadRecord[] {
   const byBaseKey = new Map<string, HandoffStageThreadRecord>();
   for (const record of records) {
-    const baseKey = stripStageRetrySuffix(record.stageKey);
+    const baseKey = baseStageKeyOf(record.stageKey);
     const existing = byBaseKey.get(baseKey);
     if (existing === undefined || compareRecordRecency(record, existing) >= 0) {
       byBaseKey.set(baseKey, record);
@@ -1227,6 +1228,7 @@ function selectUpstreamStageThreads(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[] | undefined,
   task?: HandoffWaveTask,
+  cardRepair?: HierarchicalHandoffPromptContext["cardRepair"],
 ): {
   records: HandoffStageThreadRecord[];
   summaryCap: number;
@@ -1312,6 +1314,12 @@ function selectUpstreamStageThreads(
       ...(latestDetect !== undefined ? [latestDetect] : []),
     ];
     return { records: picked, summaryCap: 3200, omitWhenEmpty: false };
+  }
+  if (stage === "fixer" && cardRepair !== undefined) {
+    // Its findings are listed by number; the reviews also hold those of the other cards.
+    const ownFixer = [...stageThreads].reverse().find((record) =>
+      cardsOfRepair(record.stageKey)?.nodeIds.some((id) => cardRepair.tasks.some((own) => own.nodeId === id)) === true);
+    return { records: ownFixer === undefined ? [] : [ownFixer], summaryCap: 1200, omitWhenEmpty: true };
   }
   if (stage === "fixer") {
     const latestStage0 = [...stageThreads].reverse().find((record) => record.stage === "stage0_verify");
@@ -1419,6 +1427,18 @@ function taskContextLines(task: HandoffWaveTask | undefined): string[] {
   ];
 }
 
+/** Which cards a repair is about, and whose files belong to somebody else right now. */
+function cardRepairLines(repair: HierarchicalHandoffPromptContext["cardRepair"]): string[] {
+  if (repair === undefined) return [];
+  const line = (task: HandoffWaveTask): string =>
+    "- " + task.nodeId + " " + truncateText(task.title, 160) + ", files: " + compactOwnedPathsForSibling(task.ownsPaths);
+  return [
+    "Cards you repair:",
+    ...repair.tasks.flatMap((task) => [line(task), ...numberedPoints(task).map((point) => "  - " + point)]),
+    ...(repair.others.length === 0 ? [] : ["Cards other agents repair at the same time, not yours:", ...repair.others.map(line)]),
+  ];
+}
+
 function compactWaveGraphLines(
   stage: HandoffStage,
   waveTasks: readonly HandoffWaveTask[],
@@ -1456,6 +1476,7 @@ function compactWaveGraphLines(
         "  contract: " + truncateText(task.prompt.trim().replace(/\s+/g, " "), perTaskPromptCap),
         ...(isPlanningStage && (task.doneWhen ?? []).length > 0 ? ["  doneWhen: " + numberedPoints(task).join(" | ")] : []),
         ...(isPlanningStage && task.sizeException !== undefined ? ["  sizeException: " + task.sizeException] : []),
+        ...(isPlanningStage && task.live !== undefined ? ["  live: " + JSON.stringify(task.live)] : []),
       ].join("\n"),
     ),
   ];
@@ -1509,6 +1530,7 @@ export function renderPlanFile(tasks: readonly HandoffWaveTask[]): string {
     "ownsPaths: " + task.ownsPaths.join(", "),
     "dependsOn: " + (task.dependsOn.length > 0 ? task.dependsOn.join(", ") : "none"),
     ...(task.sizeException === undefined ? [] : ["sizeException: " + task.sizeException]),
+    ...(task.live === undefined ? [] : ["live: " + JSON.stringify(task.live)]),
     "doneWhen:",
     ...numberedPoints(task).map((point) => "- " + point),
     "prompt:",
@@ -1716,7 +1738,7 @@ function buildHandoffContext(
   }
   // Everything up to here, the goal, the assigned task and the change are what the stage cannot work
   // without. The rest shares what is left of the budget. Only a text too long for BB shortens the goal.
-  const afterGoal = [...taskContextLines(context.task), ...planFileLines(stage, pipeline)];
+  const afterGoal = [...taskContextLines(context.task), ...cardRepairLines(context.cardRepair), ...planFileLines(stage, pipeline)];
   if (stage === "review_fanout" || stage === "merge_judge" || stage === "recovery_architect") {
     const taken = [...lines, pipeline.goal, ...afterGoal].join("\n").length;
     afterGoal.push(...reviewChangeLines(pipeline, Math.max(MIN_LISTED_FILES_CHARS, budget - taken)));
@@ -1751,7 +1773,9 @@ function buildHandoffContext(
     background.push("Stage-0 summary:", context.stage0Summary.trim());
   }
   const required = neutralizeHandoffContextBoundary(lines.join("\n"));
-  const selection = selectUpstreamStageThreads(stage, pipeline, context.upstreamStageThreads, context.task);
+  const selection = selectUpstreamStageThreads(
+    stage, pipeline, context.upstreamStageThreads, context.task, context.cardRepair,
+  );
   const reports = wholeResearchReports(selection);
   // Research reports may use the room that is free below the longest text BB takes.
   const backgroundChars = Math.max(backgroundRoom, (reports.size > 0 ? room : budget) - required.length);

@@ -1,0 +1,128 @@
+/** What "go on" means at every stage a run can stop at. */
+import type { HandoffPipelineRecord, HandoffStage, HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
+import { OWNER_NEED_MAX_CHARS } from "@/src/contracts/handoff-schemas";
+import { REPEATED_AFTER_A_STOP, textHasOnlyRemarksLeft } from "@/src/contracts/stage-keys";
+import { completePipelineActions } from "./actions";
+import { reviseForLastRemarksActions, runContentAiDetectActions } from "./content-stages";
+import { spawnBoundedStageRetryActions } from "./infrastructure";
+import { runStage0Actions } from "./judge-start";
+import { collectReviewEvidence } from "./findings";
+import { anotherQuestionActions } from "./owner-stops";
+import { progressReviewFanout, reviewsWithOpenQuestions } from "./review-stage";
+import { answerIsMissing, reviewersOfCurrentRound, reviewersToStart } from "./reviewers";
+import { requiresStage0Verification } from "./stage-keys";
+import type { HandoffPlannerAction, HandoffTransitionRuntimeContext } from "./types";
+
+const WRITES: ReadonlySet<HandoffStage> = new Set(["wave_exec", "fixer", "recovery_architect", "content_draft", "content_revise"]);
+const LOOKS: ReadonlySet<HandoffStage> = new Set(["stage0_verify", "review_fanout"]);
+/** Where a route has checks, the judge only weighs what others found, and says nothing about files that changed after them. */
+const LOOKS_WITHOUT_CHECKS: ReadonlySet<HandoffStage> = new Set([...LOOKS, "merge_judge"]);
+
+const lastOf = (stageThreads: readonly HandoffStageThreadRecord[], stages: ReadonlySet<HandoffStage>): number =>
+  stageThreads.reduce((last, record, index) => (stages.has(record.stage) ? index : last), -1);
+
+/** Of every role only its last attempt: an earlier one was answered by it. */
+const latestOfEachRole = (records: readonly HandoffStageThreadRecord[]): HandoffStageThreadRecord[] =>
+  [...new Map(records.map((record) => [record.modelRole, record])).values()];
+
+/** What the current stage still owes: the last attempt of every role that has neither passed nor is at work. */
+export function unfinishedOfStage(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+): HandoffStageThreadRecord[] {
+  const records = pipeline.stage === "review_fanout"
+    ? reviewersOfCurrentRound(pipeline, stageThreads)
+    : stageThreads.filter(({ stage }) => stage === pipeline.stage);
+  return latestOfEachRole(records)
+    .filter(({ status, verdict }) => status !== "running" && verdict !== "pass");
+}
+
+/**
+ * The owner may accept a result only as somebody has checked and read it: nobody wrote into the files after that, and
+ * nobody is still reading. The name of the stage does not say so, because a repair that stops may stand under any.
+ */
+function wasLookedAt(pipeline: HandoffPipelineRecord, stageThreads: readonly HandoffStageThreadRecord[]): boolean {
+  const looks = requiresStage0Verification(pipeline) ? LOOKS : LOOKS_WITHOUT_CHECKS;
+  if (lastOf(stageThreads, WRITES) > lastOf(stageThreads, looks)) return false;
+  return pipeline.stage === "merge_judge" ||
+    (pipeline.stage === "review_fanout" && reviewersToStart(pipeline, stageThreads).length === 0);
+}
+
+/**
+ * An answer to a question says nothing about the findings of a reviewer that asked none. Whoever asked was shown to the
+ * owner; an agent that asked in words only is known by its words in the message.
+ */
+function hasUnheardFindings(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  acceptedFindingIds: ReadonlySet<string> | undefined,
+): boolean {
+  if (pipeline.humanStopReason !== "owner_input" && pipeline.humanStopReason !== "no_go") return false;
+  const shown = oneLine(pipeline.ownerNeed ?? "");
+  const { blockers } = collectReviewEvidence(stageThreads, pipeline, acceptedFindingIds);
+  return reviewsWithOpenQuestions(pipeline, stageThreads, acceptedFindingIds).some((record) => {
+    const open = record.blockers.filter((item) => blockers.includes(item));
+    return open.length > 0 && (record.ownerStop?.need ?? null) === null && !open.some((item) => shown.includes(oneLine(item)));
+  });
+}
+
+/** What was asked and never shown, for example in a run an older version stopped. */
+export function questionNobodyShowed(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  acceptedFindingIds?: ReadonlySet<string>,
+): HandoffPlannerAction[] {
+  // The stored text is full, so it cannot tell any more what was shown.
+  if ((pipeline.ownerNeed ?? "").length >= OWNER_NEED_MAX_CHARS - 100) return [];
+  const records = pipeline.stage === "review_fanout"
+    ? reviewsWithOpenQuestions(pipeline, stageThreads, acceptedFindingIds)
+    : latestOfEachRole(stageThreads.filter(({ stage }) => stage === pipeline.stage));
+  for (const record of records) {
+    const actions = anotherQuestionActions(pipeline, record);
+    if (actions.length > 0) return actions;
+  }
+  return [];
+}
+
+const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
+
+/** @param moreWork the owner wants the open remarks worked on, not the result as it is. */
+export function ownerGoesOnActions(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  { moreWork = false, acceptedFindingIds, reviews }:
+    Pick<HandoffTransitionRuntimeContext, "acceptedFindingIds" | "reviews"> & { moreWork?: boolean | undefined } = {},
+): HandoffPlannerAction[] {
+  const running: HandoffPipelineRecord = { ...pipeline, status: "running", error: null };
+  const goOn: HandoffPlannerAction = { type: "mark_status", status: "running", error: null };
+  const again = (records: readonly HandoffStageThreadRecord[]): HandoffPlannerAction[] => records.flatMap((record) =>
+    spawnBoundedStageRetryActions(
+      running, stageThreads, record, "The run had stopped for the owner, who lets it go on." +
+        (pipeline.ownerNeed === null ? "" : " What was open: " + pipeline.ownerNeed), record.blockers,
+      // Every one of these attempts was asked for by the owner.
+      Number.POSITIVE_INFINITY,
+    ) ?? []);
+
+  if (REPEATED_AFTER_A_STOP.has(pipeline.stage)) {
+    const owed = unfinishedOfStage(pipeline, stageThreads);
+    if (textHasOnlyRemarksLeft(pipeline, stageThreads)) {
+      return moreWork
+        ? [goOn, ...reviseForLastRemarksActions(running, stageThreads)]
+        : completePipelineActions(pipeline, "the owner takes the text as it is");
+    }
+    if (pipeline.stage === "content_ai_detect") return [goOn, ...runContentAiDetectActions(running, stageThreads)];
+    const actions = again(owed);
+    // Nothing may be started any more: the run stays where it is, because going on would skip this work.
+    return owed.length > 0 && actions.length === 0 ? [] : [goOn, ...actions];
+  }
+
+  const readers = pipeline.stage === "review_fanout" ? reviewersOfCurrentRound(pipeline, stageThreads) : [];
+  if (readers.some(({ status }) => status === "running")) return [goOn];
+  if (wasLookedAt(pipeline, stageThreads)) {
+    return pipeline.stage === "review_fanout" && hasUnheardFindings(pipeline, stageThreads, acceptedFindingIds)
+      ? [goOn, ...progressReviewFanout(running, stageThreads, acceptedFindingIds, reviews)]
+      : completePipelineActions(pipeline, "human operator advanced the merge decision");
+  }
+  const actions = again(latestOfEachRole(readers).filter(answerIsMissing));
+  return [goOn, ...(actions.length > 0 ? actions : runStage0Actions(running))];
+}

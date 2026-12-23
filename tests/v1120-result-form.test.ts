@@ -322,7 +322,7 @@ describe("a run that waited for the owner", () => {
     await env.driver.pauseOrResume({ runId: "run-form", action: "continue" });
     for (let step = 0; step < 6 && env.status().stage !== "review_fanout"; step += 1) {
       expect(env.status().status).toBe("running");
-      await env.end(env.spawned.length, pass());
+      await env.end(env.spawned.length, pass({ prevention: { stage: "structure", how: "The key comes from the catalog." } }));
     }
     expect(env.status()).toMatchObject({ stage: "review_fanout", status: "running" });
     env.db.close();

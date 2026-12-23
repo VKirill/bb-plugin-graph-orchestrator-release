@@ -1,0 +1,97 @@
+/** Looks at the running product after delivery. The run is over by then, so nothing here holds it. */
+import type { HandoffLiveCheck, HandoffPipelineRecord } from "@/src/contracts/handoff-schemas";
+import type { LivePageAnswer } from "@/src/contracts/run-workspace-schemas";
+import { afterLook, type GitDeliveryReceipt, liveCheckNotice, newLiveChecks } from "@/src/modules/execution-pool";
+import type { DriverParts } from "./parts";
+import { normalizeError } from "./shared";
+
+/** All pages of a sweep are opened side by side; the rest has its turn a minute later. */
+const RUNS_PER_SWEEP = 20;
+
+/** What the other parts and the service use of this one. */
+export interface LiveChecksPart {
+  /** What the pages of the cards show right before delivery. */
+  readLivePagesOf: (pipeline: HandoffPipelineRecord) => Promise<Map<string, LivePageAnswer>>;
+  /** Stores what has to be looked at now that the run is done. */
+  startLiveChecks: (
+    pipeline: HandoffPipelineRecord, receipt: GitDeliveryReceipt | null, before: ReadonlyMap<string, LivePageAnswer>,
+  ) => HandoffLiveCheck[];
+  /** Tells the owner what only a person can look at, and what should be there but is not. */
+  tellLiveChecks: (pipeline: HandoffPipelineRecord, checks: readonly HandoffLiveCheck[]) => Promise<void>;
+  sweepLiveChecks: (signal?: AbortSignal) => Promise<void>;
+}
+
+export function createLiveChecks(run: DriverParts): LiveChecksPart {
+  const { deps, handoffRepo, logger, nowFn } = run;
+  let sweeping = false;
+
+  async function look(pipeline: HandoffPipelineRecord, page: { url: string; expect: string }): Promise<LivePageAnswer> {
+    if (deps.readLivePage === undefined || pipeline.hostId === null) {
+      return { result: "unknown", status: null, detail: "The machine of the project cannot open pages." };
+    }
+    return deps.readLivePage(page, pipeline.hostId)
+      .catch((error: unknown) => ({ result: "unknown" as const, status: null, detail: normalizeError(error).slice(0, 300) }));
+  }
+
+  async function readLivePagesOf(pipeline: HandoffPipelineRecord): Promise<Map<string, LivePageAnswer>> {
+    const answers = await Promise.all(pipeline.waveTasks.map(async ({ nodeId, live }) =>
+      live?.page === undefined ? [] : [[nodeId, await look(pipeline, live.page)] as const]));
+    return new Map(answers.flat());
+  }
+
+  async function tellLiveChecks(pipeline: HandoffPipelineRecord, checks: readonly HandoffLiveCheck[]): Promise<void> {
+    for (const check of checks) {
+      const notice = liveCheckNotice(check);
+      if (notice === null) continue;
+      // With a key of its own the notice is kept and sent again when the chat cannot be reached now.
+      await run.executeNotifyParent(pipeline, { type: "notify_parent", level: "warn", eventKey: "live:" + check.nodeId, ...notice })
+        .catch((error: unknown) => {
+          logger.warn("liveChecks", "The owner was not told about a live check", {
+            pipelineId: pipeline.pipelineId, nodeId: check.nodeId, error: normalizeError(error),
+          });
+        });
+    }
+  }
+
+  function startLiveChecks(
+    pipeline: HandoffPipelineRecord,
+    receipt: GitDeliveryReceipt | null,
+    before: ReadonlyMap<string, LivePageAnswer>,
+  ): HandoffLiveCheck[] {
+    const checks = newLiveChecks(pipeline, receipt?.mergedToBase === true, before);
+    if (checks.length > 0) {
+      handoffRepo.saveLiveChecks(pipeline.pipelineId, checks);
+      run.publishPipelineUpdated(pipeline.pipelineId);
+    }
+    return checks;
+  }
+
+  async function lookAgain(pipeline: HandoffPipelineRecord): Promise<void> {
+    const waitedMs = nowFn() - (pipeline.completedAt ?? pipeline.updatedAt);
+    const before = pipeline.liveChecks ?? [];
+    const after = await Promise.all(before.map(async (check) =>
+      check.state !== "waiting" || check.page === undefined ? check : afterLook(check, await look(pipeline, check.page), waitedMs)));
+    handoffRepo.saveLiveChecks(pipeline.pipelineId, after);
+    const ended = after.filter(({ state }, index) => state !== before[index]!.state);
+    if (ended.length === 0) return;
+    run.publishPipelineUpdated(pipeline.pipelineId);
+    if (after.every(({ state }) => state !== "waiting")) {
+      // Until now nobody knew whether the work had reached anybody, so it had not counted for trust.
+      run.recordTrust(pipeline, after.some(({ state }) => state === "not_seen") ? "failed" : "completed");
+    }
+    await tellLiveChecks(pipeline, ended);
+  }
+
+  /** One at a time: the sweep after a restart may meet the one of the clock, and both would tell the owner. */
+  async function sweepLiveChecks(signal?: AbortSignal): Promise<void> {
+    if (sweeping || signal?.aborted === true) return;
+    sweeping = true;
+    try {
+      await Promise.all(handoffRepo.listRunsWaitingForLiveChecks().slice(0, RUNS_PER_SWEEP).map(lookAgain));
+    } finally {
+      sweeping = false;
+    }
+  }
+
+  return { readLivePagesOf, startLiveChecks, tellLiveChecks, sweepLiveChecks };
+}

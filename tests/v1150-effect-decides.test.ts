@@ -340,7 +340,7 @@ describe("a run with the driver", () => {
     const fixer = env.chats.at(-1)!;
     expect(fixer.prompt).toContain("Known blockers:\n- F1 src/a.ts:4 loses the last line — somebody saves a file\n");
     expect(fixer.prompt).toMatch(/Noted by the reviewers, holds nothing\.[^\n]*\n- src\/a\.ts:9 a tab before the list/);
-    await env.handIn(done);
+    await env.handIn({ ...done, prevention: { stage: "structure", how: "The file is written whole." } });
     const again = env.chats.at(-1)!;
     expect(again.role).toBe("code-critic");
     expect(again.prompt).toContain("Findings of the previous round:\n- F1 src/a.ts:4 loses the last line");

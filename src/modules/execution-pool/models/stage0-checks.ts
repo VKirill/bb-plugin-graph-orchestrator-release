@@ -1015,7 +1015,7 @@ const REDACTED_SECRETS: readonly RegExp[] = [
   /\bAIza[A-Za-z0-9_-]{20,}/g,
   /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi,
   /\bAuthorization["']?\s*[:=]\s*["']?(?:Basic|Token|Digest|ApiKey)\s+[^\s"']{6,}/gi,
-  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@"']+:[^\s/@"']+@/gi,
+  /\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@"']+:[^\s/@"']+@/gi,
   ...SECRET_LEAK_PATTERNS.map((pattern) => new RegExp(pattern.regex.source, "g")),
 ];
 
@@ -1026,7 +1026,7 @@ export function redactSecrets(text: string): string {
 
 /** The value of `DB_PASSWORD=value` or `password: value1`; the name stays, so the text still says what it was about. */
 const NAMED_CREDENTIAL =
-  /((?:password|passwd|passphrase|secret|token(?!s)|api[_-]?key|access[_-]?key|парол[ьяею])[\w-]*["'`]?(?:=|\s*[:=]\s*(?=["'`]?[^\s"'`,;]*\d))["'`]?)[^\s"'`,;]{4,}/gi;
+  /((?:password|passwd|passphrase|secret|token(?!s)|api[_-]?key|access[_-]?key|парол[ьяею])[\w-]{0,400}["'`]?(?:=|\s*[:=]\s*(?=["'`]?[^\s"'`,;]*\d))["'`]?)[^\s"'`,;]{4,}/gi;
 const HOME_FOLDER = /(?<![\w.~-])(?:[A-Za-z]:)?[\\/](?:Users|home)[\\/][^\\/\s"'`<>|:]+/g;
 const EMAIL_ADDRESS = /(?<![\w.+-])(?!git@)[\w.+-]+@(?:[\w-]+\.)+[a-z]{2,}(?![\w-])/gi;
 
