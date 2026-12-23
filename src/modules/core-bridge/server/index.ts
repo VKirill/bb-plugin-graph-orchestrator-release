@@ -33,6 +33,7 @@ export {
   type ThreadKeyRecord,
   type UpdateThreadPluginMetadataParams,
 } from "./repositories/bb-runtime-repo";
+export { type MessageOnItsWay, onMessageOnItsWay, type Passage } from "./repositories/chat-session-repo";
 export { listRecentChats, type RecentChat } from "./repositories/recent-chats-repo";
 export { type OwnerWords, readOwnerWords } from "./repositories/owner-words-repo";
 
@@ -49,4 +50,5 @@ export {
   type ScheduleIsolatedJobParams,
   type SpawnRoleThreadParams,
 } from "./services/core-bridge-service";
+export { createSessionRenewal, type SessionRenewal } from "./services/session-renewal";
 export { buildOrchestratorStatus, PLUGIN_VERSION, type OrchestratorStatusDeps } from "./services/orchestrator-status-service";

@@ -1,5 +1,6 @@
 /** What a project still has to do: the stages of its plan and the ideas nobody has begun, as one list. Pure. */
 import type { PmGetProjectPassportOutput } from "@/src/contracts/pm-schemas";
+import { ASK_FIRST } from "../models/ready-requests";
 
 export interface ToDo {
   id: string;
@@ -10,7 +11,6 @@ export interface ToDo {
   request: string;
 }
 
-const ASK_FIRST = " Сначала скажи простыми словами, что получится, и спроси, если чего-то не хватает.";
 const ORDER = { in_progress: 0, pending: 1, done: 2 } as const;
 
 export function toDoOf({ roadmapMilestones, ideas }: Pick<PmGetProjectPassportOutput, "roadmapMilestones" | "ideas">): { ahead: ToDo[]; done: string[] } {

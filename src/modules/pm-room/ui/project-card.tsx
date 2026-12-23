@@ -11,7 +11,7 @@ import { keepDrafts } from "@/src/shared/kept-drafts";
 import { PanelGroup } from "./panel-parts";
 import { CARD_REFUSALS, LINK_KIND_WORDS, originWords, RULE_KIND_WORDS } from "./project-card-words";
 import type { ProjectPassport } from "./project-passport";
-import { CARD_SEARCH_PROMPT, cleanupPrompt } from "./project-setup-prompts";
+import { CARD_SEARCH_PROMPT, cleanupPrompt } from "../models/ready-requests";
 import { shownAddress } from "./shown-address";
 import { useAction } from "./target-data";
 

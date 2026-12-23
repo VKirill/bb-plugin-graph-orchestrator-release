@@ -109,6 +109,8 @@ export interface SettingsService {
   /** The settings that hold for a chat right now, null when nothing is known about it. Reads only what is in memory. */
   resolveComposerPrefs(request: ResolveComposerPrefsRequest): ComposerPrefs | null;
   setComposerPrefs(threadId: string | null, prefs: ComposerPrefs, signal?: AbortSignal): Promise<ComposerPrefs>;
+  /** The owner pressed a button that needs the orchestrator: this one chat gets it at once, whatever new chats begin with. */
+  switchOn(threadId: string): void;
 }
 
 function asFieldObject(raw: unknown): Record<string, unknown> {
@@ -245,6 +247,10 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
     for (const [projectId, raw] of ofProjects) projectSettings.set(projectId, parseOwnSettings(raw));
     areOwnSettingsRead = true;
   }).catch(() => undefined);
+  // A message is asked about without waiting, also right after a restart, before anybody has opened its chat.
+  void settingsKvRepo.readAllComposerPrefs().then((ofChats) => {
+    for (const [threadId, raw] of ofChats) if ((threadPrefs.get(threadId) ?? null) === null) threadPrefs.set(threadId, parseResilientComposerPrefs(raw));
+  }).catch(() => undefined);
 
   async function getCommonSettings(): Promise<OrchestratorSettings> {
     cachedSettings = parseResilientOrchestratorSettings(await settingsKvRepo.readRawSettings());
@@ -353,6 +359,9 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
   }
 
   async function getComposerPrefs(threadId: string | null): Promise<ComposerPrefs> {
+    // What a chat has of its own is written only here, and what is in memory may still be on its way to the store.
+    const known = threadId === null ? null : threadPrefs.get(threadId) ?? null;
+    if (known !== null) return known;
     const { own, value } = await settingsKvRepo.readRawComposerPrefs(threadId);
     const parsed = parseResilientComposerPrefs(value);
     if (!own) {
@@ -376,6 +385,24 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
     return { ...(own ?? cachedDefaultPrefs), qualityLoopMode: cachedSettings.defaultQualityLoopMode };
   }
 
+  function keepForChat(threadId: string, prefs: ComposerPrefs): void {
+    const before = threadPrefs.get(threadId) ?? cachedDefaultPrefs;
+    threadPrefs.set(threadId, prefs);
+    // Every open window of BB: a change made in one with an older state would turn this one back.
+    coreBridgeService.publishRealtime("graph-orchestrator", { type: "composer-prefs.updated", threadId });
+    if (JSON.stringify(canonicalComposerPrefs(before)) !== JSON.stringify(prefs)) coreBridgeService.chatSettingsChanged(threadId);
+  }
+
+  function switchOn(threadId: string): void {
+    const now = threadPrefs.get(threadId) ?? cachedDefaultPrefs;
+    if (now.participationMode !== "plain-chat") return;
+    const prefs = canonicalComposerPrefs({ ...now, participationMode: "pm-and-graph" });
+    keepForChat(threadId, prefs);
+    settingsKvRepo.writeComposerPrefs(threadId, prefs).catch((error: unknown) => {
+      logger.warn("switchOn", "The switch of a chat was not saved and holds until the next restart", { threadId, error: error instanceof Error ? error.message : String(error) });
+    });
+  }
+
   async function setComposerPrefs(
     threadId: string | null,
     prefs: ComposerPrefs,
@@ -386,7 +413,7 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
     if (threadId === null) {
       cachedDefaultPrefs = validated;
     } else {
-      threadPrefs.set(threadId, validated);
+      keepForChat(threadId, validated);
     }
     logger.debug("setComposerPrefs", "Composer preferences updated", {
       threadScoped: threadId !== null,
@@ -405,5 +432,6 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
     getComposerPrefs,
     resolveComposerPrefs,
     setComposerPrefs,
+    switchOn,
   };
 }

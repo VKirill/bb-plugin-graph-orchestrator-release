@@ -1,4 +1,4 @@
-/** What the setup buttons write into the chat. The way itself is in skills/graph-project-setup. */
+/** What the buttons of the screens write into the chat. The way of the setup itself is in skills/graph-project-setup. */
 import type { SetupStepId } from "@/src/contracts/pm-schemas";
 import type { CardRule } from "@/src/contracts/project-card-schemas";
 
@@ -49,3 +49,16 @@ export const cleanupPrompt = ({ text, detail, origin: { file } }: Pick<CardRule,
   `Правило «${text}» больше не действует. Найди его в заметках и документах этого проекта, в том числе сказанное другими словами, и убери оттуда. ` +
   (detail === null ? "" : `Для агентов оно записано так: «${detail}». `) + (file === null ? "" : `Одно из мест: ${file}. `) +
   "Код не меняй. Потом покажи, что изменилось.";
+
+/** Ends every request to begin something of the list of the project. */
+export const ASK_FIRST = " Сначала скажи простыми словами, что получится, и спроси, если чего-то не хватает.";
+
+const NEEDS_ORCHESTRATOR = [
+  PROJECT_CONNECT_PROMPT, PROJECT_AUDIT_PROMPT, PROJECT_ALIGN_PROMPT, NEXT_STEP_PROMPT, CARD_SEARCH_PROMPT, ASK_FIRST, ...Object.values(SETUP_STEP_PROMPTS),
+];
+
+/**
+ * Whether a message holds the text of a button that cannot be carried out without the tools of the orchestrator. Only a
+ * whole text counts: whoever writes about the orchestrator has not asked for it. Clearing the files needs no tool of it.
+ */
+export const asksForOrchestrator = (message: string): boolean => NEEDS_ORCHESTRATOR.some((request) => message.includes(request));

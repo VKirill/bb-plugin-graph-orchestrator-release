@@ -8,7 +8,7 @@ import { usePlanItem } from "./plan-item";
 import { AboutProject } from "./project-card";
 import { ProjectFacts, SetupSteps, SeveralProjects } from "./project-facts";
 import { CONNECTION_WORDS, type ProjectPassport, setupOf } from "./project-passport";
-import { NEXT_STEP_PROMPT } from "./project-setup-prompts";
+import { NEXT_STEP_PROMPT } from "../models/ready-requests";
 import { projectName, useKnownProjects } from "./projects";
 import { toDoOf } from "./to-do";
 import { ToDoList } from "./to-do-list";

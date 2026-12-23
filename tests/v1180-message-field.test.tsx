@@ -37,6 +37,27 @@ describe("the settings of a chat", () => {
     expect((await graphSwitch()).getAttribute("aria-checked")).toBe("true");
   });
 
+  it("say that a running agent sees a change only later, and only after a change", async () => {
+    bb.composer = composerOf("field-" + String(chat), "P", { isRunning: true });
+    bb.answers["pmSetComposerPrefs"] = prefs("plain-chat");
+    await open();
+    await graphSwitch();
+    expect(screen.queryByText(/Агент ещё отвечает/)).toBeNull();
+    fireEvent.click(await graphSwitch());
+    await screen.findByText("Агент ещё отвечает. Перемену он увидит, когда закончит и получит ваше следующее сообщение.");
+  });
+
+  it("are read again when the hub switches the orchestrator on for this chat, not for another", async () => {
+    bb.answers["pmGetComposerPrefs"] = prefs("plain-chat");
+    render(<PmComposerControls />);
+    await waitFor(() => expect(icon().dataset["stateOfGraph"]).toBe("off"));
+    bb.answers["pmGetComposerPrefs"] = prefs("pm-and-graph");
+    await announce({ type: "composer-prefs.updated", threadId: "field-of-another" });
+    expect(icon().dataset["stateOfGraph"]).toBe("off");
+    await announce({ type: "composer-prefs.updated", threadId: "field-" + String(chat) });
+    await waitFor(() => expect(icon().dataset["stateOfGraph"]).toBe("on"));
+  });
+
   it("are not undone on the screen by a reading that started before the change", async () => {
     const late = later();
     await open();

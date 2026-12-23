@@ -37,7 +37,9 @@ import {
   type ContinueThreadParams,
   type UpdateThreadPluginMetadataParams,
 } from "../repositories/bb-runtime-repo";
+import { askAgainAboutMessages, type MessageOnItsWay, onMessageOnItsWay, releaseSession } from "../repositories/chat-session-repo";
 import { type OwnerWords, readOwnerWords } from "../repositories/owner-words-repo";
+import { createSessionRenewal } from "./session-renewal";
 
 export const ORCHESTRATOR_ROLES: readonly OrchestratorRole[] = [
   "pm-readonly",
@@ -124,6 +126,10 @@ export interface CoreBridgeService {
   resolveThreadWorkspace(params: ResolveThreadWorkspaceParams): Promise<ResolvedThreadWorkspace>;
   /** What the owner wrote and pressed in a chat, the latest first. Null when this BB cannot say it. */
   readOwnerWords(params: { threadId: string; signal?: AbortSignal | undefined }): Promise<OwnerWords[] | null>;
+  /** Told of every message in BB before an agent gets it. The listener may only use what is in memory. */
+  watchMessages(listener: (message: MessageOnItsWay) => void): void;
+  /** The agent of a chat hears of its new settings with the next message, in a session started anew. */
+  chatSettingsChanged(threadId: string): void;
   inspectThreadCompletion(params: InspectThreadCompletionParams): Promise<ThreadCompletionSnapshot>;
   resolveEnvironmentWorkspace(params: ResolveEnvironmentWorkspaceParams): Promise<ResolvedEnvironmentWorkspace>;
   resolveProjectWorkspace(params: ResolveProjectWorkspaceParams): Promise<ResolvedProjectWorkspace>;
@@ -160,6 +166,8 @@ export function createLifecycleHandler(
 }
 
 const DEFAULT_DRAIN_TIMEOUT_MS = 10000;
+const OUTDATED_SESSION = "session:outdated:";
+
 export function createCoreBridgeService(
   bb: BbPluginApi,
   options?: CoreBridgeServiceOptions,
@@ -168,6 +176,15 @@ export function createCoreBridgeService(
   const drainTimeoutMs = options?.drainTimeoutMs ?? DEFAULT_DRAIN_TIMEOUT_MS;
   const repo: BbRuntimeRepo = createBbRuntimeRepo(bb, { logger });
   const disposeAbortController = new AbortController();
+  const sessionRenewal = createSessionRenewal({
+    release: (chat) => releaseSession(bb, chat), askAgain: () => askAgainAboutMessages(bb),
+    marks: {
+      read: async () => (await repo.kvListKeys(OUTDATED_SESSION)).map((key) => key.slice(OUTDATED_SESSION.length)),
+      add: (threadId) => repo.kvSet(OUTDATED_SESSION + threadId, true),
+      remove: (threadId) => repo.kvDelete(OUTDATED_SESSION + threadId),
+    },
+    nowFn: () => Date.now(), logger,
+  });
 
   let activeOperations = 0;
 
@@ -364,6 +381,16 @@ export function createCoreBridgeService(
     readOwnerWords(params) {
       return runTrackedOperation("readOwnerWords", () => readOwnerWords(bb, params));
     },
+
+    watchMessages(listener) {
+      const isWatching = onMessageOnItsWay(bb, (message) => {
+        listener(message);
+        return sessionRenewal.passageOf(message);
+      }, (error) => logger.error("watchMessages", "A message was let through unseen", { error: error instanceof Error ? error.message : String(error) }));
+      if (!isWatching) logger.warn("watchMessages", "This BB does not show messages on their way: a switch turned in a running chat counts from its next session");
+    },
+
+    chatSettingsChanged: (threadId) => sessionRenewal.settingsChanged(threadId),
 
     resolveThreadWorkspace(params: ResolveThreadWorkspaceParams): Promise<ResolvedThreadWorkspace> {
       return runTrackedOperation("resolveThreadWorkspace", () => repo.resolveThreadWorkspace(params));

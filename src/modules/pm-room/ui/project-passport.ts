@@ -4,7 +4,7 @@ import type { PmGetProjectPassportOutput } from "@/src/contracts/pm-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
 import { isShelfOfProjects } from "../models/project-folder";
 import { keyOfTarget, placeOfTarget, type ScreenTarget } from "./composer-target";
-import { PROJECT_AUDIT_PROMPT, PROJECT_CONNECT_PROMPT } from "./project-setup-prompts";
+import { PROJECT_AUDIT_PROMPT, PROJECT_CONNECT_PROMPT } from "../models/ready-requests";
 import { type TargetData, useTargetData } from "./target-data";
 
 /**

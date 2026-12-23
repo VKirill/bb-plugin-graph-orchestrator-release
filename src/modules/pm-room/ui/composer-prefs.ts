@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
-import { useRpc } from "@get-bb/plugin-sdk/app";
+import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import type { ComposerPrefs } from "@/src/contracts/pm-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
 import { describeFailure } from "./target-data";
@@ -92,6 +92,12 @@ export function useComposerPrefs(threadId: string | null): ComposerPrefsState {
   useEffect(() => {
     void readPrefs(key, () => rpc.call("pmGetComposerPrefs", { threadId }));
   }, [key, rpc, threadId]);
+
+  // A request that needs the orchestrator switches it on by itself, and the icon has to say so.
+  useRealtime("graph-orchestrator", useCallback((payload: unknown) => {
+    const { type, threadId: changed } = payload as { type?: unknown; threadId?: unknown } ?? {};
+    if (type === "composer-prefs.updated" && changed === threadId) void readPrefs(key, () => rpc.call("pmGetComposerPrefs", { threadId }));
+  }, [key, rpc, threadId]));
 
   const updatePrefs = useCallback((patch: (current: ComposerPrefs) => Partial<ComposerPrefs>) => {
     const { confirmed: saved, pending: unsaved } = prefsOf(key);

@@ -3,7 +3,7 @@ import type { PmGetProjectPassportOutput, ProjectReadiness, SetupStepId } from "
 import type { rpcContract } from "@/src/contracts/rpc";
 import { WHOLE_FOLDER } from "@/src/shared/risk-zones";
 import { type SetupDegree, setupProgressOf } from "../models/setup-steps";
-import { SETUP_STEP_PROMPTS } from "./project-setup-prompts";
+import { SETUP_STEP_PROMPTS } from "../models/ready-requests";
 import { plural } from "./run-words";
 import { useAction } from "./target-data";
 

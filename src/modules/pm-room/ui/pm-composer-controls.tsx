@@ -150,8 +150,13 @@ interface ControlsPanelProps {
 }
 
 function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
-  const { prefs, known, loading, saving, error, updatePrefs } = useComposerPrefs(props.threadId);
+  const { prefs, known, loading, saving, error, updatePrefs: savePrefs } = useComposerPrefs(props.threadId);
   const composer = useComposer();
+  const [isChanged, setIsChanged] = useState(false);
+  const updatePrefs = useCallback<typeof savePrefs>((patch) => {
+    setIsChanged(true);
+    savePrefs(patch);
+  }, [savePrefs]);
   const context = useBbContext();
   const panel = useOptionalAppPanel();
   const navigate = useOptionalNavigate();
@@ -248,6 +253,8 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
           {!known ? "…" : masterEnabled ? "Вкл" : "Выкл"}
         </button>
       </div>
+
+      {isChanged && composer.isRunning ? <p className="go-muted" role="status">Агент ещё отвечает. Перемену он увидит, когда закончит и получит ваше следующее сообщение.</p> : null}
 
       <div className="go-mini-checks" role="group" aria-label="Дополнительные режимы">
         <label className={grillMe ? "go-check-card go-check-card-on" : "go-check-card"}>

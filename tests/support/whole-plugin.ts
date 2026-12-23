@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { createFakePluginHost, makeMessageDispatchHookContext } from "@get-bb/plugin-sdk/testing";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import hostEntry from "@/host";
 import registerPluginServer from "@/server";
@@ -14,8 +14,13 @@ import { createRunWorkspaceOnHost } from "@/src/modules/execution-pool/server/ho
 export function wholePlugin(chats: Record<string, { projectId: string; folder: string }> = {}, sections: Record<string, unknown>[] = []) {
   const dataDir = mkdtempSync(join(tmpdir(), "go-"));
   const machine = experimental_createHostEntryHarness(hostEntry, { experimental_paths: { dataDir, tempDir: dataDir } });
-  /** `isMute`: BB says nothing about its chats. `said` is what BB keeps of the owner's messages, by chat. */
-  const state = { isAway: false, isMute: false, said: {} as Record<string, string[]> };
+  /**
+   * `isMute`: BB says nothing about its chats. `said` is what BB keeps of the owner's messages, by chat. `atWork` are the
+   * chats in which a command of the agent goes on, `withCard` those with a card nobody has answered, `busy` those with a
+   * turn. `stop` is what BB does when a chat is stopped.
+   */
+  const state = { isAway: false, isMute: false, said: {} as Record<string, string[]>, atWork: [] as string[], withCard: [] as string[], busy: [] as string[], stop: async (): Promise<void> => undefined };
+  const stopped: string[] = [];
   const host = createFakePluginHost({
     dataDir, pluginId: "graph-orchestrator",
     experimental_callHostRpc: async ({ method, input }) => {
@@ -29,7 +34,7 @@ export function wholePlugin(chats: Record<string, { projectId: string; folder: s
   });
   host.harness.sdk.stub("threads.get", async ({ threadId }: { threadId: string }) => {
     if (state.isMute) throw new Error("BB is starting");
-    return { id: threadId, projectId: chats[threadId]?.projectId ?? null, environmentId: chats[threadId] === undefined ? null : "env:" + threadId } as never;
+    return { id: threadId, status: state.busy.includes(threadId) ? "active" : "idle", projectId: chats[threadId]?.projectId ?? null, environmentId: chats[threadId] === undefined ? null : "env:" + threadId } as never;
   });
   host.harness.sdk.stub("environments.get", async ({ environmentId }: { environmentId: string }) => {
     const chat = chats[environmentId.slice("env:".length)]!;
@@ -47,15 +52,38 @@ export function wholePlugin(chats: Record<string, { projectId: string; folder: s
   });
   // The plugin looks at what BB offers before it calls it, and the fake answers any call without offering one.
   const { sdk } = host.bb;
-  const threads = { spawn: (args: never) => sdk.threads.spawn(args), get: (args: never) => sdk.threads.get(args), output: (args: never) => sdk.threads.output(args),
+  const threads = {
+    stop: async ({ threadId }: { threadId: string }) => {
+      stopped.push(threadId);
+      await state.stop();
+    },
+    interactions: { list: async ({ threadId }: { threadId: string }) => state.withCard.includes(threadId) ? [{ id: "1", status: "pending" }] : [{ id: "0", status: "resolved" }] },
+    experimental_backgroundTasks: { list: async ({ threadId }: { threadId: string }) => (
+      { backgroundTasks: state.atWork.includes(threadId) ? [{ itemId: "1", description: "npm test", taskStatus: "running", taskType: "command", stoppable: true }] : [] }) },
+    spawn: (args: never) => sdk.threads.spawn(args), get: (args: never) => sdk.threads.get(args), output: (args: never) => sdk.threads.output(args),
     events: { list: async ({ threadId }: { threadId: string }) => (state.said[threadId] ?? []).map((text, index) => (
       { seq: index + 1, createdAt: 1000 + index, type: "client/turn/requested", data: { initiator: "user", senderThreadId: null, input: [{ type: "text", text }] } })) } };
   registerPluginServer({
     ...host.bb, events: { on() { /* no chat ends in these tests */ } },
-    sdk: { threads, environments: { get: (args: never) => sdk.environments.get(args) }, plugins: { callRpc: (args: never) => sdk.plugins.callRpc(args) } },
+    sdk: { threads, hosts: { get: async ({ hostId }: { hostId: string }) => ({ id: hostId, status: state.isAway ? "disconnected" : "connected" }) }, environments: { get: (args: never) => sdk.environments.get(args) }, plugins: { callRpc: (args: never) => sdk.plugins.callRpc(args) } },
   } as never);
+  const agentOf = async (threadId: string, hostId = "host"): Promise<{ tools: unknown[]; instructions?: string | null }> => {
+    const { projectId, folder } = chats[threadId]!;
+    return await host.harness.behavior.resolveAgentConfiguration({
+      pluginMetadata: {}, thread: { id: threadId, title: null, parentThreadId: null, sourceThreadId: null }, project: { id: projectId, kind: "standard", name: "P", gitRemoteUrl: null },
+      environment: { id: "env:" + threadId, name: null, path: folder, branchName: null, workspaceProvisionType: null }, host: { id: hostId, name: hostId },
+    } as never) as { tools: unknown[]; instructions?: string | null };
+  };
   return {
-    state, prompts, bb: host.bb,
+    state, prompts, stopped, bb: host.bb,
+    /** What BB hears when it asks about a message before an agent gets it. By default the owner writes into a chat that is there already. */
+    send: async (threadId: string, text: string, more: Parameters<typeof makeMessageDispatchHookContext>[0] = {}) =>
+      host.harness.inspection.registrations.hooks["message.dispatch"]!(makeMessageDispatchHookContext({
+        initiator: "user", senderThreadId: null, originPluginId: null, parentThreadId: null, attempt: "start-turn", input: { text, blocks: [{ type: "text", text }] as never }, host: { id: "host", status: state.isAway ? "disconnected" : "connected" }, ...more, thread: { id: threadId, status: state.busy.includes(threadId) ? "active" : "idle", ...more.thread },
+      })),
+    /** How often BB was asked to look at the waiting messages again. */
+    recheckCount: () => host.harness.inspection.recheckCount,
+    agentOf,
     rpc: <T>(method: string, input: unknown): Promise<T> => host.harness.behavior.callRpc(method, input) as Promise<T>,
     tool: async (name: string, input: unknown, threadId: string): Promise<Record<string, unknown>> => {
       const answer = await host.harness.behavior.callAgentTool(name, input, { threadId, projectId: chats[threadId]?.projectId ?? "P" });
@@ -64,14 +92,7 @@ export function wholePlugin(chats: Record<string, { projectId: string; folder: s
     /** `bb graph-orchestrator ...` */
     cli: async (...argv: string[]): Promise<string> => (await host.harness.inspection.registrations.cli!.run(argv, {})).stdout ?? "",
     /** What BB is told for the agent of a chat when it begins or goes on. BB asks this without waiting. */
-    instructionsOf: async (threadId: string, hostId = "host"): Promise<string> => {
-      const { projectId, folder } = chats[threadId]!;
-      const answer = await host.harness.behavior.resolveAgentConfiguration({
-        pluginMetadata: {}, thread: { id: threadId, title: null, parentThreadId: null, sourceThreadId: null }, project: { id: projectId, kind: "standard", name: "P", gitRemoteUrl: null },
-        environment: { id: "env:" + threadId, name: null, path: folder, branchName: null, workspaceProvisionType: null }, host: { id: hostId, name: hostId },
-      } as never);
-      return (answer as { instructions?: string | null }).instructions ?? "";
-    },
+    instructionsOf: async (threadId: string, hostId = "host"): Promise<string> => (await agentOf(threadId, hostId)).instructions ?? "",
     close: async (): Promise<void> => {
       await host.harness.lifecycle.dispose();
       await machine.experimental_dispose();

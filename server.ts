@@ -88,7 +88,7 @@ import {
   registerMemoryTools,
   registerPlaybookDreamerTools,
 } from "@/src/modules/memory-hub/server";
-import { SWITCHED_OFF_RULE, buildDialogModeInstructions, buildOnDemandInstructions, DEFAULT_GIT_DELIVERY, docsLanguageOfRun, isShelfOfProjects, modelOfRole, projectRulesNotice } from "@/src/modules/pm-room";
+import { asksForOrchestrator, SWITCHED_OFF_RULE, buildDialogModeInstructions, buildOnDemandInstructions, DEFAULT_GIT_DELIVERY, docsLanguageOfRun, isShelfOfProjects, modelOfRole, projectRulesNotice } from "@/src/modules/pm-room";
 import {
   PM_ONBOARDING_TOOL_NAMES,
   PM_ROOM_MIGRATION_STATEMENTS,
@@ -290,6 +290,9 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
   // after a server restart or plugin update uses persisted owner preferences immediately.
   void settingsService.getCommonSettings().catch(() => undefined);
   void settingsService.getComposerPrefs(null).catch(() => undefined);
+  coreBridgeService.watchMessages(({ threadId, text, isOfOwner, isForLater }) => {
+    if (isOfOwner && !isForLater && asksForOrchestrator(text)) settingsService.switchOn(threadId);
+  });
   const executionHostClientRepo = createExecutionHostClientRepo(bb);
   const modelChoiceService = createModelChoiceService({ catalog: createProviderCatalogRepo(bb), nowFn });
   const resolveRoleModel = async (roleKey: string, section: SectionOrProject): Promise<RoleModel | null> =>

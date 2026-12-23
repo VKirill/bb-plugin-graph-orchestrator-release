@@ -9,7 +9,7 @@ import { AboutProject } from "./project-card";
 import { ProjectChoice, SectionChoice, useChosenProject, useChosenSection } from "./project-choice";
 import { ProjectFacts, SetupSteps, SeveralProjects } from "./project-facts";
 import { CONNECTION_WORDS, type ProjectPassport, setupOf, useProjectPassport } from "./project-passport";
-import { PROJECT_ALIGN_PROMPT } from "./project-setup-prompts";
+import { PROJECT_ALIGN_PROMPT } from "../models/ready-requests";
 import { plural } from "./run-words";
 import { useTargetData } from "./target-data";
 import { openChatWith } from "./write-to-chat";

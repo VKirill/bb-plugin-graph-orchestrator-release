@@ -20,8 +20,10 @@ export function sectionSettingsKvKey(section: Section): string {
   return SECTION_SETTINGS + keyOfSection(section);
 }
 
+const COMPOSER_OF_CHAT = "composer:thread:";
+
 export function composerThreadKvKey(threadId: string): string {
-  return "composer:thread:" + threadId;
+  return COMPOSER_OF_CHAT + threadId;
 }
 
 export interface SettingsKvRepoOptions {
@@ -45,6 +47,8 @@ export interface SettingsKvRepo {
   readAllSectionSettings(): Promise<Map<string, unknown>>;
   /** What was made for whole projects of BB, by their id. */
   readAllProjectSettings(): Promise<Map<string, unknown>>;
+  /** What chats have of their own, by their id. */
+  readAllComposerPrefs(): Promise<Map<string, unknown>>;
   readRawComposerPrefs(threadId: string | null): Promise<RawComposerPrefs>;
   writeComposerPrefs(threadId: string | null, prefs: ComposerPrefs, signal?: AbortSignal): Promise<void>;
 }
@@ -138,6 +142,7 @@ export function createSettingsKvRepo(options: SettingsKvRepoOptions): SettingsKv
     writeSectionSettings,
     readAllSectionSettings: () => readAll(SECTION_SETTINGS),
     readAllProjectSettings: () => readAll(PROJECT_SETTINGS),
+    readAllComposerPrefs: () => readAll(COMPOSER_OF_CHAT),
     readRawComposerPrefs,
     writeComposerPrefs,
   };

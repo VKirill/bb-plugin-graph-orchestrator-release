@@ -310,7 +310,7 @@ describe("an address", () => {
   });
 
   it.each([["просто текст", "not_an_address"], ["localhost", "not_an_address"], ["javascript:alert(1)", "not_an_address"], ["file:///etc/passwd", "not_an_address"], ["mailto:a@b.ru", "not_an_address"],
-    ["https://me:hunter22@shop.ru", "holds_a_secret"], ["https://shop.ru/?access_token=abcdef1234567890abcdef", "holds_a_secret"]])("refuses %s", (written, reasonCode) => {
+    ["https://me:hunter22@shop.ru", "holds_a_secret"], ["https://shop.ru/?access_token=abc0123456789abcdef", "holds_a_secret"]])("refuses %s", (written, reasonCode) => {
     expect(readAddress(written)).toMatchObject({ reasonCode });
   });
 });
@@ -343,6 +343,40 @@ describe("the words of the owner", () => {
   it("are also what they pressed, but not the question above it nor the options they left", async () => {
     expect((await reading([answer(1, "pending", []), answer(2, "resolved", ["1"])]).said)!.map(({ text }) => text)).toEqual(["Нельзя", "Цены меняете только вы"]);
     expect(await reading([answer(2, "resolved", [], "Спроси меня")]).said).toEqual([{ text: "Спроси меня", asked: "Можно ли менять цены?", at: 20 }]);
+  });
+
+  // As BB writes it down for agents without cards of their own: Gemini, Devin, Pi.
+  const line = (answers: Record<string, unknown>, more: object = {}, beside: object = {}) => ({
+    seq: 2, createdAt: 20, type: "system/interaction/lifecycle",
+    data: { interaction: { status: "resolved", origin: { kind: "plugin", pluginId: "ask-user-question" }, payload: { kind: "plugin", title: "2 questions" }, ...more,
+      resolution: { kind: "plugin_submitted", description: { title: "Answered 2 of 2 questions", payload: { answers, ...beside, questions: [
+        { question: "Можно ли менять цены?", header: "Цены", multiSelect: false, options: [{ label: "Нет", description: "Цены меняете только вы" }, { label: "Нет, спросить", description: "Агент сначала спросит" }] },
+        { question: "Что беречь?", header: "Важное", multiSelect: true, options: [{ label: "Заказы", description: "Их не удалять" }, { label: "Фото, видео", description: "Их не показывать" }, { label: "Письма", description: "Их не рассылать" }] },
+        { question: "Кому слать?", header: "Кому", multiSelect: true, options: [{ label: "А", description: "Только А" }, { label: "Б", description: "Только Б" }, { label: "А, Б", description: "Обоим сразу" }] },
+      ] } } } } },
+  });
+  it.each<[string, Record<string, unknown>, string[], object?]>([
+    ["one answer", { "Можно ли менять цены?": "Нет" }, ["Нет", "Цены меняете только вы"]],
+    ["one that begins like another", { "Можно ли менять цены?": "Нет, спросить" }, ["Нет, спросить", "Агент сначала спросит"]],
+    ["several, one with a comma in it", { "Что беречь?": "Фото, видео, Письма" }, ["Фото, видео", "Их не показывать", "Письма", "Их не рассылать"]],
+    ["an answer and more words", { "Что беречь?": "Заказы; и отзывы, все" }, ["Заказы", "Их не удалять", "и отзывы, все"], { annotations: { "Что беречь?": { notes: "и отзывы, все" } } }],
+    ["own words that look like an answer and more", { "Можно ли менять цены?": "Нет; только для пробы" }, ["Нет; только для пробы"]],
+    ["own words that are an answer", { "Можно ли менять цены?": "Нет" }, ["Нет"], { response: "Нет" }],
+    ["one of several on a card that takes only one", { "Можно ли менять цены?": "Нет, Нет, спросить" }, ["Нет, Нет, спросить"]],
+    ["what can be read in two ways", { "Кому слать?": "А, Б" }, ["А, Б"]],
+    ["own words", { "Можно ли менять цены?": "Спроси меня" }, ["Спроси меня"]],
+    ["own words that begin like an answer", { "Можно ли менять цены?": "Нет, пока не скажу" }, ["Нет, пока не скажу"]],
+    ["nothing", {}, []],
+  ])("are also what they pressed on a card BB draws itself: %s", async (_what, answers, words, beside) => {
+    const said = (await reading([line(answers, {}, beside)]).said)!;
+    expect(said.map(({ text }) => text)).toEqual(words);
+    expect(said.every(({ asked, at }) => Object.keys(answers).includes(asked!) && at === 20)).toBe(true);
+  });
+
+  it("are not what stands in the form of any other plugin, nor in a card nobody answered", async () => {
+    const answers = { "Можно ли менять цены?": "Нет" };
+    expect(await reading([line(answers, { origin: { kind: "plugin", pluginId: "some-plugin" } })]).said).toEqual([]);
+    expect(await reading([line(answers, { status: "interrupted" })]).said).toEqual([]);
   });
 
   it("are found in a long chat, page by page, and nobody knows them where BB keeps no such list", async () => {

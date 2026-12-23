@@ -1202,7 +1202,6 @@ export const NOTE_IDEAS_RULE =
   "Title and summary stay in the owner's language and words, also where documents are English, because the owner reads them in the list of the project. " +
   "What the owner asks for now is work and no idea, and an idea the list has already is not saved again.";
 
-/** Where the orchestrator only answers when it is asked. */
 /** A condition an agent once wrote into its notes was copied from file to file until it read like a ban of the owner. */
 export const CARD_RULE =
   "The card of the project (passport.card, the owner sees it on the tab «Проект»): when the owner says what holds here from now on (\"никогда\", \"без меня не\", \"наш бот — @…\"), put it on the card at once with graph_orchestrator_pm_card, their whole sentence in ownerWords, and mention it in half a sentence. " +
@@ -1212,6 +1211,7 @@ export const CARD_RULE =
 export const SWITCHED_OFF_RULE =
   "Graph Orchestrator is switched off in this chat, so its tools are not here. Only when the owner asks for it: tell them in one sentence that the icon of the orchestrator under the message field switches it on, and do not look for the tools.";
 
+/** Where the orchestrator only answers when it is asked. */
 export function buildOnDemandInstructions(prefs: Pick<ComposerPrefs, "routeOverride" | "appetitePreset">): string {
   return [
     "Graph Orchestrator is active in On-Demand mode for this thread.",

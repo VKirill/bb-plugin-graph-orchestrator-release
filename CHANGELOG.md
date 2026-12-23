@@ -6,6 +6,18 @@ Format: `[version] — YYYY-MM-DD` · Every release MUST update this file and re
 
 ---
 
+## [1.23.1] — 2026-12-23
+
+### Why this release exists
+A trial of the setup by a real agent, begun the way the owner would begin it. He has the orchestrator switched off for new chats, so "Подключить проект" ended in a request to press an icon, and pressing it changed nothing.
+
+### Fixed
+- **A button that needs the orchestrator switches it on for its chat.** Before, the agent of a new chat had no tools and sent the owner to the icon. What new chats begin with stays as he set it. See [ADR-035](docs/adr/ADR-035-a-switch-reaches-the-agent.md).
+- **The icon, "Прожарка" and "Идеи" count from the next message, also in a chat that is already going.** An agent keeps the tools and instructions its session started with, so a press did nothing until BB happened to start the session anew. No answer is interrupted for it: a chat with a turn, a running command or an open card keeps its session until the next message that finds it idle.
+- **Answers pressed on the cards of Gemini, Devin and Pi count as words of the owner.** BB draws those cards itself and writes the answers down in another form, which the plugin did not know: a rule the owner had agreed to there would have waited as a proposal of the agent. In the owner's latest 80 chats all nine such answers were missed. A typed answer that only looks like a pressed one is not taken for it.
+
+---
+
 ## [1.23.0] — 2026-12-23
 
 ### Why this release exists
