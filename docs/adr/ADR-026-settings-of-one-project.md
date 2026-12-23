@@ -6,7 +6,7 @@
 
 ## Status
 
-Accepted
+Accepted. Since v1.22.0 a section of a project of BB has these settings, not the whole project, see [ADR-030](ADR-030-a-section-stands-on-its-own.md).
 
 ## Context
 

@@ -298,7 +298,7 @@ describe("a run with the driver", () => {
         notifyThread: async () => ({ delivered: true, via: "vk-system-notice" }), publishRealtime: () => undefined,
       } as never,
       runStage0Check: async () => ({ ok: true, summary: "STAGE0 check=npm test exit=0", blockers: [] }),
-      getSettings: () => ({ coderFixAttempts: 1, fixerEscalationAttempts: 1, parallelResearchEnabled: true }),
+      getSettings: () => ({ slopFreeZones: [], coderFixAttempts: 1, fixerEscalationAttempts: 1, parallelResearchEnabled: true }),
     });
     const pipeline = () => repo.getPipelineByRunId("run-1150")!;
     return {

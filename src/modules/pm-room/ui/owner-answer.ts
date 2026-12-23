@@ -1,7 +1,7 @@
 /** What the owner types as an answer to a run that waits. It belongs to the question it was typed under, not to the run alone. */
 import { z } from "zod";
 import { handoffPauseOrResumeInputSchema, type HandoffPipelineRecord } from "@/src/contracts/handoff-schemas";
-import { keepDrafts } from "./kept-drafts";
+import { keepDrafts } from "@/src/shared/kept-drafts";
 
 const answerSchema = handoffPauseOrResumeInputSchema.shape.answer.unwrap();
 

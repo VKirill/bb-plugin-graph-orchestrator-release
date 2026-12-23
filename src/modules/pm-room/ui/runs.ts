@@ -2,6 +2,7 @@ import { useCallback } from "react";
 import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import { ENDED_STATUSES, type HandoffPipelineRecord, type HandoffPipelineStatus } from "@/src/contracts/handoff-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
+import { waitsForRelease } from "./run-controls";
 import { type TargetData, useTargetData } from "./target-data";
 
 type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
@@ -21,14 +22,19 @@ async function readRuns(
     rpc.call("handoffListPipelines", { status, limit, ...(projectId === null ? {} : { projectId }) })));
 }
 
-export async function readOpenRuns(rpc: Rpc, projectId: string | null): Promise<HandoffPipelineRecord[]> {
+async function readOpenRuns(rpc: Rpc, projectId: string | null): Promise<HandoffPipelineRecord[]> {
   return (await readRuns(rpc, OPEN_STATUSES, OPEN_PER_STATUS, projectId)).flat();
+}
+
+/** Finished runs that the owner has not released yet. */
+async function readRunsToRelease(rpc: Rpc, projectId: string | null): Promise<HandoffPipelineRecord[]> {
+  return rpc.call("handoffListPipelines", { waitsForRelease: true, limit: OPEN_PER_STATUS, ...(projectId === null ? {} : { projectId }) });
 }
 
 const FORGOTTEN_AFTER_MS = 3 * 24 * 60 * 60_000;
 /** Stopped for days, so nobody waits for it either. It stays in reach without asking for attention. */
-export const isForgotten = ({ status, updatedAt }: Pick<HandoffPipelineRecord, "status" | "updatedAt">, now: number): boolean =>
-  (status === "awaiting_human" || status === "paused") && now - updatedAt > FORGOTTEN_AFTER_MS;
+export const isForgotten = (run: Pick<HandoffPipelineRecord, "status" | "updatedAt" | "pullRequest">, now: number): boolean =>
+  (run.status === "awaiting_human" || run.status === "paused" || waitsForRelease(run)) && now - run.updatedAt > FORGOTTEN_AFTER_MS;
 
 /** Whether an event may have changed a list of runs or of proposals. */
 export function changesWork(payload: unknown): boolean {
@@ -44,13 +50,18 @@ export interface EveryRun {
   isCut: boolean;
 }
 
-export function useEveryRun(): TargetData<EveryRun> {
+/** Of one project, or of all of them. */
+export function useEveryRun(projectId: string | null = null): TargetData<EveryRun> {
   const rpc = useRpc<typeof rpcContract>();
-  const reading = useTargetData<EveryRun>("every run", async () => {
-    const [open, finished] = await Promise.all([readOpenRuns(rpc, null), readRuns(rpc, FINISHED_STATUSES, FINISHED_PER_STATUS, null)]);
+  const reading = useTargetData<EveryRun>(projectId ?? "every run", async () => {
+    const [open, finished, toRelease] = await Promise.all([
+      readOpenRuns(rpc, projectId), readRuns(rpc, FINISHED_STATUSES, FINISHED_PER_STATUS, projectId), readRunsToRelease(rpc, projectId),
+    ]);
+    // One that waits for its release may be older than the latest ones.
+    const every = new Map([...toRelease, ...finished.flat()].map((run) => [run.runId, run]));
     return {
       open,
-      finished: finished.flat().sort((left, right) => (right.completedAt ?? right.updatedAt) - (left.completedAt ?? left.updatedAt)),
+      finished: [...every.values()].sort((left, right) => (right.completedAt ?? right.updatedAt) - (left.completedAt ?? left.updatedAt)),
       isCut: finished.some((list) => list.length === FINISHED_PER_STATUS),
     };
   }, "Не удалось загрузить список работ");

@@ -23,6 +23,7 @@ import {
   createHandoffDriverService,
   createHandoffSqliteRepo,
 } from "@/src/modules/execution-pool/server";
+import { wholeProject } from "./fixtures/sections";
 
 function makePipeline(overrides: Partial<HandoffPipelineRecord> = {}): HandoffPipelineRecord {
   const now = 1_700_000_000_000;
@@ -110,13 +111,13 @@ describe("v1.6.0 Phases 1-3: Finding Ledger, Quick-Loop, CI Classifier, Watchdog
     const bb = { storage: { database: () => db } } as unknown as BbPluginApi;
     const ledger = createAutonomyLedgerSqliteRepo(bb);
     ledger.recordFindingDecision({
-      projectId: "proj_v160",
+      section: wholeProject("proj_v160"),
       blockerText: "vitest.config.ts was changed outside ownsPaths",
       disposition: "accepted_risk",
       reason: "Needed to prevent 256 KiB Stage-0 stdout overflow",
     });
 
-    const acceptedIds = new Set(ledger.listAcceptedFindings("proj_v160").map(({ findingId }) => findingId));
+    const acceptedIds = new Set(ledger.listAcceptedFindings(wholeProject("proj_v160")).map(({ findingId }) => findingId));
     expect(acceptedIds.has(id1)).toBe(true);
     expect(filterAcceptedFindings(["Changed outside ownsPaths: vitest.config.ts", "Real bug"], acceptedIds)).toEqual({
       remaining: ["Real bug"],
@@ -249,7 +250,7 @@ describe("v1.6.0 Phases 1-3: Finding Ledger, Quick-Loop, CI Classifier, Watchdog
     // Earn low-risk autonomy (3 clean passes, 0 reverts) -> unlocks Two-Way Door quick-loop.
     for (let i = 0; i < 3; i += 1) {
       autonomyLedgerRepo.recordRunOutcome({
-        projectId: "proj_v160",
+        section: wholeProject("proj_v160"),
         workType: "backend",
         riskTier: "low",
         outcome: "clean_pass",

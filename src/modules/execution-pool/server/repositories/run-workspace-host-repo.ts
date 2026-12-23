@@ -49,8 +49,10 @@ import { readAiFactoryNotes } from "@/src/shared/ai-factory-notes";
 import type { MainBranch } from "../../models/base-branch";
 import { readContainedText } from "@/src/shared/contained-file";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import { layoutThatHolds, rulesThatHold } from "@/src/shared/notes-that-hold";
 import { redactSecrets } from "@/src/shared/redaction";
 import { isPrivateEnvironmentFile } from "@/src/shared/secret-forms";
+import { goesLiveOnPush, isWorkflowFile, WORKFLOW_FOLDER } from "../../models/goes-live";
 import { READS_A_SETTING, settingsReadIn } from "../../models/new-settings";
 import { matchSecretLeakRules, scanAddedLinesForSecretLeaks } from "../../models/stage0-checks";
 import {
@@ -200,14 +202,26 @@ async function lookAtFolder(folder: string, call: GitCallOptions): Promise<Folde
   return look;
 }
 
+/** Only a help for the owner's decision, so whatever cannot be read says nothing. */
+async function branchesThatGoLive(folder: string, branches: readonly string[], call: GitCallOptions): Promise<string[]> {
+  try {
+    const top = await realpath(await topFolderOf(folder, call));
+    const workflows = (await readdir(path.join(top, WORKFLOW_FOLDER))).filter(isWorkflowFile)
+      .map((name) => ({ name, text: readContainedText(top, WORKFLOW_FOLDER + "/" + name) ?? "" }));
+    return branches.filter((branch) => workflows.some(({ name, text }) => goesLiveOnPush(name, text, branch)));
+  } catch {
+    return [];
+  }
+}
+
 export async function inspectRunSourceOnHost(
   input: InspectRunSourceHostInput,
   options: RunWorkspaceHostOptions = {},
 ): Promise<InspectRunSourceHostOutput> {
-  const { sourcePath, branches } = inspectRunSourceHostInputSchema.parse(input);
+  const { sourcePath, branches, deliveredFrom } = inspectRunSourceHostInputSchema.parse(input);
   const nothing = {
     repoRoot: null, branch: null, headCommit: null, changedFiles: [], changedFileCount: 0, unfinishedOperation: null,
-    defaultBranch: null, isDefaultBranchCertain: false, existingBranches: [],
+    defaultBranch: null, isDefaultBranchCertain: false, existingBranches: [], goesLiveFrom: [],
   };
   const isFolder = await stat(sourcePath).then((entry) => entry.isDirectory(), () => false);
   if (!isFolder) {
@@ -233,6 +247,8 @@ export async function inspectRunSourceOnHost(
     defaultBranch: main.name,
     isDefaultBranchCertain: main.isCertain,
     existingBranches,
+    goesLiveFrom: deliveredFrom === undefined ? []
+      : await branchesThatGoLive(deliveredFrom, [...new Set([...branches, ...(main.name === null ? [] : [main.name])])], call),
     repoRoot,
     branch: look.branch,
     headCommit,
@@ -657,15 +673,25 @@ async function requireFiles(
   if (missing.length > 0) throw new MissingPathsError(missing);
 }
 
+/** What a folder says about the layout of the code and its rules. */
+function notesForAgents(folder: string) {
+  const { architectureMarkdown: aiFactoryArchitectureMarkdown, rules: aiFactoryRules } = readAiFactoryNotes(folder);
+  return {
+    aiFactoryArchitectureMarkdown, aiFactoryRules,
+    architectureMarkdown: readContainedText(folder, ".orchestrator/wiki/ARCHITECTURE.md"), rulesMarkdown: readContainedText(folder, OWN_RULES_PAGE),
+  };
+}
+
 /** The request, and what the owner's folder says about the code and its rules: git often does not know these texts, so the copy lacks them. */
-async function writeRunFiles(workspacePath: string, sourcePath: string, taskText: string | undefined): Promise<void> {
+async function writeRunFiles(workspacePath: string, sourcePath: string, repoRoot: string, taskText: string | undefined): Promise<void> {
   await ensureRunFilesDir(workspacePath);
   if (taskText !== undefined) await replaceFile(path.join(workspacePath, RUN_TASK_FILE), taskText);
   const source = await realpath(sourcePath);
-  const { architectureMarkdown, rules } = readAiFactoryNotes(source);
-  if (architectureMarkdown !== null) await replaceFile(path.join(workspacePath, RUN_STRUCTURE_FILE), architectureMarkdown);
-  const ownPage = readContainedText(source, OWN_RULES_PAGE);
-  const texts = [...rules, ...(ownPage === null || ownPage.trim() === "" ? [] : [{ file: OWN_RULES_PAGE, markdown: ownPage }])];
+  const own = notesForAgents(source);
+  const above = source === repoRoot ? null : { way: path.relative(source, repoRoot).split(path.sep).join("/") + "/", notes: notesForAgents(repoRoot) };
+  const { aiFactoryArchitectureMarkdown } = layoutThatHolds(own, above).notes;
+  if (aiFactoryArchitectureMarkdown !== null) await replaceFile(path.join(workspacePath, RUN_STRUCTURE_FILE), aiFactoryArchitectureMarkdown);
+  const texts = rulesThatHold(own, above);
   if (texts.length > 0) {
     await replaceFile(path.join(workspacePath, RUN_RULES_FILE), texts.map(({ file, markdown }) => "<!-- " + file + " -->\n" + markdown.trim() + "\n").join("\n"));
   }
@@ -746,7 +772,7 @@ async function buildRunWorkspace(
       copy.workspacePath === workspacePath && copy.startBranch === start.branch;
     if (same && !disposable) {
       await refuseLinkOut(worktreePath, workspacePath);
-      await writeRunFiles(workspacePath, parsed.sourcePath, parsed.taskText);
+      await writeRunFiles(workspacePath, parsed.sourcePath, repoRoot, parsed.taskText);
       await rm(buildingFile, { force: true });
       return { ...copy, ok: true, error: null, reused: true, missingPaths: [] };
     }
@@ -773,7 +799,7 @@ async function buildRunWorkspace(
     await git(repoRoot, ["worktree", "add", "--force", worktreePath, branchName], { signal, timeoutMs: 240000 });
     await refuseLinkOut(worktreePath, workspacePath);
     const { dependenciesReady } = await copyIgnoredEssentials(repoRoot, worktreePath, workspacePath, signal);
-    await writeRunFiles(workspacePath, parsed.sourcePath, parsed.taskText);
+    await writeRunFiles(workspacePath, parsed.sourcePath, repoRoot, parsed.taskText);
     const submodules = splitNul(await git(worktreePath, ["ls-files", "--stage", "-z"], call))
       .filter((entry) => entry.startsWith("160000 "))
       .map((entry) => entry.slice(entry.indexOf("\t") + 1) + " (a submodule, its files are not in the copy)");

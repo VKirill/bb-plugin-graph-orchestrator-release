@@ -19,6 +19,7 @@ import {
 } from "@/src/modules/execution-pool/server";
 import { extractStage0ChangedFiles } from "@/src/modules/pm-room/ui";
 import { complete } from "./fixtures/forms";
+import { wholeProject } from "./fixtures/sections";
 
 function createTestBb(db: Database.Database): BbPluginApi {
   return {
@@ -218,7 +219,7 @@ describe("v1.7.0 three-tier routing, coder diet, code-intelligence prompts, and 
       const autonomyLedgerRepo = createAutonomyLedgerSqliteRepo(bb);
       for (let i = 0; i < 5; i += 1) {
         autonomyLedgerRepo.recordRunOutcome({
-          projectId: "proj_trusted",
+          section: wholeProject("proj_trusted"),
           workType: "backend",
           riskTier: "low",
           outcome: "clean_pass",

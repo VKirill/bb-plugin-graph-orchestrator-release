@@ -47,8 +47,10 @@ export interface WriteAndSyncWikiPageInput {
   signal?: AbortSignal;
 }
 
-export type MemorySearchServiceInput = z.input<typeof memorySearchInputSchema>;
-export type MemoryListDeadEndsServiceInput = z.input<typeof memoryListDeadEndsInputSchema>;
+/** Runs of other sections of the same project of BB. What they wrote is left out. */
+interface NotFromRuns { notFromRuns?: readonly string[] }
+export type MemorySearchServiceInput = z.input<typeof memorySearchInputSchema> & NotFromRuns;
+export type MemoryListDeadEndsServiceInput = z.input<typeof memoryListDeadEndsInputSchema> & NotFromRuns;
 export type CompileNodeContextPackServiceInput = z.input<typeof compileContextPackInputSchema>;
 
 export interface MemoryHubServiceOptions {
@@ -322,12 +324,13 @@ export function createMemoryHubService(options: MemoryHubServiceOptions): Memory
       }
     },
 
-    searchMemory(input: MemorySearchServiceInput): MemorySearchOutput {
+    searchMemory({ notFromRuns, ...input }: MemorySearchServiceInput): MemorySearchOutput {
       const parsedInput = memorySearchInputSchema.parse(input);
       try {
         const episodeResult = repo.searchEpisodesFts({
           query: parsedInput.query,
           projectId: parsedInput.projectId,
+          ...(notFromRuns === undefined ? {} : { notFromRuns }),
           outcome: parsedInput.outcome,
           stackTags: parsedInput.stackTags,
           asOfValidMs: parsedInput.asOfValidMs,
@@ -372,11 +375,12 @@ export function createMemoryHubService(options: MemoryHubServiceOptions): Memory
       }
     },
 
-    listDeadEnds(input: MemoryListDeadEndsServiceInput): MemoryListDeadEndsOutput {
+    listDeadEnds({ notFromRuns, ...input }: MemoryListDeadEndsServiceInput): MemoryListDeadEndsOutput {
       const parsedInput = memoryListDeadEndsInputSchema.parse(input);
       try {
         return repo.listActiveDeadEnds({
           projectId: parsedInput.projectId,
+          ...(notFromRuns === undefined ? {} : { notFromRuns }),
           query: parsedInput.query,
           asOfValidMs: parsedInput.asOfValidMs,
           asOfTxMs: parsedInput.asOfTxMs,

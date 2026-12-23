@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
 import type { RpcContract } from "@/src/contracts/rpc";
 import type { NightLessonRecord, NightReviewerListLessonsOutput } from "@/src/contracts/night-reviewer-schemas";
+import { inFolder } from "@/src/shared/sections";
 import { lessonRequest } from "../models/lesson-request";
 import { NightResult } from "./night-result";
 import { RunLink } from "./run-link";
@@ -91,14 +92,15 @@ export function NightLessonsCard({ refreshKey }: { refreshKey: number }): React.
   async function take(lesson: NightLessonRecord, prompt: string): Promise<void> {
     setError("");
     try {
-      const { ok, lesson: taken, projectId } = await rpc.call("nightReviewerTakeLesson", { lessonId: lesson.lessonId });
+      const { ok, lesson: taken, section } = await rpc.call("nightReviewerTakeLesson", { lessonId: lesson.lessonId });
       if (!ok || taken === null) throw new Error("Lesson is gone");
       setBook((current) => current && {
         ...current, lessons: current.lessons.map((entry) => entry.lessonId === taken.lessonId ? taken : entry),
       });
+      const place = lesson.target === "orchestrator" ? null : section;
       navigate.toCompose({
-        initialPrompt: prompt, focusPrompt: true, split: true,
-        ...(projectId === null || lesson.target === "orchestrator" ? {} : { projectId }),
+        initialPrompt: inFolder(prompt, place?.folder ?? null), focusPrompt: true, split: true,
+        ...(place === null ? {} : { projectId: place.projectId }), ...(place === null || place.hostId === null ? {} : { hostId: place.hostId }),
       });
       setOpenedFor(lesson.lessonId);
     } catch {

@@ -1,12 +1,23 @@
 import type { ComposerPrefs, OrchestratorSettings, ProjectSettings } from "@/src/contracts/pm-schemas";
+import type { Section } from "@/src/contracts/section-schemas";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import { keyOfSection } from "@/src/shared/sections";
 
 export const SETTINGS_KV_KEY = "settings:v1";
 export const COMPOSER_DEFAULT_KV_KEY = "composer:default:v1";
 
+const PROJECT_SETTINGS = "settings:project:v1:";
+
+/** One record for a whole project of BB, as it was made before v1.22.0. It is only read. */
 export function projectSettingsKvKey(projectId: string): string {
-  return "settings:project:v1:" + projectId;
+  return PROJECT_SETTINGS + projectId;
+}
+
+const SECTION_SETTINGS = "settings:section:v1:";
+
+export function sectionSettingsKvKey(section: Section): string {
+  return SECTION_SETTINGS + keyOfSection(section);
 }
 
 export function composerThreadKvKey(threadId: string): string {
@@ -28,7 +39,12 @@ export interface SettingsKvRepo {
   readRawSettings(): Promise<unknown>;
   writeSettings(settings: OrchestratorSettings): Promise<void>;
   readRawProjectSettings(projectId: string): Promise<unknown>;
-  writeProjectSettings(projectId: string, settings: ProjectSettings): Promise<void>;
+  readRawSectionSettings(section: Section): Promise<unknown>;
+  writeSectionSettings(section: Section, settings: ProjectSettings): Promise<void>;
+  /** What every section has of its own, by `keyOfSection`. */
+  readAllSectionSettings(): Promise<Map<string, unknown>>;
+  /** What was made for whole projects of BB, by their id. */
+  readAllProjectSettings(): Promise<Map<string, unknown>>;
   readRawComposerPrefs(threadId: string | null): Promise<RawComposerPrefs>;
   writeComposerPrefs(threadId: string | null, prefs: ComposerPrefs, signal?: AbortSignal): Promise<void>;
 }
@@ -57,9 +73,18 @@ export function createSettingsKvRepo(options: SettingsKvRepoOptions): SettingsKv
     return coreBridgeService.kvGet<unknown>(projectSettingsKvKey(projectId));
   }
 
-  async function writeProjectSettings(projectId: string, settings: ProjectSettings): Promise<void> {
-    await coreBridgeService.kvSet(projectSettingsKvKey(projectId), settings);
-    logger.debug("writeProjectSettings", "Settings of a project written", { projectId, isOwn: settings.isOwn });
+  async function readRawSectionSettings(section: Section): Promise<unknown> {
+    return coreBridgeService.kvGet<unknown>(sectionSettingsKvKey(section));
+  }
+
+  async function writeSectionSettings(section: Section, settings: ProjectSettings): Promise<void> {
+    await coreBridgeService.kvSet(sectionSettingsKvKey(section), settings);
+    logger.debug("writeSectionSettings", "Settings of a section written", { projectId: section.projectId, folder: section.folder, isOwn: settings.isOwn });
+  }
+
+  async function readAll(prefix: string): Promise<Map<string, unknown>> {
+    const keys = await coreBridgeService.kvListKeys(prefix);
+    return new Map(await Promise.all(keys.map(async (key) => [key.slice(prefix.length), await coreBridgeService.kvGet<unknown>(key)] as const)));
   }
 
   async function readRawComposerPrefs(threadId: string | null): Promise<RawComposerPrefs> {
@@ -109,7 +134,10 @@ export function createSettingsKvRepo(options: SettingsKvRepoOptions): SettingsKv
     readRawSettings,
     writeSettings,
     readRawProjectSettings,
-    writeProjectSettings,
+    readRawSectionSettings,
+    writeSectionSettings,
+    readAllSectionSettings: () => readAll(SECTION_SETTINGS),
+    readAllProjectSettings: () => readAll(PROJECT_SETTINGS),
     readRawComposerPrefs,
     writeComposerPrefs,
   };

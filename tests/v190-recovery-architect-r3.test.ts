@@ -158,7 +158,7 @@ function createHarness(options?: {
       : { isHostConnected: (input: { hostId: string | null }) => options.isHostConnected!(input) }),
     ...(options?.prepareRunWorkspace === undefined ? {} : { prepareRunWorkspace: options.prepareRunWorkspace }),
     nowFn: () => now,
-    getSettings: () => ({ parentChatNotifications: "off" }),
+    getSettings: () => ({ slopFreeZones: [], parentChatNotifications: "off" }),
   });
   return {
     db,

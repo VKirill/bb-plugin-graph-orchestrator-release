@@ -8,13 +8,19 @@ import type {
   WritePmPlanningArtifactsHostInput,
   WritePmPlanningArtifactsHostOutput,
 } from "@/src/contracts/pm-schemas";
+import type { FindConnectedHostInput, FindConnectedHostOutput, LocateSectionsHostInput, LocateSectionsHostOutput } from "@/src/contracts/section-schemas";
 import { computeGitBlobShasOnHost } from "@/src/modules/memory-hub/server/host";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import { sectionPlaceOf } from "@/src/shared/repository-around";
 import { inspectProjectRulesOnHost } from "./project-rules-host-repo";
 import {
+  findConnectedOnHost,
   inspectRepoGroundingOnHost,
   writePmPlanningArtifactsOnHost,
 } from "./repo-grounding-host-repo";
+
+/** A machine that needs longer for a few small files is away. */
+const SMALL_LOOK_MS = 10_000;
 
 export interface PmHostCallOptions {
   hostId: string;
@@ -28,6 +34,10 @@ export interface PmArtifactExistsInput {
 }
 
 export interface PmHostCaller {
+  /** Asks a machine which sections folders belong to. */
+  locateSections(input: LocateSectionsHostInput, options: PmHostCallOptions): Promise<LocateSectionsHostOutput>;
+  /** Asks a machine which of its folders are set up. */
+  findConnected(input: FindConnectedHostInput, options: PmHostCallOptions): Promise<FindConnectedHostOutput>;
   inspectRepoGrounding(
     input: InspectRepoGroundingHostInput,
     options: PmHostCallOptions,
@@ -115,6 +125,18 @@ export function createPmHostClientRepo(
     }
   }
 
+  /** Reads a few small files, here or on the machine that was named. */
+  function smallLook<T>(
+    method: string, callOptions: PmHostCallOptions, here: () => T, there: (call: { hostId: string; signal?: AbortSignal; timeoutMs: number }) => Promise<T>,
+  ): Promise<T> {
+    const { hostId, signal } = callOptions;
+    if (hostId === "local") {
+      const denied = ensureLocalHostAllowed(method);
+      return denied === null ? Promise.resolve(here()) : Promise.reject(denied);
+    }
+    return withCallLogging(method, hostId, () => there({ hostId, ...(signal === undefined ? {} : { signal }), timeoutMs: resolveTimeoutMs(callOptions) ?? SMALL_LOOK_MS }));
+  }
+
   async function computeArtifactExistsLocally(
     input: PmArtifactExistsInput,
     callOptions: PmHostCallOptions,
@@ -132,6 +154,11 @@ export function createPmHostClientRepo(
   }
 
   return {
+    locateSections: (input, callOptions) => smallLook("locateSections", callOptions,
+      () => ({ sections: input.folders.map(sectionPlaceOf) }), (call) => client.call("locateSections", input, call)),
+    findConnected: (input, callOptions) => smallLook("findConnected", callOptions,
+      () => findConnectedOnHost(input), (call) => client.call("findConnected", input, call)),
+
     inspectRepoGrounding(
       input: InspectRepoGroundingHostInput,
       callOptions: PmHostCallOptions,

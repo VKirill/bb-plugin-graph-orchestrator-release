@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { type HandoffPipelineRecord, type HandoffRouteKind, type HandoffSetAside, type HandoffWorkType, hasEnded } from "@/src/contracts/handoff-schemas";
 import type { GitDeliverySettings } from "@/src/contracts/pm-schemas";
+import type { SectionOrProject } from "@/src/contracts/section-schemas";
 import {
   BASELINE_COPY_SUFFIX,
   READING_COPY_SUFFIX,
@@ -24,7 +25,8 @@ const RESTORE_TIMEOUT_MS = 120000;
 
 export interface PrepareRunWorkspaceInput {
   runId: string;
-  projectId: string;
+  /** Whose settings say how the run works and how it is delivered. */
+  section: SectionOrProject;
   routeKind: HandoffRouteKind;
   workType?: HandoffWorkType;
   title: string;
@@ -35,6 +37,17 @@ export interface PrepareRunWorkspaceInput {
   startRef?: string | undefined;
   /** Files the task cards name; the run is refused when the starting point does not have them. */
   expectedPaths?: readonly string[] | undefined;
+  /** Set for a run of a big plan. It starts from the branch of the plan and always has a copy of its own. */
+  ofPlan?: PlaceInPlan | undefined;
+}
+
+export interface PlaceInPlan {
+  branch: string;
+  /** The last run: with it the branch of the plan is finished. */
+  isWhole: boolean;
+  /** Where the plan began. */
+  baseBranch: string;
+  startCommit: string;
 }
 
 export type PreparedRunWorkspace =
@@ -63,9 +76,9 @@ export interface ReleaseFinishedRunWorkspacesResult {
 export interface RunWorkspaceServiceDeps {
   coreBridgeService: Pick<CoreBridgeService, "connectWorkingCopy" | "disconnectWorkingCopy">;
   hostCaller: Pick<ExecutionHostCaller, "inspectRunSource" | "createRunWorkspace" | "removeRunWorkspace" | "restoreReviewedFiles" | "runZeroLeakWorker" | "takeOutTaskFiles" | "writeRunPlan" | "openReadingCopy">;
-  getGitDeliverySettings: (projectId: string) => Promise<GitDeliverySettings> | GitDeliverySettings;
-  /** The main branch the owner named for this project, when the project has settings of its own. */
-  baseBranchOfProject?: (projectId: string) => Promise<string | null>;
+  getGitDeliverySettings: (section: SectionOrProject) => Promise<GitDeliverySettings> | GitDeliverySettings;
+  /** The main branch the owner named for this section, when it has settings of its own. */
+  baseBranchOfProject?: (section: SectionOrProject) => Promise<string | null>;
   listRunsWithCopy: (projectId?: string) => HandoffPipelineRecord[];
   markRunWorkspaceRemoved: (pipelineId: string) => void;
   storeReadingCopy: (pipelineId: string, copy: ReadingCopy | null) => void;
@@ -76,6 +89,8 @@ export interface RunWorkspaceServiceDeps {
 export type ReadingCopy = NonNullable<RunWorkspace["readingCopy"]>;
 
 export interface StartingCode {
+  /** The commit it is. The last run of a plan answers for all parts, so for it that is the code before the plan. */
+  commit: string | null;
   run: Stage0StartingCodeRunner;
   close(): Promise<void>;
 }
@@ -164,23 +179,30 @@ export function createRunWorkspaceService(deps: RunWorkspaceServiceDeps): RunWor
 
   async function prepare(input: PrepareRunWorkspaceInput): Promise<PreparedRunWorkspace> {
     const { sourcePath, hostId } = input;
-    const policy = await deps.getGitDeliverySettings(input.projectId);
-    const ofProject = await deps.baseBranchOfProject?.(input.projectId) ?? null;
-    const askedBranches = [...new Set([ofProject, policy.baseBranch, input.startRef ?? null].filter((branch) => branch !== null))];
+    const policy = await deps.getGitDeliverySettings(input.section);
+    const ofProject = await deps.baseBranchOfProject?.(input.section) ?? null;
+    const askedBranches = [...new Set([ofProject, policy.baseBranch, input.startRef ?? null, input.ofPlan?.baseBranch ?? null].filter((branch) => branch !== null))];
     /** What was settled at the start is written down for every run, also where nothing could be found out about branches. */
-    const unseen = { settings: policy, isBaseNamed: policy.baseBranch !== UNSET_BASE_BRANCH, defaultBranch: null };
+    const unseen = { settings: policy, isBaseNamed: policy.baseBranch !== UNSET_BASE_BRANCH, defaultBranch: null, ofPlan: null, planBeganAt: null };
     const deliveryFrom = (found: InspectRunSourceHostOutput): { delivery: NonNullable<RunWorkspace["delivery"]> } | { problem: string } => {
       const exists = (branch: string): boolean => found.existingBranches.includes(branch);
       const base = chooseBaseBranch({
         ofProject, common: policy.baseBranch, defaultBranch: found.defaultBranch, exists,
-        // The run begins at the branch it was told, whatever is open in the folder.
-        startBranch: input.startRef !== undefined && exists(input.startRef) ? input.startRef : found.branch,
+        // The run begins at the branch it was told, whatever is open in the folder. The branch of a plan is never a main one.
+        startBranch: input.ofPlan?.baseBranch ?? (input.startRef !== undefined && exists(input.startRef) ? input.startRef : found.branch),
       });
-      return "problem" in base ? base : { delivery: {
-        settings: { ...policy, baseBranch: base.branch }, isBaseNamed: base.isNamed, defaultBranch: found.defaultBranch,
+      if ("problem" in base) return base;
+      const delivery = { settings: { ...policy, baseBranch: base.branch }, isBaseNamed: base.isNamed, defaultBranch: found.defaultBranch, planBeganAt: null };
+      if (input.ofPlan === undefined) return { delivery: { ...delivery, ofPlan: null } };
+      // The next part builds on what is in the branch, so work that no commit holds would be missing there.
+      if (input.ofPlan.isWhole) return { delivery: { ...delivery, ofPlan: "whole", planBeganAt: { branch: input.ofPlan.baseBranch, commit: input.ofPlan.startCommit }, settings: { ...delivery.settings, autoCommit: true } } };
+      return { delivery: {
+        ...delivery, isBaseNamed: true, ofPlan: "part",
+        // Its work lies in the branch of the plan then. Twenty folders and branches of parts would tell nobody anything.
+        settings: { ...policy, autoCommit: true, deliveryTarget: "merge-to-main-and-push", baseBranch: input.ofPlan.branch, autoCleanupWorktree: true, deleteBranchAfterMerge: true },
       } };
     };
-    if (!shouldIsolateWorktree(input.routeKind, input.workType, policy)) {
+    if (input.ofPlan === undefined && !shouldIsolateWorktree(input.routeKind, input.workType, policy)) {
       const reason = policy.worktreeIsolation === "managed-worktree"
         ? "runs of this kind do not change code" : "own working copies are switched off in the settings";
       const found = sourcePath === null || hostId === null || endsInText(input.routeKind, input.workType) ? null
@@ -265,7 +287,7 @@ export function createRunWorkspaceService(deps: RunWorkspaceServiceDeps): RunWor
     }
     const connected = await twice(
       () => deps.coreBridgeService.connectWorkingCopy({
-        projectId: input.projectId,
+        projectId: input.section.projectId,
         hostId,
         path: copy.workspacePath!,
         name: "go-" + sanitizeGitBranchSegment(input.title).slice(0, 24),
@@ -306,17 +328,18 @@ export function createRunWorkspaceService(deps: RunWorkspaceServiceDeps): RunWor
     const hostId = pipeline.hostId;
     const id = "run-" + createHash("sha256").update(pipeline.runId).digest("hex").slice(0, 12) + BASELINE_COPY_SUFFIX;
     let opened: Promise<CreateRunWorkspaceHostOutput | null> | null = null;
+    const commit = workspace?.mode === "own" ? workspace.delivery?.planBeganAt?.commit ?? workspace.baseCommit ?? null : null;
     async function open(): Promise<CreateRunWorkspaceHostOutput | null> {
       const sourcePath = workspace?.sourcePath ?? null;
-      const baseCommit = workspace?.baseCommit ?? null;
-      if (workspace?.mode !== "own" || hostId === null || sourcePath === null || baseCommit === null) return null;
+      if (hostId === null || sourcePath === null || commit === null) return null;
       const copy = await deps.hostCaller.createRunWorkspace({
-        sourcePath, slug: id, branchName: "graph-orchestrator/" + id, startRef: baseCommit, uncommittedChanges: "leave",
+        sourcePath, slug: id, branchName: "graph-orchestrator/" + id, startRef: commit, uncommittedChanges: "leave",
       }, { hostId, timeoutMs: CREATE_TIMEOUT_MS });
       if (!copy.ok) logger.warn("openStartingCode", "No copy of the starting code", { runId: pipeline.runId, error: copy.error });
       return copy.ok ? copy : null;
     }
     return {
+      commit,
       async run(command) {
         opened ??= open().catch(() => null);
         const copy = await opened;

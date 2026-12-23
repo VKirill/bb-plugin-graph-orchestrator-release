@@ -54,6 +54,9 @@ export const REPEATED_AFTER_A_STOP: ReadonlySet<HandoffStage> = new Set([
 
 export const MISSING_STATUS_BLOCKER = "missing_structured_handoff_status";
 
+/** Asked of the owner when the settings say that green work waits for a yes. Stored with the run; the screens have their own words for it. */
+export const GREEN_APPROVAL_NEED = "Owner approval is required because green auto-advance is disabled for this installation.";
+
 /** A text that was written and read, with remarks no revision got rid of. An editor that said nothing left none. */
 export function textHasOnlyRemarksLeft(
   pipeline: { stage: HandoffStage; humanStopReason?: HandoffPipelineRecord["humanStopReason"] },

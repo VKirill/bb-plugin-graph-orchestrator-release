@@ -150,7 +150,8 @@ const RULES_DRAFT_STEP = [
 const RULES_PARTS = RULES_SECTIONS.map((section) => section.slice(0, section.indexOf(":"))).join(", ");
 
 /** What the agent that sets a project up is told about AGENTS.md. The setup never writes the file itself. */
-export function describeAgentsFile(rules: InspectProjectRulesHostOutput | null): PmAgentsFileState {
+/** `above` is the top of the repository when the file lies there and not in the folder that is being set up. */
+export function describeAgentsFile(rules: InspectProjectRulesHostOutput | null, above: string | null = null): PmAgentsFileState {
   const { lineCount, overLimit, goneButNamed, newFolders } = rules ??
     { lineCount: 0, overLimit: false, goneButNamed: [], newFolders: [] };
   const facts = { lineCount, overLimit, goneButNamed: goneButNamed.slice(0, 20), newFolders: newFolders.slice(0, 20) };
@@ -167,6 +168,7 @@ export function describeAgentsFile(rules: InspectProjectRulesHostOutput | null):
   return {
     state: "present", ...facts,
     nextStep: [
+      ...(above === null ? [] : [`It lies in ${above} and holds here too, so write no second one.`]),
       "AGENTS.md belongs to the owner: do not rewrite it and do not add a section about this plugin.",
       ...found,
       `When one of these parts is missing and nothing else in the file does its work, offer it: ${RULES_PARTS}.`,

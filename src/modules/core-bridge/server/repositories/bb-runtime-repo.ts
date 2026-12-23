@@ -19,6 +19,7 @@ import {
   type RoleSpawnResult,
 } from "../../models/session-policy";
 import { createLogger, type StructuredLogger } from "../../../../shared/logger";
+import { comparableFolder } from "../../../../shared/sections";
 
 /**
  * Append-only SQLite migration for the keyed-thread registry.
@@ -71,6 +72,7 @@ export interface ResolveComposerConfigContext {
   projectId?: string | null;
   environmentId?: string | null;
   workspacePath?: string | null;
+  hostId?: string | null;
 }
 
 /** A tool of this plugin, with the parameters one chat may use when they are fewer than the tool takes. */
@@ -127,6 +129,8 @@ export interface SendSystemNoticeParams {
   title: string;
   body: string;
   level?: "info" | "warn" | "error";
+  /** The one line the owner reads in the chat. Title and body are written for the agent. */
+  shown?: string | undefined;
 }
 
 export interface SendSystemNoticeResult {
@@ -220,6 +224,19 @@ export interface ResolvedEnvironmentWorkspace {
   projectId: string | null;
   workspacePath: string | null;
   hostId: string | null;
+}
+
+export interface ListSectionsParams {
+  projectId: string;
+  signal?: AbortSignal;
+}
+
+/** A folder of a project that BB shows under a name of its own. */
+export interface SectionOfBb {
+  /** With the names around it: "Сайты / Торты". */
+  name: string;
+  hostId: string;
+  folder: string;
 }
 
 export interface ResolveProjectWorkspaceParams {
@@ -318,6 +335,7 @@ export interface BbRuntimeRepo {
   registerDisposeHook(fn: () => void | Promise<void>): void;
   kvGet<T>(key: string): Promise<T | undefined>;
   kvSet<T>(key: string, value: T): Promise<void>;
+  kvListKeys(prefix: string): Promise<string[]>;
   kvDelete(key: string): Promise<void>;
   kvList(prefix?: string): Promise<string[]>;
   publishRealtime(channel: string, payload: unknown): void;
@@ -331,6 +349,8 @@ export interface BbRuntimeRepo {
   resolveProjectWorkspace(params: ResolveProjectWorkspaceParams): Promise<ResolvedProjectWorkspace>;
   /** Where a project lives, and null as soon as that is not certain: a project may have many folders on many machines. */
   locateProjectFolder(params: LocateProjectFolderParams): Promise<ResolvedProjectWorkspace | null>;
+  /** Empty where BB has no sections. */
+  listSections(params: ListSectionsParams): Promise<SectionOfBb[]>;
   connectWorkingCopy(params: ConnectWorkingCopyParams): Promise<ConnectWorkingCopyResult>;
   disconnectWorkingCopy(params: DisconnectWorkingCopyParams): Promise<DisconnectWorkingCopyResult>;
   updateThreadPluginMetadata(params: UpdateThreadPluginMetadataParams): Promise<boolean>;
@@ -678,6 +698,11 @@ export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOpti
       return { id, path };
     };
 
+    const extractConfigureHostId = (ctx: unknown): string | null => {
+      const id = asRecord(asRecord(ctx)?.["host"])?.["id"];
+      return typeof id === "string" && id.trim() !== "" ? id.trim() : null;
+    };
+
     const extractConfigureMetadataComposerPrefs = (ctx: unknown): unknown => {
       const rec = asRecord(ctx);
       const thread = asRecord(rec?.["thread"]);
@@ -717,6 +742,7 @@ export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOpti
               projectId,
               environmentId: env.id,
               workspacePath: env.path,
+              hostId: extractConfigureHostId(ctx),
             });
             if (composerCfg !== null) {
               return composerCfg.instructions !== undefined
@@ -1261,7 +1287,7 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
       return null;
     }
   }
-  async function sendSystemNotice(params: SendSystemNoticeParams): Promise<SendSystemNoticeResult> {
+  async function sendSystemNotice({ shown = "Оркестратор передал агенту сообщение.", ...params }: SendSystemNoticeParams): Promise<SendSystemNoticeResult> {
     const threads = readThreadsArea(bb);
     if (threads === undefined) {
       return { delivered: false, via: "stock-send-unavailable" };
@@ -1281,6 +1307,8 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     }
     const text = "[Graph Orchestrator Notice · " + params.title + "] " + params.body;
     const attempts: unknown[][] = [
+      // Over the hours of a big plan the owner's chat filled with English instructions that looked like their own words.
+      [{ threadId: params.threadId, input: [{ type: "text", text: shown }, { type: "text", text, visibility: "agent-only" }], mode: "auto" }],
       [{ threadId: params.threadId, input: [{ type: "text", text }], mode: "auto" }],
       [params.threadId, { text }],
       [{ threadId: params.threadId, text }],
@@ -1424,6 +1452,10 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     }
     await requireKvStorage().set(key, value);
     logger.debug("kvSet", "KV value written", { settingKey: key, bytes });
+  }
+
+  async function kvListKeys(prefix: string): Promise<string[]> {
+    return requireKvStorage().list(prefix);
   }
 
   async function kvDelete(key: string): Promise<void> {
@@ -1802,74 +1834,84 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     }
   }
 
+  /** The sections of a project as the plugin that keeps them tells them. Null where BB has none or they cannot be read. */
+  async function readSections(projectId: string, signal: AbortSignal | undefined): Promise<Record<string, unknown>[] | null> {
+    const plugins = safeRead(() => bb.sdk)?.plugins;
+    if (plugins === undefined || typeof plugins.callRpc !== "function") return null;
+    try {
+      const output = await plugins.callRpc({
+        pluginId: "project-folders",
+        method: "sections_list",
+        input: { projectId },
+        outputSchema: z.object({ sections: z.array(z.record(z.string(), z.unknown())) }).passthrough(),
+        ...(signal === undefined ? {} : { signal }),
+      });
+      const sections = asRecord(output)?.["sections"];
+      return Array.isArray(sections) ? sections.map((item) => asRecord(item)).filter((item) => item !== undefined) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function listSections({ projectId, signal }: ListSectionsParams): Promise<SectionOfBb[]> {
+    const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+    const sections = await readSections(projectId, signal) ?? [];
+    const byId = new Map(sections.map((section) => [text(section["id"]), section]));
+    /** Two sections may have the same name in different places. */
+    const nameOf = (section: Record<string, unknown>, below: readonly unknown[] = []): string => {
+      const around = byId.get(text(section["parentId"]));
+      const own = text(section["name"]) || text(section["path"]);
+      return around === undefined || below.includes(around) ? own : nameOf(around, [...below, section]) + " / " + own;
+    };
+    return sections.flatMap((section) => {
+      const [hostId, folder] = [text(section["hostId"]), text(section["path"])];
+      return section["kind"] === "group" || hostId === "" || folder === "" ? [] : [{ name: nameOf(section), hostId, folder }];
+    });
+  }
+
   async function resolveSectionFromProjectFolders(params: {
     projectId: string;
     sectionFolderId: string;
     hostId?: string;
     signal?: AbortSignal;
   }): Promise<ResolvedProjectWorkspace | null> {
-    const sdk = safeRead(() => bb.sdk);
-    const plugins = sdk?.plugins;
-    if (plugins === undefined || typeof plugins.callRpc !== "function") {
+    const matched = (await readSections(params.projectId, params.signal))?.find((section) => section["id"] === params.sectionFolderId);
+    if (matched === undefined) {
       return null;
     }
-    try {
-      const sectionsListOutputSchema = z.object({
-        sections: z.array(z.record(z.string(), z.unknown())),
-      }).passthrough();
-      const output = await plugins.callRpc({
-        pluginId: "project-folders",
-        method: "sections_list",
-        input: { projectId: params.projectId },
-        outputSchema: sectionsListOutputSchema,
-        ...(params.signal === undefined ? {} : { signal: params.signal }),
-      });
-      const sections = asRecord(output)?.["sections"];
-      if (!Array.isArray(sections)) {
-        return null;
-      }
-      const matched = sections
+    const preferredHost = typeof params.hostId === "string" && params.hostId.trim() !== ""
+      ? params.hostId.trim()
+      : null;
+    const rawPaths = matched["paths"];
+    if (preferredHost !== null && Array.isArray(rawPaths)) {
+      const hostEntry = rawPaths
         .map((item) => asRecord(item))
-        .find((sec) => sec !== undefined && sec["id"] === params.sectionFolderId);
-      if (matched === undefined) {
-        return null;
+        .find((entry) =>
+          entry !== undefined &&
+          entry["hostId"] === preferredHost &&
+          typeof entry["path"] === "string" &&
+          entry["path"].trim() !== "",
+        );
+      if (hostEntry !== undefined) {
+        return {
+          projectId: params.projectId,
+          environmentId: null,
+          workspacePath: String(hostEntry["path"]).trim(),
+          hostId: preferredHost,
+        };
       }
-      const preferredHost = typeof params.hostId === "string" && params.hostId.trim() !== ""
-        ? params.hostId.trim()
-        : null;
-      const rawPaths = matched["paths"];
-      if (preferredHost !== null && Array.isArray(rawPaths)) {
-        const hostEntry = rawPaths
-          .map((item) => asRecord(item))
-          .find((entry) =>
-            entry !== undefined &&
-            entry["hostId"] === preferredHost &&
-            typeof entry["path"] === "string" &&
-            entry["path"].trim() !== "",
-          );
-        if (hostEntry !== undefined) {
-          return {
-            projectId: params.projectId,
-            environmentId: null,
-            workspacePath: String(hostEntry["path"]).trim(),
-            hostId: preferredHost,
-          };
-        }
-      }
-      const pathVal = typeof matched["path"] === "string" ? matched["path"].trim() : "";
-      const hostVal = typeof matched["hostId"] === "string" ? matched["hostId"].trim() : "";
-      if (pathVal === "" || hostVal === "" || (preferredHost !== null && hostVal !== preferredHost)) {
-        return null;
-      }
-      return {
-        projectId: params.projectId,
-        environmentId: null,
-        workspacePath: pathVal,
-        hostId: hostVal,
-      };
-    } catch {
+    }
+    const pathVal = typeof matched["path"] === "string" ? matched["path"].trim() : "";
+    const hostVal = typeof matched["hostId"] === "string" ? matched["hostId"].trim() : "";
+    if (pathVal === "" || hostVal === "" || (preferredHost !== null && hostVal !== preferredHost)) {
       return null;
     }
+    return {
+      projectId: params.projectId,
+      environmentId: null,
+      workspacePath: pathVal,
+      hostId: hostVal,
+    };
   }
 
   async function locateProjectFolder({ projectId, folder, hostId, environmentId: named = null }: LocateProjectFolderParams): Promise<ResolvedProjectWorkspace | null> {
@@ -1882,21 +1924,17 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
       rows.push(...found);
       isLast = found.length < ENVIRONMENTS_PER_PAGE;
     }
-    const comparable = (raw: string): string => {
-      const plain = raw.trim().replace(/\\/g, "/").replace(/\/+$/, "");
-      return /^[a-z]:/i.test(plain) ? plain.toLowerCase() : plain;
-    };
     const known = rows.flatMap((row) => {
       const { id, path, hostId: host, status, isWorktree, environmentProviderId, kind } = asRecord(row) ?? {};
       return typeof id === "string" && typeof path === "string" && typeof host === "string" && path.trim() !== "" && host.trim() !== "" &&
         (status === undefined || status === "ready") && (hostId === null || host.trim() === hostId) && (id === named ||
           (isWorktree !== true && environmentProviderId !== "git-worktree" && kind !== "git-worktree" && !isRunWorkspacePath(path)))
-        ? [{ environmentId: id, workspacePath: path.trim(), hostId: host.trim(), key: comparable(path) }] : [];
+        ? [{ environmentId: id, workspacePath: path.trim(), hostId: host.trim(), key: comparableFolder(path) }] : [];
     });
     const chosen = known.find(({ environmentId }) => environmentId === named);
     if (chosen !== undefined) return { projectId, environmentId: chosen.environmentId, workspacePath: chosen.workspacePath, hostId: chosen.hostId };
     if (named !== null) return null;
-    const wanted = folder === null ? null : comparable(folder);
+    const wanted = folder === null ? null : comparableFolder(folder);
     const holding = wanted === null ? known : known.filter(({ key }) => wanted === key || wanted.startsWith(key + "/"));
     // The closest one says most: a home folder holds everything on every machine.
     const closest = wanted === null ? holding : holding.filter(({ key }) => key.length === Math.max(...holding.map((entry) => entry.key.length)));
@@ -2251,6 +2289,7 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     registerDisposeHook,
     kvGet,
     kvSet,
+    kvListKeys,
     kvDelete,
     kvList,
     publishRealtime,
@@ -2260,6 +2299,7 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     resolveEnvironmentWorkspace,
     resolveProjectWorkspace,
     locateProjectFolder,
+    listSections,
     connectWorkingCopy,
     disconnectWorkingCopy,
     updateThreadPluginMetadata,

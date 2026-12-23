@@ -14,6 +14,7 @@ import type { RpcContract } from "@/src/contracts/rpc";
 import { extractVkCaller, requireOperator } from "@/src/modules/core-bridge";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import type { ModelChoiceService } from "../services/model-choice-service";
 import type { PmRoomService } from "../services/pm-room-service";
 import type { SettingsService } from "../services/settings-service";
 
@@ -26,11 +27,14 @@ type ExistingPmRpcHandlers = Pick<
   | "pmSaveDiscoveryDraft"
   | "pmRequestAbcChoice"
   | "pmApproveDiscoveryBrief"
+  | "pmListConnectedSections"
   | "pmListDiscoveryBriefs"
   | "pmGetComposerPrefs"
   | "pmSetComposerPrefs"
   | "settingsGet"
   | "settingsUpdate"
+  | "pmPutSetupStepAside"
+  | "modelsInUse"
   | "projectSettingsGet"
   | "projectSettingsUpdate"
 >;
@@ -55,6 +59,7 @@ export type PmRpcHandlers = ExistingPmRpcHandlers & PmOnboardingRpcHandlers;
 export interface PmRpcHandlerOptions {
   pmRoomService: PmRoomService;
   settingsService: SettingsService;
+  modelChoiceService: ModelChoiceService;
   coreBridgeService: CoreBridgeService;
   logger?: StructuredLogger;
   includeOnboardingHandlers?: boolean;
@@ -72,6 +77,7 @@ export function createPmRpcHandlers(options: PmRpcHandlerOptions): PmRpcHandlers
   const logger = options.logger ?? createLogger("PmRpcHandlers");
   const pmRoomService = options.pmRoomService;
   const settingsService = options.settingsService;
+  const modelChoiceService = options.modelChoiceService;
   const coreBridgeService = options.coreBridgeService;
 
   const handlers: PmRpcHandlers = {
@@ -247,6 +253,10 @@ export function createPmRpcHandlers(options: PmRpcHandlerOptions): PmRpcHandlers
       }
     },
 
+    async pmListConnectedSections({ projectId }, ctx) {
+      return pmRoomService.listConnectedSections({ projectId, signal: operationSignal(ctx) });
+    },
+
     pmListDiscoveryBriefs(input, ctx) {
       const caller = extractVkCaller(ctx);
       const endOp = coreBridgeService.beginOperation("rpc:pm:pmListDiscoveryBriefs");
@@ -325,8 +335,21 @@ export function createPmRpcHandlers(options: PmRpcHandlerOptions): PmRpcHandlers
       }
     },
 
-    async projectSettingsGet({ projectId }) {
-      return { ...await settingsService.getProjectSettings(projectId), settings: await settingsService.getSettings(projectId) };
+    async pmPutSetupStepAside(input, ctx) {
+      requireOperator(ctx);
+      return pmRoomService.putSetupStepAside({ ...input, signal: operationSignal(ctx) });
+    },
+
+    async modelsInUse({ hostId, roleModels }) {
+      return modelChoiceService.fillOpenRoles(roleModels, hostId);
+    },
+
+    async projectSettingsGet(input, ctx) {
+      const section = await pmRoomService.findSection({ ...input, signal: operationSignal(ctx) });
+      return {
+        ...await settingsService.getProjectSettings(section), settings: await settingsService.getSettings(section),
+        section: section.folder === null ? null : section,
+      };
     },
 
     async projectSettingsUpdate(input) {
@@ -352,7 +375,7 @@ export function createPmRpcHandlers(options: PmRpcHandlerOptions): PmRpcHandlers
   };
 
   if (options.includeOnboardingHandlers !== true) {
-    for (const methodName of ["pmGetProjectPassport", "pmOnboardProject", "pmSaveIdeaOrMilestone"] as const) {
+    for (const methodName of ["pmGetProjectPassport", "pmOnboardProject", "pmPutSetupStepAside", "pmSaveIdeaOrMilestone"] as const) {
       const descriptor = Object.getOwnPropertyDescriptor(handlers, methodName);
       if (descriptor !== undefined) {
         Object.defineProperty(handlers, methodName, { ...descriptor, enumerable: false });

@@ -1,3 +1,4 @@
+import { listConnectedSectionsInputSchema, listConnectedSectionsOutputSchema } from "./section-schemas";
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { routeKindSchema, vkCapabilitiesSchema, type RouteKind, type VkCapabilities } from "./common-schemas";
@@ -35,6 +36,7 @@ import {
   handoffListPipelinesOutputSchema,
   handoffPauseOrResumeInputSchema,
   handoffPauseOrResumeOutputSchema,
+  handoffReleaseInputSchema,
   handoffSidebarThreadStatusesInputSchema,
   handoffSidebarThreadStatusesOutputSchema,
   handoffStartPipelineInputSchema,
@@ -80,6 +82,8 @@ import {
   pmListDiscoveryBriefsOutputSchema,
   pmOnboardProjectInputSchema,
   pmOnboardProjectOutputSchema,
+  pmPutSetupStepAsideInputSchema,
+  pmPutSetupStepAsideOutputSchema,
   pmRequestAbcChoiceInputSchema,
   pmRequestAbcChoiceOutputSchema,
   pmSaveDiscoveryDraftInputSchema,
@@ -88,6 +92,8 @@ import {
   pmSaveIdeaOrMilestoneOutputSchema,
   pmSetComposerPrefsInputSchema,
   pmSetComposerPrefsOutputSchema,
+  modelsInUseInputSchema,
+  modelsInUseOutputSchema,
   projectSettingsGetInputSchema,
   projectSettingsOutputSchema,
   projectSettingsUpdateInputSchema,
@@ -96,6 +102,10 @@ import {
   settingsUpdateInputSchema,
   settingsUpdateOutputSchema,
 } from "./pm-schemas";
+
+import {
+  bigPlanAnswerSchema, bigPlanGetInputSchema, bigPlanGetOutputSchema, bigPlanListInputSchema, bigPlanListOutputSchema, bigPlanScreenChangeInputSchema,
+} from "./big-plan-schemas";
 
 export { routeKindSchema, vkCapabilitiesSchema, type RouteKind, type VkCapabilities };
 
@@ -135,10 +145,21 @@ export const handoffRpcEndpoints = {
     input: handoffPauseOrResumeInputSchema,
     output: handoffPauseOrResumeOutputSchema,
   },
+  handoffRelease: {
+    input: handoffReleaseInputSchema,
+    output: handoffPauseOrResumeOutputSchema,
+  },
   handoffSidebarThreadStatuses: {
     input: handoffSidebarThreadStatusesInputSchema,
     output: handoffSidebarThreadStatusesOutputSchema,
   },
+} as const;
+
+/** An agent starts a plan with its tool. The screens show it and offer what the owner may do with it. */
+export const bigPlanRpcEndpoints = {
+  bigPlanList: { input: bigPlanListInputSchema, output: bigPlanListOutputSchema },
+  bigPlanGet: { input: bigPlanGetInputSchema, output: bigPlanGetOutputSchema },
+  bigPlanChange: { input: bigPlanScreenChangeInputSchema, output: bigPlanAnswerSchema },
 } as const;
 
 export const distillerRpcEndpoints = {
@@ -212,6 +233,10 @@ const memoryAndPmRpcEndpoints = {
     input: pmApproveDiscoveryBriefInputSchema,
     output: pmApproveDiscoveryBriefOutputSchema,
   },
+  pmListConnectedSections: {
+    input: listConnectedSectionsInputSchema,
+    output: listConnectedSectionsOutputSchema,
+  },
   pmListDiscoveryBriefs: {
     input: pmListDiscoveryBriefsInputSchema.optional(),
     output: pmListDiscoveryBriefsOutputSchema,
@@ -232,6 +257,10 @@ const memoryAndPmRpcEndpoints = {
     input: pmOnboardProjectInputSchema,
     output: pmOnboardProjectOutputSchema,
   },
+  pmPutSetupStepAside: {
+    input: pmPutSetupStepAsideInputSchema,
+    output: pmPutSetupStepAsideOutputSchema,
+  },
   pmSaveIdeaOrMilestone: {
     input: pmSaveIdeaOrMilestoneInputSchema,
     output: pmSaveIdeaOrMilestoneOutputSchema,
@@ -243,6 +272,10 @@ const memoryAndPmRpcEndpoints = {
   settingsUpdate: {
     input: settingsUpdateInputSchema,
     output: settingsUpdateOutputSchema,
+  },
+  modelsInUse: {
+    input: modelsInUseInputSchema,
+    output: modelsInUseOutputSchema,
   },
   projectSettingsGet: {
     input: projectSettingsGetInputSchema,
@@ -320,6 +353,7 @@ export const rpcContract = defineRpcContract({
   ...statusRpcEndpoints,
   ...memoryAndPmRpcEndpoints,
   ...handoffRpcEndpoints,
+  ...bigPlanRpcEndpoints,
   ...distillerRpcEndpoints,
   ...playbookDreamerRpcEndpoints,
   ...nightReviewerRpcEndpoints,

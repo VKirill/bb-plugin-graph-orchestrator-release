@@ -4,7 +4,7 @@ import { DEFAULT_ORCHESTRATOR_SETTINGS, createPmRoomService, type PmRoomServiceO
 
 const PROJECT_ID = "proj-stale";
 const SHARED_PATH = "src/checkout/cart.ts";
-const brief = (briefId: string, extra: object = {}) => ({ briefId, handoffRunId: "run-" + briefId, targetPaths: [SHARED_PATH], ...extra });
+const brief = (briefId: string, extra: object = {}) => ({ briefId, handoffRunId: "run-" + briefId, targetPaths: [SHARED_PATH], workspaceRoot: "/workspace", ...extra });
 
 /** Looks at SHARED_PATH while these proposals, runs and lines of IN-FLIGHT.md exist. */
 async function collisions(params: { briefs?: object[]; atWork?: string[]; started?: string[]; markdownRunIds?: string[] }) {
@@ -16,12 +16,12 @@ async function collisions(params: { briefs?: object[]; atWork?: string[]; starte
   const service = createPmRoomService({
     isAutonomousRun: (runId: string) => (params.started ?? []).includes(runId),
     listLiveRunFiles: () => (params.atWork ?? []).map((runId) => ({ runId, nodeId: "K1", ownsPaths: [SHARED_PATH] })),
-    settingsService: { getSettings: async () => DEFAULT_ORCHESTRATOR_SETTINGS },
+    settingsService: { getSettings: async () => DEFAULT_ORCHESTRATOR_SETTINGS, getCommonSettings: async () => DEFAULT_ORCHESTRATOR_SETTINGS },
     coreBridgeService: { getEnvCatalogSecret: async () => null },
     codeIntelRepo: { probeCodeIntel: async () => ({ repowiseAvailable: false, gitnexusAvailable: false }) },
     callHost: {
       inspectRepoGrounding: async () => ({
-        canonicalWorkspaceRoot: "/workspace", hasSourceFiles: true, hasPackageOrBuildManifest: true, productMapMarkdown: null, architectureMarkdown: null,
+        canonicalWorkspaceRoot: "/workspace", section: { folder: "/workspace", top: null }, above: null, roadmapMarkdown: null, aiFactoryRoadmapMarkdown: null, ideasMarkdown: null, aiFactoryDescriptionMarkdown: null, aiFactoryArchitectureMarkdown: null, aiFactoryConfig: null, hasSourceFiles: true, hasPackageOrBuildManifest: true, productMapMarkdown: null, architectureMarkdown: null,
         inFlightMarkdown, adrFiles: [], detectedStacks: [], entryPoints: [], astGrepAvailable: false, inspectedFileCount: 1,
       }),
     },
@@ -46,5 +46,7 @@ describe("a warning that somebody works on the same files", () => {
     expect(await collisions({ markdownRunIds: ["run-old"] })).toEqual([]);
     expect(await collisions({ briefs: [brief("open", { handoffRunId: null }), brief("given-up")] })).toEqual([]);
     expect(await collisions({ briefs: [brief("a", { startPending: true })], started: ["run-a"] })).toEqual([]);
+    // The file of another repository of the same project only has the same name.
+    expect(await collisions({ briefs: [brief("a", { startPending: true, workspaceRoot: "/another" })] })).toEqual([]);
   });
 });

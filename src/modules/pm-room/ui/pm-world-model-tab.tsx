@@ -1,12 +1,12 @@
 import { useCallback } from "react";
 import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "@/src/contracts/rpc";
-import { BriefApprovalCard, useBriefApprovals } from "./brief-approval";
+import { BriefApprovalCard, placeOfProposals, useBriefApprovals } from "./brief-approval";
 import { keyOfTarget, type ScreenTarget } from "./composer-target";
 import { useOptionalNavigate } from "./optional-bb";
 import { usePlanItem } from "./plan-item";
-import { ProjectChoice, useChosenProject } from "./project-choice";
-import { ProjectFacts, SeveralProjects } from "./project-facts";
+import { ProjectChoice, SectionChoice, useChosenProject, useChosenSection } from "./project-choice";
+import { ProjectFacts, SetupSteps, SeveralProjects } from "./project-facts";
 import { CONNECTION_WORDS, type ProjectPassport, setupOf, useProjectPassport } from "./project-passport";
 import { PROJECT_ALIGN_PROMPT } from "./project-setup-prompts";
 import { plural } from "./run-words";
@@ -108,7 +108,8 @@ export function PmWorldModelTab(): React.JSX.Element {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useOptionalNavigate();
   const project = useChosenProject();
-  const { target } = project;
+  const section = useChosenSection(project.target);
+  const { target } = section;
   const targetKey = keyOfTarget(target);
   const passportReading = useProjectPassport(target);
   const { data: passport, connection } = passportReading;
@@ -126,7 +127,7 @@ export function PmWorldModelTab(): React.JSX.Element {
     // An approved proposal leaves the list once its run is there.
     if (isBriefPayload(payload) || (waitsForRun && isRunPayload(payload))) void refreshBriefs();
   }, [refreshBriefs, waitsForRun]));
-  const approvals = useBriefApprovals({ targetKey: targetKey ?? "every project", place: passport, parentThreadId: null, refresh: refreshBriefs });
+  const approvals = useBriefApprovals({ targetKey: targetKey ?? "every project", place: placeOfProposals(target?.projectId ?? null, passport), parentThreadId: null, refresh: refreshBriefs });
 
   const setup = setupOf(connection);
 
@@ -136,6 +137,7 @@ export function PmWorldModelTab(): React.JSX.Element {
         <h2 className="go-card-title">Проект и предложения</h2>
         <p className="go-muted">Здесь видно, что оркестратор знает о проекте, и здесь вы одобряете его предложения.</p>
         <ProjectChoice project={project} everyProject="Все проекты" />
+        <SectionChoice section={section} passport={passport} />
       </header>
 
       {approvals.action.notice === "" ? null : <p className="go-save-notice" role="status">{approvals.action.notice}</p>}
@@ -160,6 +162,12 @@ export function PmWorldModelTab(): React.JSX.Element {
           </p>
         ) : null}
         {connection === "several-projects" && passport !== null ? <SeveralProjects names={passport.projectsInside} /> : null}
+        {passport === null || connection !== "connected" ? null : (
+          <SetupSteps
+            passport={passport} refresh={passportReading.refresh} buttonClass="go-btn go-btn-small"
+            onAsk={navigate === null ? null : (prompt) => openChatWith(navigate, passport, prompt)}
+          />
+        )}
         {target === null || passport?.connected !== true || connection === "several-projects" ? null : (
           <ProjectFacts
             passport={passport}
@@ -200,7 +208,7 @@ export function PmWorldModelTab(): React.JSX.Element {
         {briefsReading.data !== null && briefs.length === 0 ? <p className="go-empty">Сейчас одобрять нечего.</p> : null}
         {briefs.map((brief) => (
           <BriefApprovalCard
-            key={brief.briefId} brief={brief} approvals={approvals} canOnlyApprove namesProject={target === null}
+            key={brief.briefId} brief={brief} approvals={approvals} canOnlyApprove
             buttonClass="go-btn" mainButtonClass="go-btn go-btn-primary"
           />
         ))}

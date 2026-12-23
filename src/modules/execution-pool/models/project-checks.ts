@@ -467,9 +467,9 @@ export function checksOfARun(start: DeclaredChecks, now: DeclaredChecks): Pick<D
 }
 
 /** The same list as the setup shows it. */
-export function readinessOf({ isUnderGit, hasCommits, checks, notChecked, problem }: InspectProjectChecksHostOutput): ProjectReadiness {
+export function readinessOf({ isUnderGit, hasCommits, isMainBranchOnServer, checks, notChecked, problem }: InspectProjectChecksHostOutput): ProjectReadiness {
   return {
-    isUnderGit, hasCommits,
+    isUnderGit, hasCommits, isMainBranchOnServer: isMainBranchOnServer === true,
     checks: checks.map(({ name, kind, folder, command, source }) => ({ name, kind, folder, command, source })),
     notChecked: [...(problem === null ? [] : ["no check can run: " + problem]), ...notChecked.map(({ id, reason }) => id + ": " + reason)],
   };

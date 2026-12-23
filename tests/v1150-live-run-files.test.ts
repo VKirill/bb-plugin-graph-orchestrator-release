@@ -62,7 +62,7 @@ describe("liveRunFiles", () => {
 });
 
 const INSPECTION = {
-  canonicalWorkspaceRoot: "/workspace",
+  canonicalWorkspaceRoot: "/workspace", section: { folder: "/workspace", top: null }, above: null, aiFactoryRules: [], aiFactoryConfig: null,
   hasSourceFiles: true,
   hasPackageOrBuildManifest: true,
   detectedStacks: [],
@@ -100,7 +100,7 @@ describe("grounding and live handoff runs", () => {
   function service(extra: Partial<PmRoomServiceOptions>) {
     // Only the collaborators that groundProject reads are stubbed.
     return createPmRoomService({
-      settingsService: { getSettings: async () => DEFAULT_ORCHESTRATOR_SETTINGS },
+      settingsService: { getSettings: async () => DEFAULT_ORCHESTRATOR_SETTINGS, getCommonSettings: async () => DEFAULT_ORCHESTRATOR_SETTINGS },
       coreBridgeService: { getEnvCatalogSecret: async () => null },
       codeIntelRepo: { probeCodeIntel: async () => ({ repowiseAvailable: false, gitnexusAvailable: false }) },
       callHost: { inspectRepoGrounding: async () => INSPECTION },
@@ -112,13 +112,13 @@ describe("grounding and live handoff runs", () => {
   it("adds the files of the given live runs of the project", async () => {
     const asked: string[] = [];
     const report = await service({
-      listLiveRunFiles: (projectId) => {
-        asked.push(projectId);
+      listLiveRunFiles: ({ projectId, folder }) => {
+        asked.push(projectId, folder!);
         return [{ runId: "run-live", nodeId: "K1", ownsPaths: [SHARED_PATH] }];
       },
     }).groundProject(groundingInput("proj-live"));
 
-    expect(asked).toEqual(["proj-live"]);
+    expect(asked).toEqual(["proj-live", "/workspace"]);
     expect(report.inFlightCollisions).toEqual([{ runId: "run-live", nodeId: "K1", collidingPath: SHARED_PATH }]);
   });
 
@@ -138,14 +138,18 @@ describe("grounding and live handoff runs", () => {
       hosts: {
         ...host.bb.hosts,
         experimental_client: () => ({
-          call: async (method: string) => {
+          call: async (method: string, input: unknown) => {
+            if (method === "locateSections") return { sections: (input as { folders: string[] }).folders.map((folder) => ({ folder, top: null })) };
             if (method === "inspectRunSource") {
               return {
                 kind: "not-a-repository", repoRoot: null, branch: null, headCommit: null,
                 changedFiles: [], changedFileCount: 0, unfinishedOperation: null,
               };
             }
-            if (method === "inspectRepoGrounding") return INSPECTION;
+            if (method === "inspectRepoGrounding") {
+              const { workspaceRoot } = input as { workspaceRoot: string };
+              return { ...INSPECTION, canonicalWorkspaceRoot: workspaceRoot, section: { folder: workspaceRoot, top: null } };
+            }
             throw new Error("Unexpected host method: " + method);
           },
         }),
@@ -178,6 +182,9 @@ describe("grounding and live handoff runs", () => {
 
       const own = await callRpc<{ inFlightCollisions: unknown[] }>("pmGroundProject", groundingInput("proj_v1150"));
       expect(own.inFlightCollisions).toEqual([{ runId: "run_v1150_live", nodeId: "K1", collidingPath: SHARED_PATH }]);
+      // In another repository of the same project the file only has the same name.
+      const section = await callRpc<{ inFlightCollisions: unknown[] }>("pmGroundProject", { ...groundingInput("proj_v1150"), workspaceRoot: "/another" });
+      expect(section.inFlightCollisions).toEqual([]);
       const other = await callRpc<{ inFlightCollisions: unknown[] }>("pmGroundProject", groundingInput("proj_other"));
       expect(other.inFlightCollisions).toEqual([]);
     } finally {

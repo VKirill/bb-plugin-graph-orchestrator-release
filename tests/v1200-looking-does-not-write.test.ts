@@ -22,6 +22,7 @@ it("a look at an empty project writes nothing, so the goal of the real setup sta
       memoryHubService: { syncProjectWiki: async () => undefined } as never,
       callHost: createPmHostClientRepo(host.bb, { allowLocalHostFallback: true }),
       checkArchitecture: () => Promise.reject(new Error("nobody asked for the architecture")),
+      inspectCarefulPaths: () => Promise.reject(new Error("nobody named a careful path")),
     });
     const place = { projectId: "proj-invented", workspaceRoot: root, hostId: "local" };
     // As the button "Изучить проект заново" asked for it until v1.17.0.

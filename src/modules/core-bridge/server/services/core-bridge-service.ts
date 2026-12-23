@@ -17,7 +17,9 @@ import {
   type DisconnectWorkingCopyResult,
   type EnvCatalogKeyStatus,
   type InspectThreadCompletionParams,
+  type ListSectionsParams,
   type LocateProjectFolderParams,
+  type SectionOfBb,
   type ProbeEnvCatalogKeysParams,
   type RegisterIsolatedScheduleResult,
   type RegisterSessionPoliciesOptions,
@@ -87,6 +89,8 @@ export interface NotifyThreadParams {
   title: string;
   body: string;
   level?: "info" | "warn" | "error";
+  /** The one line the owner reads in the chat. Title and body are written for the agent. */
+  shown?: string | undefined;
 }
 
 export interface ScheduleIsolatedJobParams {
@@ -108,6 +112,7 @@ export interface CoreBridgeService {
   scheduleIsolatedJob(params: ScheduleIsolatedJobParams): RegisterIsolatedScheduleResult;
   kvGet<T>(key: string): Promise<T | undefined>;
   kvSet<T>(key: string, value: T): Promise<void>;
+  kvListKeys(prefix: string): Promise<string[]>;
   kvDelete(key: string): Promise<void>;
   kvList(prefix?: string): Promise<string[]>;
   publishRealtime(channel: string, payload: unknown): void;
@@ -120,6 +125,7 @@ export interface CoreBridgeService {
   resolveEnvironmentWorkspace(params: ResolveEnvironmentWorkspaceParams): Promise<ResolvedEnvironmentWorkspace>;
   resolveProjectWorkspace(params: ResolveProjectWorkspaceParams): Promise<ResolvedProjectWorkspace>;
   locateProjectFolder(params: LocateProjectFolderParams): Promise<ResolvedProjectWorkspace | null>;
+  listSections(params: ListSectionsParams): Promise<SectionOfBb[]>;
   connectWorkingCopy(params: ConnectWorkingCopyParams): Promise<ConnectWorkingCopyResult>;
   disconnectWorkingCopy(params: DisconnectWorkingCopyParams): Promise<DisconnectWorkingCopyResult>;
   updateThreadPluginMetadata(params: UpdateThreadPluginMetadataParams): Promise<boolean>;
@@ -319,6 +325,10 @@ export function createCoreBridgeService(
       return runTrackedOperation("kvGet", () => repo.kvGet<T>(key));
     },
 
+    kvListKeys(prefix: string): Promise<string[]> {
+      return runTrackedOperation("kvListKeys", () => repo.kvListKeys(prefix));
+    },
+
     kvSet<T>(key: string, value: T): Promise<void> {
       return runTrackedOperation("kvSet", () => repo.kvSet(key, value));
     },
@@ -358,6 +368,10 @@ export function createCoreBridgeService(
 
     resolveEnvironmentWorkspace(params: ResolveEnvironmentWorkspaceParams): Promise<ResolvedEnvironmentWorkspace> {
       return runTrackedOperation("resolveEnvironmentWorkspace", () => repo.resolveEnvironmentWorkspace(params));
+    },
+
+    listSections(params: ListSectionsParams): Promise<SectionOfBb[]> {
+      return runTrackedOperation("listSections", () => repo.listSections(params));
     },
 
     locateProjectFolder(params: LocateProjectFolderParams): Promise<ResolvedProjectWorkspace | null> {

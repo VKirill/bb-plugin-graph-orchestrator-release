@@ -59,6 +59,7 @@ function pmRoom(environments: Env[], threads: Record<string, { projectId: string
     ({ ok: true, reasonCode: null, canonicalWorkspaceRoot: input.workspaceRoot, writtenFiles: [] }));
   const make = (callHost: unknown) => createPmRoomService({
     checkArchitecture: () => Promise.reject(new Error("nobody asked for the architecture")),
+    inspectCarefulPaths: () => Promise.reject(new Error("nobody named a careful path")),
     pmSqliteRepo,
     settingsService: createSettingsService({ settingsKvRepo: createSettingsKvRepo({ coreBridgeService }), coreBridgeService }),
     codeIntelRepo: createCodeIntelRepo({ timeoutMs: 100 }),

@@ -164,10 +164,9 @@ function createHandoffIntegrationEnv(): HandoffIntegrationEnv {
     coreBridgeService,
     runStage0Check: async () => stage0Result,
     getSettings: () => ({
+      slopFreeZones: [],
       maxParallelWorkers: 3,
       autoEscalateFailures: 2,
-      maxFixRoundsBlockers: 2,
-      maxFixRoundsZeroBug: 4,
       allowGreenAutoAdvance: true,
     }),
     nowFn: () => currentNow,

@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { PmComposerControls } from "@/src/modules/pm-room/ui";
-import { announce, bb, callsOf, composerOf, later, passport, resetBb } from "./fixtures/app-sdk";
+import { announce, bb, bigPlan, callsOf, composerOf, later, passport, planPart, resetBb } from "./fixtures/app-sdk";
 
 vi.mock("@get-bb/plugin-sdk/app", async () => (await import("./fixtures/app-sdk")).appSdk);
 
@@ -101,6 +101,29 @@ describe("the project button", () => {
     expect(callsOf("pmGetProjectPassport")[0]).toEqual({ projectId: "P", threadId, environmentId: "env-" + threadId });
     await announce({ kind: "wiki-synced" });
     expect(callsOf("pmGetProjectPassport")).toHaveLength(2);
+  });
+});
+
+describe("a big plan of this project", () => {
+  const parts = [planPart("P1", { status: "done" }), planPart("P2", { status: "working" }), planPart("P3")];
+
+  it("stands in one line that follows it and opens the panel", async () => {
+    bb.answers["bigPlanList"] = [bigPlan({ parts })];
+    await open();
+    const line = await button("План: сделано 1 из 3");
+    expect(callsOf("bigPlanList")).toEqual([{ projectId: "P", isOpen: true }]);
+    bb.answers["bigPlanList"] = [bigPlan({ parts: parts.map((part) => ({ ...part, status: "done" })) })];
+    await announce({ type: "big-plan.updated", planId: "shop" });
+    expect(line.textContent).toBe("План: сделано 3 из 3");
+    fireEvent.click(line);
+    expect(bb.panel.openTab).toHaveBeenCalledWith({ tab: { id: "graph-orchestrator-panel", context: { kind: "thread" }, availability: "fixed" } });
+  });
+
+  it("is not mentioned when there is none, or only one of another section", async () => {
+    bb.answers["bigPlanList"] = [bigPlan({ parts, parentThreadId: "elsewhere", workspaceRoot: "/work/blog" })];
+    await open();
+    await button("Проверить настройку");
+    expect(screen.queryByText(/План: сделано/)).toBeNull();
   });
 });
 

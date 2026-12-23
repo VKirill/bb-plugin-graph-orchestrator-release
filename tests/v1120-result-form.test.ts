@@ -187,7 +187,7 @@ function setup() {
     },
     coreBridgeService: { notifyThread: vi.fn(async () => ({ delivered: true, via: "vk-system-notice" as const })), publishRealtime: vi.fn() },
     runStage0Check: vi.fn(async () => ({ ok: true, summary: "checked", blockers: [] })),
-    getSettings: () => ({ coderFixAttempts: 1, fixerEscalationAttempts: 1, parallelResearchEnabled: true }),
+    getSettings: () => ({ slopFreeZones: [], coderFixAttempts: 1, fixerEscalationAttempts: 1, parallelResearchEnabled: true }),
   });
   const idle = (thread: number, text: string) => driver.handleThreadIdle({ threadId: "thr-" + String(thread), lastAssistantText: text });
   const submit = (thread: number, value: unknown) => driver.submitStageResult("thr-" + String(thread), complete(repo, "thr-" + String(thread), value as StageResultInput));

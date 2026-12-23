@@ -12,13 +12,20 @@ vi.mock("@get-bb/plugin-sdk/app", async () => (await import("./fixtures/app-sdk"
 const IN_P = "\n\nПапка проекта: /work/P";
 const card = () => screen.findByRole("region", { name: "Что известно о проекте" });
 const READY = {
-  isUnderGit: true, hasCommits: true, notChecked: ["test in web: it starts a watcher and never ends"],
+  isUnderGit: true, hasCommits: true, isMainBranchOnServer: false, notChecked: ["test in web: it starts a watcher and never ends"],
   checks: [
     { name: "typecheck", kind: "typecheck" as const, folder: ".", command: "npm run typecheck", source: "package.json" },
     { name: "test", kind: "test" as const, folder: "web", command: "npm test", source: "web/package.json" },
     { name: "pytest", kind: "test" as const, folder: "api", command: "npm test", source: "api/package.json" },
   ],
 };
+
+function openSidePanel(): void {
+  bb.projectOfThread = { A: "P" };
+  bb.composer = composerOf("A", "P");
+  render(slot(ThreadRightSidebarPanel, { threadId: "A" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Проект" }));
+}
 
 async function askFor(name: string): Promise<void> {
   bb.answers["pmGetProjectPassport"] = passport("P", { structure: { name: "Slices", file: "A.md" } });
@@ -59,7 +66,7 @@ it.each([
 const SITES = Array.from({ length: 8 }, (_, index) => "site-" + String(index + 1));
 it.each([
   ["project page", () => { render(<PmWorldModelTab />); }],
-  ["side panel", () => { bb.projectOfThread = { A: "P" }; bb.composer = composerOf("A", "P"); render(slot(ThreadRightSidebarPanel, { threadId: "A" })); }],
+  ["side panel", openSidePanel],
   ["message field", () => { bb.composer = composerOf("shelf", "P"); render(<PmComposerControls />); fireEvent.click(document.querySelector(".go-composer-trigger")!); }],
 ])("in a folder above several projects the %s offers a section instead of the setup", async (_name, open) => {
   bb.answers["pmGetProjectPassport"] = passport("P", { onboarded: false, projectsInside: SITES });
@@ -70,7 +77,7 @@ it.each([
 });
 
 it.each([
-  ["side panel", () => { bb.projectOfThread = { A: "P" }; bb.composer = composerOf("A", "P"); render(slot(ThreadRightSidebarPanel, { threadId: "A" })); }],
+  ["side panel", openSidePanel],
   ["message field", () => { bb.composer = composerOf("one", "P"); render(<PmComposerControls />); fireEvent.click(document.querySelector(".go-composer-trigger")!); }],
 ])("the %s shows the folder before anything is pressed, and the text names it", async (_name, open) => {
   bb.answers["pmGetProjectPassport"] = passport("P", { onboarded: false });
@@ -113,8 +120,67 @@ it("shows the words the owner agreed to instead of the notes for agents", async 
   expect(textContent).not.toMatch(/Sell tickets|Never delete|Vertical Slices/);
 });
 
+it.each([["project page", () => { render(<PmWorldModelTab />); }], ["side panel", openSidePanel]])(
+  "the %s says when goal and rules are those of the program around the folder", async (_name, open) => {
+    bb.answers["pmGetProjectPassport"] = passport("P", { inheritedFrom: "/work", productSummary: "Sell tickets" });
+    open();
+    await screen.findByText(/Общие для всей программы, частью которой является эта папка/);
+    expect(document.body.textContent).toContain("Они записаны в папке /work.");
+    cleanup();
+    bb.answers["pmGetProjectPassport"] = passport("P");
+    open();
+    await screen.findByText("/work/P");
+    expect(document.body.textContent).not.toContain("Общие для всей программы");
+  });
+
+it("the project page offers the connected sections by name, and everything below is about the chosen one", async () => {
+  const SECTIONS = [{ name: "Сайты / Торты", hostId: "mac", folder: "/work/cakes" }, { name: "Сайты / Шатры", hostId: "mac", folder: "/work/tents" }];
+  bb.answers["pmListConnectedSections"] = ({ projectId }: { projectId: string }) => (projectId === "P" ? SECTIONS : []);
+  bb.answers["pmGetProjectPassport"] = ({ projectId, workspaceRoot = "/work/cakes" }: { projectId: string; workspaceRoot?: string }) =>
+    passport(projectId, { workspaceRoot, hostId: "mac", productSummary: "All about " + workspaceRoot });
+  bb.answers["pmSaveIdeaOrMilestone"] = { ok: true, kind: "idea", relPath: "IDEAS.md", totalCount: 1 };
+  render(<PmWorldModelTab />);
+  const choice = await screen.findByLabelText<HTMLSelectElement>("Раздел");
+  await screen.findByText("All about /work/cakes");
+  expect(choice.selectedOptions[0]!.textContent).toBe("Сайты / Торты");
+  fireEvent.change(choice, { target: { value: Array.from(choice.options).find(({ textContent }) => textContent === "Сайты / Шатры")!.value } });
+  await screen.findByText("All about /work/tents");
+  expect(callsOf("pmGetProjectPassport").at(-1)).toEqual({ projectId: "P", workspaceRoot: "/work/tents", hostId: "mac" });
+  fireEvent.change(screen.getByLabelText("Название"), { target: { value: "Gift cards" } });
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить идею" }));
+  await waitFor(() => expect(callsOf("pmSaveIdeaOrMilestone")[0]).toMatchObject({ workspaceRoot: "/work/tents", hostId: "mac" }));
+  // Another project has sections of its own, or none.
+  fireEvent.change(screen.getByLabelText("Проект"), { target: { value: "Q" } });
+  await waitFor(() => expect(screen.queryByLabelText("Раздел")).toBeNull());
+  expect(callsOf("pmGetProjectPassport").at(-1)).toEqual({ projectId: "Q" });
+});
+
+it.each([
+  ["not offered while it is the one shown", "/work/P", false],
+  ["offered when BB took another folder for the project", "/work/cakes", true],
+])("a single connected section is %s", async (_name, folder, isOffered) => {
+  bb.answers["pmListConnectedSections"] = [{ name: "Торты", hostId: "host-P", folder }];
+  render(<PmWorldModelTab />);
+  await screen.findByText("/work/P");
+  await waitFor(() => expect(callsOf("pmListConnectedSections")).toHaveLength(1));
+  if (!isOffered) return expect(screen.queryByLabelText("Раздел")).toBeNull();
+  const choice = await screen.findByLabelText<HTMLSelectElement>("Раздел");
+  expect(choice.selectedOptions[0]!.textContent).toBe("Выберите раздел");
+});
+
+it("the side panel opens the notes where they lie, also above the folder", async () => {
+  bb.answers["pmGetProjectPassport"] = passport("P", {
+    workspaceRoot: "/work/shop/apps/bot", inheritedFrom: "/work/shop",
+    wikiPaths: { productMap: "../../.orchestrator/wiki/PRODUCT-MAP.md", architecture: ".orchestrator/wiki/ARCHITECTURE.md", roadmap: "../../.orchestrator/wiki/ROADMAP.md", ideas: "../../.orchestrator/wiki/IDEAS.md", inFlight: "x" },
+  });
+  openSidePanel();
+  await waitFor(() => expect(bb.fileLinks).toContain("/work/shop/.orchestrator/wiki/PRODUCT-MAP.md"));
+  expect(bb.fileLinks).toContain("/work/shop/apps/bot/.orchestrator/wiki/ARCHITECTURE.md");
+  expect(bb.fileLinks).toContain("/work/shop/.orchestrator/wiki/IDEAS.md");
+});
+
 it("says what is missing, and nothing about what nobody has looked at", async () => {
-  bb.answers["pmGetProjectPassport"] = passport("P", { readiness: { isUnderGit: false, hasCommits: false, checks: [], notChecked: [] } });
+  bb.answers["pmGetProjectPassport"] = passport("P", { readiness: { isUnderGit: false, hasCommits: false, isMainBranchOnServer: false, checks: [], notChecked: [] } });
   const view = render(<PmWorldModelTab />);
   await screen.findByText("Автоматических проверок нет: ошибки в коде увидит только проверяющий агент.");
   expect((await card()).textContent).toContain("Код под контролем версийНет.");
@@ -167,7 +233,7 @@ it("a ready text that nobody touched makes room for the next one, but not in a c
   expect((await fieldWith(PROJECT_ALIGN_PROMPT + IN_P)).replace.mock.calls).toEqual([[{ text: PROJECT_AUDIT_PROMPT + IN_P, mentions: [] }]]);
 });
 
-it.each([["project page", () => { render(<PmWorldModelTab />); }], ["side panel", () => { bb.projectOfThread = { A: "P" }; render(slot(ThreadRightSidebarPanel, { threadId: "A" })); }]])(
+it.each([["project page", () => { render(<PmWorldModelTab />); }], ["side panel", openSidePanel]])(
   "the %s tells the owner what the owner agreed to, not what agents read", async (_name, open) => {
     bb.answers["pmGetProjectPassport"] = passport("P", {
       productSummary: "Sell tickets", noGos: ["Never delete orders"], structure: { name: "Vertical Slices", file: "A.md" },

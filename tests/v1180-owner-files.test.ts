@@ -57,6 +57,7 @@ function pmRoom() {
   pmSqliteRepo.migrate();
   return createPmRoomService({
     checkArchitecture: () => Promise.reject(new Error("nobody asked for the architecture")),
+    inspectCarefulPaths: () => Promise.reject(new Error("nobody named a careful path")),
     pmSqliteRepo,
     settingsService: createSettingsService({ settingsKvRepo: createSettingsKvRepo({ coreBridgeService }), coreBridgeService }),
     codeIntelRepo: createCodeIntelRepo({ timeoutMs: 100 }),

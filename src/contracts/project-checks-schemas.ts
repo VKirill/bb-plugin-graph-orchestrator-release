@@ -49,6 +49,8 @@ export const uncheckedPartSchema = z.strictObject({
 export type UncheckedPart = z.infer<typeof uncheckedPartSchema>;
 
 export const inspectProjectChecksHostInputSchema = z.strictObject({
+  /** Also the checks of folders the change does not touch: the last run of a big plan answers for all parts before it. */
+  everyFolder: z.boolean().default(false),
   workspacePath: z.string().min(1).max(4000),
   /** The folder of the owner, when `workspacePath` is a copy of it: environments and notes that git does not know lie there. */
   sourcePath: z.string().min(1).max(4000).nullable().default(null),
@@ -62,6 +64,8 @@ export type InspectProjectChecksHostInput = z.input<typeof inspectProjectChecksH
 export const inspectProjectChecksHostOutputSchema = z.strictObject({
   isUnderGit: z.boolean(),
   hasCommits: z.boolean(),
+  /** Not looked at in a run, which does not need it. */
+  isMainBranchOnServer: z.boolean().default(false),
   /** What is to run: with a start commit only the top and the folders the change touches. */
   checks: z.array(projectCheckSchema),
   /** Declared, and will not run. */

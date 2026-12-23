@@ -86,7 +86,7 @@ function start() {
       notifyThread: async () => ({ delivered: true, via: "vk-system-notice" }), publishRealtime: () => undefined,
     } as never,
     runStage0Check: async () => ({ ok: true, summary: "STAGE0 check=npm test exit=0", blockers: [] }),
-    getSettings: () => ({ coderFixAttempts: 1, fixerEscalationAttempts: 1 }),
+    getSettings: () => ({ slopFreeZones: [], coderFixAttempts: 1, fixerEscalationAttempts: 1 }),
   });
   async function handIn(value: StageResultInput) {
     const threadId = "thr-" + String(chats);

@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useId, useState } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import type { HandoffPipelineRecord, HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
+import { useFieldAboveKeyboard } from "./field-above-keyboard";
 import { type AnswerDraft, answerDrafts, answerProblem, questionOf } from "./owner-answer";
-import { controlsOf, resultOfControl, type RunControl } from "./run-controls";
+import { controlsOf, isAttemptOfPlan, resultOfControl, type RunControl } from "./run-controls";
 import { plural } from "./run-words";
 import type { Action } from "./target-data";
 
@@ -19,7 +20,7 @@ export function useRunControl(action: Action, refresh: () => Promise<void>): Pre
   const { run } = action;
   return useCallback(({ runId, updatedAt }, control, answer) => {
     void run(runId, async () => {
-      const result = await rpc.call("handoffPauseOrResume", {
+      const result = control.action === "release" ? await rpc.call("handoffRelease", { runId }) : await rpc.call("handoffPauseOrResume", {
         runId, action: control.action, seenUpdatedAt: updatedAt, ...(answer.trim() === "" ? {} : { answer: answer.trim() }),
       });
       // The run may stop again at once; the answer has been taken all the same.
@@ -55,19 +56,7 @@ function OwnerAnswer({ pipeline, draft, problem, buttonClass }: {
   const { runId } = pipeline;
   const isOld = isForAnotherQuestion(pipeline, draft);
   const answerWith = (text: string): void => answerDrafts.keep(runId, { text, question: questionOf(pipeline), asked: pipeline.ownerNeed ?? null });
-  const field = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => {
-    // BB keeps its own message field above the keyboard of a phone, and that one would cover this one.
-    const showField = (): void => {
-      // In the frame of the resize BB puts the chat back to where it was, so this comes after it.
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        if (field.current !== null && document.activeElement === field.current) field.current.scrollIntoView({ block: "start" });
-      }));
-    };
-    const viewport = window.visualViewport;
-    viewport?.addEventListener("resize", showField);
-    return () => viewport?.removeEventListener("resize", showField);
-  }, []);
+  const field = useFieldAboveKeyboard();
   return (
     <div className="go-run-answer">
       <label htmlFor={id}>Ответ своими словами (необязательно)</label>
@@ -99,10 +88,19 @@ export function RunStop({ pipeline, stageThreads, busy, onPress, buttonClass, ma
   const problem = answerProblem(answer);
   const [asked, setAsked] = useState<RunControl["effect"] | null>(null);
   const { decision, controls } = controlsOf(pipeline, stageThreads ?? []);
-  if (controls.length === 0) return null;
+  const releasedAt = pipeline.pullRequest?.releasedAt ?? null;
+  if (pipeline.status === "failed" && isAttemptOfPlan(pipeline)) {
+    return <p className="go-run-stop-says">Это была одна из попыток сделать часть большого плана. Что с этой частью сейчас, видно на карточке плана.</p>;
+  }
+  if (controls.length === 0) {
+    return releasedAt === null ? null : <p className="go-run-stop-says">Выложено {new Date(releasedAt).toLocaleDateString("ru-RU", { day: "numeric", month: "long" })}.</p>;
+  }
+  const isFinished = pipeline.status === "completed";
   const isAnswered = answer.trim() !== "";
   // Somebody who has written an answer wants an agent to read it.
   const main = isAnswered ? controls.find(({ effect }) => effect !== "finish") ?? controls[0] : controls[0];
+  // Nobody reads it in a closed run, so there it stays with the owner.
+  const send = (control: RunControl): void => onPress(pipeline, control, control.action === "close" ? "" : answer);
   return (
     <div className={isWaiting ? "go-run-stop go-run-stop-waiting" : "go-run-stop"} role="group" aria-label="Управление работой">
       {decision === null ? null : (
@@ -123,21 +121,21 @@ export function RunStop({ pipeline, stageThreads, busy, onPress, buttonClass, ma
         <div key={control.label} className="go-run-stop-control">
           <button
             type="button"
-            className={isWaiting && control === main ? mainButtonClass : buttonClass}
+            className={(isWaiting || isFinished) && control === main ? mainButtonClass : buttonClass}
             disabled={busy || problem !== null}
             title={control.says}
-            onClick={() => (control.asks === undefined ? onPress(pipeline, control, answer) : setAsked(asked === control.effect ? null : control.effect))}
+            onClick={() => (control.asks === undefined ? send(control) : setAsked(asked === control.effect ? null : control.effect))}
           >
             {control.label}
           </button>
           {control.asks === undefined || asked !== control.effect ? null : (
             <div className="go-run-answer-old" role="alert">
-              {control.asks}
-              <button type="button" className={buttonClass} disabled={busy} onClick={() => { setAsked(null); onPress(pipeline, control, ""); }}>Да, закрыть</button>
+              <span>{control.asks.question}</span>
+              <button type="button" className={buttonClass} disabled={busy || problem !== null} onClick={() => { setAsked(null); send(control); }}>{control.asks.yes}</button>
               <button type="button" className={buttonClass} onClick={() => setAsked(null)}>Нет</button>
             </div>
           )}
-          {isWaiting || pipeline.status === "failed" ? (
+          {isWaiting || isFinished || pipeline.status === "failed" ? (
             <span className="go-run-stop-says">
               {control.says}
               {isAnswered && control.effect === "finish" ? " Если работа на этом закончится, ваш ответ не прочитает ни один агент." : ""}

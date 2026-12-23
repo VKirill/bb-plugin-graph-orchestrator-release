@@ -13,6 +13,7 @@ import type { OwedWorkPart } from "./owed-work";
 import type { ParentNoticesPart } from "./parent-notices";
 import type { PlannerActionsPart } from "./planner-actions";
 import type { ReconcilePart } from "./reconcile";
+import type { ReleasePart } from "./release";
 import type { RunQueriesPart } from "./run-queries";
 import type { RunQueuePart } from "./run-queue";
 import type { RunStartPart } from "./run-start";
@@ -28,6 +29,8 @@ export interface DriverBase {
   pendingLateResultThreadIds: Set<string>;
   activeSyntheticHostThreadIds: Set<string>;
   startingRunIds: Set<string>;
+  /** Runs somebody wants paused while they are in the middle of a step, which may take minutes. Asked once more before the delivery. */
+  askedToPause: Set<string>;
 }
 
 export interface DriverParts extends DriverBase,
@@ -40,6 +43,7 @@ export interface DriverParts extends DriverBase,
   ClosingPart,
   DeliveryPart,
   LiveChecksPart,
+  ReleasePart,
   RunStartPart,
   AgentResultsPart,
   RunQueriesPart,

@@ -172,7 +172,7 @@ it("the quality loop of the settings reaches a run that names none", async () =>
   const createPipeline = vi.fn((_input: { qualityLoopMode: string }) => { throw new Error("far enough"); });
   const driver = createHandoffDriverService({
     handoffRepo: { getPipelineByRunId: () => null, createPipeline } as never, executionPoolService: {} as never, coreBridgeService: {} as never,
-    getSettings: () => ({ defaultQualityLoopMode: "zero-bug-hunt" }),
+    getSettings: () => ({ slopFreeZones: [], defaultQualityLoopMode: "zero-bug-hunt" }),
   });
   const start = (extra: object) => driver.startPipeline({ runId: "run", projectId: "proj", routeKind: "fix", title: "Fix", goal: "Fix src/a.ts.", ...extra } as never).catch(() => undefined);
   await start({});

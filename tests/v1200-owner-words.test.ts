@@ -89,6 +89,7 @@ describe("a proposal", () => {
         codeIntelRepo: createCodeIntelRepo({ timeoutMs: 100 }), memoryHubService: { syncProjectWiki: async () => undefined } as never,
         callHost: createPmHostClientRepo(host.bb, { allowLocalHostFallback: true }),
       checkArchitecture: () => Promise.reject(new Error("nobody asked for the architecture")),
+      inspectCarefulPaths: () => Promise.reject(new Error("nobody named a careful path")),
       }),
     };
   }

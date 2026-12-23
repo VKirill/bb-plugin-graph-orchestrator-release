@@ -23,6 +23,7 @@ export {
   type GitDeliveryServiceDeps,
   type CommittedCheck,
 } from "./services/git-delivery-service";
+export { createReleaseService, type ReleaseOutcome, type ReleaseService, type ReleaseServiceDeps } from "./services/release-service";
 export {
   createRunWorkspaceService,
   type PreparedRunWorkspace,
@@ -66,6 +67,7 @@ export {
 } from "./repositories/handoff-sqlite-repo";
 export {
   HANDOFF_V160_MIGRATION_STATEMENTS,
+  LEDGER_BY_SECTION_MIGRATION_STATEMENTS,
   createAutonomyLedgerSqliteRepo,
   type AutonomyLedgerSqliteRepo,
   type AutonomyLedgerSqliteRepoOptions,
@@ -101,3 +103,4 @@ export {
   registerHandoffCli,
   type HandoffCliDeps,
 } from "./handlers/handoff-cli";
+export { sectionOfRun } from "../models/project-notes";

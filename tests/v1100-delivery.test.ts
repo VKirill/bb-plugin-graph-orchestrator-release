@@ -210,7 +210,7 @@ describe("what is committed", () => {
     const run = await makeRun();
     writeFileSync(join(run.workspace, "b.txt"), "work\n");
     const receipt = await run.deliver({}, await run.check(), (argv) => {
-      if (argv[1] === "branch" && argv[2] === "-d") throw new Error("connection reset");
+      if (argv[1] === "push" && argv.includes(".")) throw new Error("connection reset");
       return undefined;
     });
     expect(receipt).toMatchObject({ ok: true, pushed: true, worktreeCleaned: true, branchDeleted: false });

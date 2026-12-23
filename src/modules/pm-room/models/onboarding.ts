@@ -1,16 +1,20 @@
-import type { AiFactoryConfig } from "@/src/contracts/ai-factory-config";
-import type { ArchitectureDecision } from "@/src/contracts/architecture-schemas";
+import { type AiFactoryConfig, USUAL_AI_FACTORY_PATHS } from "@/src/contracts/ai-factory-config";
+import { type ArchitectureDecision, architectureRulesSchema } from "@/src/contracts/architecture-schemas";
 import type {
   ComposerPrefs,
   IdeaEntrySummary,
   InspectRepoGroundingHostOutput,
   PmGetProjectPassportOutput,
+  ProjectIdea,
   RepoGroundingAdrFile,
   RoadmapMilestoneSummary,
+  SetupStepId,
 } from "@/src/contracts/pm-schemas";
 import type { WikiProvenance } from "@/src/contracts/memory-schemas";
 import { serializeWikiMarkdownPage } from "@/src/modules/memory-hub";
 import { declaredProjectMode, resolveProjectMode } from "./grounding";
+import { ASK_FOR_THE_LANGUAGE, languagePolicy, type LanguageSettings } from "./languages";
+import type { HeldInspection } from "./section-notes";
 import {
   WORLD_MODEL_PATHS,
   parseProductMapMarkdown,
@@ -82,9 +86,14 @@ export interface BuildProjectPassportParams {
   aiFactoryArchitectureMarkdown?: string | null;
   aiFactoryRoadmapMarkdown?: string | null;
   adrCount?: number;
-  inspection?: InspectRepoGroundingHostOutput;
+  inspection?: HeldInspection;
   readiness?: PmGetProjectPassportOutput["readiness"];
   forOwner?: PmGetProjectPassportOutput["forOwner"];
+  carefulPaths?: readonly string[];
+  carefulAbove?: PmGetProjectPassportOutput["carefulAbove"];
+  languages?: PmGetProjectPassportOutput["languages"];
+  hasLayoutRules?: boolean;
+  setupAside?: readonly SetupStepId[];
   aiFactoryPaths?: AiFactoryPlaces | undefined;
 }
 
@@ -364,24 +373,28 @@ function extractIdeaCreatedAt(text: string): string | undefined {
   return match?.[1];
 }
 
-function cleanIdeaTitle(rawText: string): string {
+/** What stands behind the first dash is more about it. */
+function wordsOfIdea(rawText: string): { title: string; summary: string } {
   let text = rawText.replace(/^\[(?:backlog|promoted|archived| |x|X)\]\s*/i, "");
   text = stripMarkdownInline(text);
   text = text.replace(/^IDEA[\s_-]*\d+\s*[:\-–—]?\s*/i, "");
-  text = text.replace(/\s+[—–-]\s+.*$/, "");
   text = text.replace(/\s*\(created(?:\s*at)?\s*:.*$/i, "");
   text = text.replace(/\s*_?created(?:\s*at)?\s*:.*$/i, "");
-  return text.trim() || "Untitled idea";
+  const dash = /\s+[—–-]\s+/.exec(text);
+  return {
+    title: (dash === null ? text : text.slice(0, dash.index)).trim() || "Untitled idea",
+    summary: dash === null ? "" : text.slice(dash.index + dash[0].length).trim(),
+  };
 }
 
-export function parseIdeasList(markdown: string | null): IdeaEntrySummary[] {
+export function parseIdeasList(markdown: string | null): (IdeaEntrySummary & ProjectIdea)[] {
   if (markdown === null) {
     return [];
   }
   const bodyLines = stripLeadingFrontmatter(markdown).split("\n");
   const hasIdeasSection = bodyLines.some((line) => IDEAS_HEADING.test(line.trim()));
   const lines = linesInLevelTwoSection(bodyLines, IDEAS_HEADING);
-  const ideas: IdeaEntrySummary[] = [];
+  const ideas: (IdeaEntrySummary & ProjectIdea)[] = [];
   const seen = new Set<string>();
   for (const line of lines) {
     const bullet = line.match(/^\s*[-*+]\s+(.+?)\s*$/);
@@ -403,7 +416,7 @@ export function parseIdeasList(markdown: string | null): IdeaEntrySummary[] {
     const createdAt = extractIdeaCreatedAt(text);
     ideas.push({
       id,
-      title: cleanIdeaTitle(text),
+      ...wordsOfIdea(text),
       status: parseIdeaStatus(text),
       ...(createdAt === undefined ? {} : { createdAt }),
     });
@@ -553,7 +566,7 @@ function extractPackageScriptCommands(packageJsonRaw: string | null | undefined)
 
 /** Where AI Factory keeps its notes in this project. */
 export type AiFactoryPlaces = Pick<AiFactoryConfig["paths"], "architecture" | "roadmap">;
-export const USUAL_PLACES: AiFactoryPlaces = { architecture: ".ai-factory/ARCHITECTURE.md", roadmap: ".ai-factory/ROADMAP.md" };
+export const USUAL_PLACES: AiFactoryPlaces = USUAL_AI_FACTORY_PATHS;
 
 /** From a page of `.orchestrator/wiki`. */
 const linkTo = (file: string): string => "[" + file + "](../../" + file + ")";
@@ -1081,6 +1094,15 @@ function architectureName(markdown: string): string {
   return stripMarkdownInline(heading).replace(/^(?:architecture|архитектура)\s*[:—–-]\s*/i, "").trim().slice(0, 160) || "Architecture";
 }
 
+/** A file nobody can read holds nothing. */
+function canBeRead(rulesText: string | null): boolean {
+  try {
+    return architectureRulesSchema.safeParse(JSON.parse(rulesText ?? "null")).success;
+  } catch {
+    return false;
+  }
+}
+
 export function buildProjectPassport(params: BuildProjectPassportParams): PmGetProjectPassportOutput {
   const inspection = params.inspection;
   const productMapMarkdown = params.productMapMarkdown ?? inspection?.productMapMarkdown ?? null;
@@ -1094,7 +1116,9 @@ export function buildProjectPassport(params: BuildProjectPassportParams): PmGetP
   const architectureMarkdown = aiFactoryArchitecture !== null && linksStructure(architecturePage, places)
     ? null : architecturePage;
   const parsedProductMap = parseProductMapMarkdown(productMapMarkdown ?? "");
+  const origin = inspection?.origin ?? { goal: "", layout: "", plan: "", ideas: "" };
   const roadmapMilestones = shownMilestones(roadmapMarkdown, aiFactoryRoadmap, places);
+  const ideas = parseIdeasList(ideasMarkdown).map(({ id, title, summary, status }): ProjectIdea => ({ id, title, summary, status }));
   const workspaceRoot = params.workspaceRoot ?? inspection?.canonicalWorkspaceRoot ?? null;
   const connected = params.connected ?? workspaceRoot !== null;
   const onboarded = connected ? (params.onboarded ?? productMapMarkdown !== null) : false;
@@ -1113,51 +1137,56 @@ export function buildProjectPassport(params: BuildProjectPassportParams): PmGetP
     noGos: parsedProductMap.noGos,
     adrCount: params.adrCount ?? (inspection ? decisionRecordCount(inspection) : 0),
     roadmapMilestones,
-    ideasCount: parseIdeasList(ideasMarkdown).length,
+    ideasCount: ideas.length,
+    ideas,
     hasAiFactory: [aiFactoryDescription, aiFactoryArchitecture, aiFactoryRoadmap].some((markdown) => markdown !== null),
     readiness: connected ? params.readiness ?? null : null,
     forOwner: params.forOwner ?? inspection?.forOwner ?? null,
+    carefulPaths: [...(params.carefulPaths ?? [])],
+    carefulAbove: params.carefulAbove ?? null,
+    languages: params.languages ?? null,
+    hasLayoutRules: params.hasLayoutRules ?? canBeRead(inspection?.architectureRulesText ?? null),
+    hasAgentsFile: inspection?.hasAgentsFile === true,
+    setupAside: [...(params.setupAside ?? [])],
+    inheritedFrom: connected ? inspection?.inheritedFrom ?? null : null,
     projectsInside: [...(inspection?.repositoriesInside ?? [])],
     structure: aiFactoryArchitecture === null ? null : {
       name: architectureName(aiFactoryArchitecture),
-      file: places.architecture,
+      file: origin.layout + places.architecture,
     },
     wikiPaths: {
-      productMap: ONBOARDING_WIKI_PATHS.productMap,
-      architecture: ONBOARDING_WIKI_PATHS.architecture,
-      roadmap: ONBOARDING_WIKI_PATHS.roadmap,
-      ideas: ONBOARDING_WIKI_PATHS.ideas,
+      productMap: origin.goal + ONBOARDING_WIKI_PATHS.productMap,
+      architecture: origin.layout + ONBOARDING_WIKI_PATHS.architecture,
+      roadmap: origin.plan + ONBOARDING_WIKI_PATHS.roadmap,
+      ideas: origin.ideas + ONBOARDING_WIKI_PATHS.ideas,
       inFlight: ONBOARDING_WIKI_PATHS.inFlight,
     },
   };
 }
 
-export interface LanguagePolicyOptions {
-  docsLanguage?: "en" | "ru" | "auto";
-  chatLanguage?: "en" | "ru" | "auto";
-}
+/**
+ * In every mode in which the orchestrator takes part. The mode "Идеи" looks for ideas; this one only keeps what the owner
+ * says in passing, which nobody would find again in an old chat.
+ */
+export const NOTE_IDEAS_RULE =
+  "Ideas said in passing: what the owner puts off (\"потом\", \"когда-нибудь\", \"ещё было бы хорошо\") you save at once with graph_orchestrator_pm_save_idea, kind idea, and mention it in half a sentence. " +
+  "Title and summary stay in the owner's language and words, also where documents are English, because the owner reads them in the list of the project. " +
+  "What the owner asks for now is work and no idea, and an idea the list has already is not saved again.";
 
-export function buildLanguagePolicyInstruction(options: LanguagePolicyOptions = {}): string {
-  const docsLanguage = options.docsLanguage ?? "en";
-  const chatLanguage = options.chatLanguage ?? "ru";
-  const docsClause =
-    docsLanguage === "en"
-      ? "Write ALL repository and system artifacts (AGENTS.md, .orchestrator/wiki/*.md, .orchestrator/patches/*.md, .agents/skills/*/SKILL.md, specs, ADRs, commit messages, code comments, and tool arguments like primaryGoal/noGos/initialMilestones) strictly in concise English (~2x fewer tokens than Cyrillic). Never create or change AGENTS.md without the owner's yes: show a draft or a list of corrections first."
-      : docsLanguage === "ru"
-        ? "Write repository and system docs (AGENTS.md, .orchestrator/wiki/*.md, specs, ADRs) in concise Russian."
-        : "Match repository and system docs to the repository's existing language (defaulting to concise English when unspecified to save tokens).";
-  const chatClause =
-    chatLanguage === "ru"
-      ? "Reply to the human operator in plain Russian (unless writing requested copy in another target language)."
-      : chatLanguage === "en"
-        ? "Reply to the human operator in plain English."
-        : "Reply to the human operator in the language they use in chat.";
-  return "Language & token-efficiency policy: " + docsClause + " " + chatClause;
+/** Where the orchestrator only answers when it is asked. */
+export function buildOnDemandInstructions(prefs: Pick<ComposerPrefs, "routeOverride" | "appetitePreset">): string {
+  return [
+    "Graph Orchestrator is active in On-Demand mode for this thread.",
+    `Active preferences: route=${prefs.routeOverride}, appetite=${prefs.appetitePreset}.`,
+    "Use graph_orchestrator_* tools when the owner asks to ground a project, check playbooks/dreamer digest, draft a discovery brief, start a run, or look at runs and memory.",
+    NOTE_IDEAS_RULE,
+  ].join("\n");
 }
 
 export function buildDialogModeInstructions(
   prefs: ComposerPrefs,
-  languageOptions: LanguagePolicyOptions = {},
+  languages: LanguageSettings = {},
+  areLanguagesCertain = true,
 ): string {
   const dialogMode = prefs.dialogMode ?? "standard";
   const graphParticipationActive = prefs.participationMode !== "plain-chat";
@@ -1165,15 +1194,18 @@ export function buildDialogModeInstructions(
   const ideasEnabled = graphParticipationActive && (prefs.ideasEnabled === true || dialogMode === "brainstorm");
   const lines = [
     "Graph Orchestrator dialog mode: " + dialogMode + ".",
-    "Active composer preferences: participation=" + prefs.participationMode + ", route=" + prefs.routeOverride + ", qualityLoop=" + prefs.qualityLoopMode + ", appetite=" + prefs.appetitePreset + ", grillMe=" + String(grillMeEnabled) + ", ideas=" + String(ideasEnabled) + ".",
-    buildLanguagePolicyInstruction(languageOptions),
+    "Active composer preferences: participation=" + prefs.participationMode + ", route=" + prefs.routeOverride + ", appetite=" + prefs.appetitePreset + ", grillMe=" + String(grillMeEnabled) + ", ideas=" + String(ideasEnabled) + ".",
+    languagePolicy(languages) + (areLanguagesCertain ? "" : " " + ASK_FOR_THE_LANGUAGE),
     "Layer 1 — Owner dialogue: communicate in plain, non-technical language. Explain what changed or what decision is needed, not internal orchestration mechanics; keep every question short and concrete.",
     "Put every question to the owner, also a yes to a change, on a card of AskUserQuestion (your own tool or the one of bb-bridge): 2-4 options in everyday words, the recommended one first, each with what follows from it. The owner presses and never has to type a word. Only without such a tool present A/B/C options in chat.",
     "Layer 2 — Automatic Triage & Work-type routing: NEVER make the owner manually ask for research or planning — classify every request autonomously using this strict matrix before calling graph_orchestrator_handoff_start (and check graph_orchestrator_playbook_list for repeatable workflows): (1) Direct answer (no pipeline) for pure questions, status checks, or explanations; (2) routeKind=research (read-only) when the owner wants an investigation or a comparison, not a change; (3) routeKind=fix when the cause is known and 1-3 source files change: coder -> checks -> one reviewer; (4) routeKind=feature for everything else: an architect plans, and one research pass runs first only when no file is named or the cause is unknown — the server automatically enforces this floor and upgrades fix -> feature if needed; it counts source files, adds a security reviewer when payments, auth, migrations or deploy files are touched, and measures the real change after coding. Name the known source files with their paths in the goal: that is what the route is chosen by. Hand over a task, not a discussion: goal holds the result, the files and the limits, within 2500 characters; doneWhen holds 1-5 points with the command that proves each. Several results with known files go into cards, one card per result (at most 5 files and 5 points each), so coders start at once and in parallel; a refused start lists what to split; (5) routeKind=docs with workType=content-post or marketing-ads for posts, copy, or marketing. Always pass one explicit workType: backend | frontend-design | content-post | marketing-ads | research-docs.",
+    "Big plans: when the owner wants a whole product, or anything one run cannot deliver, talk it through first the way people do: what it is for, who uses it, what they do in it from the first step to the last, what it may look like, what must never happen. One question at a time, on a card with answers to choose from; everything technical you decide yourself. Then show one short list in everyday words: what will be there step by step, what you do around the code yourself (server, domain, channel, analytics), and everything you need from them, each with what it is for and what it costs, all at once. One card: begin, change something, not now. After the yes call graph_orchestrator_plan_start once: a build part for each result a person can try, outside parts for your own work, owner parts for what only they can do, and dependsOn only where a part really needs another. " +
+      "From then on it goes on by itself for many hours and you are its manager: its notices are for you, not for the owner. Answer the questions of its runs from what you agreed on, solve what is stuck, do the outside parts when they are handed to you, and report each with graph_orchestrator_plan_change. Come to the owner only for money, access and wishes, in one message with everything that is open. When they ask, or when something they can try is ready, say in one or two sentences how far it is.",
     "Routing rules: tiny corrections go to fix; implementation, refactors, APIs, and infrastructure go to backend; visual, site, UI, design, or 3D work goes to frontend-design; posts, threads, newsletters, scripts, and copy go to content-post; acquisition, campaigns, positioning, and ads go to marketing-ads; investigation, plans, documentation, and synthesis go to research-docs.",
     "Taste & Unblock rules: check graph_orchestrator_dreamer_digest for learned taste exemplars. If login, CAPTCHA, anti-bot, OAuth or a spending limit blocks automation, NEVER bypass it: tell the owner in one sentence what to do and where, and wait.",
     "Runs nobody needs any more: when the owner drops a task, or its work has landed in another way, close its run yourself with `bb graph-orchestrator close <runId>`. Nothing is delivered and its files stay. Old runs that wait are yours to sort out, not the owner's.",
     "Live chat card rule: whenever graph_orchestrator_handoff_start or graph_orchestrator_handoff_status returns a previewDirective (::graph-orch{run=\"...\"}), copy that exact previewDirective once on its own standalone line in your reply without backticks or code fences so BB renders the live interactive progress card directly in chat.",
+    ...(graphParticipationActive ? [NOTE_IDEAS_RULE] : []),
     "Layer 3 — Conversation mode composition:",
   ];
 
@@ -1209,7 +1241,7 @@ export function buildDialogModeInstructions(
 
   if (dialogMode === "roadmap") {
     lines.push(
-      "Roadmap mode is ON: read .orchestrator/wiki/ROADMAP.md before recommending work. Recommend the next milestone with dependencies, approximate size, and why it is the correct next slice; prefer unfinished milestones over new scope, call out blocked dependencies, and save genuinely new ideas instead of silently expanding the roadmap.",
+      "Roadmap mode is ON: before you recommend work, follow references/next-step.md of the skill graph-project-setup. It reads .orchestrator/wiki/ROADMAP.md and the runs at work, weighs dependencies and size, and offers the next milestone on a card. Prefer unfinished milestones over new scope, and save genuinely new ideas instead of silently expanding the roadmap.",
     );
   } else if (!grillMeEnabled && !ideasEnabled && dialogMode === "standard") {
     lines.push(

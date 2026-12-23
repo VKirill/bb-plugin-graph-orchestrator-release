@@ -8,7 +8,7 @@ import { hostContract } from "@/src/contracts/host";
 import type { NightLessonRecord, NightReviewerRunOutput } from "@/src/contracts/night-reviewer-schemas";
 import type { SettingsGetOutput } from "@/src/contracts/pm-schemas";
 import { rpcContract } from "@/src/contracts/rpc";
-import { createHandoffSqliteRepo, registerHandoffCli, type HandoffCliDeps } from "@/src/modules/execution-pool/server";
+import { createHandoffSqliteRepo, HANDOFF_V160_MIGRATION_STATEMENTS, registerHandoffCli, type HandoffCliDeps } from "@/src/modules/execution-pool/server";
 import { orderNightLessonsForOwner } from "@/src/modules/night-reviewer/server/handlers";
 
 const TEST_NOW_MS = 1_810_000_000_000;
@@ -119,7 +119,7 @@ describe("night-reviewer server wiring", () => {
         .prepare("SELECT id FROM _bb_migrations ORDER BY id ASC")
         .all() as Array<{ id: number }>;
       expect(migrationRows.map((row) => row.id)).toEqual(Array.from({ length: ALL_MIGRATION_STATEMENTS.length }, (_unused, index) => index));
-      const finalStatements = ALL_MIGRATION_STATEMENTS.slice(-14).join("\n");
+      const finalStatements = ALL_MIGRATION_STATEMENTS.slice(ALL_MIGRATION_STATEMENTS.indexOf(HANDOFF_V160_MIGRATION_STATEMENTS.at(-1)!) + 1).join("\n");
       expect(finalStatements).toContain("night_review_nights");
       expect(finalStatements).toContain("night_review_lessons");
       expect(finalStatements).toContain("night_review_run_states");
@@ -259,7 +259,7 @@ describe("night-reviewer server wiring", () => {
         evidence: ["s1.b1"],
       };
       registerHandoffCli(host.bb, {
-        autonomyLedgerRepo: {} as never,
+        listOpenPlans: () => [], autonomyLedgerRepo: {} as never,
         handoffDriverService: {} as unknown as HandoffCliDeps["handoffDriverService"],
         coreBridgeService: {
           beginOperation: () => () => undefined,
@@ -296,7 +296,7 @@ describe("night-reviewer server wiring", () => {
             return { ok: false, lesson: null };
           },
           takeLesson() {
-            return { ok: false, lesson: null, projectId: null };
+            return { ok: false, lesson: null, section: null };
           },
         },
       });

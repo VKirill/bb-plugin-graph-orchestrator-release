@@ -168,10 +168,15 @@ describe("core-bridge stock-bb-0.52 runtime", () => {
         threadId: "thr_stock_1",
         title: "Heads up",
         body: "Pilot closed.",
+        shown: "Есть новости.",
       });
       expect(notice.via).toBe("stock-prefixed-send");
       expect(notice.delivered).toBe(true);
       expect(sent).toHaveLength(1);
+      // The owner reads one line of their own language; what the agent has to do is for the agent.
+      expect(sent[0]).toMatchObject({ input: [
+        { type: "text", text: "Есть новости." }, { type: "text", text: "[Graph Orchestrator Notice · Heads up] Pilot closed.", visibility: "agent-only" },
+      ] });
       expect(service.detachToolCall("call_1", "done")).toEqual({
         detached: false,
         via: "stock-noop",

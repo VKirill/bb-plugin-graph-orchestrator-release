@@ -119,6 +119,7 @@ describe("v0.8.0 subthread nesting, shared environment inheritance, Stage-0 mani
         ...host.bb.hosts,
         experimental_client: () => ({
           call: async (method: string, input: unknown) => {
+            if (method === "locateSections") return { sections: (input as { folders: string[] }).folders.map((folder) => ({ folder, top: null })) };
             if (method === "inspectRunSource") {
               // These tests are about the source folder itself, so the run gets no copy of its own.
               return {
@@ -292,7 +293,8 @@ describe("v0.8.0 subthread nesting, shared environment inheritance, Stage-0 mani
       hosts: {
         ...host.bb.hosts,
         experimental_client: () => ({
-          call: async (method: string) => {
+          call: async (method: string, input: unknown) => {
+            if (method === "locateSections") return { sections: (input as { folders: string[] }).folders.map((folder) => ({ folder, top: null })) };
             if (method === "inspectRunSource") {
               // These tests are about the source folder itself, so the run gets no copy of its own.
               return {

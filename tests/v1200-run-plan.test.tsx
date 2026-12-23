@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import type { HandoffWaveTask } from "@/src/contracts/handoff-schemas";
 import { HandoffPipelinePanel } from "@/src/modules/execution-pool/ui";
 import { cardsToWaveTasks } from "@/src/modules/execution-pool";
 import { GraphOrchDirectiveCard, planOfRun, ThreadRightSidebarPanel, wordsOfPoint } from "@/src/modules/pm-room/ui";
-import { bb, pipeline, resetBb, slot, stageThread } from "./fixtures/app-sdk";
+import { bb, pipeline, resetBb, slot, stageThread, unfold } from "./fixtures/app-sdk";
 
 vi.mock("@get-bb/plugin-sdk/app", async () => (await import("./fixtures/app-sdk")).appSdk);
 
@@ -16,7 +16,7 @@ const TASKS = [
   task("K1", { doneWhen: ["K1.1 Orders are kept [check: npm test]", "K1.2 The page is readable [a reviewer checks it]"] }),
   task("K2", { waveIndex: 1, dependsOn: ["K1"] }), task("K3", { waveIndex: 2, dependsOn: ["K1", "K2"] }),
 ];
-const run = pipeline({ stage: "wave_exec", status: "running", humanStopReason: null, ownerNeed: null, waveTasks: TASKS });
+const run = pipeline({ stage: "wave_exec", status: "running", humanStopReason: null, ownerNeed: null, waveTasks: TASKS, parentThreadId: "A" });
 
 beforeEach(() => { resetBb(); vi.spyOn(console, "warn").mockImplementation(() => undefined); });
 afterEach(cleanup);
@@ -49,7 +49,8 @@ const sidebar = async (): Promise<void> => {
   bb.projectOfThread = { A: "P" };
   bb.answers["handoffListPipelines"] = ({ status }: { status: string }) => (status === run.status ? [run] : []);
   render(slot(ThreadRightSidebarPanel, { threadId: "A" }));
-  fireEvent.click(screen.getByRole("tab", { name: "В работе" }));
+  await screen.findByText("Подробнее");
+  unfold("Подробнее");
 };
 describe.each([
   ["chat card", () => { render(slot(GraphOrchDirectiveCard, { attributes: { run: "run" }, message: { id: "m" } })); }],

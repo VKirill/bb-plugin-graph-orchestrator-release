@@ -1,0 +1,93 @@
+{
+  "planId": "shop-20261223",
+  "projectId": "p",
+  "workspaceRoot": "/w",
+  "hostId": "h",
+  "parentThreadId": "thr",
+  "title": "Магазин",
+  "ownerWords": "I want a small shop: a cart, a payment and a bot that tells me about orders.",
+  "status": "completed",
+  "branch": "plan/shop-20261223",
+  "baseBranch": "main",
+  "startCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "parts": [
+    {
+      "partId": "key",
+      "title": "Ключ оплаты",
+      "kind": "owner",
+      "task": "Откройте кабинет и создайте ключ.",
+      "doneWhen": [],
+      "dependsOn": [],
+      "routeKind": "feature",
+      "workType": "backend",
+      "status": "done",
+      "waitsFor": null,
+      "runId": null,
+      "attempts": 0,
+      "note": "Ключ в каталоге под именем PAY_KEY.",
+      "startedAt": 1798049378971,
+      "askedAt": null,
+      "endedAt": 1798049423713,
+      "toldAt": 1798049381974,
+      "timesTold": 1,
+      "unheardSince": null
+    },
+    {
+      "partId": "pay",
+      "title": "Оплата",
+      "kind": "build",
+      "task": "Build the payment.",
+      "doneWhen": [
+        "src/pay.mjs exports its name"
+      ],
+      "dependsOn": [
+        "key"
+      ],
+      "routeKind": "feature",
+      "workType": "backend",
+      "status": "done",
+      "waitsFor": null,
+      "runId": "shop-20261223-pay-1",
+      "attempts": 1,
+      "note": null,
+      "startedAt": 1798049423716,
+      "askedAt": 1798049423716,
+      "endedAt": 1798049429747,
+      "toldAt": null,
+      "timesTold": 0,
+      "unheardSince": null
+    },
+    {
+      "partId": "whole",
+      "title": "Проверка всего целиком",
+      "kind": "build",
+      "task": "Everything of the plan is in the code now. Prove that the whole product does what the owner asked for in their words: start it, go every way a user goes from the first screen to the last, also with wrong input and without a connection, and repair what fails or does not fit together. Remove what earlier parts left behind for the time being. Bring README and the start instructions up to date. Add no new features.",
+      "doneWhen": [
+        "The product starts by its documented command and every way through it that the owner named works from beginning to end",
+        "Tests hold those ways, and all checks of the project pass",
+        "Nothing temporary, no dead code and no placeholder text is left"
+      ],
+      "dependsOn": [
+        "key",
+        "pay"
+      ],
+      "routeKind": "feature",
+      "workType": "backend",
+      "status": "done",
+      "waitsFor": null,
+      "runId": "shop-20261223-whole-1",
+      "attempts": 1,
+      "note": null,
+      "startedAt": 1798049429747,
+      "askedAt": 1798049429747,
+      "endedAt": 1798049435486,
+      "toldAt": null,
+      "timesTold": 0,
+      "unheardSince": null
+    }
+  ],
+  "createdAt": 1798049378969,
+  "updatedAt": 1798049435514,
+  "endedAt": 1798049435486,
+  "endToldAt": 1798049435514
+}

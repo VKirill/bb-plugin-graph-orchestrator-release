@@ -72,6 +72,8 @@ export interface RecordEpisodeAndGraphEdgesResult {
 export interface SearchEpisodesFtsParams {
   query?: string;
   projectId?: string;
+  /** Runs of other sections of the project. */
+  notFromRuns?: readonly string[];
   outcome?: MemoryEpisodeOutcome;
   /** An episode with any of them. */
   stackTags?: readonly string[];
@@ -128,6 +130,8 @@ export interface ListExpiredOrRetractedWikiNodeIdsParams {
 
 export interface ListActiveDeadEndsParams {
   projectId?: string;
+  /** Runs of other sections of the project. A dead end that leads to no run stays readable. */
+  notFromRuns?: readonly string[];
   query?: string;
   asOfValidMs?: number;
   asOfTxMs?: number;
@@ -821,11 +825,15 @@ function takeEpisodes<Row extends MemoryEpisodeRow>(
 function appendEpisodeSearchFilters(
   conditions: string[],
   params: unknown[],
-  input: { projectId?: string; outcome?: MemoryEpisodeOutcome },
+  input: Pick<SearchEpisodesFtsParams, "projectId" | "notFromRuns" | "outcome">,
 ): void {
   if (input.projectId !== undefined) {
     conditions.push("e.project_id = ?");
     params.push(input.projectId);
+  }
+  if (input.notFromRuns !== undefined) {
+    conditions.push("e.run_id NOT IN (SELECT value FROM json_each(?))");
+    params.push(JSON.stringify(input.notFromRuns));
   }
   if (input.outcome !== undefined) {
     conditions.push("e.outcome = ?");
@@ -1923,6 +1931,10 @@ export function createMemorySqliteRepo(bb: BbPluginApi, options?: MemorySqliteRe
       if (params.projectId !== undefined) {
         conditions.push("d.project_id = ?");
         queryParams.push(params.projectId);
+      }
+      if (params.notFromRuns !== undefined) {
+        conditions.push("d.episode_id NOT IN (SELECT episode_id FROM memory_episodes WHERE run_id IN (SELECT value FROM json_each(?)))");
+        queryParams.push(JSON.stringify(params.notFromRuns));
       }
       if (params.includeExpired !== true) {
         if (params.asOfValidMs !== undefined) {

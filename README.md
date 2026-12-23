@@ -13,6 +13,7 @@ A BB plugin that takes an owner's request to delivered code. An architect plans,
 
 The program chooses by the files a request names and by the risk, and measures the real change after coding ([ADR-012](docs/adr/ADR-012-task-cards-and-route-by-files.md)).
 
+- **Something bigger than one run is a big plan.** The owner talks an app through with one agent and says yes once. Its parts are then built one after another on a branch of their own, for hours; the agent does the work around the code; the last part is the whole product against the owner's words ([ADR-032](docs/adr/ADR-032-a-big-plan-is-carried-out-in-parts.md)).
 - **A run has its own working copy.** The owner's folder is only read, and changes that no commit holds are asked about first ([ADR-011](docs/adr/ADR-011-own-working-copy-and-reviewed-change.md)).
 - **Work comes in cards.** Cards without common files are coded, reviewed and repaired side by side, each with its own commit ([ADR-015](docs/adr/ADR-015-accepted-cards-do-not-wait.md), [ADR-019](docs/adr/ADR-019-each-card-has-its-own-repairs.md)).
 - **Checks are a program.** Build, tests, lint, a search for keys and the size of the change, compared with the state before the run.
@@ -26,7 +27,7 @@ The program chooses by the files a request names and by the risk, and measures t
 ## What it knows and learns
 
 - **Project setup** is the skill `graph-project-setup`: the agent studies the project with the steps of AI Factory, asks on cards anybody can answer, recommends one architecture in plain words and writes after one consent. The owner answers by pressing on cards. Pages of people are never written over.
-- **Settings** are common to all projects or a project's own ([ADR-026](docs/adr/ADR-026-settings-of-one-project.md)).
+- **Settings** are common to all projects or those of one section, which is a folder on a machine ([ADR-030](docs/adr/ADR-030-a-section-stands-on-its-own.md)). Models nobody chose are picked from the providers somebody is signed in to ([ADR-033](docs/adr/ADR-033-models-nobody-chose.md)).
 - **Proposals:** for larger work the agent shows up to three variants with a time limit; the owner approves one, and the run gets exactly that.
 - **Memory** keeps project notes, episodes and dead ends across projects and gives an agent a small part of them, marked as data, without passwords.
 - **The night review** reads finished runs and offers lessons with the earliest stage that prevents the mistake ([ADR-009](docs/adr/ADR-009-night-reviewer-lessons.md)). Nothing changes without the owner.
@@ -35,9 +36,9 @@ The program chooses by the files a request names and by the risk, and measures t
 
 | Place | What it shows |
 |---|---|
-| Main page | «Работы», «Проект и предложения», «Память», «Ночной разбор» |
-| Side panel of a chat | The project, runs with their questions and buttons, models, the plan |
-| Card in the chat | `::graph-orch{run="…"}`: stages, agents and buttons of one run |
+| Main page | Big plans above «Работы», «Проект и предложения», «Память», «Ночной разбор» |
+| Side panel of a chat | «Сейчас»: what is needed, what is going on and how much is ahead. «Проект»: how far it is set up and what is still to be done. «Настройки» |
+| Card in the chat | `::graph-orch{run="…"}`: stages, agents and buttons of one run. `::graph-plan{id="…"}`: a big plan |
 | Message field | On or off for this chat, questions before the work, ideas |
 | Settings | Models by role, quality, delivery, memory, BB |
 
@@ -47,6 +48,7 @@ The program chooses by the files a request names and by the risk, and measures t
 |---|---|
 | `graph_orchestrator_handoff_start` | Start a run: result, "done when" points, files, limits, or cards |
 | `graph_orchestrator_handoff_status` | A run, its agents and its rounds |
+| `graph_orchestrator_plan_start`, `…_plan_change` | Carry out a big plan; look at it, report or repeat a part, add, pause, close |
 | `graph_orchestrator_pm_passport`, `…_pm_ground`, `…_pm_onboard` | What is known about a project, a look at it, its setup |
 | `graph_orchestrator_pm_propose_brief`, `…_pm_save_idea` | A proposal with variants; an idea or a milestone for later |
 | `graph_orchestrator_memory_context`, `…_memory_search` | Project notes and earlier runs |

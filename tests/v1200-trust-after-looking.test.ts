@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { LivePageAnswer } from "@/src/contracts/run-workspace-schemas";
 import { LIVE_CHECK_WINDOW_MS, trustAfterLooking } from "@/src/modules/execution-pool";
 import { driverWithAgents, RECEIPT } from "./fixtures/driver";
+import { sectionAt } from "./fixtures/sections";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -39,7 +40,7 @@ async function delivered(looks: { before: Look; after: Look; merged?: boolean; l
   await env.driver.reconcileRunningPipelines();
   return {
     states: env.pipeline().liveChecks?.map(({ state }) => state),
-    trust: env.ledger.getTrackRecord("proj", "backend", env.pipeline().riskTier!),
+    trust: env.ledger.getTrackRecord(sectionAt("/work/project", "proj"), "backend", env.pipeline().riskTier!),
   };
 }
 

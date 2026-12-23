@@ -1,4 +1,5 @@
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
+import { comparableFolder } from "@/src/shared/sections";
 
 /** What a caller names of the place it wants. Any part may be missing. */
 export interface NamedPlace {
@@ -29,13 +30,8 @@ function text(value: string | null | undefined): string | null {
   return typeof value === "string" && value.trim() !== "" ? value : null;
 }
 
-function comparable(folder: string): string {
-  const plain = folder.trim().replace(/\\/g, "/").replace(/\/+$/, "");
-  return /^[a-z]:/i.test(plain) ? plain.toLowerCase() : plain;
-}
-
 function holds(outer: string, inner: string): boolean {
-  return comparable(inner) === comparable(outer) || comparable(inner).startsWith(comparable(outer) + "/");
+  return comparableFolder(inner) === comparableFolder(outer) || comparableFolder(inner).startsWith(comparableFolder(outer) + "/");
 }
 
 function missing(problem: string): ProjectPlace {

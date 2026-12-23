@@ -236,7 +236,9 @@ describe("v0.4.0 specialty model matrix", () => {
           stored = next;
         },
         readRawProjectSettings: async () => undefined,
-        writeProjectSettings: async () => undefined,
+        readRawSectionSettings: async () => undefined,
+        readAllSectionSettings: async () => new Map(), readAllProjectSettings: async () => new Map(),
+        writeSectionSettings: async () => undefined,
         async readRawComposerPrefs() {
           return { own: false, value: undefined };
         },

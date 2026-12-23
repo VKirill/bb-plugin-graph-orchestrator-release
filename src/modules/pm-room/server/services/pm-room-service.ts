@@ -1,3 +1,4 @@
+import type { InspectCarefulPathsHostInput, InspectCarefulPathsHostOutput } from "@/src/contracts/careful-places-schemas";
 import { ARCHITECTURE_RULES_FILE, type ArchitectureDecision, type CheckArchitectureHostInput, type CheckArchitectureHostOutput } from "@/src/contracts/architecture-schemas";
 import { randomUUID } from "node:crypto";
 import type { z } from "zod";
@@ -13,8 +14,10 @@ import {
   pmGetWorldModelInputSchema,
   pmGroundProjectInputSchema,
   pmOnboardProjectInputSchema,
+  pmPutSetupStepAsideInputSchema,
   pmRequestAbcChoiceInputSchema,
   pmSaveIdeaOrMilestoneInputSchema,
+  setupStepIdSchema,
   type ApproveDiscoveryBriefInput,
   type ApproveDiscoveryBriefOutput,
   type DiscoveryBriefCore,
@@ -25,12 +28,16 @@ import {
   type InspectRepoGroundingHostOutput,
   type PmGetProjectPassportOutput,
   type ProjectReadiness,
+  type PmOnboardProjectInput,
   type PmOnboardProjectOutput,
   type PmPlanningArtifactFileInput,
+  type PmPutSetupStepAsideOutput,
   type PmRequestAbcChoiceOutput,
   type PmSaveIdeaOrMilestoneOutput,
+  type SetupStepId,
   type WorldModelSnapshot,
 } from "@/src/contracts/pm-schemas";
+import { type ConnectedSection, MOST_FOLDERS_AT_ONCE, type Section, type SectionOrProject } from "@/src/contracts/section-schemas";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import type { MemoryHubService } from "@/src/modules/memory-hub/server";
 import {
@@ -44,12 +51,16 @@ import {
   buildProjectPassport,
   isShelfOfProjects,
   computeDiscoveryBriefSha,
+  coveredPlaces,
   decisionRecordCount,
   describeGrounding,
   evaluateDiscoveryGateG1,
   generateOnboardingArtifacts,
   isWritten,
   linksStructure,
+  carefulPathsFromTop,
+  languagesOf,
+  ownCarefulPaths,
   parseAdrSummary,
   parseIdeasList,
   parseProductMapMarkdown,
@@ -59,13 +70,19 @@ import {
   renderHtmlScreenSketch,
   compareWithKeptPage,
   resolveProjectMode,
+  slipsIn,
   stripBriefAuthorityFields,
   type DiscoveryBriefSnapshot,
+  type HeldInspection,
   type InFlightWorkEntry,
+  notesOnlyAbove,
+  notesThatHold,
+  placesOfNotes,
   USUAL_PLACES,
 } from "@/src/modules/pm-room";
 import { redactForProject } from "@/src/shared/redaction";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import { comparableFolder, keyOfSection, sectionFrom, topAbove } from "@/src/shared/sections";
 import type { CodeIntelRepo } from "../repositories/code-intel-repo";
 import type { PmHostCaller } from "../repositories/pm-host-client-repo";
 import type { PmSqliteRepo } from "../repositories/pm-sqlite-repo";
@@ -128,6 +145,10 @@ export type PmSaveIdeaOrMilestoneServiceInput = z.input<typeof pmSaveIdeaOrMiles
   signal?: AbortSignal;
 };
 
+export type PmPutSetupStepAsideServiceInput = z.input<typeof pmPutSetupStepAsideInputSchema> & {
+  signal?: AbortSignal;
+};
+
 export type PmGroundProjectServiceInput = z.input<typeof pmGroundProjectInputSchema> & {
   signal?: AbortSignal;
 };
@@ -149,6 +170,8 @@ export interface PmRoomServiceOptions {
   callHost: PmHostCaller;
   /** Compares the code of a project with the rules of its architecture, on its machine. */
   checkArchitecture: (input: CheckArchitectureHostInput, options: { hostId: string; timeoutMs: number }) => Promise<CheckArchitectureHostOutput>;
+  /** Says which files of a project a careful path covers, on its machine. */
+  inspectCarefulPaths: (input: InspectCarefulPathsHostInput, options: { hostId: string; timeoutMs: number }) => Promise<InspectCarefulPathsHostOutput>;
   /**
    * Whether an approved brief was handed to an autonomous run. Its row in the DAG engine then never ends by itself; the
    * files of the run count, for as long as it is at work.
@@ -159,16 +182,22 @@ export interface PmRoomServiceOptions {
   /** Which checks run here by themselves. Without an answer the passport says nothing about them. */
   readReadiness?: (place: { workspaceRoot: string; hostId: string; signal?: AbortSignal | undefined }) => Promise<ProjectReadiness>;
   /** Files of runs at work outside the DAG engine, for the collision warning. */
-  listLiveRunFiles?: (projectId: string) => readonly { runId: string; nodeId: string; ownsPaths: readonly string[] }[];
+  listLiveRunFiles?: (section: SectionOrProject) => readonly { runId: string; nodeId: string; ownsPaths: readonly string[] }[];
   logger?: StructuredLogger;
   nowFn?: () => number;
 }
 
 export interface PmRoomService {
+  /** The section a chat, an environment or a folder belongs to. Throws while its machine is silent: nobody else knows. */
+  findSection(input: NamedPlace & { projectId: string }): Promise<SectionOrProject>;
+  /** The sections BB shows in a project that are set up. Those of a silent machine are missing: nobody can say it of them. */
+  listConnectedSections(input: { projectId: string; signal?: AbortSignal }): Promise<ConnectedSection[]>;
   getWorldModel(input: PmGetWorldModelServiceInput): Promise<WorldModelSnapshot>;
   getProjectPassport(input: PmGetProjectPassportServiceInput): Promise<PmGetProjectPassportOutput>;
   onboardProject(input: PmOnboardProjectServiceInput): Promise<PmOnboardProjectOutput>;
   saveIdeaOrMilestone(input: PmSaveIdeaOrMilestoneServiceInput): Promise<PmSaveIdeaOrMilestoneOutput>;
+  /** Notes that the owner does without a step of the setup in this project, or wants it again. */
+  putSetupStepAside(input: PmPutSetupStepAsideServiceInput): Promise<PmPutSetupStepAsideOutput>;
   groundProject(input: PmGroundProjectServiceInput): Promise<GroundingReport>;
   saveDiscoveryDraft(
     rawInput: Record<string, unknown> | DiscoveryBriefDraftInput,
@@ -232,7 +261,7 @@ function approvalSuccess(
 function snapshotFromInspection(params: {
   projectId: string;
   hostId: string | null;
-  inspection: InspectRepoGroundingHostOutput;
+  inspection: HeldInspection;
   slopFreeZonePatterns: readonly string[];
   nowMs: number;
 }): WorldModelSnapshot {
@@ -286,7 +315,7 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
   const codeIntelRepo = options.codeIntelRepo;
   const memoryHubService = options.memoryHubService;
   const coreBridgeService = options.coreBridgeService;
-  const { callHost, checkArchitecture } = options;
+  const { callHost, checkArchitecture, inspectCarefulPaths } = options;
   const placeOf = (named: NamedPlace) => resolveProjectPlace(coreBridgeService, named);
 
   /** Looks at the project where it lives. A folder that cannot be read is no empty project. */
@@ -321,10 +350,36 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     };
   }
 
+  const sectionOf = (projectId: string, place: InspectedPlace): SectionOrProject =>
+    place.found ? sectionFrom(projectId, place.hostId, place.inspection.section) : sectionFrom(projectId, null, null);
+
+  async function findSection({ projectId, ...named }: NamedPlace & { projectId: string }): Promise<SectionOrProject> {
+    const place = await placeOf({ projectId, ...named });
+    if (!place.found) return sectionFrom(projectId, null, null);
+    const { sections } = await callHost.locateSections(
+      { folders: [place.workspaceRoot] }, { hostId: place.hostId, ...(named.signal === undefined ? {} : { signal: named.signal }) });
+    return sectionFrom(projectId, place.hostId, sections[0] ?? null);
+  }
+
+  async function listConnectedSections({ projectId, signal }: { projectId: string; signal?: AbortSignal }): Promise<ConnectedSection[]> {
+    const sections = await coreBridgeService.listSections({ projectId, ...(signal === undefined ? {} : { signal }) });
+    const connected = await Promise.all([...new Set(sections.map(({ hostId }) => hostId))].map(async (hostId) => {
+      const here = sections.filter((section) => section.hostId === hostId).slice(0, MOST_FOLDERS_AT_ONCE);
+      try {
+        const answer = await callHost.findConnected({ folders: here.map(({ folder }) => folder) }, { hostId, ...(signal === undefined ? {} : { signal }) });
+        return here.filter(({ folder }) => answer.connected.includes(folder));
+      } catch (error) {
+        logger.warn("listConnectedSections", "A machine did not say which of its sections are set up", { projectId, hostId, error: errorCode(error) });
+        return [];
+      }
+    }));
+    return connected.flat().sort((left, right) => left.name.localeCompare(right.name, "ru"));
+  }
+
   async function getWorldModel(input: PmGetWorldModelServiceInput): Promise<WorldModelSnapshot> {
     const { projectId, signal } = input;
-    const settings = await settingsService.getSettings(projectId);
     const place = await inspectPlace(await placeOf(input), signal);
+    const settings = await settingsService.getSettings(sectionOf(projectId, place));
     if (!place.found) {
       logger.info("getWorldModel", "The project could not be read", { projectId, problem: place.problem });
       return {
@@ -345,10 +400,69 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     return snapshotFromInspection({
       projectId,
       hostId: place.hostId,
-      inspection: place.inspection,
+      inspection: notesThatHold(place.inspection),
       slopFreeZonePatterns: settings.slopFreeZones,
       nowMs: nowFn(),
     });
+  }
+
+  const asideKey = (section: Section): string => "setup-aside:section:v1:" + keyOfSection(section);
+
+  async function setupAsideOf(section: SectionOrProject): Promise<SetupStepId[]> {
+    const stored = section.folder === null ? null : await coreBridgeService.kvGet<unknown>(asideKey(section));
+    // One that a newer version knows must not cost the others.
+    return (Array.isArray(stored) ? stored : []).flatMap((id) => { const step = setupStepIdSchema.safeParse(id); return step.success ? [step.data] : []; });
+  }
+
+  async function putSetupStepAside(input: PmPutSetupStepAsideServiceInput): Promise<PmPutSetupStepAsideOutput> {
+    const { signal, ...schemaPayload } = input;
+    const { step, isAside, ...named } = pmPutSetupStepAsideInputSchema.parse(schemaPayload);
+    const target = await inspectToWrite(await placeOf({ ...named, signal }), signal);
+    if (!target.found) throw new Error("Cannot change the steps of the setup. " + target.problem);
+    const section = sectionOf(named.projectId, target);
+    if (section.folder === null) throw new Error("Cannot change the steps of the setup: the machine does not say which section this folder belongs to.");
+    const others = (await setupAsideOf(section)).filter((id) => id !== step);
+    const setupAside = isAside ? [...others, step] : others;
+    await coreBridgeService.kvSet(asideKey(section), setupAside);
+    coreBridgeService.publishRealtime("graph-orchestrator", { kind: "setup-step-changed", projectId: named.projectId });
+    return { setupAside };
+  }
+
+  /** What the settings say about this folder. Of the careful places marked at the top of its repository only those that have files here. */
+  async function settingsForPassport(
+    section: SectionOrProject, workspaceRoot: string, hostId: string,
+  ): Promise<Pick<PmGetProjectPassportOutput, "carefulPaths" | "carefulAbove" | "languages">> {
+    return { ...await carefulPathsOf(section, workspaceRoot, hostId), languages: languagesOf(await settingsService.getSettings(section)) };
+  }
+
+  async function carefulPathsOf(
+    section: SectionOrProject, workspaceRoot: string, hostId: string,
+  ): Promise<Pick<PmGetProjectPassportOutput, "carefulPaths" | "carefulAbove">> {
+    const common = (await settingsService.getCommonSettings()).slopFreeZones;
+    const carefulPaths = ownCarefulPaths(common, await settingsService.getProjectSettings(section));
+    const above = topAbove(section);
+    const fromTop = above === null ? [] : carefulPathsFromTop(above.way, common, await settingsService.getProjectSettings(above.top))
+      .filter((path) => !carefulPaths.includes(path));
+    if (above === null || fromTop.length === 0) return { carefulPaths, carefulAbove: null };
+    const covered = await inspectCarefulPaths({ workspacePath: workspaceRoot, paths: fromTop }, { hostId, timeoutMs: 30_000 }).catch((error: unknown) => {
+      logger.warn("carefulPaths", "Nobody could say which careful places of the repository lie in this folder", { workspaceRoot, error: errorCode(error) });
+      return [];
+    });
+    const paths = covered.flatMap(({ path, fileCount }) => fileCount === 0 ? [] : [path]);
+    return { carefulPaths, carefulAbove: paths.length === 0 ? null : { folder: above.top.folder, paths } };
+  }
+
+  /** Looks at the careful places of a setup. `keep` marks them in the section; before that nothing changes. */
+  async function prepareCarefulPlaces(
+    places: PmOnboardProjectInput["carefulPlaces"], section: SectionOrProject, workspaceRoot: string, hostId: string,
+  ): Promise<{ covered: PmOnboardProjectOutput["carefulPlaces"]; notKept: string[]; keep: () => Promise<void> }> {
+    if (places === undefined) return { covered: [], notKept: [], keep: async () => undefined };
+    const paths = [...new Set(places.flatMap((place) => place.paths))];
+    const covered = coveredPlaces(places, await inspectCarefulPaths({ workspacePath: workspaceRoot, paths }, { hostId, timeoutMs: 70_000 }));
+    const slips = slipsIn(covered);
+    if (slips !== null) throw new Error(slips);
+    if (section.folder === null) return { covered, notKept: ["carefulPlaces: not kept, because the machine did not say whose folder this is"], keep: async () => undefined };
+    return { covered, notKept: [], keep: async () => { await settingsService.updateProjectSettings({ section, carefulPaths: paths }); } };
   }
 
   async function readinessAt(workspaceRoot: string, hostId: string, signal: AbortSignal | undefined): Promise<ProjectReadiness | null> {
@@ -377,14 +491,17 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       logger.warn("getProjectPassport", "The project could not be read", { projectId, problem: place.problem });
       return disconnectedProjectPassport(projectId, place.problem);
     }
+    const inspection = notesThatHold(place.inspection);
     return buildProjectPassport({
       projectId,
       connected: true,
-      mode: resolveProjectMode(place.inspection),
-      workspaceRoot: place.inspection.canonicalWorkspaceRoot,
+      mode: resolveProjectMode(inspection),
+      workspaceRoot: inspection.canonicalWorkspaceRoot,
       hostId: place.hostId,
-      inspection: place.inspection,
+      inspection,
       readiness: await readinessAt(place.workspaceRoot, place.hostId, signal),
+      ...await settingsForPassport(sectionOf(projectId, place), place.workspaceRoot, place.hostId),
+      setupAside: await setupAsideOf(sectionOf(projectId, place)),
     });
   }
 
@@ -428,6 +545,11 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       throw new Error("Cannot onboard the project. " + target.problem);
     }
     const { hostId, inspection } = target;
+    const notesAbove = notesOnlyAbove(inspection);
+    if (notesAbove !== null && !parsed.preview && parsed.ownNotes !== true) {
+      throw new Error("The notes in " + notesAbove + " hold in " + target.workspaceRoot + " already: it lies inside that repository. Nothing was written. " +
+        "Work on those notes with that folder as workspaceRoot, and name the paths of carefulPlaces from there: they count in this folder too. Only when the owner wants this folder to have a goal, rules and a layout of its own, call again with ownNotes: true.");
+    }
     const mode = resolveProjectMode(inspection);
     const artifacts = generateOnboardingArtifacts({
       projectId: parsed.projectId,
@@ -472,16 +594,21 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     const isPageAsAsked = notOnPage.length === 0 && noGosNotInRequest.length === 0;
     const forOwner = isPageAsAsked ? parsed.forOwner : undefined;
     const places = inspection.aiFactoryConfig?.paths ?? USUAL_PLACES;
-    const agentsFile = describeAgentsFile(
-      await callHost.inspectProjectRules({ workspaceRoot: target.workspaceRoot }, { hostId, signal }).catch((error: unknown) => {
-        logger.warn("onboardProject", "AGENTS.md could not be inspected", {
-          projectId: parsed.projectId, error: error instanceof Error ? error.message : String(error),
-        });
-        return null;
-      }),
-    );
+    const agentsFileIn = (workspaceRoot: string) => callHost.inspectProjectRules({ workspaceRoot }, { hostId, signal }).catch((error: unknown) => {
+      logger.warn("onboardProject", "AGENTS.md could not be inspected", {
+        projectId: parsed.projectId, error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    });
+    const ownAgentsFile = await agentsFileIn(target.workspaceRoot);
+    // The one at the top of the repository holds here too, so a missing one is no gap.
+    const agentsFileAbove = inspection.above !== null && ownAgentsFile?.ok === true && !ownAgentsFile.exists ? await agentsFileIn(inspection.above.folder) : null;
+    const agentsFile = agentsFileAbove?.exists === true
+      ? describeAgentsFile(agentsFileAbove, inspection.above!.folder) : describeAgentsFile(ownAgentsFile);
     const architecture = parsed.architecture === undefined ? null
       : await checkArchitecture({ workspacePath: target.workspaceRoot, rules: parsed.architecture.rules }, { hostId, timeoutMs: 70_000 });
+    const section = sectionFrom(parsed.projectId, hostId, inspection.section);
+    const careful = await prepareCarefulPlaces(parsed.carefulPlaces, section, target.workspaceRoot, hostId);
     const files = [
       ...artifacts.files.filter((file) => !kept.has(file.relPath)), ...rulesFile,
       ...(parsed.architecture === undefined ? [] : [{ relPath: ARCHITECTURE_RULES_FILE, content: JSON.stringify(parsed.architecture.rules, null, 2) + "\n" }]),
@@ -500,6 +627,7 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     }
     const canonicalWorkspaceRoot = writeResult.canonicalWorkspaceRoot ?? inspection.canonicalWorkspaceRoot;
     if (!parsed.preview) {
+      await careful.keep();
       try {
         await coreBridgeService.kvSet("pm_onboarded_workspace:" + parsed.projectId, {
           workspaceRoot: canonicalWorkspaceRoot,
@@ -541,9 +669,13 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       adrCount: decisionRecordCount(inspection) + (parsed.architecture === undefined ? 0 : 1),
       readiness: await readinessAt(target.workspaceRoot, hostId, signal),
       forOwner: forOwner ?? inspection.forOwner,
+      ...await settingsForPassport(section, target.workspaceRoot, hostId),
+      setupAside: await setupAsideOf(section),
+      ...(parsed.architecture === undefined ? {} : { hasLayoutRules: true }),
     });
     const notApplied = [
       ...notOnPage,
+      ...careful.notKept,
       ...(parsed.forOwner === undefined || isPageAsAsked ? [] : [
         "forOwner: not written, because " + ONBOARDING_WIKI_PATHS.productMap + " says something else than this call" +
           (noGosNotInRequest.length === 0 ? "" : "; it also forbids: " + noGosNotInRequest.join("; ")) + ". Settle with the owner what holds, make page and call the same, and call again",
@@ -567,7 +699,9 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       hostId,
       writtenFiles: writeResult.writtenFiles.map((file) => file.relPath),
       preview: parsed.preview,
+      notesAbove,
       architecture,
+      carefulPlaces: careful.covered,
       keptFiles: [...kept],
       notApplied,
       agentsFile,
@@ -602,18 +736,21 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     }
     const { hostId, inspection } = target;
     const nowMs = nowFn();
+    // It goes on the page that holds here. A new page in this folder would hide the one at the top of the repository.
+    const { notes, way } = placesOfNotes(inspection, inspection.above)[parsed.kind === "idea" ? "ideas" : "plan"];
     const relPath = parsed.kind === "idea" ? ONBOARDING_WIKI_PATHS.ideas : ONBOARDING_WIKI_PATHS.roadmap;
+    const page = parsed.kind === "idea" ? notes.ideasMarkdown : notes.roadmapMarkdown;
     const content = parsed.kind === "idea"
-      ? appendIdeaMarkdown(inspection.ideasMarkdown, {
+      ? appendIdeaMarkdown(page, {
         title: parsed.title,
         ...(parsed.summary === undefined ? {} : { summary: parsed.summary }),
         status: ideaStatusFromInput(parsed.status),
         projectId: parsed.projectId,
         nowMs,
       })
-      : appendRoadmapMilestoneMarkdown(inspection.roadmapMarkdown, {
-        aiFactoryRoadmapMarkdown: inspection.aiFactoryRoadmapMarkdown,
-        aiFactoryPaths: inspection.aiFactoryConfig?.paths,
+      : appendRoadmapMilestoneMarkdown(page, {
+        aiFactoryRoadmapMarkdown: notes.aiFactoryRoadmapMarkdown,
+        aiFactoryPaths: notes.aiFactoryConfig?.paths,
         title: parsed.title,
         ...(parsed.summary === undefined ? {} : { summary: parsed.summary }),
         status: milestoneStatusFromInput(parsed.status),
@@ -621,8 +758,8 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
         nowMs,
       });
     const writeResult = await callHost.writePmPlanningArtifacts({
-      workspaceRoot: target.workspaceRoot,
-      files: madeFrom(inspection, [{ relPath, content }]),
+      workspaceRoot: way === "" ? target.workspaceRoot : inspection.above!.folder,
+      files: [{ relPath, content, basedOn: page }],
     }, { hostId, signal });
     if (!writeResult.ok) {
       throw writeProblem(parsed.kind + " artifact", writeResult.reasonCode);
@@ -639,17 +776,20 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     return {
       ok: true,
       kind: parsed.kind,
-      relPath,
+      relPath: way + relPath,
       totalCount,
     };
   }
 
   /** Files that somebody works on already: runs at work, and approved proposals whose run is wanted and not there yet. */
-  function filesAtWork(projectId: string): { runId: string; nodeId: string; ownsPaths: readonly string[] }[] {
+  function filesAtWork(section: SectionOrProject, workspaceRoot: string): { runId: string; nodeId: string; ownsPaths: readonly string[] }[] {
     noteStartedRuns();
-    const wanted = pmSqliteRepo.listBriefs({ projectId, status: "awaiting_approval" }).flatMap(({ startPending, handoffRunId, briefId, targetPaths }) =>
-      startPending === true && handoffRunId !== null ? [{ runId: handoffRunId, nodeId: briefId, ownsPaths: targetPaths }] : []);
-    return [...wanted, ...(options.listLiveRunFiles?.(projectId) ?? [])];
+    // In another section a file of the same name is another file.
+    const folders = [section.folder ?? workspaceRoot, workspaceRoot].map(comparableFolder);
+    const wanted = pmSqliteRepo.listBriefs({ projectId: section.projectId, status: "awaiting_approval" }).flatMap((brief) =>
+      brief.startPending === true && brief.handoffRunId !== null && (brief.workspaceRoot === null || folders.includes(comparableFolder(brief.workspaceRoot)))
+        ? [{ runId: brief.handoffRunId, nodeId: brief.briefId, ownsPaths: brief.targetPaths }] : []);
+    return [...wanted, ...(options.listLiveRunFiles?.(section) ?? [])];
   }
 
   async function groundProject(input: PmGroundProjectServiceInput): Promise<GroundingReport> {
@@ -678,8 +818,8 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       return unread(named.problem);
     }
 
-    const settings = await settingsService.getSettings(parsed.projectId);
-    const bearerTokenEnvName = settings.envCatalogBindings.includes("MCP_MESH_TOKEN")
+    const tools = await settingsService.getCommonSettings();
+    const bearerTokenEnvName = tools.envCatalogBindings.includes("MCP_MESH_TOKEN")
       ? "MCP_MESH_TOKEN"
       : undefined;
     const resolvedBearerToken = bearerTokenEnvName === undefined
@@ -687,8 +827,8 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       : await coreBridgeService.getEnvCatalogSecret(bearerTokenEnvName, signal);
     const [codeIntel, target] = await Promise.all([
       codeIntelRepo.probeCodeIntel({
-        repowiseUrl: settings.repowiseUrl,
-        gitnexusUrl: settings.gitnexusUrl,
+        repowiseUrl: tools.repowiseUrl,
+        gitnexusUrl: tools.gitnexusUrl,
         ...(bearerTokenEnvName === undefined ? {} : { bearerTokenEnvName }),
         ...(resolvedBearerToken === null ? {} : { bearerToken: resolvedBearerToken }),
         signal,
@@ -699,21 +839,24 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       return unread(target.problem);
     }
     const { hostId, inspection } = target;
+    const section = sectionOf(parsed.projectId, target);
+    const settings = await settingsService.getSettings(section);
 
+    const held = notesThatHold(inspection);
     const worldModel = snapshotFromInspection({
       projectId: parsed.projectId,
       hostId,
-      inspection,
+      inspection: held,
       slopFreeZonePatterns: settings.slopFreeZones,
       nowMs: nowFn(),
     });
-    const mode = resolveProjectMode(inspection);
+    const mode = resolveProjectMode(held);
     const analysis = analyzeBrownfieldGrounding({
       candidateTitle: parsed.candidateTitle,
       candidateKeywords: parsed.candidateKeywords,
       candidatePaths: parsed.candidatePaths,
       worldModel,
-      activeDagNodes: filesAtWork(parsed.projectId),
+      activeDagNodes: filesAtWork(section, target.workspaceRoot),
       slopFreeZones: settings.slopFreeZones,
     });
 
@@ -771,8 +914,10 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
   }
 
   /**
-   * A draft may name no folder and keeps the one it has. When it names one, the machine that holds it is stored beside it.
-   * With screens it needs one: the sketch the owner has to see lies there, and without it the draft can never be approved.
+   * A draft may name no folder and keeps the one it has. Otherwise its chat is asked, because that is where an approval starts
+   * the work, and the owner has to see it on the card. The machine says how the folder is called, as it does for the screens:
+   * opened through a link it would look like another one. With screens a draft needs a folder: the sketch the owner has to see
+   * lies there, and without it the draft can never be approved. Without screens it may stay open, and the approval looks again.
    */
   async function draftPlace(
     named: Pick<DiscoveryBriefDraftInput, "projectId" | "threadId" | "workspaceRoot" | "hostId" | "touchesUi">,
@@ -785,11 +930,22 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       return { workspaceRoot: stored.workspaceRoot, hostId: stored.hostId };
     }
     const hostId = named.hostId ?? null;
-    if (workspaceRoot === null ? !named.touchesUi : hostId !== null) {
-      return { workspaceRoot, hostId };
+    const asNamed = { workspaceRoot, hostId };
+    const mayStayOpen = workspaceRoot === null && !named.touchesUi;
+    // Without a chat the screen it is approved on may still name the place.
+    if (mayStayOpen ? named.threadId === null : workspaceRoot !== null && hostId !== null) {
+      return asNamed;
     }
-    const place = await placeOf({ projectId: named.projectId, threadId: named.threadId, workspaceRoot, hostId, signal });
-    return place.found ? { workspaceRoot: place.workspaceRoot, hostId: place.hostId } : { workspaceRoot, hostId };
+    const lookUp = placeOf({ projectId: named.projectId, threadId: named.threadId, workspaceRoot, hostId, signal });
+    const place = await (mayStayOpen ? lookUp.catch(() => null) : lookUp);
+    if (place?.found !== true) {
+      return asNamed;
+    }
+    const seen = await (mayStayOpen ? inspectToWrite : inspectPlace)(place, signal).catch(() => null);
+    if (seen?.found === true) {
+      return { workspaceRoot: seen.inspection.canonicalWorkspaceRoot, hostId: seen.hostId };
+    }
+    return mayStayOpen ? asNamed : { workspaceRoot: place.workspaceRoot, hostId: place.hostId };
   }
 
   async function saveDiscoveryDraft(
@@ -1266,10 +1422,13 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
   }
 
   return {
+    findSection,
+    listConnectedSections,
     getWorldModel,
     getProjectPassport,
     onboardProject,
     saveIdeaOrMilestone,
+    putSetupStepAside,
     groundProject,
     saveDiscoveryDraft,
     requestAbcChoice,

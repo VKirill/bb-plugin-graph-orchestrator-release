@@ -6,6 +6,7 @@ import type {
 } from "@/src/contracts/handoff-schemas";
 import { baseStageKeyOf, cardsOfRepair, REPEATED_AFTER_A_STOP, STAGES_THAT_CHANGE_FILES } from "@/src/contracts/stage-keys";
 import { finishedTaskIds, lastWorkOnTask } from "@/src/contracts/task-progress";
+import { isDelivered } from "./delivery-recovery";
 import { buildHierarchicalStagePrompt } from "./handoff-prompts";
 import {
   completePipelineActions,
@@ -364,6 +365,11 @@ export function planNextHandoffTransition(
         { nodeId: lastThread.nodeId, waveIndex: lastThread.waveIndex },
       ),
     ]);
+  }
+  if (pipeline.status === "running" && isDelivered(pipeline)) {
+    const url = pipeline.pullRequest?.url;
+    return completePipelineActions(pipeline, "The hub stopped when the work was delivered already." + (url === undefined ? ""
+      : " It waits as " + url + ", and the owner releases it with the button «Выложить» on the card of this run."));
   }
   if (event.type === "manual.advance") {
     if (pipeline.status !== "awaiting_human" || pipeline.humanStopReason === "infrastructure_offline") {

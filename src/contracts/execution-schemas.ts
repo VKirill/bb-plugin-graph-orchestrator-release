@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { handoffStageSchema } from "./handoff-schemas";
+import { sectionOrProjectSchema } from "./section-schemas";
 
 export const workerSecretScanModeSchema = z.enum(["added-diff-lines", "untracked-files"]);
 export type WorkerSecretScanMode = z.infer<typeof workerSecretScanModeSchema>;
@@ -84,7 +85,8 @@ export type ProbeWorkerProcessHostOutput = z.infer<typeof probeWorkerProcessHost
 export type ProbeWorkerProcessHostOutputInput = z.input<typeof probeWorkerProcessHostOutputSchema>;
 
 export const execSpawnRoleThreadInputSchema = z.strictObject({
-  projectId: z.string().min(1),
+  /** Says which models the owner chose, and in which project the chat is started. */
+  section: sectionOrProjectSchema,
   environmentId: z.string().min(1).optional(),
   parentThreadId: z.string().min(1).max(160).optional(),
   role: z.enum(["pm-readonly", "research-readonly", "docs-writer", "code-worker", "critic"]),

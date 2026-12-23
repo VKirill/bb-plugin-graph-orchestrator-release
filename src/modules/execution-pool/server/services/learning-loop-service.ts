@@ -1,6 +1,7 @@
-import type { AiFactoryConfig } from "@/src/contracts/ai-factory-config";
-import { OWN_RULES_PAGE, RUN_RULES_FILE, RUN_STRUCTURE_FILE } from "@/src/contracts/run-workspace-schemas";
-import { notesFolderOf } from "../../models/project-notes";
+import { USUAL_AI_FACTORY_PATHS } from "@/src/contracts/ai-factory-config";
+import { RUN_RULES_FILE, RUN_STRUCTURE_FILE } from "@/src/contracts/run-workspace-schemas";
+import type { SectionOrProject } from "@/src/contracts/section-schemas";
+import { notesFolderOf, sectionOfRun } from "../../models/project-notes";
 import type { ProjectStructureText } from "../../models/project-structure";
 import type { DistillerSourceKind } from "@/src/contracts/distiller-schemas";
 import type { StageResult } from "@/src/contracts/stage-result-schemas";
@@ -8,7 +9,7 @@ import type {
   HandoffPipelineRecord,
   HandoffStageThreadRecord,
 } from "@/src/contracts/handoff-schemas";
-import { PAGES_CHANGED, PAGE_WRITE_ATTEMPTS } from "@/src/contracts/pm-schemas";
+import { PAGES_CHANGED, PAGE_WRITE_ATTEMPTS, type ProjectNotes } from "@/src/contracts/pm-schemas";
 import {
   buildPostmortemPatchArtifact,
   collectResolvedFixEpisodes,
@@ -18,6 +19,7 @@ import {
   type RulesText,
 } from "@/src/modules/execution-pool";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import { layoutThatHolds, rulesThatHold } from "@/src/shared/notes-that-hold";
 
 export interface LearningLoopMemoryPort {
   recordEpisode(input: {
@@ -36,7 +38,7 @@ export interface LearningLoopMemoryPort {
       avoidanceRule: string;
     };
   }): unknown;
-  listDeadEnds(input: { projectId: string; limit?: number }): Array<{
+  listDeadEnds(input: { section: SectionOrProject; limit?: number }): Array<{
     symptom: string;
     failedApproach: string;
     avoidanceRule: string;
@@ -56,6 +58,8 @@ export interface LearningLoopDistillerPort {
   }): unknown;
 }
 
+type NotesForAgents = Pick<ProjectNotes, "rulesMarkdown" | "aiFactoryRules" | "architectureMarkdown" | "aiFactoryArchitectureMarkdown" | "aiFactoryConfig">;
+
 export interface LearningLoopPmHostPort {
   inspectRepoGrounding(
     input: {
@@ -66,13 +70,8 @@ export interface LearningLoopPmHostPort {
     },
     options: { hostId: string; timeoutMs?: number },
   ): Promise<{
-    rulesMarkdown?: string | null;
-    architectureMarkdown?: string | null;
-    aiFactoryArchitectureMarkdown?: string | null;
-    aiFactoryConfig?: AiFactoryConfig | null;
     inFlightMarkdown?: string | null;
-    aiFactoryRules?: RulesText[];
-  }>;
+  } & NotesForAgents & { above: { way: string; notes: NotesForAgents } | null }>;
   writePmPlanningArtifacts(
     input: {
       workspaceRoot: string;
@@ -280,7 +279,7 @@ export function createLearningLoopService(deps: LearningLoopServiceDeps): Learni
 
     // 1. Recent Dead-Ends from episodic memory-hub
     try {
-      const deadEnds = deps.memoryHub.listDeadEnds({ projectId: pipeline.projectId, limit: 5 });
+      const deadEnds = deps.memoryHub.listDeadEnds({ section: sectionOfRun(pipeline), limit: 5 });
       if (deadEnds.length > 0) {
         warmup.deadEnds =
           "Known Project Dead-Ends (DO NOT REPEAT):\n" +
@@ -305,17 +304,18 @@ export function createLearningLoopService(deps: LearningLoopServiceDeps): Learni
           { hostId: pipeline.hostId, timeoutMs: 12000 },
         );
         const isOwnCopy = pipeline.runWorkspace?.mode === "own";
-        warmup.rules = [...(grounding.aiFactoryRules ?? []), ...(grounding.rulesMarkdown ? [{ file: OWN_RULES_PAGE, markdown: grounding.rulesMarkdown }] : [])];
+        warmup.rules = rulesThatHold(grounding, grounding.above);
         warmup.wholeRules = isOwnCopy ? RUN_RULES_FILE : null;
-        const described = grounding.aiFactoryArchitectureMarkdown ?? null;
-        const ownPage = grounding.architectureMarkdown ?? null;
+        const { notes: layout, way } = layoutThatHolds<NotesForAgents>(grounding, grounding.above);
+        const described = layout.aiFactoryArchitectureMarkdown;
+        const ownPage = layout.architectureMarkdown;
         // A run with a copy of its own finds the text there, also when git does not know it.
         if (described !== null) {
           const file = isOwnCopy ? RUN_STRUCTURE_FILE
-            : grounding.aiFactoryConfig?.paths.architecture ?? ".ai-factory/ARCHITECTURE.md";
+            : way + (layout.aiFactoryConfig?.paths ?? USUAL_AI_FACTORY_PATHS).architecture;
           warmup.structure = { markdown: described, file };
         } else if (ownPage !== null) {
-          warmup.structure = { markdown: ownPage, file: ".orchestrator/wiki/ARCHITECTURE.md" };
+          warmup.structure = { markdown: ownPage, file: way + ".orchestrator/wiki/ARCHITECTURE.md" };
         }
       } catch {
         // Best-effort workspace warmup.

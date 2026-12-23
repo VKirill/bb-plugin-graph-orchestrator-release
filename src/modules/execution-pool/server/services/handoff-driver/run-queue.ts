@@ -1,4 +1,5 @@
 /** One thing at a time per run. */
+import type { SectionOrProject } from "@/src/contracts/section-schemas";
 import type { HandoffPlannerEvent } from "@/src/modules/execution-pool";
 import type { HandoffDriverSettings } from "./contract";
 import type { DriverParts } from "./parts";
@@ -8,7 +9,7 @@ import { normalizeError } from "./shared";
 export interface RunQueuePart {
   enqueuePipelineOp: <T>(pipelineId: string, operation: () => Promise<T>) => Promise<T>;
   publishPipelineUpdated: (pipelineId: string) => void;
-  resolveSettings: (projectId: string) => Promise<HandoffDriverSettings>;
+  resolveSettings: (section: SectionOrProject) => Promise<HandoffDriverSettings>;
   planAndExecute: (pipelineId: string, event: HandoffPlannerEvent) => Promise<void>;
 }
 
@@ -40,19 +41,20 @@ export function createRunQueue(run: DriverParts): RunQueuePart {
       pipeline,
       stageThreads: handoffRepo.listStageThreads(pipelineId),
     });
+    deps.onRunChanged?.(pipeline.runId);
   }
 
-  async function resolveSettings(projectId: string): Promise<HandoffDriverSettings> {
+  async function resolveSettings(section: SectionOrProject): Promise<HandoffDriverSettings> {
     if (deps.getSettings === undefined) {
-      return {};
+      return { slopFreeZones: [] };
     }
     try {
-      return await deps.getSettings(projectId);
+      return await deps.getSettings(section);
     } catch (error) {
       logger.warn("settings", "Handoff settings lookup failed; deterministic defaults used", {
         error: normalizeError(error),
       });
-      return {};
+      return { slopFreeZones: [] };
     }
   }
 

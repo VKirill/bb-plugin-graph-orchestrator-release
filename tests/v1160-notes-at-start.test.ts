@@ -46,19 +46,19 @@ function setup() {
       notifyThread: async () => ({ delivered: true, via: "vk-system-notice" }), publishRealtime: () => undefined,
     } as never,
     runStage0Check: async () => ({ ok: true, summary: "STAGE0 check=npm test exit=0", blockers: [] }),
-    getSettings: () => ({ coderFixAttempts: 1, fixerEscalationAttempts: 1 }),
+    getSettings: () => ({ slopFreeZones: [], coderFixAttempts: 1, fixerEscalationAttempts: 1 }),
   });
   async function handIn(value: StageResultInput) {
     const threadId = "thr-" + String(chats);
     expect(driver.submitStageResult(threadId, complete(repo, threadId, value))).toMatchObject({ ok: true });
     await driver.handleThreadIdle({ threadId, lastAssistantText: "Handed in." });
   }
-  const startWithCard = (runId: string, file: string, projectId = "proj-invented") => driver.startPipeline({
-    runId, projectId, routeKind: "fix", title: "Fix", goal: "Fix it.",
+  const startWithCard = (runId: string, file: string, projectId = "proj-invented", workspaceRoot = "/work/cakes") => driver.startPipeline({
+    runId, projectId, workspaceRoot, hostId: "host", routeKind: "fix", title: "Fix", goal: "Fix it.",
     cards: [handoffTaskCardSchema.parse({ id: "K1", result: "It is fixed.", doneWhen: [{ text: "It works" }], files: [file] })],
   });
-  async function finishedRun(runId: string, problems: string[], file = "src/a.ts", projectId?: string) {
-    expect(await startWithCard(runId, file, projectId)).toMatchObject({ ok: true });
+  async function finishedRun(runId: string, problems: string[], file = "src/a.ts", projectId?: string, workspaceRoot?: string) {
+    expect(await startWithCard(runId, file, projectId, workspaceRoot)).toMatchObject({ ok: true });
     await handIn({ status: "pass", summary: "done", blockers: [] });
     await handIn({
       status: "fail", summary: "rare cases",
@@ -92,6 +92,13 @@ describe("the answer to a start with cards", () => {
       "- run-long: four — rarely", "- run-long: five — rarely", "- run-long: six — rarely", "- run-old: one — rarely",
     ]);
     expect(lines[6]).toBe("And 2 more.");
+  });
+
+  it("names no notes of another section of the project, and those do not use up its 20 runs", async () => {
+    const env = setup();
+    await env.finishedRun("run-cakes", ["about cakes"]);
+    for (let index = 0; index < 20; index += 1) await env.finishedRun("run-tents-" + String(index), ["about tents " + String(index)], "src/a.ts", "proj-invented", "/work/tents");
+    expect(noteLines(await env.startWithCard("run-new", "src/a.ts"))).toEqual(["Earlier reviews noted on these files:", "- run-cakes: about cakes — rarely"]);
   });
 
   it("reads only the last 20 finished runs", async () => {

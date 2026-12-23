@@ -41,7 +41,7 @@ beforeEach(() => {
       case "distillerGetOverview": return { ...overview(), events: [], candidates: [] };
       case "settingsGet": return {
         roleModels: {}, autoEscalateFailures: 2, defaultQualityLoopMode: "blockers-only",
-        maxFixRoundsBlockers: 2, maxFixRoundsZeroBug: 5, maxParallelWorkers: 3,
+        maxParallelWorkers: 3,
         allowGreenAutoAdvance: true, slopFreeZones: [], nightlyDistillerEnabled: true,
         nightReviewerModel: "claude-haiku-5-5", repowiseUrl: "local", gitnexusUrl: "local",
         envCatalogBindings: [], envCatalogStatus: {},
@@ -112,14 +112,16 @@ describe("owner night review", () => {
     const prevention = { stage: "structure" as const, how: "One backup type that cannot be incomplete." };
     rpc.call.mockResolvedValueOnce({ nightlyDistillerEnabled: true })
       .mockResolvedValueOnce({ lessons: [lesson("one", { prevention })], variants: [], latestNight: night })
-      .mockResolvedValueOnce({ ok: true, lesson: lesson("one", { prevention, takenAt: 5 }), projectId: "proj-invented" });
+      .mockResolvedValueOnce({ ok: true, lesson: lesson("one", { prevention, takenAt: 5 }), section: { projectId: "proj-invented", hostId: "host", folder: "/work/cakes" } });
     render(<NightLessonsCard refreshKey={0} />);
     fireEvent.click(await screen.findByRole("button", { name: "Исключить ошибку" }));
     await screen.findByText("запрос уже открывали");
     expect(rpc.call).toHaveBeenCalledWith("nightReviewerTakeLesson", { lessonId: "one" });
     const [options] = toCompose.mock.calls[0] as [Record<string, unknown>];
-    expect(options).toMatchObject({ projectId: "proj-invented", split: true });
+    expect(options).toMatchObject({ projectId: "proj-invented", hostId: "host", split: true });
     expect(options["initialPrompt"]).toContain(prevention.how);
+    // One project of BB may hold many repositories. The lesson comes from one of them.
+    expect(options["initialPrompt"]).toContain("Папка проекта: /work/cakes");
     expect(options).not.toHaveProperty("experimental_replacePrompt");
   });
 

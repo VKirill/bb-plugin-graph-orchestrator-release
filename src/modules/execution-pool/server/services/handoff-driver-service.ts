@@ -14,6 +14,7 @@ import { createParentNotices } from "./handoff-driver/parent-notices";
 import type { DriverBase, DriverParts } from "./handoff-driver/parts";
 import { createPlannerActions } from "./handoff-driver/planner-actions";
 import { createReconcile } from "./handoff-driver/reconcile";
+import { createRelease } from "./handoff-driver/release";
 import { createRunQueries } from "./handoff-driver/run-queries";
 import { createRunQueue } from "./handoff-driver/run-queue";
 import { createRunStart } from "./handoff-driver/run-start";
@@ -38,6 +39,7 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
   const pendingLateResultThreadIds = new Set<string>();
   const activeSyntheticHostThreadIds = new Set<string>();
   const startingRunIds = new Set<string>();
+  const askedToPause = new Set<string>();
   const base: DriverBase = {
     deps,
     logger,
@@ -49,6 +51,7 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
     pendingLateResultThreadIds,
     activeSyntheticHostThreadIds,
     startingRunIds,
+    askedToPause,
   };
   // The parts call each other through this object, so it has to exist before they do.
   const run = base as DriverParts;
@@ -63,6 +66,7 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
     createClosing(run),
     createDelivery(run),
     createLiveChecks(run),
+    createRelease(run),
     createRunStart(run),
     createAgentResults(run),
     createRunQueries(run),
@@ -81,10 +85,12 @@ export function createHandoffDriverService(deps: HandoffDriverServiceDeps): Hand
     handleParentThreadDeleted: run.handleParentThreadDeleted,
     getStatus: run.getStatus,
     listPipelines: run.listPipelines,
+    listClaims: (projectId) => handoffRepo.listClaims(projectId),
     listRunNotes: run.listRunNotes,
     pauseOrResume: run.pauseOrResume,
     continuePipeline: run.continuePipeline,
     continue: run.continuePipeline,
+    releaseRun: run.releaseRun,
     getSidebarThreadStatuses: run.getSidebarThreadStatuses,
     reconcileRunningPipelines: run.reconcileRunningPipelines,
   };

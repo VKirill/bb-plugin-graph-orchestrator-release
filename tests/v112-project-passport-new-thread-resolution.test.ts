@@ -17,6 +17,8 @@ import { extractComposerWorkspaceTarget } from "@/src/modules/pm-room/ui";
 function makeInspection(workspaceRoot: string, onboarded: boolean): InspectRepoGroundingHostOutput {
   return {
     canonicalWorkspaceRoot: workspaceRoot,
+    section: { folder: workspaceRoot, top: null },
+    above: null,
     hasSourceFiles: true,
     hasPackageOrBuildManifest: true,
     detectedStacks: ["nodejs", "typescript"],
@@ -36,6 +38,7 @@ function makeInspection(workspaceRoot: string, onboarded: boolean): InspectRepoG
     aiFactoryRules: [],
     forOwner: null,
     architectureRulesText: null,
+    hasAgentsFile: false,
     repositoriesInside: [],
     packageJsonRaw: JSON.stringify({ name: "feed-gen", scripts: { test: "vitest run" } }),
     aiFactoryDescriptionMarkdown: null,
@@ -120,6 +123,8 @@ function createPmServiceFixture(params: {
   const onboardedRoots = new Set(params.onboardedRoots);
 
   const callHost: PmHostCaller = {
+    locateSections: vi.fn(async ({ folders }) => ({ sections: folders.map((folder: string) => ({ folder, top: null })) })),
+    findConnected: vi.fn(async () => ({ connected: [] })),
     inspectRepoGrounding: vi.fn(async (input) =>
       makeInspection(input.workspaceRoot, onboardedRoots.has(input.workspaceRoot)),
     ),
@@ -144,6 +149,7 @@ function createPmServiceFixture(params: {
 
   const pmRoomService = createPmRoomService({
     checkArchitecture: () => Promise.reject(new Error("nobody asked for the architecture")),
+    inspectCarefulPaths: () => Promise.reject(new Error("nobody named a careful path")),
     pmSqliteRepo,
     settingsService,
     codeIntelRepo: { query: vi.fn(async () => ({ available: false, hits: [] })) } as never,

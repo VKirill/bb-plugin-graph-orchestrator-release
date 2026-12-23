@@ -124,6 +124,8 @@ function targetsOf({ file, text }: ImportLine, state: CodeState): Target[] {
 }
 
 export interface FoundBreach extends ArchitectureBreach {
+  /** Whether `imports` names a file of the project and not a package. */
+  isFile: boolean;
   /** Stays the same when lines move. */
   key: string;
   /** Which rule it is. The sentence names modules, and a renamed one would read like another rule. */
@@ -153,7 +155,7 @@ export function findBreaches(rules: ArchitectureRules, state: CodeState): Archit
       const imports = target.kind === "file" ? target.path : target.name;
       const add = (rule: string, ruleKey = rule): void => {
         const key = [line.file, imports, ruleKey].join("\0");
-        if (!breaches.has(key)) breaches.set(key, { key, ruleKey, file: line.file, line: line.line, imports, rule });
+        if (!breaches.has(key)) breaches.set(key, { key, ruleKey, isFile: target.kind === "file", file: line.file, line: line.line, imports, rule });
       };
       if (target.kind === "package") {
         const forbidden = area?.mustNotUse.find((name) => name.endsWith("*") ? target.name.startsWith(name.slice(0, -1)) : target.name === name || target.name.startsWith(name + "/"));

@@ -120,6 +120,14 @@ export function pathsOf(file: string, manifests: ReadonlyMap<string, Manifest>, 
 
 type RulesOfProject = { state: "none" } | { state: "unreadable"; problem: string } | { state: "found"; rules: ArchitectureRules };
 
+/** The rules of the project, or those at the top of its repository, whose patterns begin there. */
+async function rulesThatHold(workspacePath: string, sourcePath: string | null, commit: string, prefix: string, call: GitCallOptions): Promise<RulesOfProject & { scope: string }> {
+  const own = await rulesOf(workspacePath, sourcePath, commit, prefix, call);
+  if (own.state !== "none" || prefix === "") return { ...own, scope: prefix };
+  const top = path.resolve(await realpath(sourcePath ?? workspacePath), ...prefix.split("/").filter((part) => part !== "").map(() => ".."));
+  return { ...await rulesOf(workspacePath, top, commit, "", call), scope: "" };
+}
+
 /** The commit a run started from says which rules hold, so a run cannot loosen them for itself. */
 async function rulesOf(workspacePath: string, sourcePath: string | null, commit: string, prefix: string, call: GitCallOptions): Promise<RulesOfProject> {
   const committed = await runGit(workspacePath, ["cat-file", "blob", commit + ":" + prefix + ARCHITECTURE_RULES_FILE], call);
@@ -149,19 +157,24 @@ export async function checkArchitectureOnHost(input: CheckArchitectureHostInput,
   // An empty folder is set up before its first commit. There is no code yet that could break a rule.
   if (now === null) return { state: "none", problem: "the project has no commit yet, so there is no code to compare with the rules", ...nothing };
   const prefix = (await git(workspacePath, ["rev-parse", "--show-prefix"], call)).replace(/\r?\n$/, "");
-  const own: RulesOfProject = given === null ? await rulesOf(workspacePath, sourcePath, baseCommit ?? now, prefix, call) : { state: "found", rules: given };
+  const own = given === null ? await rulesThatHold(workspacePath, sourcePath, baseCommit ?? now, prefix, call) : { state: "found" as const, rules: given, scope: prefix };
+  const { scope } = own;
   if (own.state === "none") return { state: "none", problem: null, ...nothing };
   if (own.state === "unreadable") return { state: "unreadable", problem: own.problem, ...nothing };
 
-  const after = findBreaches(own.rules, await stateOf(workspacePath, now, prefix, call));
+  const after = findBreaches(own.rules, await stateOf(workspacePath, now, scope, call));
+  /** Agents work in the folder of the project, so its files are named from there also when the rules begin above it. */
+  const fromProject = (file: string): string => path.posix.relative("/" + prefix, "/" + scope + file);
   const listed = (breaches: typeof after.breaches) => ({
-    added: breaches.slice(0, LISTED_BREACHES).map(({ key: _, ruleKey: _rule, ...breach }) => breach), addedCount: breaches.length,
+    added: breaches.slice(0, LISTED_BREACHES).map(({ file, line, imports, isFile, rule }) =>
+      ({ file: fromProject(file), line, imports: isFile ? fromProject(imports) : imports, rule })),
+    addedCount: breaches.length,
   });
   const facts = { state: "checked", problem: null, count: after.breaches.length, emptyAreas: after.emptyAreas, uncoveredFiles: after.uncoveredFiles } as const;
   if (baseCommit === null) return { ...facts, countBefore: null, ...listed(after.breaches) };
-  const before = findBreaches(own.rules, await stateOf(workspacePath, baseCommit, prefix, call));
+  const before = findBreaches(own.rules, await stateOf(workspacePath, baseCommit, scope, call));
   const moves = splitNul(await git(workspacePath, ["diff", "--name-status", "--find-renames", "--diff-filter=R", "-z", baseCommit, now], call));
   const renamed = new Map<string, string>();
-  for (let index = 0; index + 2 < moves.length; index += 3) renamed.set(moves[index + 2]!.slice(prefix.length), moves[index + 1]!.slice(prefix.length));
+  for (let index = 0; index + 2 < moves.length; index += 3) renamed.set(moves[index + 2]!.slice(scope.length), moves[index + 1]!.slice(scope.length));
   return { ...facts, countBefore: before.breaches.length, ...listed(newBreaches(before.breaches, after.breaches, renamed)) };
 }

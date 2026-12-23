@@ -1,5 +1,6 @@
 /** Takes the answers of the reviewers. */
 import type { HandoffPipelineRecord, HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
+import { GREEN_APPROVAL_NEED } from "../delivery-recovery";
 import { riskTierOfRun } from "../route-plan";
 import { SET_ASIDE_AFTER_REPAIRS, tasksWithOpenFindings } from "../set-aside";
 import { namesUncheckedParts } from "../stage0-checks";
@@ -49,10 +50,9 @@ function nothingLeftToWeigh(
 /** The run is done, unless this installation wants the owner to say so. */
 export function finishGreenActions(pipeline: HandoffPipelineRecord, summary: string): HandoffPlannerAction[] {
   if (pipeline.allowGreenAutoAdvance) return completePipelineActions(pipeline, summary);
-  const approvalNeed = "Owner approval is required because green auto-advance is disabled for this installation.";
   // Remaining human stop: explicit owner configuration disables autonomous green advancement.
   return humanStopActions(
-    pipeline, "owner_input", approvalNeed, "Owner approval is required before delivery", approvalNeed, "warn",
+    pipeline, "owner_input", GREEN_APPROVAL_NEED, "Owner approval is required before delivery", GREEN_APPROVAL_NEED, "warn",
   );
 }
 

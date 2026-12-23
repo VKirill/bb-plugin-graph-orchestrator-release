@@ -426,7 +426,7 @@ describe("v1.5.0 autonomy, trust, review filtering, transient retries, and Opus 
       expect(started.ok).toBe(true);
       expect(prepareRunWorkspace).toHaveBeenCalledWith(
         expect.objectContaining({
-          projectId: "proj_target",
+          section: { projectId: "proj_target", hostId: projectHost, ...(projectHost === null ? { folder: null } : { folder: "/tmp/target-repo", top: null }) },
           sourcePath: "/tmp/target-repo",
           hostId: projectHost,
         }),

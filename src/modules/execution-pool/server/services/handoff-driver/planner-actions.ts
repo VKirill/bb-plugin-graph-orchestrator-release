@@ -27,6 +27,8 @@ import {
 } from "@/src/modules/execution-pool";
 import { answersThatCount } from "../../../models/handoff/owner-stops";
 import type { ProjectContext } from "../project-context-service";
+import { sectionOfRun } from "../../../models/project-notes";
+import { TAKEN_IN_RUN } from "../../repositories/autonomy-ledger-sqlite-repo";
 import type { DriverParts } from "./parts";
 import { normalizeError, shortened } from "./shared";
 
@@ -121,14 +123,14 @@ export function createPlannerActions(run: DriverParts): PlannerActionsPart {
         });
       }
     }
-    const acceptedFindings = deps.autonomyLedgerRepo?.listAcceptedFindings(pipeline.projectId) ?? [];
+    const acceptedFindings = deps.autonomyLedgerRepo?.listAcceptedFindings(sectionOfRun(pipeline)) ?? [];
     const directQuickLoopDelivery = (() => {
       if (pipeline.quickLoopEligible !== true || deps.autonomyLedgerRepo === undefined) {
         return false;
       }
       const riskTier = pipeline.riskTier ?? "low";
       const track = deps.autonomyLedgerRepo.getTrackRecord(
-        pipeline.projectId,
+        sectionOfRun(pipeline),
         pipeline.workType ?? "backend",
         riskTier,
       );
@@ -179,7 +181,7 @@ export function createPlannerActions(run: DriverParts): PlannerActionsPart {
     if (ended === "completed" && (pipeline.fixRound > 0 || closingRoundsUsed(pipeline) > 0)) return;
     try {
       deps.autonomyLedgerRepo?.recordRunOutcome({
-        projectId: pipeline.projectId,
+        section: sectionOfRun(pipeline),
         workType: pipeline.workType ?? "backend",
         riskTier: riskTierOfRun(pipeline),
         outcome: ended === "completed" ? outcomeOfFinishedRun(handoffRepo.listStageThreads(pipeline.pipelineId)) : "failed",
@@ -207,6 +209,12 @@ export function createPlannerActions(run: DriverParts): PlannerActionsPart {
     );
     for (const action of actions) {
       if (action.type === "mark_status") {
+        if (action.status === "completed" && (run.askedToPause.has(pipeline.pipelineId) || deps.isPlanPaused?.(pipeline) === true)) {
+          // Everything it knows is stored, so the end is planned again when it is resumed.
+          handoffRepo.updatePipelineState({ pipelineId: pipeline.pipelineId, status: "paused" });
+          run.publishPipelineUpdated(pipeline.pipelineId);
+          return;
+        }
         if (action.status === "completed" && deps.deliverAndCleanup !== undefined) {
           livePagesBefore = await run.readLivePagesOf(pipeline);
           const delivery = await run.executeGitDeliveryWithRecovery(pipeline);
@@ -223,12 +231,15 @@ export function createPlannerActions(run: DriverParts): PlannerActionsPart {
           const missing = missingDecisionRecord(stageThreads, forms);
           const notShown = pointLines(pointsNotShown(pipeline, stageThreads, forms));
           const parts = [
-            ...(latestDeliveryReceipt === null || latestDeliveryReceipt.skipped ? [] : [latestDeliveryReceipt.summary]),
+            // That a part went into the branch of its plan says nothing to anybody.
+            ...(latestDeliveryReceipt === null || latestDeliveryReceipt.skipped || pipeline.runWorkspace?.delivery?.ofPlan === "part" ? [] : [latestDeliveryReceipt.summary]),
             ...(missing === null ? [] : ["a decision record is still missing: " + missing]),
             ...(notShown.length === 0 ? [] : ["nobody could show these points, tell the owner: " + notShown.join("; ")]),
           ];
           deliverySummarySuffix = parts.length === 0 ? "" : " | " + parts.join(" · ");
           deliverySummarySuffix += remindersAfterDelivery(handoffRepo.getPipelineById(pipeline.pipelineId) ?? pipeline);
+          // Not every run has a chat that is told: the last one of a big plan speaks through its plan.
+          if (deliverySummarySuffix !== "") handoffRepo.saveOutcome(pipeline.pipelineId, deliverySummarySuffix.replace(/^ [|·] /, ""));
         }
         // Stored before the end of the run: after it nothing would come back to a check that was never written down.
         if (action.status === "completed") liveChecks = run.startLiveChecks(pipeline, latestDeliveryReceipt, livePagesBefore);
@@ -269,7 +280,7 @@ export function createPlannerActions(run: DriverParts): PlannerActionsPart {
       } else if (action.type === "accept_findings") {
         for (const blockerText of action.findings) {
           deps.autonomyLedgerRepo?.recordFindingDecision({
-            projectId: pipeline.projectId, blockerText, disposition: "accepted_risk", reason: "taken as it is in run " + pipeline.runId,
+            section: sectionOfRun(pipeline), blockerText, disposition: "accepted_risk", reason: TAKEN_IN_RUN + pipeline.runId,
           });
         }
       } else if (action.type === "run_host_stage0") {

@@ -25,9 +25,11 @@ import {
   type HandoffOwnerStop,
   type HandoffWaveTask,
   type HandoffWorkType,
+  OUTCOME_MAX_CHARS,
   OWNER_NEED_MAX_CHARS,
   hasEnded,
 } from "@/src/contracts/handoff-schemas";
+import type { SectionOrProject, SectionPlace } from "@/src/contracts/section-schemas";
 import { STAGE_FORM_VERSION, stageResultInputSchema, type StageResult } from "@/src/contracts/stage-result-schemas";
 import { CORE_BRIDGE_MIGRATION_STATEMENTS } from "@/src/modules/core-bridge/server";
 import {
@@ -36,9 +38,11 @@ import {
   MEMORY_HUB_MIGRATION_STATEMENTS,
 } from "@/src/modules/memory-hub/server";
 import { PM_ROOM_MIGRATION_STATEMENTS } from "@/src/modules/pm-room/server";
-import { type RunWorkspace, runRevertSchema, type ReviewChange, type RunRevert, type RunWorkspaceInput } from "@/src/contracts/run-workspace-schemas";
+import { type RunPullRequest, runPullRequestSchema, type RunWorkspace, runRevertSchema, type ReviewChange, type RunRevert, type RunWorkspaceInput } from "@/src/contracts/run-workspace-schemas";
 import { isSameStageWork, retryNumberOf, idOfEarlierStage } from "@/src/contracts/stage-keys";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import { keyOfSection } from "@/src/shared/sections";
+import type { RunsBySection } from "../../models/project-notes";
 import { HANDOFF_V160_MIGRATION_STATEMENTS } from "./autonomy-ledger-sqlite-repo";
 import {
   DAG_SQLITE_MIGRATION_STATEMENTS,
@@ -113,6 +117,8 @@ export interface CreateHandoffPipelineInput {
   environmentId: string | null;
   workspaceRoot: string | null;
   hostId: string | null;
+  /** Whose settings and memory hold. Without it the run counts for the folder it was started in. */
+  section?: SectionPlace | null;
   parentThreadId: string | null;
   routeKind: HandoffRouteKind;
   workType?: HandoffWorkType;
@@ -185,6 +191,7 @@ export interface CompleteHandoffStageThreadInput {
 export interface ListHandoffPipelinesInput {
   projectId?: string;
   status?: HandoffPipelineStatus;
+  waitsForRelease?: true;
   limit?: number;
   offset?: number;
 }
@@ -252,16 +259,39 @@ export interface HandoffSqliteRepo {
    */
   recordRevert(projectId: string, runId: string, revert: RunRevert): HandoffPipelineRecord | null;
   saveLiveChecks(pipelineId: string, checks: readonly HandoffLiveCheck[]): void;
+  saveOutcome(pipelineId: string, outcome: string): void;
+  /**
+   * Null takes it back. A later run on the same branch adds its commits to the same pull request, so the work of the
+   * earlier one goes out together with it and no longer waits by itself.
+   */
+  savePullRequest(pipelineId: string, pullRequest: RunPullRequest | null): void;
+  /**
+   * Its work is delivered, and its folder is taken away next. With the same write the question of the owner is over: the yes
+   * was given and carried out, and a run that waits for nobody is ended by the next look at it when the hub stops now.
+   */
+  noteDelivered(pipelineId: string): void;
+  /** Its pull request is released, and this is looked at from now on. One write: a released run is never asked for its looks again. */
+  noteRelease(pipelineId: string, releasedAt: number, checks: readonly HandoffLiveCheck[]): void;
   /** The time of the last change stays: buttons that were shown before a refused answer still fit the run. */
   saveOwnerAnswers(pipelineId: string, answers: readonly HandoffOwnerAnswer[]): void;
   /** Finished runs whose result the program still looks for on the running product. */
   listRunsWaitingForLiveChecks(): HandoffPipelineRecord[];
   /** Every run that has not ended, of one chat or one project when it is named. */
   listUnfinishedRuns(of?: { parentThreadId?: string; projectId?: string }): HandoffPipelineRecord[];
+  /**
+   * Every run of a project that claims a step of its plan, however old: one that has not ended, one whose pull request the
+   * owner has not released, and one that was to complete a milestone. Work that was undone later claims nothing.
+   */
+  listClaims(projectId: string): HandoffPipelineRecord[];
   /** Every run whose own copy is still on a machine. */
   listRunsWithCopy(projectId?: string): HandoffPipelineRecord[];
+  /** What earlier runs left is read by these: a section never reads what only runs elsewhere wrote. */
+  runsBySection(section: SectionOrProject): RunsBySection;
+  /** Runs of a machine whose section nobody has asked for yet. */
+  listRunsWithoutSection(projectId: string, hostId: string): HandoffPipelineRecord[];
+  noteSection(pipelineId: string, section: SectionPlace): void;
   /** The runs that ended last, whenever they began. */
-  listLastFinishedRuns(input: { projectId?: string; limit: number }): HandoffPipelineRecord[];
+  listLastFinishedRuns(input: { projectId?: string; notRuns?: readonly string[]; limit: number }): HandoffPipelineRecord[];
   markRunWorkspaceRemoved(pipelineId: string): HandoffPipelineRecord | null;
   setReviewChange(pipelineId: string, change: ReviewChange | null): void;
   storeReadingCopy(pipelineId: string, copy: RunWorkspace["readingCopy"]): void;
@@ -344,12 +374,16 @@ interface HandoffPipelineRow {
   owner_need: string | null;
   owner_answers_json: string | null;
   wave_tasks_json: string;
+  section_folder: string | null;
+  section_top: string | null;
   run_workspace_json: string | null;
   review_change_json: string | null;
   route_plan_json: string | null;
   set_aside_json: string | null;
   revert_json: string | null;
   live_checks_json: string | null;
+  outcome: string | null;
+  pull_request_json: string | null;
   milestone: string | null;
   error: string | null;
   created_at: number;
@@ -528,9 +562,12 @@ function toPipelineRecord(row: HandoffPipelineRow): HandoffPipelineRecord {
     closingHistory: parseJsonArray(row.closing_history_json ?? "[]"),
     infrastructureWaits: parseJsonObject(row.infrastructure_waits_json ?? "{}"),
     infrastructureInterruptionCounts: parseJsonObject(row.infrastructure_interruption_counts_json ?? "{}"),
-    humanStopReason: row.human_stop_reason,
-    ownerNeed: row.owner_need,
+    // Finished work asks nothing. The question that was open before the last yes stayed beside it up to v1.21.1, and an agent
+    // read that approval is still missing.
+    humanStopReason: row.status === "completed" ? null : row.human_stop_reason,
+    ownerNeed: row.status === "completed" ? null : row.owner_need,
     ownerAnswers: parseJsonArray(row.owner_answers_json ?? "[]"),
+    section: row.section_folder === null ? null : { folder: row.section_folder, top: row.section_top },
     runWorkspace: row.run_workspace_json === null ? null : JSON.parse(row.run_workspace_json) as unknown,
     reviewChange: row.review_change_json === null ? null : JSON.parse(row.review_change_json) as unknown,
     routePlan: row.route_plan_json === null ? null : JSON.parse(row.route_plan_json) as unknown,
@@ -538,6 +575,8 @@ function toPipelineRecord(row: HandoffPipelineRow): HandoffPipelineRecord {
     setAside: parseJsonArray(row.set_aside_json ?? "[]"),
     revert: row.revert_json === null ? null : JSON.parse(row.revert_json) as unknown,
     liveChecks: parseJsonArray(row.live_checks_json ?? "[]"),
+    outcome: row.outcome,
+    pullRequest: row.pull_request_json === null ? null : JSON.parse(row.pull_request_json) as unknown,
     milestone: row.milestone,
     error: row.error,
     createdAt: row.created_at,
@@ -593,6 +632,8 @@ function toNoticeOutboxRecord(row: HandoffNoticeOutboxRow): HandoffNoticeOutboxR
   };
 }
 
+const WAITS_FOR_RELEASE = "status = 'completed' AND pull_request_json IS NOT NULL AND json_extract(pull_request_json, '$.releasedAt') IS NULL";
+
 function pipelineSelectColumns(): string {
   return "pipeline_id, run_id, project_id, environment_id, workspace_root, host_id, parent_thread_id, " +
     "route_kind, work_type, title, goal, owner_words, quality_loop_mode, max_fix_rounds, coder_fix_attempts, " +
@@ -600,7 +641,7 @@ function pipelineSelectColumns(): string {
     "max_parallel_workers, pilot_first_required, parallel_research_enabled, risk_tier, quick_loop_eligible, allow_green_auto_advance, stage, status, fix_round, " +
     "current_wave_index, failed_stage, closing_round, closing_history_json, infrastructure_waits_json, infrastructure_interruption_counts_json, " +
     "spawn_recovery_stage, spawn_recovery_attempts, spawn_recovery_first_attempt_at, spawn_recovery_last_attempt_at, spawn_recovery_last_error, " +
-    "human_stop_reason, owner_need, owner_answers_json, wave_tasks_json, run_workspace_json, review_change_json, route_plan_json, set_aside_json, revert_json, live_checks_json, milestone, error, created_at, updated_at, completed_at";
+    "human_stop_reason, owner_need, owner_answers_json, wave_tasks_json, section_folder, section_top, run_workspace_json, review_change_json, route_plan_json, set_aside_json, revert_json, live_checks_json, outcome, pull_request_json, milestone, error, created_at, updated_at, completed_at";
 }
 
 function stageThreadSelectColumns(): string {
@@ -754,6 +795,18 @@ export function createHandoffSqliteRepo(
           if (!names.has("live_checks_json")) {
             db.exec("ALTER TABLE handoff_pipelines ADD COLUMN live_checks_json TEXT");
           }
+          if (!names.has("outcome")) {
+            db.exec("ALTER TABLE handoff_pipelines ADD COLUMN outcome TEXT");
+          }
+          if (!names.has("section_folder")) {
+            db.exec("ALTER TABLE handoff_pipelines ADD COLUMN section_folder TEXT");
+          }
+          if (!names.has("section_top")) {
+            db.exec("ALTER TABLE handoff_pipelines ADD COLUMN section_top TEXT");
+          }
+          if (!names.has("pull_request_json")) {
+            db.exec("ALTER TABLE handoff_pipelines ADD COLUMN pull_request_json TEXT");
+          }
           const stageColumns = db.prepare("PRAGMA table_info(handoff_stage_threads)").all() as Array<{ name: string }>;
           if (stageColumns.length > 0 && !stageColumns.some((column) => column.name === "owner_stop_json")) {
             db.exec("ALTER TABLE handoff_stage_threads ADD COLUMN owner_stop_json TEXT");
@@ -808,8 +861,8 @@ export function createHandoffSqliteRepo(
           "parent_thread_id, route_kind, work_type, title, goal, owner_words, quality_loop_mode, max_fix_rounds, " +
           "coder_fix_attempts, fixer_escalation_attempts, auto_escalate_failures, " +
           "max_parallel_workers, pilot_first_required, parallel_research_enabled, risk_tier, quick_loop_eligible, allow_green_auto_advance, stage, status, fix_round, " +
-          "current_wave_index, wave_tasks_json, run_workspace_json, route_plan_json, error, created_at, updated_at, completed_at) VALUES " +
-          "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, ?, ?, ?, NULL, ?, ?, NULL)",
+          "current_wave_index, wave_tasks_json, section_folder, section_top, run_workspace_json, route_plan_json, error, created_at, updated_at, completed_at) VALUES " +
+          "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 0, 0, ?, ?, ?, ?, ?, NULL, ?, ?, NULL)",
       ).run(
         pipelineId,
         input.runId,
@@ -836,6 +889,8 @@ export function createHandoffSqliteRepo(
         input.allowGreenAutoAdvance ? 1 : 0,
         input.stage,
         stringifyJsonArray(input.waveTasks),
+        input.section?.folder ?? null,
+        input.section?.top ?? null,
         (input.runWorkspace ?? null) === null ? null : JSON.stringify(input.runWorkspace),
         (input.routePlan ?? null) === null ? null : JSON.stringify(input.routePlan),
         now,
@@ -873,6 +928,9 @@ export function createHandoffSqliteRepo(
     if (input?.status !== undefined) {
       clauses.push("status = ?");
       values.push(input.status);
+    }
+    if (input?.waitsForRelease === true) {
+      clauses.push(WAITS_FOR_RELEASE);
     }
     const whereSql = clauses.length === 0 ? "" : " WHERE " + clauses.join(" AND ");
     const limit = input?.limit ?? 50;
@@ -978,6 +1036,37 @@ export function createHandoffSqliteRepo(
     ensureDb().prepare("UPDATE handoff_pipelines SET live_checks_json = ? WHERE pipeline_id = ?").run(JSON.stringify(checks), pipelineId);
   }
 
+  function saveOutcome(pipelineId: string, outcome: string): void {
+    ensureDb().prepare("UPDATE handoff_pipelines SET outcome = ? WHERE pipeline_id = ?").run(boundedSchemaText(outcome, OUTCOME_MAX_CHARS), pipelineId);
+  }
+
+  function savePullRequest(pipelineId: string, pullRequest: RunPullRequest | null): void {
+    const database = ensureDb();
+    database.transaction(() => {
+      if (pullRequest !== null) {
+        database.prepare(
+          "UPDATE handoff_pipelines SET pull_request_json = NULL WHERE pipeline_id <> ? " +
+            "AND json_extract(pull_request_json, '$.url') = ? AND json_extract(pull_request_json, '$.releasedAt') IS NULL",
+        ).run(pipelineId, pullRequest.url);
+      }
+      database.prepare("UPDATE handoff_pipelines SET pull_request_json = ? WHERE pipeline_id = ?")
+        .run(pullRequest === null ? null : JSON.stringify(runPullRequestSchema.parse(pullRequest)), pipelineId);
+    })();
+  }
+
+  function noteDelivered(pipelineId: string): void {
+    const now = nowFn();
+    ensureDb().prepare(
+      "UPDATE handoff_pipelines SET run_workspace_json = json_set(run_workspace_json, '$.deliveredAt', ?), " +
+        "status = 'running', human_stop_reason = NULL, owner_need = NULL, updated_at = ? WHERE pipeline_id = ? AND status <> 'closed'",
+    ).run(now, now, pipelineId);
+  }
+
+  function noteRelease(pipelineId: string, releasedAt: number, checks: readonly HandoffLiveCheck[]): void {
+    ensureDb().prepare("UPDATE handoff_pipelines SET pull_request_json = json_set(pull_request_json, '$.releasedAt', ?), live_checks_json = ? WHERE pipeline_id = ?")
+      .run(releasedAt, JSON.stringify(checks), pipelineId);
+  }
+
   function saveOwnerAnswers(pipelineId: string, answers: readonly HandoffOwnerAnswer[]): void {
     ensureDb().prepare("UPDATE handoff_pipelines SET owner_answers_json = ? WHERE pipeline_id = ?").run(JSON.stringify(answers), pipelineId);
   }
@@ -996,6 +1085,14 @@ export function createHandoffSqliteRepo(
     );
   }
 
+  function listClaims(projectId: string): HandoffPipelineRecord[] {
+    return pipelinesWhere(
+      "project_id = ? AND (status IN ('running', 'paused', 'awaiting_human') OR (" + WAITS_FOR_RELEASE + ") " +
+        "OR (status = 'completed' AND milestone IS NOT NULL AND revert_json IS NULL))",
+      [projectId],
+    );
+  }
+
   function listRunsWithCopy(projectId?: string): HandoffPipelineRecord[] {
     return pipelinesWhere(
       "json_extract(run_workspace_json, '$.mode') = 'own' AND json_extract(run_workspace_json, '$.removedAt') IS NULL" +
@@ -1004,10 +1101,32 @@ export function createHandoffSqliteRepo(
     );
   }
 
-  function listLastFinishedRuns({ projectId, limit }: { projectId?: string; limit: number }): HandoffPipelineRecord[] {
+  function runsBySection(section: SectionOrProject): RunsBySection {
+    if (section.folder === null) return { elsewhere: [], firstEndedHereAt: null };
+    const rows = ensureDb().prepare(
+      "SELECT run_id, host_id, section_folder, CASE WHEN status IN ('completed', 'failed') THEN completed_at END AS ended_at FROM handoff_pipelines " +
+        "WHERE project_id = ? AND host_id IS NOT NULL",
+    ).all(section.projectId) as { run_id: string; host_id: string; section_folder: string | null; ended_at: number | null }[];
+    /** Null for a run of this machine that nobody has traced yet. One of another machine was elsewhere, whatever its folder. */
+    const isHere = ({ host_id: hostId, section_folder: folder }: typeof rows[number]): boolean | null =>
+      hostId !== section.hostId ? false : folder === null ? null : keyOfSection({ hostId, folder }) === keyOfSection(section);
+    const ends = rows.filter((row) => isHere(row) === true).flatMap(({ ended_at: at }) => at ?? []);
+    return { elsewhere: rows.filter((row) => isHere(row) === false).map(({ run_id: runId }) => runId), firstEndedHereAt: ends.length === 0 ? null : Math.min(...ends) };
+  }
+
+  function listRunsWithoutSection(projectId: string, hostId: string): HandoffPipelineRecord[] {
+    return pipelinesWhere("project_id = ? AND host_id = ? AND section_folder IS NULL", [projectId, hostId]);
+  }
+
+  function noteSection(pipelineId: string, { folder, top }: SectionPlace): void {
+    ensureDb().prepare("UPDATE handoff_pipelines SET section_folder = ?, section_top = ? WHERE pipeline_id = ?").run(folder, top, pipelineId);
+  }
+
+  function listLastFinishedRuns({ projectId, notRuns, limit }: { projectId?: string; notRuns?: readonly string[]; limit: number }): HandoffPipelineRecord[] {
     return pipelinesWhere(
-      "status IN ('completed', 'failed')" + (projectId === undefined ? "" : " AND project_id = ?"),
-      [...(projectId === undefined ? [] : [projectId]), limit],
+      "status IN ('completed', 'failed')" + (projectId === undefined ? "" : " AND project_id = ?") +
+        (notRuns === undefined ? "" : " AND run_id NOT IN (SELECT value FROM json_each(?))"),
+      [...(projectId === undefined ? [] : [projectId]), ...(notRuns === undefined ? [] : [JSON.stringify(notRuns)]), limit],
       "COALESCE(completed_at, created_at) DESC, pipeline_id DESC LIMIT ?",
     );
   }
@@ -1595,10 +1714,18 @@ export function createHandoffSqliteRepo(
     updatePipelineState,
     recordRevert,
     saveLiveChecks,
+    saveOutcome,
+    savePullRequest,
+    noteDelivered,
+    noteRelease,
     saveOwnerAnswers,
     listRunsWaitingForLiveChecks,
     listUnfinishedRuns,
+    listClaims,
     listRunsWithCopy,
+    runsBySection,
+    listRunsWithoutSection,
+    noteSection,
     listLastFinishedRuns,
     markRunWorkspaceRemoved,
     setReviewChange,

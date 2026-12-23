@@ -32,6 +32,7 @@ import {
   type NightReviewerRunCallInput,
   type NightReviewerRunOutput,
 } from "@/src/contracts/night-reviewer-schemas";
+import { sectionOfRun } from "@/src/modules/execution-pool";
 import type { HandoffSqliteRepo } from "@/src/modules/execution-pool/server";
 import {
   NIGHT_REVIEWER_CHECK_PROMPT,
@@ -1560,11 +1561,8 @@ export function createNightReviewerService(deps: NightReviewerServiceDeps): Nigh
       const lesson = deps.nightLessonsRepo.takeLesson(lessonId);
       // Its text tells what happened there and what to build there; repeats may be from other projects.
       const from = lesson?.runIds[0];
-      return {
-        ok: lesson !== null,
-        lesson,
-        projectId: from === undefined ? null : deps.handoffRepo.getPipelineByRunId(from)?.projectId ?? null,
-      };
+      const run = from === undefined ? null : deps.handoffRepo.getPipelineByRunId(from);
+      return { ok: lesson !== null, lesson, section: run === null ? null : sectionOfRun(run) };
     },
   };
 }

@@ -2,6 +2,9 @@
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import {
+  type InspectCarefulPathsHostInput, inspectCarefulPathsHostInputSchema, type InspectCarefulPathsHostOutput,
+} from "@/src/contracts/careful-places-schemas";
+import {
   type InspectProjectChecksHostInput, inspectProjectChecksHostInputSchema, type InspectProjectChecksHostOutput, OWN_CHECKS_FILE,
   type ProjectCheck, type UncheckedPart,
 } from "@/src/contracts/project-checks-schemas";
@@ -9,6 +12,7 @@ import { readContainedText, resolveContainedPath } from "@/src/shared/contained-
 import { redactForOutside } from "@/src/shared/redaction";
 import { checksOfARun, type DeclaredChecks, declaresChecks, findProjectChecks, folderAroundTests, folderOfFile, isPythonTest, liesIn, type PythonEnvironment } from "../../models/project-checks";
 import { git, gitBytes, gitCommitOrNull, type GitCallOptions, runGit, splitNul } from "./git-commands";
+import { filesOfZone } from "../../models/route-plan";
 import { programOf } from "./start-command";
 
 const MOST_MANIFESTS = 300;
@@ -96,20 +100,51 @@ const highestFirst = (files: readonly string[]): string[] => [...files].sort((le
 const toRead = (files: readonly string[]): string[] =>
   [...highestFirst(files.filter(declaresChecks)).slice(0, MOST_MANIFESTS), ...highestFirst(files.filter(isPythonTest)).slice(0, MOST_TESTS)];
 
+const isInRepository = async (workspace: string, call: GitCallOptions): Promise<boolean> =>
+  (await runGit(workspace, ["rev-parse", "--is-inside-work-tree"], call)).stdout.trim() === "true";
+
+/** Git notes what it has sent and fetched. One of the usual names, or the branch the server calls its own, is the main one. */
+async function hasServerBranch(workspace: string, call: GitCallOptions): Promise<boolean> {
+  const wanted = ["HEAD", "main", "master", "trunk"].map((name) => "refs/remotes/origin/" + name);
+  // A pattern also matches what lies below that name, such as main/topic.
+  const noted = (await runGit(workspace, ["for-each-ref", "--format=%(refname)", ...wanted], call)).stdout.split(/\r?\n/);
+  return wanted.some((name) => noted.includes(name));
+}
+
+/** The files a project is made of. What git ignores is none of them. */
+async function filesOf(workspace: string, isUnderGit: boolean, call: GitCallOptions): Promise<string[]> {
+  return isUnderGit ? [...new Set(splitNul(await git(workspace, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], call)))]
+    : filesBelow(workspace);
+}
+
+const SHOWN_FILES = 8;
+
+/** For which files a path would raise the checks of a run, by the same rule that a run goes by. */
+export async function inspectCarefulPathsOnHost(
+  input: InspectCarefulPathsHostInput, options: { signal?: AbortSignal | undefined } = {},
+): Promise<InspectCarefulPathsHostOutput> {
+  const { workspacePath, paths } = inspectCarefulPathsHostInputSchema.parse(input);
+  const call: GitCallOptions = { signal: options.signal, timeoutMs: LOOK_MS };
+  const workspace = await realpath(workspacePath);
+  const files = await filesOf(workspace, await isInRepository(workspace, call), call);
+  return paths.map((asked) => {
+    const covered = filesOfZone(files, asked);
+    return { path: asked, fileCount: covered.length, files: covered.slice(0, SHOWN_FILES) };
+  });
+}
+
 export async function inspectProjectChecksOnHost(
   input: InspectProjectChecksHostInput, options: { signal?: AbortSignal | undefined } = {},
 ): Promise<InspectProjectChecksHostOutput> {
-  const { workspacePath, sourcePath, startCommit } = inspectProjectChecksHostInputSchema.parse(input);
+  const { workspacePath, sourcePath, startCommit, everyFolder } = inspectProjectChecksHostInputSchema.parse(input);
   const call: GitCallOptions = { signal: options.signal, timeoutMs: LOOK_MS };
   const workspace = await realpath(workspacePath);
   const source = sourcePath === null ? null : await realpath(sourcePath).catch(() => null);
-  const isUnderGit = (await runGit(workspace, ["rev-parse", "--is-inside-work-tree"], call)).stdout.trim() === "true";
+  const isUnderGit = await isInRepository(workspace, call);
   const start = isUnderGit ? await gitCommitOrNull(workspace, startCommit ?? "HEAD", call) : null;
   if (start === null && startCommit !== null && startCommit !== "HEAD") throw new Error("the start commit " + startCommit + " is not in " + workspace);
 
-  const nowFiles = isUnderGit
-    ? [...new Set(splitNul(await git(workspace, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], call)))]
-    : await filesBelow(workspace);
+  const nowFiles = await filesOf(workspace, isUnderGit, call);
   const nowTexts = new Map(toRead(nowFiles).flatMap((file) => {
     const text = readContainedText(workspace, file);
     return text === null ? [] : [[file, text] as const];
@@ -153,7 +188,7 @@ export async function inspectProjectChecksOnHost(
 
   let elsewhere: string[] = [];
   // Only a copy of its own shows by its difference from the start what a run did.
-  if (isRun && startCommit !== "HEAD") {
+  if (isRun && startCommit !== "HEAD" && !everyFolder) {
     const changed = [
       ...splitNul(await git(workspace, ["diff", "--relative", "--no-renames", "--name-only", "-z", start], call)),
       ...splitNul(await git(workspace, ["ls-files", "--others", "--exclude-standard", "-z"], call)),
@@ -161,7 +196,8 @@ export async function inspectProjectChecksOnHost(
     const isTouched = ({ folder, source: from }: { folder: string; source?: string }): boolean =>
       from === OWN_CHECKS_FILE || changed.some((file) => liesIn(file, folder)) || folder === ".";
     elsewhere = runnable.filter((check) => !isTouched(check)).map(({ id }) => id);
-    return { isUnderGit, hasCommits: true, checks: runnable.filter(isTouched), notChecked: skipped.filter(isTouched), elsewhere, problem };
+    return { isUnderGit, hasCommits: true, isMainBranchOnServer: false, checks: runnable.filter(isTouched), notChecked: skipped.filter(isTouched), elsewhere, problem };
   }
-  return { isUnderGit, hasCommits: start !== null, checks: runnable, notChecked: skipped, elsewhere, problem };
+  const isMainBranchOnServer = start !== null && !isRun && await hasServerBranch(workspace, call);
+  return { isUnderGit, hasCommits: start !== null, isMainBranchOnServer, checks: runnable, notChecked: skipped, elsewhere, problem };
 }

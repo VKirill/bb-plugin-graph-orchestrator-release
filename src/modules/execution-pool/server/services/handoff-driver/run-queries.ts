@@ -10,6 +10,7 @@ import {
   handoffSidebarThreadStatusesInputSchema,
   type HandoffSidebarThreadStatusesOutput,
 } from "@/src/contracts/handoff-schemas";
+import type { SectionOrProject } from "@/src/contracts/section-schemas";
 import { buildHandoffPreviewDirective } from "@/src/modules/execution-pool";
 import {
   byFinishDesc,
@@ -28,8 +29,8 @@ export interface RunQueriesPart {
     input: HandoffSidebarThreadStatusesCallInput,
   ) => HandoffSidebarThreadStatusesOutput;
   listPipelines: (input?: HandoffListPipelinesCallInput) => HandoffListPipelinesOutput;
-  listRunNotes: (input: { projectId?: string; limit: number }) => RunNote[];
-  earlierNotesOn: (projectId: string, ownsPaths: readonly string[]) => string[];
+  listRunNotes: (input: { projectId?: string; notRuns?: readonly string[]; limit: number }) => RunNote[];
+  earlierNotesOn: (section: SectionOrProject, ownsPaths: readonly string[]) => string[];
 }
 
 export function createRunQueries(run: DriverParts): RunQueriesPart {
@@ -57,22 +58,26 @@ export function createRunQueries(run: DriverParts): RunQueriesPart {
     return handoffRepo.listPipelines({
       ...(parsed.projectId === undefined ? {} : { projectId: parsed.projectId }),
       ...(parsed.status === undefined ? {} : { status: parsed.status }),
+      ...(parsed.waitsForRelease === undefined ? {} : { waitsForRelease: parsed.waitsForRelease }),
       limit: parsed.limit,
     });
   }
 
-  function listRunNotes({ projectId, limit }: { projectId?: string; limit: number }): RunNote[] {
-    const finished = handoffRepo.listLastFinishedRuns({ ...(projectId === undefined ? {} : { projectId }), limit });
+  function listRunNotes(of: { projectId?: string; notRuns?: readonly string[]; limit: number }): RunNote[] {
+    const finished = handoffRepo.listLastFinishedRuns(of);
     return collectRunNotes(finished.map((pipeline) => ({
       pipeline,
       forms: [...run.formsOf(handoffRepo.listStageThreads(pipeline.pipelineId).filter(({ stage }) => stage === "review_fanout")).values()],
     })));
   }
 
-  /** What the last 20 finished runs noted on these files. A start never fails for it. */
-  function earlierNotesOn(projectId: string, ownsPaths: readonly string[]): string[] {
+  /** What the last 20 finished runs of the section noted on these files. A start never fails for it. */
+  function earlierNotesOn(section: SectionOrProject, ownsPaths: readonly string[]): string[] {
+    const { projectId } = section;
     try {
-      const text = describeNotesOnFiles(notesOnFiles(listRunNotes({ projectId, limit: 20 }), ownsPaths));
+      // In another repository a file of the same name is another file.
+      const notRuns = handoffRepo.runsBySection(section).elsewhere;
+      const text = describeNotesOnFiles(notesOnFiles(listRunNotes({ projectId, notRuns, limit: 20 }), ownsPaths));
       return text === null ? [] : [text];
     } catch (error) {
       logger.warn("startPipeline", "Notes of earlier reviews were not read", { projectId, error: normalizeError(error) });

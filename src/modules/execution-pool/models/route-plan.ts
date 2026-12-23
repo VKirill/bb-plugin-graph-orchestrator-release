@@ -5,6 +5,9 @@ import type {
   HandoffWorkType,
 } from "@/src/contracts/handoff-schemas";
 import type { ReviewChange } from "@/src/contracts/run-workspace-schemas";
+import { matchesRiskZone, normalizeRepoPath, repoPathKey } from "@/src/shared/risk-zones";
+
+export { matchesRiskZone, normalizeRepoPath, repoPathKey };
 
 /** Up to this many source files a fix with a known cause goes straight to the coder. */
 export const TINY_ROUTE_MAX_CODE_FILES = 3;
@@ -26,20 +29,10 @@ const DOC_PATH_RE = /\.(?:md|mdx|rst|adoc|txt|csv|tsv|pdf|docx?|xlsx?|pptx?|png|
 const BUILD_TEXT_PATH_RE = /(?:^|\/)(?:(?:requirements|constraints)[^/]*|cmakelists)\.txt$|(?:^|\/)requirements\/[^/]+\.txt$/i;
 const STYLE_PATH_RE = /\.(?:css|scss|sass|less)$/i;
 
-/** One spelling per file: `src/./a.ts`, `src//a.ts` and `src\\a.ts` are all `src/a.ts`. */
-export function normalizeRepoPath(raw: string): string {
-  return raw.trim().replace(/\\/g, "/").split("/").filter((part) => part !== "" && part !== ".").join("/");
-}
-
 /** Every path of a plan starts at the project folder, and "..", even inside it, would give one file two names. */
 export function leavesProject(rawPath: string): boolean {
   const path = rawPath.trim().replace(/\\/g, "/");
   return path.startsWith("/") || path.startsWith("~") || /^[A-Za-z]:/.test(path) || path.split("/").includes("..");
-}
-
-/** Two spellings that differ only in case are one file on macOS and Windows. */
-export function repoPathKey(raw: string): string {
-  return normalizeRepoPath(raw).toLowerCase();
 }
 
 /** Brackets are ordinary characters here: `src/app/[id]/page.tsx` is one file, not a pattern. */
@@ -131,41 +124,14 @@ function wordsOfPath(path: string): Set<string> {
   );
 }
 
-function segmentMatches(segment: string, pattern: string): boolean {
-  if (!/[*?]/.test(pattern)) return segment === pattern;
-  const source = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*+/g, "[^/]*").replace(/\?/g, "[^/]");
-  return new RegExp("^" + source + "$").test(segment);
-}
-
-/**
- * A zone matches whole folder or file names, so `auth/**` does not catch `src/authors/list.ts`. It matches at
- * any depth, and `**` stands for any number of folders: `src/**\/vault/**` catches `src/lib/vault/index.ts`.
- */
-export function matchesRiskZone(rawPath: string, zone: string): boolean {
-  const parts: string[][] = [[]];
-  for (const segment of repoPathKey(zone).split("/")) {
-    if (/^\*{2,}$/.test(segment)) parts.push([]);
-    else if (segment !== "") parts[parts.length - 1]!.push(segment);
-  }
-  const wanted = parts.filter((part) => part.length > 0);
-  if (!wanted.some((part) => part.some((segment) => /[^*?]/.test(segment)))) return false;
-  const segments = repoPathKey(rawPath).split("/");
-  let from = 0;
-  for (const part of wanted) {
-    let start = from;
-    while (start + part.length <= segments.length && !part.every((name, offset) => segmentMatches(segments[start + offset]!, name))) {
-      start += 1;
-    }
-    if (start + part.length > segments.length) return false;
-    from = start + part.length;
-  }
-  return true;
-}
-
 /** Zones are the owner's own list, so they count for documents too. Tests and lock files count when a zone names them. */
 function zoneApplies(path: string, kind: RepoPathKind, zone: string): boolean {
   return (kind === "code" || kind === "doc" || classifyRepoPath(zone) === kind) && matchesRiskZone(path, zone);
 }
+
+/** The files whose change a zone makes a risk. */
+export const filesOfZone = (files: readonly string[], zone: string): string[] =>
+  files.filter((file) => zoneApplies(normalizeRepoPath(file), classifyRepoPath(file), zone));
 
 /** Risk comes from the files a change touches. Words of a request ("do not touch payments") say nothing. */
 export function riskTagsOfPaths(paths: readonly string[], zones: readonly string[] = []): string[] {

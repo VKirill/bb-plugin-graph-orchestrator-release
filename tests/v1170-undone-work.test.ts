@@ -14,6 +14,7 @@ import {
 import { findRevertedRunsOnHost } from "@/src/modules/execution-pool/server/host";
 import { repositoryWith } from "./support/projects";
 import { copyReady } from "./support/ready-copy";
+import { sectionAt } from "./fixtures/sections";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -157,7 +158,7 @@ describe("work that was undone costs trust, but not for ever", () => {
     } as HandoffStartPipelineCallInput).catch(() => null);
     await start("run-one");
     const runRecord = handoffRepo.getPipelineByRunId("run-one")!;
-    const revertsOf = () => ledger.getTrackRecord("proj", runRecord.workType ?? "backend", runRecord.riskTier ?? "low")?.totalReverts ?? 0;
+    const revertsOf = () => ledger.getTrackRecord(sectionAt("/work/project", "proj"), runRecord.workType ?? "backend", runRecord.riskTier ?? "low")?.totalReverts ?? 0;
     expect([runRecord.revert, revertsOf()]).toEqual([null, 0]);
 
     const undone = { commit: "a".repeat(40), message: "Revert run-one" };

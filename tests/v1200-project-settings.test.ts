@@ -5,13 +5,13 @@ import { type AddressInfo, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { type HandoffPipelineRecord, handoffPipelineRecordSchema } from "@/src/contracts/handoff-schemas";
 import type { GitDeliverySettings } from "@/src/contracts/pm-schemas";
-import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import { createExecutionHostClientRepo, createGitDeliveryService, createRunWorkspaceService } from "@/src/modules/execution-pool/server";
 import { createRunWorkspaceOnHost, inspectRunSourceOnHost, writeReviewChangeOnHost } from "@/src/modules/execution-pool/server/host";
-import { createSettingsKvRepo, createSettingsService, DEFAULT_GIT_DELIVERY_SETTINGS } from "@/src/modules/pm-room/server";
+import { DEFAULT_GIT_DELIVERY_SETTINGS } from "@/src/modules/pm-room/server";
+import { wholeProject } from "./fixtures/sections";
 import { emptyRepository } from "./support/projects";
 import { copyReady } from "./support/ready-copy";
 
@@ -61,7 +61,7 @@ function workspaces(settings: Partial<GitDeliverySettings> = {}, ofProject: stri
     coreBridgeService: { connectWorkingCopy: async () => ({ ok: true, environmentId: "env", unsupported: false }) },
   } as unknown as Parameters<typeof createRunWorkspaceService>[0]);
 }
-const START = { runId: "run-one", projectId: "P", routeKind: "feature", workType: "backend", title: "Work", taskText: "t", hostId: "h" } as const;
+const START = { runId: "run-one", section: wholeProject(), routeKind: "feature", workType: "backend", title: "Work", taskText: "t", hostId: "h" } as const;
 
 describe("the main branch finished work goes to", () => {
   it.each(["open-pr", "push-branch", "commit-only", "merge-to-main-and-push"] as const)("is the one of the project, whatever it is called: %s", async (deliveryTarget) => {
@@ -183,42 +183,5 @@ describe("the main branch finished work goes to", () => {
     const alone = projectOn("trunk");
     alone.git("remote", "remove", "origin");
     expect(await workspaces().prepare({ ...START, sourcePath: alone.root })).toMatchObject({ runWorkspace: { delivery: { settings: { baseBranch: "trunk" }, defaultBranch: null } } });
-  });
-});
-
-describe("settings of one project", () => {
-  function hub() {
-    const kv = new Map<string, unknown>();
-    const publishRealtime = vi.fn();
-    const coreBridgeService = { kvGet: async (key: string) => structuredClone(kv.get(key)), kvSet: async (key: string, value: unknown) => { kv.set(key, structuredClone(value)); }, publishRealtime } as unknown as CoreBridgeService;
-    return { kv, publishRealtime, settings: createSettingsService({ settingsKvRepo: createSettingsKvRepo({ coreBridgeService }), coreBridgeService }) };
-  }
-
-  it("hold only there and only while they are switched on; everything it left alone follows the common ones", async () => {
-    const { settings, publishRealtime } = hub();
-    const coder = { providerId: "codex", model: "m", reasoningLevel: "high" };
-    await settings.updateProjectSettings({ projectId: "P", isOwn: true, changes: { gitDelivery: { deliveryTarget: "commit-only" }, roleModels: { "code-worker": coder } } });
-    await settings.updateProjectSettings({ projectId: "P", changes: { gitDelivery: { baseBranch: "develop" } } });
-    await settings.updateSettings({ maxParallelWorkers: 7, gitDelivery: { branchPrefix: "go/" } });
-    const own = await settings.getSettings("P");
-    expect(own).toMatchObject({ maxParallelWorkers: 7, gitDelivery: { deliveryTarget: "commit-only", baseBranch: "develop", branchPrefix: "go/" } });
-    expect(own.roleModels["code-worker"]).toEqual(coder);
-    expect(own.roleModels["fixer"]).toBeNull();
-    for (const other of [undefined, "Q"]) expect((await settings.getSettings(other)).gitDelivery).toMatchObject({ deliveryTarget: "open-pr", baseBranch: "main" });
-    // What is in memory for chats stays the common set.
-    expect(settings.getCachedSettings().gitDelivery?.deliveryTarget).toBe("open-pr");
-    expect(publishRealtime).toHaveBeenCalledWith("graph-orchestrator", expect.objectContaining({ type: "settings.updated", projectId: "P" }));
-
-    const off = await settings.updateProjectSettings({ projectId: "P", isOwn: false });
-    expect(off.settings.gitDelivery?.deliveryTarget).toBe("open-pr");
-    expect((await settings.updateProjectSettings({ projectId: "P", isOwn: true })).settings.gitDelivery?.deliveryTarget).toBe("commit-only");
-    expect(await settings.updateProjectSettings({ projectId: "P", reset: true })).toMatchObject({ isOwn: true, changes: {} });
-  });
-
-  it("do not take what belongs to the owner or the machine, and one unreadable value costs only itself", async () => {
-    const { settings, kv } = hub();
-    await expect(settings.updateProjectSettings({ projectId: "P", changes: { chatLanguage: "en" } as never })).rejects.toThrow();
-    kv.set("settings:project:v1:P", { isOwn: true, changes: { maxParallelWorkers: "many", docsLanguage: "ru", fromTomorrow: 1 } });
-    expect(await settings.getProjectSettings("P")).toEqual({ isOwn: true, changes: { docsLanguage: "ru" } });
   });
 });

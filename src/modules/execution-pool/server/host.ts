@@ -20,7 +20,7 @@ export {
   writeReviewChangeOnHost,
   type RunWorkspaceHostOptions,
 } from "./repositories/run-workspace-host-repo";
-export { inspectProjectChecksOnHost } from "./repositories/project-checks-host-repo";
+export { inspectCarefulPathsOnHost, inspectProjectChecksOnHost } from "./repositories/project-checks-host-repo";
 export { programOf, startOf } from "./repositories/start-command";
 export { readLivePageOnHost } from "./repositories/live-page-host-repo";
 export { findRevertedRunsOnHost } from "./repositories/run-reverts-host-repo";

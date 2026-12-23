@@ -1,4 +1,5 @@
 import { definePluginApp } from "@get-bb/plugin-sdk/app";
+import { GraphPlanDirectiveCard } from "./src/modules/big-plan/ui";
 import {
   GRAPH_ORCHESTRATOR_NEW_THREAD_ACTION_ID,
   GRAPH_ORCHESTRATOR_SIDEBAR_TAB_ID,
@@ -59,6 +60,7 @@ export default definePluginApp(app => {
     ],
   });
   app.slots.messageDirective({ id: "graph-orch", component: GraphOrchDirectiveCard });
+  app.slots.messageDirective({ id: "graph-plan", component: GraphPlanDirectiveCard });
   if (typeof app.slots.experimental_threadRowMetadata === "function") {
     app.slots.experimental_threadRowMetadata({
       id: "graph-orchestrator-handoff-status",

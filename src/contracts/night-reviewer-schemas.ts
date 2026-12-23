@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { sectionOrProjectSchema } from "./section-schemas";
 import { preventionSchema, type Prevention } from "./stage-result-schemas";
 
 export const nightLessonTargetSchema = z.enum(["agent", "orchestrator"]);
@@ -192,8 +193,8 @@ export const nightReviewerTakeLessonInputSchema = nightReviewerHideLessonInputSc
 export type NightReviewerTakeLessonCallInput = z.input<typeof nightReviewerTakeLessonInputSchema>;
 
 export const nightReviewerTakeLessonOutputSchema = nightReviewerHideLessonOutputSchema.extend({
-  /** The project of the run the lesson was written from, when that run is still known here. */
-  projectId: z.string().min(1).nullable(),
+  /** Where the run worked the lesson was written from, when that run is still known here. */
+  section: sectionOrProjectSchema.nullable(),
 });
 export type NightReviewerTakeLessonOutput = z.infer<typeof nightReviewerTakeLessonOutputSchema>;
 

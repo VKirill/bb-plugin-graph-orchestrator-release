@@ -34,6 +34,8 @@ export const inspectRunSourceHostInputSchema = z.strictObject({
   sourcePath: absolutePathSchema,
   /** Asks whether these branches exist, here or on the server. */
   branches: z.array(z.string().min(1).max(200)).max(4).default([]),
+  /** The copy of a run that is delivered: its files say from which of these branches the project puts itself online. */
+  deliveredFrom: absolutePathSchema.optional(),
 });
 export type InspectRunSourceHostInput = z.input<typeof inspectRunSourceHostInputSchema>;
 
@@ -52,6 +54,8 @@ export const inspectRunSourceHostOutputSchema = z.strictObject({
   /** False when the server did not answer: the name is then what the clone once noted. */
   isDefaultBranchCertain: z.boolean().default(false),
   existingBranches: z.array(z.string()).default([]),
+  /** Of the asked branches and the default one: those whose push puts the project online. Empty also when nobody can tell. */
+  goesLiveFrom: z.array(z.string()).default([]),
 });
 export type InspectRunSourceHostOutput = z.infer<typeof inspectRunSourceHostOutputSchema>;
 
@@ -287,6 +291,19 @@ export const runRevertSchema = z.strictObject({
 });
 export type RunRevert = z.infer<typeof runRevertSchema>;
 
+/** The pull request a finished run opened. It waits for the owner until `releasedAt`. */
+export const runPullRequestSchema = z.strictObject({
+  url: z.url({ protocol: /^https?$/ }),
+  /** The commit that was checked and sent. The yes of the owner is for this one and for nothing that came later. */
+  commit: commitSchema,
+  /** Null when nobody could say which branch is the main one; the server then chose it. */
+  baseBranch: z.string().min(1).nullable(),
+  /** The project puts itself online from that branch, so releasing the work changes what people see. */
+  goesLive: z.boolean(),
+  releasedAt: z.number().int().nonnegative().nullable(),
+});
+export type RunPullRequest = z.infer<typeof runPullRequestSchema>;
+
 export const findRevertedRunsHostOutputSchema = z.strictObject({
   ok: z.boolean(),
   error: z.string().nullable(),
@@ -360,7 +377,19 @@ export const runWorkspaceSchema = z.strictObject({
     /** Somebody chose the base branch. Otherwise it is what could be found out at the start, and delivery asks again. */
     isBaseNamed: z.boolean().default(false),
     defaultBranch: z.string().nullable(),
+    /**
+     * Of a run that is a part of a big plan. `part`: its work goes into the branch of the plan and is sent nowhere.
+     * `whole`: it brings that branch to its end, so everything on it is delivered the way the settings say.
+     */
+    ofPlan: z.enum(["part", "whole"]).nullable().default(null),
+    /**
+     * Where the plan was made from, on its last run. All of it goes into that branch or nowhere: what only that one holds came
+     * along. And the last run answers for all parts, so it is compared with that commit.
+     */
+    planBeganAt: z.strictObject({ branch: z.string().min(1), commit: z.string().min(1) }).nullable().default(null),
   }).nullable().default(null),
+  /** Set once the work is delivered, right before the folder is taken away. A second delivery would find none, so the run can only end. */
+  deliveredAt: z.number().int().nonnegative().nullable().default(null),
   /** Set once the folder is gone; the branch stays. */
   removedAt: z.number().int().nonnegative().nullable().default(null),
 });

@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   handoffPipelineRecordSchema, handoffStageSchema, type HandoffPipelineRecord, type HandoffStage, type HandoffStageThreadRecord,
 } from "@/src/contracts/handoff-schemas";
-import { ENVIRONMENT_BLOCKER_PREFIX, planNextHandoffTransition } from "@/src/modules/execution-pool";
+import { GREEN_APPROVAL_NEED } from "@/src/contracts/stage-keys";
+import { endsInText, ENVIRONMENT_BLOCKER_PREFIX, planNextHandoffTransition } from "@/src/modules/execution-pool";
 import { approvalRefusal, controlsOf, hasRefusalWords, MACHINE_BLOCKER_PREFIX, resultOfControl, stagesOfRun } from "@/src/modules/pm-room/ui";
 
 const task = (nodeId: string, waveIndex = 0) => ({ nodeId, title: nodeId, prompt: "Do " + nodeId, waveIndex, ownsPaths: ["src/" + nodeId + ".ts"], dependsOn: [] });
@@ -58,6 +59,7 @@ const STOPS: [string, HandoffPipelineRecord, HandoffStageThreadRecord[]][] = [
   ["a reviewer that never started", run("review_fanout"), [...read.slice(0, 3), reviewer("code-critic", ASKS)]],
   ["a repair", run("fixer"), [...read, record("fixer", "fixer:r1", ASKS)]],
   ["the recovery architect", run("recovery_architect"), [...read, record("recovery_architect", "recovery_architect:r1", ASKS)]],
+  ["everything, when only the yes is missing", run("merge_judge", { ownerNeed: GREEN_APPROVAL_NEED }), [...read, judge]],
   ["the checks", run("stage0_verify"), [coder("K1"), coder("K2"), checks({ verdict: "fail", blockers: ["x"] })]],
   ["the architect", run("spec_architect"), [record("spec_architect", "spec_architect:r0", ASKS)]],
   ["the reviewer of the plan", run("plan_critic"), [record("spec_architect", "spec_architect:r0"), record("plan_critic", "plan_critic:r0", ASKS)]],
@@ -70,6 +72,35 @@ describe("the buttons of a stopped run", () => {
   it.each(STOPS)("say what the planner does after %s", (_name, pipeline, records) => {
     const goOn = controlsOf(pipeline, records).controls.find(({ action }) => action === "advance");
     expect(goOn?.effect).toBe(whatHappens(pipeline, records));
+  });
+
+  it.each(STOPS)("ask once more before they end a run whose work is delivered then, and only there: %s", (_name, pipeline, records) => {
+    const goOn = controlsOf(pipeline, records).controls.find(({ action }) => action === "advance")!;
+    const isDelivered = whatHappens(pipeline, records) === "finish" && !endsInText(pipeline.routeKind, pipeline.workType);
+    expect(goOn.asks !== undefined).toBe(isDelivered);
+  });
+
+  const delivery = (deliveryTarget: string, more: Record<string, unknown> = {}) => ({ settings: { deliveryTarget }, defaultBranch: "main", ...more });
+  const MERGE = "merge-to-main-and-push";
+  describe.each([["when only the yes is missing", GREEN_APPROVAL_NEED], ["at a question of the judge", "Blue or green?"]])("that end a run %s", (_when, ownerNeed) => {
+    it.each([
+      ["a merge", { mode: "own", delivery: delivery(MERGE) }, "Выложить", /войдёт в основную версию.*сразу увидят люди/],
+      ["a pull request", { mode: "own", delivery: delivery("open-pr") }, "Принять работу", /ничего не попадёт/],
+      ["a part of a big plan", { mode: "own", delivery: delivery(MERGE, { ofPlan: "part" }) }, "Принять эту часть", /войдёт в большой план.*В основную версию проекта сейчас ничего не попадёт/],
+      ["the end of a big plan", { mode: "own", delivery: delivery(MERGE, { ofPlan: "whole" }) }, "Выложить", /сразу увидят люди/],
+      ["a merge out of the shared folder", { mode: "shared", delivery: delivery(MERGE) }, "Выложить", /сразу увидят люди/],
+      ["a folder without a main version", { mode: "shared", delivery: delivery(MERGE, { defaultBranch: null }) }, "Принять и завершить", /было выбрано в настройках/],
+      ["another target in the shared folder", { mode: "shared", delivery: delivery("commit-only") }, "Принять и завершить", /было выбрано в настройках, когда она началась/],
+      ["a run from before the target was written down", null, "Принять и завершить", /как выбрано в настройках/],
+    ])("say where the work goes and ask twice: %s", (_name, workspace, label, follows) => {
+      const runWorkspace = workspace === null ? null : { sourcePath: "/p", ...workspace };
+      const { decision, controls } = controlsOf(run("merge_judge", { ownerNeed, runWorkspace }), [...read, judge]);
+      expect(controls[0]).toMatchObject({ label, action: "advance", says: expect.stringMatching(follows), asks: { yes: expect.stringMatching(/^Да, /) } });
+      expect(controls.map(({ effect }) => effect)).toEqual(["finish", "improve", "close"]);
+      const isQuestion = ownerNeed !== GREEN_APPROVAL_NEED;
+      expect(controls[0]!.says.includes("Замечания, которые вам показали, останутся")).toBe(isQuestion);
+      if (!isQuestion) expect([decision!.heading, decision!.question].join(" ")).not.toMatch(/[A-Za-z]{2,}/);
+    });
   });
 
   it("offer one way only where the work has to be repeated anyway", () => {
@@ -136,7 +167,10 @@ it("every refusal of a run and of its start has Russian words", () => {
   const dir = "src/modules/execution-pool/";
   const codes = ["server/services/handoff-driver/closing.ts", "server/services/handoff-driver/delivery.ts", "server/services/handoff-driver/run-start.ts", "server/services/run-workspace-service.ts", "models/task-cards.ts"]
     .flatMap((file) => [...readFileSync(dir + file, "utf8").matchAll(/ok: false,\s*reasonCode: "(\w+)"|(?:refused\(\s*)"(\w+)"/g)].map((match) => match[1] ?? match[2]!));
-  expect(codes.length).toBeGreaterThan(15);
+  const releases = ["models/release.ts", "server/services/release-service.ts", "server/services/handoff-driver/release.ts"]
+    .flatMap((file) => [...readFileSync(dir + file, "utf8").matchAll(/refused\("(\w+)"|reasonCode: "(\w+)"/g)].map((match) => match[1] ?? match[2]!));
+  expect([codes.length > 15, new Set(releases).size > 12]).toEqual([true, true]);
+  expect(releases.filter((code) => code !== "released" && code !== "already_released" && !hasRefusalWords(code))).toEqual([]);
   // The caller of a start treats an existing run as started.
   expect(codes.filter((code) => code !== "pipeline_already_exists" && !hasRefusalWords(code))).toEqual([]);
 });

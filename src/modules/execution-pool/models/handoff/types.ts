@@ -114,7 +114,7 @@ export type HandoffPlannerAction =
     }
   | {
       type: "notify_parent";
-      /** A notice with a key is never lost: it is sent again until the chat takes it. */
+      /** A notice with a key is never lost: it is sent again until the chat takes it, for a run of a plan the chat of that plan. */
       eventKey?: string;
       /** What the owner has to answer, or where the work went. Everything else may be shortened. */
       whole?: true;

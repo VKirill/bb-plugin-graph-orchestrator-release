@@ -21,6 +21,7 @@ import { questionNobodyShowed, unfinishedOfStage } from "../../../models/handoff
 import { answersThatCount, openOwnerNeeds } from "../../../models/handoff/owner-stops";
 import { openWork, type OpenWork, stoppedWork } from "../../../models/open-work";
 import { redactForProject } from "@/src/shared/redaction";
+import { sectionOfRun } from "../../../models/project-notes";
 import type { DriverParts } from "./parts";
 import { uniqueOpenItems } from "./shared";
 
@@ -185,7 +186,7 @@ export function createClosing(run: DriverParts): ClosingPart {
     reasonCode: "advanced" | "continued",
     moreWork: boolean,
   ): Promise<HandoffPauseOrResumeOutput> {
-    const unseen = questionNobodyShowed(pipeline, handoffRepo.listStageThreads(pipeline.pipelineId), new Set(deps.autonomyLedgerRepo?.listAcceptedFindings(pipeline.projectId).map(({ findingId }) => findingId)));
+    const unseen = questionNobodyShowed(pipeline, handoffRepo.listStageThreads(pipeline.pipelineId), new Set(deps.autonomyLedgerRepo?.listAcceptedFindings(sectionOfRun(pipeline)).map(({ findingId }) => findingId)));
     if (unseen.length > 0) {
       await run.executeActions(pipeline, unseen);
       const waiting = handoffRepo.getPipelineById(pipeline.pipelineId);
@@ -260,7 +261,10 @@ export function createClosing(run: DriverParts): ClosingPart {
     if (initialPipeline === null) {
       return { ok: false, reasonCode: "pipeline_not_found", pipeline: null };
     }
+    // The step the run is in may end with its delivery, minutes from now, before this action gets its turn.
+    if (parsed.action === "pause") run.askedToPause.add(initialPipeline.pipelineId);
     return run.enqueuePipelineOp(initialPipeline.pipelineId, async () => {
+      run.askedToPause.delete(initialPipeline.pipelineId);
       const pipeline = handoffRepo.getPipelineById(initialPipeline.pipelineId);
       if (pipeline === null) {
         return { ok: false, reasonCode: "pipeline_not_found", pipeline: null };
@@ -318,6 +322,13 @@ export function createClosing(run: DriverParts): ClosingPart {
     if (action === "retry") {
       if (pipeline.status !== "failed") {
         return { ok: false, reasonCode: "pipeline_not_failed", pipeline };
+      }
+      if ((pipeline.runWorkspace?.delivery?.ofPlan ?? null) !== null) {
+        // The plan has begun the part anew, left it out or ended. A second run beside it would build the same, watched by nobody.
+        return {
+          ok: false, reasonCode: "belongs_to_plan", pipeline,
+          message: "This run was one attempt at a part of a big plan. Begin that part again there: graph_orchestrator_plan_change with action \"again\".",
+        };
       }
       if (pipeline.runWorkspace?.mode === "own" && (pipeline.runWorkspace.removedAt ?? null) !== null) {
         return {

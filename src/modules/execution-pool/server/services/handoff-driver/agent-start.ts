@@ -10,6 +10,7 @@ import {
 import { STAGE_FORM_VERSION } from "@/src/contracts/stage-result-schemas";
 import { independentReader, JUDGING_ROLES, type RoleModel } from "@/src/shared/model-maker";
 import { authorsUnderReview, READERS_OF_CODE } from "../../../models/independent-review";
+import { sectionOfRun } from "../../../models/project-notes";
 import { chatOfTheAuthor, OWN_WORK_NOTE } from "../../../models/repair-in-own-chat";
 import { hasFilesToTakeOut } from "../../../models/set-aside";
 import type { DriverParts } from "./parts";
@@ -79,8 +80,8 @@ export function createAgentStart(run: DriverParts): AgentStartPart {
   async function repairInOwnChat(pipelineId: string, thread: PendingSpawnPlan): Promise<boolean> {
     const records = handoffRepo.listStageThreads(pipelineId);
     if (run.coreBridgeService.continueThread === undefined || records.some(({ stageKey }) => stageKey === thread.stageKey)) return false;
-    const projectId = handoffRepo.getPipelineById(pipelineId)?.projectId;
-    const wanted = projectId === undefined ? null : await deps.resolveRoleModel?.(thread.modelRole, projectId) ?? null;
+    const pipeline = handoffRepo.getPipelineById(pipelineId);
+    const wanted = pipeline === null ? null : await deps.resolveRoleModel?.(thread.modelRole, sectionOfRun(pipeline)) ?? null;
     const author = chatOfTheAuthor(thread, records, wanted);
     if (author === null) return false;
     // Written down first: a server that stops in between must not send the task a second time. A chat that never got it
@@ -127,10 +128,11 @@ export function createAgentStart(run: DriverParts): AgentStartPart {
   async function independentReaderFor(pipelineId: string, modelRole: string): Promise<RoleModel | null> {
     const pipeline = handoffRepo.getPipelineById(pipelineId);
     if (!READERS_OF_CODE.has(modelRole) || deps.resolveRoleModel === undefined || pipeline === null) return null;
-    const own = await deps.resolveRoleModel(modelRole, pipeline.projectId);
+    const section = sectionOfRun(pipeline);
+    const own = await deps.resolveRoleModel(modelRole, section);
     if (own === null) return null;
     const authors = authorsUnderReview(pipeline, handoffRepo.listStageThreads(pipelineId));
-    const judges = await Promise.all(JUDGING_ROLES.map((role) => deps.resolveRoleModel!(role, pipeline.projectId)));
+    const judges = await Promise.all(JUDGING_ROLES.map((role) => deps.resolveRoleModel!(role, section)));
     const reader = independentReader(own, judges.flatMap((judge) => judge ?? []), authors);
     if (reader === null) {
       logger.warn("independentReader", "Every judge in the settings is trained by the maker of the coder", { pipelineId, modelRole, authors });
@@ -191,6 +193,7 @@ export function createAgentStart(run: DriverParts): AgentStartPart {
     await takeOutSetAside(pipeline.pipelineId);
     if (readsPlanFile(action.stage, pipeline)) await deps.writePlan?.(pipeline);
     const placeOf = await placesOfAgents(pipeline.pipelineId, action);
+    const chatAbove = pipeline.parentThreadId ?? deps.chatOfPlan?.(pipeline) ?? null;
     for (const thread of action.threads) {
       // A start that was saved may have reached BB under its key, so it is asked for under that key again.
       if (action.stage === "fixer" && !savedBefore && await repairInOwnChat(pipeline.pipelineId, thread)) continue;
@@ -202,9 +205,9 @@ export function createAgentStart(run: DriverParts): AgentStartPart {
           ...(reader.reasoningLevel === undefined ? {} : { reasoningLevel: reader.reasoningLevel }),
           ...(reader.serviceTier === undefined ? {} : { serviceTier: reader.serviceTier }),
         }),
-        projectId: pipeline.projectId,
+        section: sectionOfRun(pipeline),
         ...(place.environmentId === null ? {} : { environmentId: place.environmentId }),
-        ...(pipeline.parentThreadId === null ? {} : { parentThreadId: pipeline.parentThreadId }),
+        ...(chatAbove === null ? {} : { parentThreadId: chatAbove }),
         role: thread.role,
         modelRole: thread.modelRole,
         threadKey: thread.threadKey,

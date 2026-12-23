@@ -1,6 +1,7 @@
 /** Messages to the chat that started the run. */
 import type { HandoffPipelineRecord } from "@/src/contracts/handoff-schemas";
 import { HANDOFF_NOTICE_OUTBOX_STOPPED_PREFIX } from "../../repositories/handoff-sqlite-repo";
+import { sectionOfRun } from "../../../models/project-notes";
 import type { DriverParts } from "./parts";
 import {
   mandatoryNoticeEventFor,
@@ -19,11 +20,15 @@ export interface ParentNoticesPart {
   sweepNoticeOutbox: (signal?: AbortSignal) => Promise<void>;
 }
 
+/** What the owner sees of a notice in the chat. */
+const shownOf = ({ title }: Pick<HandoffPipelineRecord, "title">): string => "Оркестратор передал агенту сообщение о работе «" + title + "».";
+
 export function createParentNotices(run: DriverParts): ParentNoticesPart {
   const { coreBridgeService, handoffRepo, logger, deps, nowFn } = run;
 
   async function tryNotifyParentOnce(
     threadId: string,
+    pipeline: HandoffPipelineRecord,
     action: NotifyParentAction,
     boundedBody: string,
   ): Promise<{ delivered: boolean; error: string | null }> {
@@ -33,6 +38,7 @@ export function createParentNotices(run: DriverParts): ParentNoticesPart {
         title: action.title,
         body: boundedBody,
         level: action.level,
+        shown: shownOf(pipeline),
       });
       return { delivered: result?.delivered !== false, error: null };
     } catch (error) {
@@ -41,18 +47,15 @@ export function createParentNotices(run: DriverParts): ParentNoticesPart {
   }
 
   async function executeMandatoryNotifyParent(
+    threadId: string,
     pipeline: HandoffPipelineRecord,
     action: NotifyParentAction,
     boundedBody: string,
     eventKey: string,
   ): Promise<void> {
-    const threadId = pipeline.parentThreadId;
-    if (threadId === null) {
-      return;
-    }
     let lastError: string | null = null;
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const outcome = await tryNotifyParentOnce(threadId, action, boundedBody);
+      const outcome = await tryNotifyParentOnce(threadId, pipeline, action, boundedBody);
       if (outcome.delivered) {
         return;
       }
@@ -80,17 +83,18 @@ export function createParentNotices(run: DriverParts): ParentNoticesPart {
     pipeline: HandoffPipelineRecord,
     action: NotifyParentAction,
   ): Promise<void> {
-    if (pipeline.parentThreadId === null) {
-      return;
-    }
+    // A plan speaks for its runs, so their steps are told nowhere. A notice with a key of its own comes after the end of the
+    // run, when the plan has nothing more to say, and may not get lost.
+    const threadId = pipeline.parentThreadId ?? (action.eventKey === undefined ? null : deps.chatOfPlan?.(pipeline) ?? null);
+    if (threadId === null) return;
     const boundedBody = action.whole === true ? action.body
       : shortened(action.body, action.level === "info" ? undefined : TROUBLE_MAX_CHARS);
     const mandatoryEvent = action.eventKey ?? mandatoryNoticeEventFor(action);
     if (mandatoryEvent !== null) {
-      await executeMandatoryNotifyParent(pipeline, action, boundedBody, mandatoryEvent);
+      await executeMandatoryNotifyParent(threadId, pipeline, action, boundedBody, mandatoryEvent);
       return;
     }
-    const settings = await run.resolveSettings(pipeline.projectId);
+    const settings = await run.resolveSettings(sectionOfRun(pipeline));
     const notifyMode = settings.parentChatNotifications;
     if (notifyMode === "off") {
       logger.debug("notifyParent", "Suppressed parent chat notice (notifications off)", {
@@ -108,10 +112,11 @@ export function createParentNotices(run: DriverParts): ParentNoticesPart {
       return;
     }
     await coreBridgeService.notifyThread({
-      threadId: pipeline.parentThreadId,
+      threadId,
       title: action.title,
       body: boundedBody,
       level: action.level,
+      shown: shownOf(pipeline),
     });
   }
 
@@ -173,6 +178,7 @@ export function createParentNotices(run: DriverParts): ParentNoticesPart {
           title: notice.title,
           body: notice.body,
           level: notice.level,
+          ...(handoffRepo.getPipelineById(notice.pipelineId) === null ? {} : { shown: shownOf(handoffRepo.getPipelineById(notice.pipelineId)!) }),
         });
         const delivered = result?.delivered !== false;
         handoffRepo.recordNoticeOutboxAttempt({

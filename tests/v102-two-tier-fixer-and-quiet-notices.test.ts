@@ -280,6 +280,7 @@ describe("v1.0.2 two-tier N-coder -> M-fixer escalation, quiet notices, Node ski
         publishRealtime: vi.fn(),
       },
       getSettings: () => ({
+        slopFreeZones: [],
         coderFixAttempts: 2,
         fixerEscalationAttempts: 2,
         parentChatNotifications: "errors-and-human",

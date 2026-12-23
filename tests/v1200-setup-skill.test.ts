@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { pmOnboardProjectInputSchema } from "@/src/contracts/pm-schemas";
-import { PROJECT_ALIGN_PROMPT, PROJECT_AUDIT_PROMPT, PROJECT_CONNECT_PROMPT } from "@/src/modules/pm-room/ui";
+import { pmGetProjectPassportOutputSchema, pmOnboardProjectInputSchema } from "@/src/contracts/pm-schemas";
+import { NEXT_STEP_PROMPT, PROJECT_ALIGN_PROMPT, PROJECT_AUDIT_PROMPT, PROJECT_CONNECT_PROMPT, SETUP_STEP_PROMPTS } from "@/src/modules/pm-room/ui";
 
 vi.mock("@get-bb/plugin-sdk/app", async () => (await import("./fixtures/app-sdk")).appSdk);
 
@@ -29,8 +29,10 @@ describe("the skill that sets a project up", () => {
     for (const [file] of skill.matchAll(/SETUP-[A-Z]+\.md/g)) expect(existsSync(AIF + "/aif/references/" + file), file).toBe(true);
     const code = [text("src/modules/pm-room/server/handlers/pm-tools.ts"), text("src/modules/execution-pool/server/handlers/handoff-tools.ts")].join("\n");
     expect(skill).toContain("`AskUserQuestion`");
+    const passport = pmGetProjectPassportOutputSchema.shape;
+    for (const [, field] of skill.matchAll(/`(?:passport\.)?(readiness|structure|hasLayoutRules|carefulPaths|hasAgentsFile|setupAside)`/g)) expect(Object.keys(passport), field).toContain(field);
     for (const [tool] of skill.matchAll(/graph_orchestrator_\w+/g)) expect(code, tool).toContain('"' + tool + '"');
-    for (const field of ["architecture", "preview"] as const) expect(pmOnboardProjectInputSchema.shape[field], field).toBeDefined();
+    for (const field of ["architecture", "preview", "carefulPlaces"] as const) expect(pmOnboardProjectInputSchema.shape[field], field).toBeDefined();
     expect(readdirSync("skills").filter((name) => existsSync("skills/" + name + "/SKILL.md"))).toEqual(["graph-project-setup"]);
   });
 
@@ -48,7 +50,7 @@ describe("the skill that sets a project up", () => {
   });
 
   it("is what every setup button asks for, and the owner answers by pressing before anything is written", () => {
-    for (const prompt of [PROJECT_CONNECT_PROMPT, PROJECT_AUDIT_PROMPT, PROJECT_ALIGN_PROMPT]) {
+    for (const prompt of [PROJECT_CONNECT_PROMPT, PROJECT_AUDIT_PROMPT, PROJECT_ALIGN_PROMPT, NEXT_STEP_PROMPT, ...Object.values(SETUP_STEP_PROMPTS)]) {
       expect(prompt).toContain("graph-project-setup");
       expect(prompt).toMatch(/карточк/);
       expect(prompt).not.toMatch(/«да»/);

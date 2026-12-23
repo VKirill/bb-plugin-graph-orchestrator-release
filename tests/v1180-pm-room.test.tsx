@@ -59,8 +59,9 @@ describe("another project in the PM room", () => {
     bb.projectOfThread = { A: "P" };
     bb.answers["pmSaveIdeaOrMilestone"] = { kind: "idea", relPath: "IDEAS.md" };
     render(slot(ThreadRightSidebarPanel, { threadId: "A" }));
-    fireEvent.click(screen.getByRole("tab", { name: "План" }));
-    await screen.findByText(/План пока пуст/);
+    fireEvent.click(screen.getByRole("tab", { name: "Проект" }));
+    await screen.findByText(/Список пока пуст/);
+    fireEvent.click(screen.getByRole("button", { name: "+ добавить" }));
     expect(field("Название").value).toBe("Idea for the shop");
     fireEvent.click(screen.getByRole("button", { name: "Сохранить идею" }));
     await screen.findByText(/Идея сохранена/);
@@ -98,6 +99,48 @@ describe("another project in the PM room", () => {
     expect(await screen.findByText(/Идея сохранена/)).toBeTruthy();
     expect(field("Название").value).toBe("");
     expect(callsOf("pmSaveIdeaOrMilestone")).toHaveLength(1);
+  });
+
+  it("keeps an idea with the section it was typed for, also while the machine is away", async () => {
+    bb.answers["pmListConnectedSections"] = [{ name: "Торты", hostId: "host-P", folder: "/work/cakes" }, { name: "Цветы", hostId: "host-P", folder: "/work/flowers" }];
+    bb.answers["pmGetProjectPassport"] = passport("P", { connected: false, workspaceRoot: null, hostId: null, problem: "The machine sleeps." });
+    bb.answers["pmSaveIdeaOrMilestone"] = { kind: "idea", relPath: "IDEAS.md" };
+    render(<PmWorldModelTab />);
+    await screen.findByText(/The machine sleeps/);
+    // Nobody can say yet where it would go.
+    expect(field("Название").disabled).toBe(true);
+    const choose = async (name: string): Promise<void> => {
+      const choice = await screen.findByLabelText<HTMLSelectElement>("Раздел");
+      fireEvent.change(choice, { target: { value: Array.from(choice.options).find(({ text }) => text === name)!.value } });
+      await waitFor(() => expect(field("Название").disabled).toBe(false));
+    };
+    await choose("Торты");
+    type("Название", "Начинки");
+    await choose("Цветы");
+    expect(field("Название").value).toBe("");
+    await choose("Торты");
+    expect(field("Название").value).toBe("Начинки");
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить идею" }));
+    await screen.findByText(/Идея сохранена/);
+    expect(callsOf("pmSaveIdeaOrMilestone")).toEqual([{ projectId: "P", workspaceRoot: "/work/cakes", hostId: "host-P", kind: "idea", title: "Начинки" }]);
+  });
+
+  it("keeps an idea when the machine comes back and calls the folder by another name than the link it was opened through", async () => {
+    bb.answers["pmListConnectedSections"] = [{ name: "Бот", hostId: "host-P", folder: "/links/bot" }];
+    bb.answers["pmGetProjectPassport"] = passport("P", { connected: false, workspaceRoot: null, hostId: null, problem: "The machine sleeps." });
+    bb.answers["pmSaveIdeaOrMilestone"] = { kind: "idea", relPath: "IDEAS.md" };
+    render(<PmWorldModelTab />);
+    const choice = await screen.findByLabelText<HTMLSelectElement>("Раздел");
+    fireEvent.change(choice, { target: { value: Array.from(choice.options).find(({ text }) => text === "Бот")!.value } });
+    await waitFor(() => expect(field("Название").disabled).toBe(false));
+    type("Название", "Планы на завтра");
+    bb.answers["pmGetProjectPassport"] = passport("P", { workspaceRoot: "/top/apps/bot", hostId: "host-P" });
+    await announce({ kind: "wiki-synced" });
+    await screen.findByText("Пока неизвестно.");
+    expect(field("Название").value).toBe("Планы на завтра");
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить идею" }));
+    await screen.findByText(/Идея сохранена/);
+    expect(callsOf("pmSaveIdeaOrMilestone")).toEqual([{ projectId: "P", workspaceRoot: "/top/apps/bot", hostId: "host-P", kind: "idea", title: "Планы на завтра" }]);
   });
 
   it("says why a project could not be read, and claims nothing about it", async () => {

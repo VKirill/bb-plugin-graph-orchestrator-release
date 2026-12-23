@@ -29,6 +29,7 @@ describe("v1.9.0 Stage-0 workspace resolution", () => {
         ...host.bb.hosts,
         experimental_client: () => ({
           call: async (method: string, input: unknown) => {
+            if (method === "locateSections") return { sections: (input as { folders: string[] }).folders.map((folder) => ({ folder, top: null })) };
             if (method === "inspectRunSource") {
               // These tests are about the source folder itself, so the run gets no copy of its own.
               return {

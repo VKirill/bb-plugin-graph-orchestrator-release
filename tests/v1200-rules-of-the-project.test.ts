@@ -26,7 +26,7 @@ const OWN_PAGE = ".orchestrator/wiki/RULES.md";
 const WRITTEN = { ".ai-factory/RULES.md": "- Prices are in cents.\n", ".ai-factory/rules/base.md": "- Errors carry a code.\n" };
 
 const pmRoom = () => createPmRoomService({
-  settingsService: {}, memoryHubService: { syncProjectWiki: async () => undefined },
+  settingsService: { getSettings: async () => ({ slopFreeZones: [] }), getCommonSettings: async () => ({ slopFreeZones: [] }), getProjectSettings: async () => ({ isOwn: false, changes: {}, carefulPaths: [] }) }, memoryHubService: { syncProjectWiki: async () => undefined },
   coreBridgeService: { kvGet: async () => null, kvSet: async () => undefined, publishRealtime: () => undefined },
   callHost: {
     inspectRepoGrounding: inspectRepoGroundingOnHost, inspectProjectRules: inspectProjectRulesOnHost,
@@ -77,7 +77,7 @@ async function toldInACopy(notes: Record<string, string>, noGos: string[] = []) 
   const run = { projectId: "p", hostId: "h", goal: "g", parentThreadId: null, workspaceRoot: copy.workspacePath, runWorkspace: { mode: "own", sourcePath: root } } as unknown as HandoffPipelineRecord;
   const { summary } = await createProjectContextService({
     readPassport: async () => ({ connected: true, mode: "brownfield", detectedStacks: [], productSummary: "Sells tickets.", noGos, wikiPaths: { productMap: ".orchestrator/wiki/PRODUCT-MAP.md" } }) as never,
-    readWarmup: learningLoop.readProjectWarmup, matchPlaybook: () => null, listTaste: () => [],
+    readWarmup: learningLoop.readProjectWarmup, readDocsLanguage: async () => "Write documents in Russian.", matchPlaybook: () => null, listTaste: () => [],
   }).read(run);
   return { summary: summary!, workspace: copy.workspacePath! };
 }
@@ -88,6 +88,7 @@ describe("the rules agents are told", () => {
     expect(summary.indexOf("Prices are in cents.")).toBeLessThan(summary.indexOf("Errors carry a code."));
     expect(summary).toContain("Project Standing Rules (.ai-factory/RULES.md):");
     expect(summary).toContain("A lesson the owner took.");
+    expect(summary).toContain("Write documents in Russian.");
     expect(existsSync(path.join(workspace, ".ai-factory"))).toBe(false);
     const whole = readFileSync(path.join(workspace, ".graph-orchestrator/rules.md"), "utf8");
     for (const text of ["Prices are in cents.", "Errors carry a code.", "A lesson the owner took."]) expect(whole).toContain(text);

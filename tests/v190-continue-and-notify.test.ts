@@ -141,7 +141,7 @@ function createHarness(options?: {
             return options.deliverAndCleanup!();
           },
         }),
-    getSettings: () => ({ parentChatNotifications: options?.parentChatNotifications ?? "errors-and-human" }),
+    getSettings: () => ({ slopFreeZones: [], parentChatNotifications: options?.parentChatNotifications ?? "errors-and-human" }),
     nowFn: () => now,
   });
   return {
@@ -251,7 +251,7 @@ describe("v1.9.0 continue command and guaranteed parent notices", () => {
         },
       } as unknown as BbPluginApi;
       registerHandoffCli(cliBb, {
-        autonomyLedgerRepo: {} as never,
+        listOpenPlans: () => [], autonomyLedgerRepo: {} as never,
         handoffDriverService: harness.driver,
         coreBridgeService: {
           beginOperation: () => () => undefined,

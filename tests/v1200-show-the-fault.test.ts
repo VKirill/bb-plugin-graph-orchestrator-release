@@ -3,6 +3,7 @@ import type { HandoffStartPipelineCallInput } from "@/src/contracts/handoff-sche
 import type { Reproduction, StageResultInput } from "@/src/contracts/stage-result-schemas";
 import { renderRunPassport } from "@/src/modules/execution-pool";
 import { driverWithAgents } from "./fixtures/driver";
+import { sectionAt } from "./fixtures/sections";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -29,12 +30,12 @@ const TINY = {
 async function trusted() {
   const env = driverWithAgents({ runStage0Check: () => Promise.resolve({ ok: true, summary: "STAGE0 check=test exit=0", reviewChange: TINY }) });
   cleanups.push(env.close);
-  for (let run = 0; run < 6; run += 1) env.ledger.recordRunOutcome({ projectId: "proj", workType: "backend", riskTier: "low", outcome: "clean_pass" });
+  for (let run = 0; run < 6; run += 1) env.ledger.recordRunOutcome({ section: sectionAt("/work/project", "proj"), workType: "backend", riskTier: "low", outcome: "clean_pass" });
   await env.start();
   expect(env.pipeline().quickLoopEligible).toBe(true);
   return env;
 }
-const streak = (env: Awaited<ReturnType<typeof trusted>>) => env.ledger.getTrackRecord("proj", "backend", "low")?.cleanStreak;
+const streak = (env: Awaited<ReturnType<typeof trusted>>) => env.ledger.getTrackRecord(sectionAt("/work/project", "proj"), "backend", "low")?.cleanStreak;
 
 describe("the coder of a repair", () => {
   it("hands in the same check before and after the change, the cause and the prevention", async () => {

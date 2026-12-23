@@ -17,6 +17,8 @@ export type MemoryToolName = (typeof MEMORY_TOOL_NAMES)[number];
 
 export interface MemoryToolsOptions {
   memoryHubService: MemoryHubService;
+  /** Runs of the other sections of the project a chat belongs to. */
+  runsElsewhere?: (chat: { projectId: string; threadId: string; signal: AbortSignal }) => Promise<readonly string[]>;
   coreBridgeService: CoreBridgeService;
   logger?: StructuredLogger;
 }
@@ -59,9 +61,9 @@ export function registerMemoryTools(bb: BbPluginApi, options: MemoryToolsOptions
 
   bb.agents.registerTool({
     name: "graph_orchestrator_memory_search",
-    description: "Search federated memory episodes, project wiki pages, and canonical entities with read-time injection fencing.",
+    description: "Search federated memory episodes, project wiki pages, and canonical entities with read-time injection fencing. For the project of this chat it leaves out runs of its other sections.",
     parameters: memorySearchInputSchema,
-    execute(params, ctx) {
+    async execute(params, ctx) {
       const caller = extractVkCaller(ctx);
       const endOp = coreBridgeService.beginOperation("tool:graph_orchestrator_memory_search");
       try {
@@ -70,7 +72,13 @@ export function registerMemoryTools(bb: BbPluginApi, options: MemoryToolsOptions
           projectId: params.projectId,
           includeStaleWiki: params.includeStaleWiki,
         });
-        return JSON.stringify(service.searchMemory(params));
+        const { projectId, threadId, signal } = ctx;
+        // Another project is asked about as a whole. So is this one while nobody can say which section the chat is in.
+        const notFromRuns = params.projectId !== projectId ? [] : await options.runsElsewhere?.({ projectId, threadId, signal }).catch((error: unknown) => {
+          logger.warn("tool", "The section of a chat is not known; its whole project is searched", { threadId, code: errorCode(error) });
+          return [];
+        }) ?? [];
+        return JSON.stringify(service.searchMemory({ ...params, notFromRuns }));
       } catch (error) {
         logger.error("tool", "Tool graph_orchestrator_memory_search failed", {
           caller,

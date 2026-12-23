@@ -2,7 +2,7 @@ import { useRpc } from "@get-bb/plugin-sdk/app";
 import type { PmGetProjectPassportOutput } from "@/src/contracts/pm-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
 import { placeOfTarget, type ScreenTarget } from "./composer-target";
-import { keepDrafts } from "./kept-drafts";
+import { keepDrafts } from "@/src/shared/kept-drafts";
 import { describeFailure } from "./target-data";
 
 /** What came of saving stands with the text, so a screen that is closed and opened again knows it too. */
@@ -30,8 +30,10 @@ export function usePlanItem(
   target: ScreenTarget | null, passport: PmGetProjectPassportOutput | null, refresh: () => Promise<void>,
 ): PlanItem {
   const rpc = useRpc<typeof rpcContract>();
-  const isOpen = target !== null && passport !== null;
-  const key = isOpen ? JSON.stringify([target.projectId, passport.hostId, passport.workspaceRoot]) : "";
+  const place = target === null ? null : placeOfTarget(target, passport);
+  const isOpen = passport !== null && place?.workspaceRoot !== undefined && place.hostId !== undefined;
+  // The folder that was opened comes first. The machine may call it by another name once it answers, and the text would be gone.
+  const key = isOpen ? JSON.stringify([place.projectId, target?.hostId ?? place.hostId, target?.workspaceRoot ?? place.workspaceRoot]) : "";
   const draft = planItems.useDraft(key);
   const put = (part: Partial<PlanItemDraft>): void => { if (isOpen) planItems.keep(key, { ...planItems.of(key), ...part }); };
 
@@ -42,7 +44,7 @@ export function usePlanItem(
     put({ isSaving: true, notice: "", error: "" });
     try {
       const result = await rpc.call("pmSaveIdeaOrMilestone", {
-        ...placeOfTarget(target, passport), kind, title: title.trim(), ...(summary.trim() === "" ? {} : { summary: summary.trim() }),
+        ...place, kind, title: title.trim(), ...(summary.trim() === "" ? {} : { summary: summary.trim() }),
       });
       // The owner may have begun the next one meanwhile.
       const now = planItems.of(key);

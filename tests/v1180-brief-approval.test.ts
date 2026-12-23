@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
@@ -40,6 +40,7 @@ function pmRoom(more: { places?: Record<string, unknown>; started?: ReadonlySet<
   const machine = { down: false };
   const service = createPmRoomService({
     checkArchitecture: () => Promise.reject(new Error("nobody asked for the architecture")),
+    inspectCarefulPaths: () => Promise.reject(new Error("nobody named a careful path")),
     pmSqliteRepo: repo,
     settingsService: createSettingsService({ settingsKvRepo: createSettingsKvRepo({ coreBridgeService }), coreBridgeService }),
     codeIntelRepo: createCodeIntelRepo({ timeoutMs: 100 }),
@@ -166,14 +167,51 @@ describe("an approval of a screen that is out of date", () => {
   });
 });
 
+describe("the folder of a proposal that names none", () => {
+  const open = (named: Record<string, unknown> = {}) => draft({ touchesUi: false, workspaceRoot: null, hostId: null, ...named });
+  const chatIn = (workspacePath: string) => ({ resolveThreadWorkspace: async () => ({ threadId: "thr-1", projectId: "proj-g1", environmentId: "env", workspacePath, hostId: "local", isGitRepo: true, branchName: null }) });
+  /** A chat that was opened through a link. The screens know the folder as the machine calls it. */
+  const linked = () => { const link = join(dataDir, "link"); symlinkSync(root, link, "junction"); return link; };
+
+  it.each([["without screens", {}], ["with screens", { touchesUi: true }], ["with its machine only", { hostId: "local" }]])("is the one of its chat, as the machine calls it: %s", async (_name, named) => {
+    const { service, repo } = pmRoom({ places: chatIn(linked()) });
+    const saved = await service.saveDiscoveryDraft(open(named));
+    expect(repo.getBrief("b1")).toMatchObject({ workspaceRoot: realpathSync(root), hostId: "local" });
+    const { brief } = await service.approveDiscoveryBrief({ briefId: "b1", approvedBriefSha: saved.briefSha, start: true });
+    expect(brief).toMatchObject({ workspaceRoot: realpathSync(root), hostId: "local" });
+  });
+
+  it("stays open where nobody can tell it, and the proposal is kept all the same", async () => {
+    const isOpen = { workspaceRoot: null, hostId: null };
+    expect(await pmRoom({ places: chatIn(root) }).service.saveDiscoveryDraft(open({ threadId: null }))).toMatchObject(isOpen);
+    await host.harness.lifecycle.dispose();
+    expect(await pmRoom({ places: { resolveThreadWorkspace: async () => { throw new Error("no such chat"); } } }).service.saveDiscoveryDraft(open())).toMatchObject(isOpen);
+    await host.harness.lifecycle.dispose();
+    expect(await pmRoom({ places: chatIn(join(root, "gone")) }).service.saveDiscoveryDraft(open())).toMatchObject(isOpen);
+  });
+
+  it("is not a folder that holds several projects, and nothing is written there", async () => {
+    for (const name of ["flowers", "bakery"]) mkdirSync(join(root, name, ".git"), { recursive: true });
+    const { service } = pmRoom({ places: chatIn(root) });
+    expect(await service.saveDiscoveryDraft(open())).toMatchObject({ workspaceRoot: null, hostId: null });
+    expect(readdirSync(root).sort()).toEqual(["bakery", "flowers"]);
+  });
+});
+
 describe("the place of an approval", () => {
   const half = (named: Record<string, unknown>) => draft({ touchesUi: false, workspaceRoot: null, hostId: null, ...named });
-  // The chat of the brief works in this folder on this machine.
-  const places = { resolveThreadWorkspace: async () => ({ threadId: "thr-1", projectId: "proj-g1", environmentId: "env", workspacePath: root, hostId: "local", isGitRepo: true, branchName: null }) };
+  // The chat of the brief works in this folder on this machine. While the proposal was made nobody could tell.
+  let isKnown = false;
+  beforeEach(() => { isKnown = false; });
+  const places = { resolveThreadWorkspace: async () => {
+    if (!isKnown) throw new Error("machine asleep");
+    return { threadId: "thr-1", projectId: "proj-g1", environmentId: "env", workspacePath: root, hostId: "local", isGitRepo: true, branchName: null };
+  } };
 
   it("is completed by the chat of the brief, not by half of what the screen shows", async () => {
     const { service } = pmRoom({ places });
     const { briefSha } = await service.saveDiscoveryDraft(half({ hostId: "local" }));
+    isKnown = true;
     // Only a folder, and it is one of another machine.
     const { brief } = await service.approveDiscoveryBrief({ briefId: "b1", approvedBriefSha: briefSha, workspaceRoot: dataDir });
     expect(brief).toMatchObject({ workspaceRoot: root, hostId: "local" });
@@ -184,6 +222,7 @@ describe("the place of an approval", () => {
   it("is stored whole when the brief named nothing, so every screen starts it there", async () => {
     const { service } = pmRoom({ places });
     const { briefSha } = await service.saveDiscoveryDraft(half({}));
+    isKnown = true;
     const { brief } = await service.approveDiscoveryBrief({ briefId: "b1", approvedBriefSha: briefSha, start: true });
     expect(brief).toMatchObject({ workspaceRoot: root, hostId: "local" });
   });
@@ -191,6 +230,7 @@ describe("the place of an approval", () => {
   it("is not another one the second time", async () => {
     const { service } = pmRoom({ places });
     const { briefSha } = await service.saveDiscoveryDraft(half({}));
+    isKnown = true;
     const approve = (workspaceRoot?: string) => service.approveDiscoveryBrief({
       briefId: "b1", approvedBriefSha: briefSha, ...(workspaceRoot === undefined ? {} : { workspaceRoot, hostId: "local" }),
     });
@@ -209,6 +249,7 @@ describe("the place of an approval", () => {
   });
 
   it("is looked up for a proposal with screens, whose sketch has to lie somewhere", async () => {
+    isKnown = true;
     const { service } = pmRoom({ places });
     const saved = await service.saveDiscoveryDraft(draft({ workspaceRoot: null, hostId: null }));
     expect(existsSync(join(root, saved.sketchRelPath!))).toBe(true);
@@ -216,6 +257,7 @@ describe("the place of an approval", () => {
   });
 
   it("stops the approval when only the machine is known", async () => {
+    isKnown = true;
     const { service, runs } = pmRoom({ places: { ...places, resolveProjectWorkspace: async () => null } });
     const { briefSha } = await service.saveDiscoveryDraft(half({ hostId: "machine-b" }));
     expect(await service.approveDiscoveryBrief({ briefId: "b1", approvedBriefSha: briefSha })).toMatchObject({ ok: false, reasonCode: "place_unknown" });

@@ -1,9 +1,11 @@
 import { aiFactoryConfigSchema } from "./ai-factory-config";
+import { carefulPlacesSchema, coveredPathSchema } from "./careful-places-schemas";
 import { architectureDecisionSchema, architectureRulesSchema, checkArchitectureHostOutputSchema } from "./architecture-schemas";
 import { z } from "zod";
 import { ownerWordsSchema, parallelWorkersSchema } from "./limits";
 import { projectModeSchema, routeKindSchema } from "./common-schemas";
 import { projectCheckKindSchema } from "./project-checks-schemas";
+import { sectionPlaceSchema, sectionSchema } from "./section-schemas";
 
 const sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/);
 const gitBlobShaSchema = z.string().regex(/^[0-9a-f]{40}$/);
@@ -252,6 +254,9 @@ export type ParentChatNotificationsMode = z.infer<typeof parentChatNotifications
 export const orchestratorLanguageModeSchema = z.enum(["en", "ru", "auto"]);
 export type OrchestratorLanguageMode = z.infer<typeof orchestratorLanguageModeSchema>;
 
+/** How the talk names technical things: as they are, both ways, or in everyday words. */
+export const technicalTermsSchema = z.enum(["keep", "mixed", "translate"]);
+
 export const orchestratorSettingsSchema = z.strictObject({
   roleModels: z.record(z.string().min(1), roleModelBindingSchema.nullable()),
   autoEscalateFailures: z.number().int().positive(),
@@ -261,9 +266,8 @@ export const orchestratorSettingsSchema = z.strictObject({
   parallelResearchEnabled: z.boolean().optional(),
   docsLanguage: orchestratorLanguageModeSchema.optional(),
   chatLanguage: orchestratorLanguageModeSchema.optional(),
+  technicalTerms: technicalTermsSchema.optional(),
   defaultQualityLoopMode: qualityLoopModeSchema,
-  maxFixRoundsBlockers: z.number().int().positive(),
-  maxFixRoundsZeroBug: z.number().int().positive(),
   maxParallelWorkers: parallelWorkersSchema,
   allowGreenAutoAdvance: z.boolean(),
   slopFreeZones: z.array(z.string().min(1)),
@@ -403,38 +407,56 @@ export const settingsUpdateInputSchema = z.strictObject({
 });
 export type SettingsUpdateInput = z.infer<typeof settingsUpdateInputSchema>;
 
-/** What may differ from project to project. The rest belongs to the owner or to the machine, whatever the project. */
+/** What may differ from section to section. The rest belongs to the owner or to the machine, whatever the project. */
 export const projectSettingsChangesSchema = settingsUpdateInputSchema.pick({
-  roleModels: true, gitDelivery: true, slopFreeZones: true, docsLanguage: true, parallelResearchEnabled: true, maxParallelWorkers: true,
+  roleModels: true, gitDelivery: true, slopFreeZones: true, docsLanguage: true, chatLanguage: true, technicalTerms: true, parallelResearchEnabled: true,
+  maxParallelWorkers: true, defaultQualityLoopMode: true,
   allowGreenAutoAdvance: true, autoEscalateFailures: true, coderFixAttempts: true, fixerEscalationAttempts: true,
-  maxFixRoundsBlockers: true, maxFixRoundsZeroBug: true,
 });
 export type ProjectSettingsChanges = z.infer<typeof projectSettingsChangesSchema>;
 
-/** Only what differs is kept, so a change of the common settings still reaches everything the project left alone. */
+/** Only what differs is kept, so a change of the common settings still reaches everything the section left alone. */
 export const projectSettingsSchema = z.strictObject({
-  /** False: the common settings hold. The project's own ones are kept for the next time. */
+  /** False: the common settings hold. The section's own ones are kept for the next time. */
   isOwn: z.boolean(),
   changes: projectSettingsChangesSchema,
+  /** Where a mistake costs most, as a setup marked it. A fact about the folder and no preference: it holds whatever `isOwn` says. */
+  carefulPaths: z.array(z.string().min(1)).default([]),
 });
 export type ProjectSettings = z.infer<typeof projectSettingsSchema>;
 
-export const projectSettingsGetInputSchema = z.strictObject({ projectId: z.string().min(1) });
+export const projectSettingsGetInputSchema = pmWorkspaceTargetSchema;
+/** The one way to change what holds in a section, for the screens and for the setup. */
 export const projectSettingsUpdateInputSchema = z.strictObject({
-  projectId: z.string().min(1),
+  section: sectionSchema,
   isOwn: z.boolean().optional(),
-  /** Put on top of what the project has already. */
+  /** Put on top of what the section has already. */
   changes: projectSettingsChangesSchema.optional(),
-  /** Forgets everything the project had of its own. */
+  /** Put behind those marked already. */
+  carefulPaths: z.array(z.string().min(1)).min(1).optional(),
+  /** Forgets everything the section had of its own, the marked places too. */
   reset: z.literal(true).optional(),
 });
 export type ProjectSettingsUpdateInput = z.infer<typeof projectSettingsUpdateInputSchema>;
 export const projectSettingsOutputSchema = z.strictObject({
   ...projectSettingsSchema.shape,
-  /** What holds for the project right now. */
+  /** What holds here right now. */
   settings: orchestratorSettingsSchema,
+  /** Null when nobody could say which folder is meant. Nothing can be changed then. */
+  section: sectionSchema.nullable(),
+  /** These were made before v1.22.0 for the whole project of BB. They hold until the section gets its own. */
+  isOfWholeProject: z.boolean(),
 });
 export type ProjectSettingsOutput = z.infer<typeof projectSettingsOutputSchema>;
+
+/** Which model really answers for every role on a machine: what was chosen, and what the program picks for the open ones. */
+export const modelsInUseInputSchema = z.strictObject({
+  /** Null for the machine BB takes by itself. */
+  hostId: z.string().min(1).nullable(),
+  roleModels: orchestratorSettingsSchema.shape.roleModels,
+});
+/** A role that is still null is left to BB. */
+export const modelsInUseOutputSchema = orchestratorSettingsSchema.shape.roleModels;
 
 export const settingsUpdateOutputSchema = orchestratorSettingsSchema;
 export type SettingsUpdateOutput = OrchestratorSettings;
@@ -463,27 +485,16 @@ export const forOwnerSchema = z.strictObject({
 });
 export type ForOwner = z.infer<typeof forOwnerSchema>;
 
-export const inspectRepoGroundingHostOutputSchema = z.strictObject({
-  /** Why the folder could not be read. Everything else is empty then and says nothing about the project. */
-  unavailable: z.string().min(1).optional(),
-  canonicalWorkspaceRoot: z.string(),
-  hasSourceFiles: z.boolean(),
-  hasPackageOrBuildManifest: z.boolean(),
-  detectedStacks: z.array(z.string()),
-  entryPoints: z.array(z.string()),
-  symbols: z.array(z.string()),
-  astGrepAvailable: z.boolean(),
-  inspectedFileCount: z.number().int().nonnegative(),
+/** What is written about a project in one folder. */
+export const projectNotesSchema = z.strictObject({
   productMapMarkdown: z.string().nullable(),
   architectureMarkdown: z.string().nullable(),
-  inFlightMarkdown: z.string().nullable(),
   adrFiles: z.array(repoGroundingAdrFileSchema),
   /** All decision records of the project; `adrFiles` leaves out the oldest of a long list. */
   adrCount: z.number().int().nonnegative().optional(),
   roadmapMarkdown: z.string().nullable().default(null),
   ideasMarkdown: z.string().nullable().default(null),
   rulesMarkdown: z.string().nullable().default(null),
-  packageJsonRaw: z.string().nullable().default(null),
   aiFactoryDescriptionMarkdown: z.string().nullable().default(null),
   aiFactoryArchitectureMarkdown: z.string().nullable().default(null),
   aiFactoryRoadmapMarkdown: z.string().nullable().default(null),
@@ -493,6 +504,39 @@ export const inspectRepoGroundingHostOutputSchema = z.strictObject({
   /** The rules of the architecture as they are in the file, so that a setup replaces only what it has seen. */
   architectureRulesText: z.string().nullable().default(null),
   forOwner: forOwnerSchema.nullable().default(null),
+});
+export type ProjectNotes = z.infer<typeof projectNotesSchema>;
+
+export const notesAboveSchema = z.strictObject({
+  /** The top folder of the repository. */
+  folder: z.string().min(1),
+  /** From the section up to there, such as "../../". */
+  way: z.string().regex(/^(?:\.\.\/)+$/),
+  notes: projectNotesSchema,
+});
+export type NotesAbove = z.infer<typeof notesAboveSchema>;
+
+export const inspectRepoGroundingHostOutputSchema = z.strictObject({
+  /** Why the folder could not be read. Everything else is empty then and says nothing about the project. */
+  unavailable: z.string().min(1).optional(),
+  canonicalWorkspaceRoot: z.string(),
+  /** Whose settings and memory hold here. Null when the folder could not be read. */
+  section: sectionPlaceSchema.nullable().default(null),
+  hasSourceFiles: z.boolean(),
+  hasPackageOrBuildManifest: z.boolean(),
+  detectedStacks: z.array(z.string()),
+  entryPoints: z.array(z.string()),
+  symbols: z.array(z.string()),
+  astGrepAvailable: z.boolean(),
+  inspectedFileCount: z.number().int().nonnegative(),
+  /** Only what lies in this very folder: whoever writes needs exactly that. What holds here says `notesThatHold`. */
+  ...projectNotesSchema.shape,
+  inFlightMarkdown: z.string().nullable(),
+  packageJsonRaw: z.string().nullable().default(null),
+  /** In this folder or above it in the same repository: agents read it from there too. */
+  hasAgentsFile: z.boolean().default(false),
+  /** Set when the folder lies inside a repository. */
+  above: notesAboveSchema.nullable().default(null),
   /** Repositories below a folder that git itself does not know, as far as two levels down. */
   repositoriesInside: z.array(z.string().min(1)).default([]),
 });
@@ -539,6 +583,16 @@ export const ideaEntrySummarySchema = z.strictObject({
 });
 export type IdeaEntrySummary = z.infer<typeof ideaEntrySummarySchema>;
 
+/** An idea as the list of things to do shows it. */
+export const projectIdeaSchema = z.strictObject({
+  id: z.string().min(1),
+  title: z.string().min(1),
+  /** Empty when nobody wrote more than the title. */
+  summary: z.string(),
+  status: ideaEntrySummarySchema.shape.status,
+});
+export type ProjectIdea = z.infer<typeof projectIdeaSchema>;
+
 export const pmWikiPathsSchema = z.strictObject({
   productMap: z.string().min(1),
   architecture: z.string().min(1),
@@ -563,6 +617,8 @@ export type PmGetProjectPassportInput = z.infer<typeof pmGetProjectPassportInput
 export const projectReadinessSchema = z.strictObject({
   isUnderGit: z.boolean(),
   hasCommits: z.boolean(),
+  /** By what this machine knows of the server; nobody was asked over the network. */
+  isMainBranchOnServer: z.boolean().default(false),
   /** Commands the program runs by itself after every change. */
   checks: z.array(z.strictObject({
     name: z.string().min(1),
@@ -582,6 +638,10 @@ export type ProjectReadiness = z.infer<typeof projectReadinessSchema>;
 export const projectStructureSummarySchema = z.strictObject({ name: z.string().min(1), file: z.string().min(1) });
 export type ProjectStructureSummary = z.infer<typeof projectStructureSummarySchema>;
 
+/** A step of the setup. What each of them means is in pm-room/models/setup-steps.ts. */
+export const setupStepIdSchema = z.enum(["known", "saved", "layout", "checks", "rules", "careful", "map", "server"]);
+export type SetupStepId = z.infer<typeof setupStepIdSchema>;
+
 export const pmGetProjectPassportOutputSchema = z.strictObject({
   projectId: z.string().min(1),
   connected: z.boolean(),
@@ -597,6 +657,7 @@ export const pmGetProjectPassportOutputSchema = z.strictObject({
   adrCount: z.number().int().nonnegative(),
   roadmapMilestones: z.array(roadmapMilestoneSummarySchema),
   ideasCount: z.number().int().nonnegative(),
+  ideas: z.array(projectIdeaSchema).default([]),
   hasAiFactory: z.boolean(),
   wikiPaths: pmWikiPathsSchema,
   /** Null when the project was not read, or by a machine that does not know the question yet. */
@@ -605,12 +666,37 @@ export const pmGetProjectPassportOutputSchema = z.strictObject({
   structure: projectStructureSummarySchema.nullable().default(null),
   /** Null for a project that was set up before v1.20.0. */
   forOwner: forOwnerSchema.nullable().default(null),
+  /** Paths where the program checks harder in this project, beyond those every project has. */
+  carefulPaths: z.array(z.string().min(1)).default([]),
+  /** The same, marked at the top of the repository: `paths` read from this folder and name files in it. Null when there are none. */
+  carefulAbove: z.strictObject({ folder: z.string().min(1), paths: z.array(z.string().min(1)).min(1) }).nullable().default(null),
+  /** How to talk and write in this folder. Null when nobody could say which settings hold there. */
+  languages: z.strictObject({ chatLanguage: orchestratorLanguageModeSchema, docsLanguage: orchestratorLanguageModeSchema, technicalTerms: technicalTermsSchema }).nullable().default(null),
+  /** The program holds the layout of the code: its rules are there and can be read. */
+  hasLayoutRules: z.boolean().default(false),
+  /** AGENTS.md, in the folder or above it in the same repository. */
+  hasAgentsFile: z.boolean().default(false),
+  /** Steps of the setup the owner does not need here. */
+  setupAside: z.array(setupStepIdSchema).default([]),
+  /** The top of the repository when goal, rules or layout come from there, because this folder has none of its own. */
+  inheritedFrom: z.string().min(1).nullable().default(null),
   /** Repositories below a folder that is none itself. With several of them it is a shelf and no project. */
   projectsInside: z.array(z.string().min(1)).default([]),
   /** Why the project is not connected. */
   problem: z.string().min(1).optional(),
 });
 export type PmGetProjectPassportOutput = z.infer<typeof pmGetProjectPassportOutputSchema>;
+
+/** Only the owner decides which steps a project does without. */
+export const pmPutSetupStepAsideInputSchema = z.strictObject({
+  ...pmWorkspaceTargetSchema.shape,
+  step: setupStepIdSchema,
+  /** False takes it back. */
+  isAside: z.boolean(),
+});
+export type PmPutSetupStepAsideInput = z.infer<typeof pmPutSetupStepAsideInputSchema>;
+export const pmPutSetupStepAsideOutputSchema = z.strictObject({ setupAside: z.array(setupStepIdSchema) });
+export type PmPutSetupStepAsideOutput = z.infer<typeof pmPutSetupStepAsideOutputSchema>;
 
 export const pmOnboardProjectInputSchema = z.strictObject({
   projectId: z.string().min(1),
@@ -626,11 +712,18 @@ export const pmOnboardProjectInputSchema = z.strictObject({
   initialMilestones: z.array(z.string().min(1)).optional(),
   /** Only after the owner's yes: the rules the program holds from now on, and why this architecture. */
   architecture: z.strictObject({ rules: architectureRulesSchema, decision: architectureDecisionSchema.optional() }).optional(),
+  carefulPlaces: carefulPlacesSchema.optional().describe(
+    "Where a mistake costs most, as the owner chose it, with the files it means. A change there counts as risky and gets a security reviewer. " +
+      "The preview says which files each path covers; a path without a file is refused. Leave it out while the folder has no code",
+  ),
   forOwner: forOwnerSchema.optional().describe(
     "Goal, No-Gos and the architecture as the owner read them in the summary: their language, everyday words. The project page shows this instead of the notes for agents",
   ),
   /** Writes nothing and says what would be written, which checks the project has and how many places break the rules today. */
   preview: z.boolean().default(false),
+  ownNotes: z.literal(true).optional().describe(
+    "Only when the preview named notesAbove and the owner wants this folder to have a goal, rules and a layout of its own beside those",
+  ),
 }).refine(({ architecture, preview }) => preview || architecture === undefined || architecture.decision !== undefined, {
   path: ["architecture", "decision"], message: "is needed to write: what the owner chose, why, what it costs and what was rejected. Only a preview goes without it",
 });
@@ -656,8 +749,12 @@ export const pmOnboardProjectOutputSchema = z.strictObject({
   /** With `preview` the files that would be written. */
   writtenFiles: z.array(z.string()),
   preview: z.boolean(),
+  /** The top of the repository when its notes hold here so far. What this call writes goes before them in this folder. */
+  notesAbove: z.string().min(1).nullable(),
   /** What the rules say about the code as it is. Null when no rules were given. */
   architecture: checkArchitectureHostOutputSchema.nullable(),
+  /** The careful places of this call with the files they cover. */
+  carefulPlaces: z.array(z.strictObject({ words: z.string().min(1), paths: z.array(coveredPathSchema) })),
   /** Notes that were there before and were left as they are. */
   keptFiles: z.array(z.string()),
   /** What was asked for and what a kept note does not say. */

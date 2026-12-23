@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { MOST_CARDS, MOST_FILES_OF_A_CARD, MOST_PLACES_TO_READ, MOST_POINTS_OF_A_TASK, MOST_TASKS, ownerWordsSchema, parallelWorkersSchema } from "./limits";
-import { livePageSchema, reviewChangeSchema, runRevertSchema, runWorkspaceSchema, startRefSchema, uncommittedChangesModeSchema } from "./run-workspace-schemas";
+import { MOST_CARDS, MOST_FILES_OF_A_CARD, MOST_PLACES_TO_READ, MOST_POINTS_OF_A_TASK, MOST_TASKS, ownerWordsSchema, parallelWorkersSchema, MOST_GOAL_CHARS } from "./limits";
+import { sectionPlaceSchema } from "./section-schemas";
+import { livePageSchema, reviewChangeSchema, runPullRequestSchema, runRevertSchema, runWorkspaceSchema, startRefSchema, uncommittedChangesModeSchema } from "./run-workspace-schemas";
 
 export const handoffWorkTypeSchema = z.enum([
   "backend",
@@ -214,7 +215,7 @@ export const handoffStartPipelineInputSchema = z.strictObject({
   routeKind: handoffRouteKindSchema,
   workType: handoffWorkTypeSchema.default("backend"),
   title: z.string().min(1).max(240),
-  goal: z.string().min(1).max(12000).describe(
+  goal: z.string().min(1).max(MOST_GOAL_CHARS).describe(
     "The whole request: result, known source files with paths, limits. Without cards it is one task and fits 2500 characters; with cards it keeps every point of the request and may be longer. It stays in the history of the project: no passwords, no personal data",
   ),
   /** The measure of the plan and of the result where the goal says less or something else. */
@@ -259,6 +260,7 @@ export type HandoffLiveCheck = z.infer<typeof handoffLiveCheckSchema>;
 
 /** One agent may write 1000 characters; several may need something at once, and none of it may be cut off. */
 export const OWNER_NEED_MAX_CHARS = 8000;
+export const OUTCOME_MAX_CHARS = 8000;
 
 /** What the owner answered when a run had stopped. */
 export const handoffOwnerAnswerSchema = z.strictObject({
@@ -312,6 +314,8 @@ export const handoffPipelineRecordSchema = z.strictObject({
   ownerAnswers: z.array(handoffOwnerAnswerSchema).default([]),
   /** Null for runs stored before v1.11.0 and for texts, documents and research: they keep the fixed stages. */
   routePlan: handoffRoutePlanSchema.nullable().default(null),
+  /** Whose settings and memory hold. Null for runs stored before v1.22.0 that nobody has traced. */
+  section: sectionPlaceSchema.nullable().default(null),
   /** Null for runs stored before v1.10.0; they work in the source folder. */
   runWorkspace: runWorkspaceSchema.nullable().default(null),
   /** The change file of the latest checks; reviewers read it. Null when it could not be written. */
@@ -321,6 +325,10 @@ export const handoffPipelineRecordSchema = z.strictObject({
   setAside: z.array(handoffSetAsideSchema).max(60).default([]),
   /** What is looked at on the running product after delivery. */
   liveChecks: z.array(handoffLiveCheckSchema).max(200).default([]),
+  /** Where the finished work went and what is still open, as the chat was told. Null for runs that ended before v1.22.0. */
+  outcome: z.string().min(1).max(OUTCOME_MAX_CHARS).nullable().default(null),
+  /** Null when the run opened none, and for runs that ended before v1.22.0. */
+  pullRequest: runPullRequestSchema.nullable().default(null),
   /** Set once somebody undid the delivered work in git. */
   revert: runRevertSchema.nullable().default(null),
   error: z.string().min(1).nullable(),
@@ -455,6 +463,8 @@ export type HandoffSidebarThreadStatusesOutput = z.input<typeof handoffSidebarTh
 export const handoffListPipelinesInputSchema = z.strictObject({
   projectId: z.string().min(1).max(160).optional(),
   status: handoffPipelineStatusSchema.optional(),
+  /** Only finished runs whose pull request the owner has not released yet. */
+  waitsForRelease: z.literal(true).optional(),
   limit: z.number().int().positive().max(200).default(50),
 });
 export type HandoffListPipelinesInput = z.infer<typeof handoffListPipelinesInputSchema>;
@@ -488,3 +498,7 @@ export const handoffPauseOrResumeOutputSchema = z.strictObject({
 });
 export type HandoffPauseOrResumeOutput = z.input<typeof handoffPauseOrResumeOutputSchema>;
 export type HandoffPauseOrResumeOutputInput = z.input<typeof handoffPauseOrResumeOutputSchema>;
+
+/** The owner's yes to a finished run whose pull request waits. No tool and no command of an agent offers it. */
+export const handoffReleaseInputSchema = z.strictObject({ runId: z.string().min(1).max(160) });
+export type HandoffReleaseInput = z.infer<typeof handoffReleaseInputSchema>;

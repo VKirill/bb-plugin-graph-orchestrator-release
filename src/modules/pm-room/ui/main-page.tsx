@@ -2,12 +2,14 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import type { HandoffPipelineRecord } from "@/src/contracts/handoff-schemas";
+import { bigPlanOfRun, PlansOnPage, useEveryBigPlan } from "@/src/modules/big-plan/ui";
 import { HandoffPipelinePanel } from "@/src/modules/execution-pool/ui";
 import { SleepDistillerTab, WikiGraphTab } from "@/src/modules/memory-hub/ui";
 import { type MainPagePlace, MAIN_PAGE, placeInMainPage, subPathOf } from "./main-page-links";
 import { PmWorldModelTab } from "./pm-world-model-tab";
 import { type KnownProject, projectName, useKnownProjects } from "./projects";
-import { STAGE_WORDS, STATUS_WORDS } from "./run-words";
+import { STAGE_WORDS, stateWordsOf } from "./run-words";
+import { waitsForRelease } from "./run-controls";
 import { isForgotten, useEveryRun } from "./runs";
 import { type Tab, TabBar } from "./tab-bar";
 
@@ -23,7 +25,8 @@ const when = (timestamp: number): string =>
   new Date(timestamp).toLocaleString("ru-RU", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
 
 function RunRows(props: {
-  title: string;
+  /** Without one the rows stand under a heading of their own already. */
+  title: string | null;
   runs: readonly HandoffPipelineRecord[];
   projects: readonly KnownProject[];
   chosen: string | null;
@@ -31,8 +34,8 @@ function RunRows(props: {
 }): React.JSX.Element | null {
   if (props.runs.length === 0) return null;
   return (
-    <section className="go-runs-group" aria-label={props.title}>
-      <h2 className="go-section-title">{props.title}</h2>
+    <section className="go-runs-group" aria-label={props.title ?? undefined}>
+      {props.title === null ? null : <h2 className="go-section-title">{props.title}</h2>}
       <ul>
         {props.runs.map((run) => (
           <li key={run.runId}>
@@ -41,7 +44,7 @@ function RunRows(props: {
               onClick={() => props.onChoose(run.runId)}
             >
               <strong>{run.title}</strong>
-              <span className={"go-runs-status go-runs-status-" + run.status}>{STATUS_WORDS[run.status]}</span>
+              <span className={"go-runs-status go-runs-status-" + run.status}>{stateWordsOf(run)}</span>
               <span className="go-runs-facts">
                 {projectName(props.projects, run.projectId)}
                 {run.completedAt === null ? " · " + STAGE_WORDS[run.stage] : ""} · {when(run.completedAt ?? run.updatedAt)}
@@ -56,15 +59,26 @@ function RunRows(props: {
 
 function RunsTab({ chosen, onOpen }: { chosen: string | null; onOpen(place: MainPagePlace): void }): React.JSX.Element {
   const reading = useEveryRun();
+  const everyPlan = useEveryBigPlan();
   const projects = useKnownProjects();
   const [showsAll, setShowsAll] = useState(false);
-  const { open: unfinished, finished, isCut } = reading.data ?? { open: [], finished: [], isCut: false };
+  // Until the plans are known nobody can say which runs are theirs, and a run that jumps to another place is hard to follow.
+  const isLoading = (reading.data === null && reading.loading) || (everyPlan.data === null && everyPlan.loading);
+  const plans = everyPlan.data ?? [];
+  const every = isLoading || reading.data === null ? { open: [], finished: [], isCut: false } : reading.data;
+  const isLoose = (run: HandoffPipelineRecord): boolean => bigPlanOfRun(run, plans) === null;
+  const { isCut } = every;
+  const unfinished = every.open.filter(isLoose);
   const now = Date.now();
   const open = unfinished.filter((run) => !isForgotten(run, now));
   const forgotten = unfinished.filter((run) => isForgotten(run, now));
-  const shown = showsAll ? finished : finished.slice(0, FINISHED_SHOWN);
+  // The last run of a plan too: what a plan has finished must not wait out of sight, inside something that has ended.
+  const toRelease = every.finished.filter((run) => waitsForRelease(run) && !isForgotten(run, now));
+  const isEnded = (run: HandoffPipelineRecord): boolean => !toRelease.includes(run);
+  const ended = every.finished.filter((run) => isLoose(run) && isEnded(run));
+  const shown = showsAll ? ended : ended.slice(0, FINISHED_SHOWN);
   const group = { projects, chosen, onChoose: (runId: string) => onOpen({ tab: "runs", runId }) };
-  const isEmpty = reading.data !== null && unfinished.length === 0 && finished.length === 0;
+  const isEmpty = !isLoading && reading.data !== null && plans.length + unfinished.length + every.finished.length === 0;
   const detail = useRef<HTMLDivElement>(null);
   useEffect(() => {
     // List and run scroll together, so a run chosen far down the list would open with its beginning out of sight.
@@ -75,13 +89,13 @@ function RunsTab({ chosen, onOpen }: { chosen: string | null; onOpen(place: Main
   return (
     <div className={chosen === null ? "go-runs" : "go-runs go-runs-chosen"}>
       <div className="go-runs-list">
-        {reading.error === "" ? null : (
-          <div className="go-error" role="alert">
-            {reading.error}{" "}
-            <button type="button" className="go-btn" disabled={reading.loading} onClick={() => void reading.refresh()}>Загрузить ещё раз</button>
+        {[everyPlan, reading].filter(({ error }) => error !== "").map(({ error, loading, refresh }) => (
+          <div key={error} className="go-error" role="alert">
+            {error}{" "}
+            <button type="button" className="go-btn" disabled={loading} onClick={() => void refresh()}>Загрузить ещё раз</button>
           </div>
-        )}
-        {reading.data === null && reading.loading ? <p className="go-loading">Загружаем работы…</p> : null}
+        ))}
+        {isLoading ? <p className="go-loading">Загружаем работы…</p> : null}
         {isEmpty ? (
           <div className="go-card">
             <h2 className="go-section-title">Работ пока нет</h2>
@@ -92,7 +106,17 @@ function RunsTab({ chosen, onOpen }: { chosen: string | null; onOpen(place: Main
             <button type="button" className="go-btn go-btn-primary" onClick={() => onOpen({ tab: "project" })}>Посмотреть предложения</button>
           </div>
         ) : null}
+        {isLoading ? null : (
+          <PlansOnPage
+            plans={plans} refresh={everyPlan.refresh} nameOfProject={(projectId) => projectName(projects, projectId)}
+            runsOf={(plan) => {
+              const runs = [...every.open, ...every.finished.filter(isEnded)].filter((run) => bigPlanOfRun(run, plans) === plan);
+              return { count: runs.length, holdsChosen: runs.some(({ runId }) => runId === chosen), rows: <RunRows {...group} title={null} runs={runs} /> };
+            }}
+          />
+        )}
         <RunRows {...group} title="Ждут вас" runs={open.filter(({ status }) => status === "awaiting_human")} />
+        <RunRows {...group} title="Осталось выложить" runs={toRelease.map((run) => ({ ...run, title: bigPlanOfRun(run, plans)?.title ?? run.title }))} />
         <RunRows {...group} title="Идут сейчас" runs={open.filter(({ status }) => status !== "awaiting_human")} />
         {forgotten.length === 0 ? null : (
           <details className="go-runs-forgotten" open={forgotten.some(({ runId }) => runId === chosen)}>
@@ -101,8 +125,8 @@ function RunsTab({ chosen, onOpen }: { chosen: string | null; onOpen(place: Main
           </details>
         )}
         <RunRows {...group} title="Законченные" runs={shown} />
-        {shown.length < finished.length ? (
-          <button type="button" className="go-btn" onClick={() => setShowsAll(true)}>Показать ещё {finished.length - shown.length}</button>
+        {shown.length < ended.length ? (
+          <button type="button" className="go-btn" onClick={() => setShowsAll(true)}>Показать ещё {ended.length - shown.length}</button>
         ) : isCut ? <p className="go-muted">Более старые работы здесь не показаны.</p> : null}
       </div>
       <div className="go-runs-detail" ref={detail}>

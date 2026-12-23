@@ -73,13 +73,16 @@ const onboardingRpcContract = defineRpcContract({
   pmSaveDiscoveryDraft: rpcContract.pmSaveDiscoveryDraft,
   pmRequestAbcChoice: rpcContract.pmRequestAbcChoice,
   pmApproveDiscoveryBrief: rpcContract.pmApproveDiscoveryBrief,
+  pmListConnectedSections: rpcContract.pmListConnectedSections,
   pmListDiscoveryBriefs: rpcContract.pmListDiscoveryBriefs,
   pmGetComposerPrefs: rpcContract.pmGetComposerPrefs,
   pmSetComposerPrefs: rpcContract.pmSetComposerPrefs,
   settingsGet: rpcContract.settingsGet,
   settingsUpdate: rpcContract.settingsUpdate,
+  modelsInUse: rpcContract.modelsInUse,
   projectSettingsGet: rpcContract.projectSettingsGet,
   projectSettingsUpdate: rpcContract.projectSettingsUpdate,
+  pmPutSetupStepAside: rpcContract.pmPutSetupStepAside,
   pmGetProjectPassport: {
     input: pmGetProjectPassportInputSchema,
     output: pmGetProjectPassportOutputSchema,
@@ -169,6 +172,7 @@ function createOnboardingIntegrationEnv(): OnboardingIntegrationEnv {
   });
   const pmRoomService = createPmRoomService({
     checkArchitecture: () => Promise.reject(new Error("nobody asked for the architecture")),
+    inspectCarefulPaths: () => Promise.reject(new Error("nobody named a careful path")),
     pmSqliteRepo,
     settingsService,
     codeIntelRepo: createCodeIntelRepo({ timeoutMs: 100 }),
@@ -179,6 +183,7 @@ function createOnboardingIntegrationEnv(): OnboardingIntegrationEnv {
   });
 
   host.bb.rpc.register(onboardingRpcContract, createPmRpcHandlers({
+    modelChoiceService: {} as never,
     pmRoomService,
     settingsService,
     coreBridgeService,

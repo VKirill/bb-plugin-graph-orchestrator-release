@@ -50,6 +50,8 @@ export interface DeliveryFacts {
   baseBranch: string;
   isBaseNamed: boolean;
   main: MainBranch;
+  /** The branch the big plan was made from that this work brings to its end. */
+  planBeganAt?: string | null;
 }
 
 export interface DeliveryPlan {
@@ -77,6 +79,13 @@ export function planDelivery(facts: DeliveryFacts): DeliveryPlan {
   const isMerge = facts.target === "merge-to-main-and-push";
   const plan = { target: facts.target, baseBranch, isBaseKnown, joinInto: null, note: null };
   const instead = isMerge ? "push-branch" as const : facts.target;
+  const planBeganAt = facts.planBeganAt ?? null;
+  if (planBeganAt !== null && facts.target !== "commit-only") {
+    // It goes where it came from, and that is named: with the name left open, GitHub would have put it into its new main branch.
+    if (planBeganAt === baseBranch || !isBaseKnown) return { ...plan, baseBranch: planBeganAt, isBaseKnown: true };
+    // Also no pull request: its button would do the same.
+    return { ...plan, target: "push-branch", note: "kept on its own branch " + branch + ": the plan was made from " + planBeganAt + ", and the main branch is " + baseBranch + " now, which would get what only " + planBeganAt + " holds" };
+  }
 
   if (startBranch !== null && startBranch !== branch && startBranch !== mainName && !(isBaseKnown && startBranch === baseBranch)) {
     if (!isMainKnown) {

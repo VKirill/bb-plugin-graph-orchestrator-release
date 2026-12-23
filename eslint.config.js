@@ -23,6 +23,18 @@ const GIT_THAT_THROWS_WORK_AWAY = ["--abort", "--hard", "stash"].map((word) => (
   message: `git ${word} can destroy work of the owner or of another run. Check before a git step instead of undoing one afterwards.`,
 }));
 
+/** A plain user of Windows may make a junction to a folder, but no symbolic link. Elsewhere the word changes nothing. */
+const LINK_WINDOWS_REFUSES = {
+  selector: 'CallExpression[callee.name="symlinkSync"][arguments.2.value="dir"]',
+  message: 'Windows refuses this to a plain user. Link folders with "junction".',
+};
+
+/** Agents choose the names of runs freely. A run "shop-tax-fix" once stood under the plan "shop", with its release button. */
+const RUN_OF_A_PLAN_BY_ITS_NAME = {
+  selector: 'CallExpression[callee.property.name=/^(startsWith|includes|indexOf|match)$/]:has(Identifier[name="planId"])',
+  message: "Whether a run belongs to a plan is written in the run. Ask bigPlanOfRun or belongsToPlan.",
+};
+
 const REFERENCE_PATTERN = {
   group: ["**/reference/**", "@/reference/**"],
   message: "reference/ is a quarantined read-only archive and must never be imported.",
@@ -52,7 +64,7 @@ export default [
       "no-unsafe-finally": "error",
       "prefer-const": "error",
       "semi": ["error", "always"],
-      "no-restricted-syntax": ["error", ...GIT_THAT_THROWS_WORK_AWAY],
+      "no-restricted-syntax": ["error", ...GIT_THAT_THROWS_WORK_AWAY, LINK_WINDOWS_REFUSES],
       "no-restricted-imports": [
         "error",
         {
@@ -154,6 +166,7 @@ export default [
   {
     files: ["app.tsx", "src/modules/*/ui/**/*.{ts,tsx}"],
     rules: {
+      "no-restricted-syntax": ["error", ...GIT_THAT_THROWS_WORK_AWAY, RUN_OF_A_PLAN_BY_ITS_NAME],
       "no-restricted-imports": [
         "error",
         {

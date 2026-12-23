@@ -70,6 +70,7 @@ describe("a decision of the owner", () => {
   it("does not reach the service when an agent sends it", async () => {
     const approveDiscoveryBrief = vi.fn(async () => ({ ok: true }));
     const handlers = createPmRpcHandlers({
+      modelChoiceService: {} as never,
       pmRoomService: { approveDiscoveryBrief } as never, settingsService: {} as never, coreBridgeService: { beginOperation: () => () => undefined } as never,
       logger: createLogger("Probe", { sink: () => undefined }),
     });

@@ -32,6 +32,7 @@ describe("v0.7.2 full seam integration (Stage-0, cold-start AI-PM prompt, taste/
         ...host.bb.hosts,
         experimental_client: () => ({
           call: async (method: string, input: unknown) => {
+            if (method === "locateSections") return { sections: (input as { folders: string[] }).folders.map((folder) => ({ folder, top: null })) };
             if (method === "inspectRunSource") {
               return {
                 kind: "not-a-repository", repoRoot: null, branch: null, headCommit: null,

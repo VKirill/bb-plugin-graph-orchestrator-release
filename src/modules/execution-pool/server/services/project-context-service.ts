@@ -22,6 +22,8 @@ interface TasteExemplar {
 export interface ProjectContextServiceDeps {
   readPassport(place: { projectId: string; threadId?: string; workspaceRoot?: string; hostId?: string }): Promise<PmGetProjectPassportOutput>;
   readWarmup(pipeline: HandoffPipelineRecord): Promise<ProjectWarmup>;
+  /** The language of what is written beside the code. */
+  readDocsLanguage(pipeline: HandoffPipelineRecord): Promise<string>;
   matchPlaybook(goal: string, domain: string): { title: string; slug: string; domain: string; stages: readonly { label: string }[] } | null;
   listTaste(query: { domain: string; projectId?: string }): readonly TasteExemplar[];
 }
@@ -48,7 +50,8 @@ function passportSection(passport: PmGetProjectPassportOutput): string | null {
   return [
     "Project mode: " + passport.mode,
     ...(passport.detectedStacks.length > 0 ? ["Stacks: " + passport.detectedStacks.join(", ")] : []),
-    "Wiki pointers: " + [passport.wikiPaths.productMap, ".orchestrator/wiki/RULES.md"].join(", "),
+    // The rules themselves name their files. In a folder that takes them from above there is no such page.
+    "Wiki pointers: " + [passport.wikiPaths.productMap, ...(passport.inheritedFrom ? [] : [".orchestrator/wiki/RULES.md"])].join(", "),
   ].join("\n");
 }
 
@@ -67,7 +70,8 @@ export function createProjectContextService(deps: ProjectContextServiceDeps): { 
   async function read(pipeline: HandoffPipelineRecord): Promise<ProjectContext> {
     const domain = DOMAIN_OF_WORK[pipeline.workType ?? "backend"] ?? "engineering";
     const folder = notesFolderOf(pipeline);
-    const [passport, warmup] = await Promise.all([
+    const [language, passport, warmup] = await Promise.all([
+      attempt(() => deps.readDocsLanguage(pipeline)),
       attempt(() => deps.readPassport({
         projectId: pipeline.projectId,
         ...(pipeline.parentThreadId === null ? {} : { threadId: pipeline.parentThreadId }),
@@ -86,8 +90,9 @@ export function createProjectContextService(deps: ProjectContextServiceDeps): { 
         rules: warmup?.rules ?? [],
         wholeRules: warmup?.wholeRules ?? null,
         aim: passport?.connected ? projectAim(passport.productSummary.slice(0, 220), passport.noGos, passport.wikiPaths.productMap) : null,
-        // What did not work before comes first: it must not be what the limit drops.
+        // What did not work before comes early: it must not be what the limit drops. The language is one line.
         sections: [
+          { title: "language", text: language },
           { title: "known dead ends", text: warmup?.deadEnds ?? null },
           { title: "mode and stacks", text: passport === null ? null : passportSection(passport) },
           { title: "playbook", text: playbook === null || playbook.domain.toLowerCase() !== domain ? null

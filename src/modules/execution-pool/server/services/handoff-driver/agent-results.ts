@@ -16,6 +16,7 @@ import {
   withAskedPoints,
 } from "@/src/modules/execution-pool";
 import type { ThreadEnd } from "./contract";
+import { sectionOfRun } from "../../../models/project-notes";
 import type { DriverParts } from "./parts";
 import { hasLaterRetryThread, normalizeError } from "./shared";
 
@@ -48,7 +49,7 @@ export function createAgentResults(run: DriverParts): AgentResultsPart {
     const problems = parsed.success
       ? stageResultProblems(
           record.stage, parsed.data, pipeline, handoffRepo.readStageResult(threadId).refusals,
-          new Set(deps.autonomyLedgerRepo?.listAcceptedFindings(pipeline.projectId).map(({ number }) => number)),
+          new Set(deps.autonomyLedgerRepo?.listAcceptedFindings(sectionOfRun(pipeline)).map(({ number }) => number)),
           { record, stageThreads },
         )
       : stageResultShapeProblems(parsed.error);

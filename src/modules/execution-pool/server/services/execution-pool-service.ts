@@ -4,12 +4,13 @@ import {
   type ExecSpawnRoleThreadCallInput,
   type ExecSpawnRoleThreadOutput,
 } from "@/src/contracts/execution-schemas";
+import type { SectionOrProject } from "@/src/contracts/section-schemas";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import type { RoleModel } from "@/src/shared/model-maker";
 
 export interface ExecutionPoolServiceDeps {
   coreBridgeService: Pick<CoreBridgeService, "spawnRoleThread" | "publishRealtime">;
-  resolveRoleModelBinding?: (roleKey: string, projectId: string) => Promise<RoleModel | null>;
+  resolveRoleModelBinding?: (roleKey: string, section: SectionOrProject) => Promise<RoleModel | null>;
 }
 
 export interface ExecutionPoolService {
@@ -25,7 +26,7 @@ export function createExecutionPoolService(deps: ExecutionPoolServiceDeps): Exec
     const configuredBinding =
       deps.resolveRoleModelBinding === undefined
         ? null
-        : await deps.resolveRoleModelBinding(modelRole, parsed.projectId).catch(() => null);
+        : await deps.resolveRoleModelBinding(modelRole, parsed.section).catch(() => null);
     const providerId = parsed.providerId ?? configuredBinding?.providerId;
     const model = parsed.model ?? configuredBinding?.model;
     const reasoningLevel = parsed.reasoningLevel ?? configuredBinding?.reasoningLevel;
@@ -40,7 +41,7 @@ export function createExecutionPoolService(deps: ExecutionPoolServiceDeps): Exec
       ...(model !== undefined ? { model } : {}),
     };
     const outcome = await coreBridgeService.spawnRoleThread({
-      projectId: parsed.projectId,
+      projectId: parsed.section.projectId,
       ...(parsed.environmentId !== undefined ? { environmentId: parsed.environmentId } : {}),
       ...(parsed.parentThreadId !== undefined ? { parentThreadId: parsed.parentThreadId } : {}),
       role: parsed.role,

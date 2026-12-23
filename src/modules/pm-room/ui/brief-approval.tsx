@@ -3,12 +3,18 @@ import { useRpc } from "@get-bb/plugin-sdk/app";
 import type { UncommittedChangesMode } from "@/src/contracts/run-workspace-schemas";
 import type { DiscoveryBriefRecord, PmGetProjectPassportOutput } from "@/src/contracts/pm-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
+import { comparableFolder } from "@/src/shared/sections";
 import { type Approval, approvalOf, approvalRefusal, goalOfApprovedBrief, startRefusal } from "./approval";
-import { projectName, useKnownProjects } from "./projects";
+import { type KnownProject, projectName, useKnownProjects } from "./projects";
 import { plural, ROUTE_WORDS } from "./run-words";
 import { type Action, type ActionResult, describeFailure, useAction } from "./target-data";
 
+/** What a screen is about. Null when it shows every project. */
 type KnownPlace = Pick<PmGetProjectPassportOutput, "projectId" | "workspaceRoot" | "hostId"> | null;
+
+/** Until the folder is read, only the project is known. */
+export const placeOfProposals = (projectId: string | null, passport: PmGetProjectPassportOutput | null): KnownPlace =>
+  passport ?? (projectId === null ? null : { projectId, workspaceRoot: null, hostId: null });
 
 interface StartOptions {
   start: boolean;
@@ -45,6 +51,9 @@ function subscribe(listener: () => void): () => void {
 
 export interface BriefApprovals {
   action: Action;
+  place: KnownPlace;
+  /** The chat the screen stands beside. */
+  threadId: string | null;
   /** Also for a proposal that is approved already: then only its run is still missing. */
   approve(approval: Approval, options: StartOptions): void;
 }
@@ -59,6 +68,27 @@ function placeOfScreen(brief: DiscoveryBriefRecord, screen: KnownPlace): { works
   const agrees = (named: string | null, shown: string): boolean => named === null || named === shown;
   return agrees(brief.workspaceRoot, screen.workspaceRoot) && agrees(brief.hostId, screen.hostId)
     ? { workspaceRoot: screen.workspaceRoot, hostId: screen.hostId } : {};
+}
+
+/** Whose a proposal is, in words, unless it is for the very folder the screen is about. A press would start the work there. */
+function otherPlaceOf(
+  { projectId, workspaceRoot, hostId, threadId }: DiscoveryBriefRecord, { place: screen, threadId: ownChat }: Pick<BriefApprovals, "place" | "threadId">,
+  projects: readonly KnownProject[],
+): string | null {
+  const isOtherProject = screen?.projectId !== projectId;
+  const isOtherMachine = hostId !== null && (screen?.hostId ?? null) !== null && hostId !== screen?.hostId;
+  // Its chat decides about the folder then, and that chat may work for another client.
+  const isUnknown = workspaceRoot === null && threadId !== null && threadId !== ownChat;
+  const isHere = workspaceRoot === null ? !isUnknown : comparableFolder(workspaceRoot) === comparableFolder(screen?.workspaceRoot ?? "");
+  if (!isOtherProject && !isOtherMachine && isHere) return null;
+  // Only beside a folder that is known it can be called another one.
+  const isOtherFolder = !isOtherProject && !isHere && (screen?.workspaceRoot ?? null) !== null;
+  return [
+    ...(isOtherProject ? ["проект " + projectName(projects, projectId)] : []),
+    ...(isUnknown ? [(ownChat === null ? "предложено в чате" : "предложено в другом чате") + ", его папка неизвестна"] : []),
+    ...(workspaceRoot === null ? [] : [(isOtherFolder ? "другая папка: " : "папка ") + workspaceRoot]),
+    ...(isOtherMachine ? ["на другом компьютере"] : []),
+  ].join(", ");
 }
 
 export function useBriefApprovals(options: {
@@ -126,7 +156,7 @@ export function useBriefApprovals(options: {
     }).then(refresh);
   }, [place, refresh, rpc, run, start]);
 
-  return { action, approve };
+  return { action, place, threadId: parentThreadId, approve };
 }
 
 interface CardLook {
@@ -159,26 +189,24 @@ export function BriefApprovalCard(props: CardLook & {
   approvals: BriefApprovals;
   /** A second button that approves without starting anything. */
   canOnlyApprove?: boolean;
-  /** The list holds proposals of every project, so each one says whose it is. */
-  namesProject: boolean;
 }): React.JSX.Element {
   const { brief, approvals, buttonClass, mainButtonClass } = props;
   const approval = approvalOf(brief);
   const problem = useSyncExternalStore(subscribe, () => startProblems.get(brief.briefId)) ?? null;
   const isBusy = approvals.action.busy !== null;
   const lacksRun = brief.startPending === true;
-  const project = "проект " + projectName(useKnownProjects(), brief.projectId) + (brief.workspaceRoot === null ? "" : ", " + brief.workspaceRoot);
+  const otherPlace = otherPlaceOf(brief, approvals, useKnownProjects());
   const press = (label: string, className: string, options: StartOptions) => (
     <button type="button" className={className} disabled={isBusy} onClick={() => approvals.approve(approval!, options)}>{label}</button>
   );
   const files = lacksRun && problem !== null && problem.files.length > 0 ? describeFiles(problem) : null;
   return (
-    <article className="go-sidebar-work-card" aria-label={(lacksRun ? "Не началась: " : "") + brief.title + (props.namesProject ? ", " + project : "")}>
+    <article className="go-sidebar-work-card" aria-label={(lacksRun ? "Не началась: " : "") + brief.title + (otherPlace === null ? "" : ", " + otherPlace)}>
       <div className="go-sidebar-work-head">
         <div>
           <strong>{brief.title}</strong>
           <span>{ROUTE_WORDS[brief.routeKind]}{lacksRun ? " · одобрено, но работа не началась" : ""}</span>
-          {props.namesProject ? <span>{project}</span> : null}
+          {otherPlace === null ? null : <span className="go-brief-place">{otherPlace}</span>}
         </div>
       </div>
       {approval === null ? (

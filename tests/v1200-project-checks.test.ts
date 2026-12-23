@@ -206,22 +206,22 @@ describe("what the passport says about the checks", () => {
     const { root } = repository({ "package.json": scripts({ test: "jest --watch" }), ".orchestrator/checks.json": own("luau") });
     const passport = async (folder: string) => {
       const service = createPmRoomService({
-        settingsService: {}, coreBridgeService: { kvGet: async () => null },
+        settingsService: { getSettings: async () => ({ slopFreeZones: [] }), getCommonSettings: async () => ({ slopFreeZones: [] }), getProjectSettings: async () => ({ isOwn: false, changes: {}, carefulPaths: [] }) }, coreBridgeService: { kvGet: async () => null },
         callHost: { inspectRepoGrounding: inspectRepoGroundingOnHost },
         readReadiness: async ({ workspaceRoot }: { workspaceRoot: string }) => readinessOf(await inspectProjectChecksOnHost({ workspacePath: workspaceRoot })),
       } as never);
       return (await service.getProjectPassport({ projectId: "proj-invented", workspaceRoot: folder, hostId: "host-invented" })).readiness;
     };
     expect(await passport(root)).toEqual({
-      isUnderGit: true, hasCommits: true,
+      isUnderGit: true, hasCommits: true, isMainBranchOnServer: false,
       checks: [{ name: "luau", kind: "test", folder: ".", command: expect.stringMatching(/ -e 0$/) as string, source: ".orchestrator/checks.json" }],
       notChecked: ["test: \"test\" of package.json does not run by itself: it waits for changes and never ends (watch mode)"],
     });
-    expect(await passport(folderWith({ "index.php": "x" }))).toEqual({ isUnderGit: false, hasCommits: false, checks: [], notChecked: [] });
+    expect(await passport(folderWith({ "index.php": "x" }))).toEqual({ isUnderGit: false, hasCommits: false, isMainBranchOnServer: false, checks: [], notChecked: [] });
   });
 
   it("says when the top manifest cannot be read", () => {
-    expect(readinessOf({ isUnderGit: true, hasCommits: true, ...checksOf("{ broken") }).notChecked[0]).toContain("no check can run: found package.json but could not parse it");
+    expect(readinessOf({ isUnderGit: true, hasCommits: true, isMainBranchOnServer: false, ...checksOf("{ broken") }).notChecked[0]).toContain("no check can run: found package.json but could not parse it");
   });
 });
 

@@ -6,6 +6,45 @@ Format: `[version] — YYYY-MM-DD` · Every release MUST update this file and re
 
 ---
 
+## [1.22.0] — 2026-12-23
+
+### Why this release exists
+The owner said what the plugin is for: somebody who does not program talks with one agent, says "I want an app", and what they agreed on is carried out from beginning to end, for 12 or 20 hours, until the product can be advertised. A run was one task, and everything between two runs was a person. He also asked for a side panel that says at once what is going on, for settings anybody can understand, and whether the plugin would work for others.
+
+### Added
+- **A big plan is carried out from the first part to the finished product.** Its parts are built one after another on a branch of their own, each on what the earlier ones have left; work around the code goes to the agent of the chat, and what only a person can do is asked once, all together. The last part is always the whole product against the owner's words. See [ADR-032](docs/adr/ADR-032-a-big-plan-is-carried-out-in-parts.md).
+- **A plan is a live card in the chat:** how far it is, what is done now, what is needed from the owner with a field and a button, every part in words. The main page lists plans above the runs, and the window under the message field says "План: сделано 3 из 12".
+- **"Выложить" on finished work that waits as a pull request,** also after the last run of a big plan. Asked twice; exactly the checked commit goes out, and every refusal says why. The owner had to look for it on GitHub before. See [ADR-031](docs/adr/ADR-031-the-word-of-the-owner-is-carried-out-by-the-program.md).
+- **Models nobody chose are picked from the providers somebody is signed in to:** one company writes, another one checks. A new user had one model for everything until now. BB lists the models of providers nobody is signed in to as well, so their state is asked first. When only one of the writing roles is chosen, the others follow it, so the second company still has nothing of its own to read. See [ADR-033](docs/adr/ADR-033-models-nobody-chose.md).
+- **How far a project is set up,** in eight steps the program sees itself, each missing one with a sentence and a button. A step a project does without can be put aside.
+- **How technical words are said:** in everyday words, both ways, or as they are.
+- **The page "Проект и предложения" lets the owner choose among the connected sections of a project,** by the names BB shows.
+
+
+### Changed
+- **The side panel has three tabs and opens at "Сейчас":** what is needed from the owner, what is going on, at which stage, who works on it, what is done and how much is ahead. The chats of all stages are behind "Подробнее". "Проект" says what this is and what is still to be done, "Настройки" what follows from each choice.
+- **The settings begin with what most people need:** thoroughness in one word, rounds of repairs, agents at once, four groups of models with the one that really answers, languages, what happens with finished work. All of it may differ for one folder.
+- **Settings of its own belong to one section, not to its whole project of BB.** "Клиенты" holds many sites, and a choice for one held for all. What was set for a project holds in each section until that one gets its own. A chat in a working copy of the repository follows them too, also in which language it talks. See [ADR-030](docs/adr/ADR-030-a-section-stands-on-its-own.md).
+- **A run learns from its own section only:** dead ends, trust, accepted findings, reviewers' notes and the warning about files at work. Earlier runs are traced once, those of another machine count as elsewhere from the start; what cannot be traced stays readable for the whole project.
+- **A folder inside a repository follows the goal, rules and layout at its top;** what it has itself comes first. The setup writes no second set of notes unless the owner wants one.
+- **Where a mistake costs most, the program checks harder.** The setup hands over the paths with the owner's words, and a path that covers no file is refused. Until now the answer was only a sentence for agents. A marked place holds whether the settings are common or the folder's own, and one marked at the top of a repository holds in the folders inside it. See [ADR-031](docs/adr/ADR-031-the-word-of-the-owner-is-carried-out-by-the-program.md).
+- **Ideas said in passing are kept in every mode,** in the owner's words, and stand with the stages of the plan as one list of things to do, each with "Взять в работу".
+- **Where the settings ask for your yes before delivery, the button says what follows from it and is pressed twice.** It can put a product before people at once. The question stood there in English, and one press was enough. The same holds where you accept a result at a question of a reviewer: it goes out just as well. For a finished plan it is a button only: words, also "нет", let the delivery go on in a first version.
+- **"Что лучше сделать дальше?" follows `aif-roadmap-next` of AI Factory,** unchanged, and weighs dependencies, size and runs at work. It was one vague sentence. `bb graph-orchestrator claims` tells it every run that holds a step of the plan, however old, and what an open big plan has still ahead: finished work that waits for "Выложить" is named first, and nothing is built on it before that.
+- **The agents of a big plan stand under its chat in the list,** not among the chats of the owner. When that chat is deleted, the plan goes on and asks on the screens.
+- **What the program tells the agent is one Russian line in the chat** on a BB without a notice of its own. The English instructions stood there as if the owner had written them.
+
+### Fixed
+- **"Пауза" also stops a run in its last minutes.** Pressed while the last checks ran, it came after them, and the work was delivered.
+- **Finished work asks nothing any more.** The question that was open before the last yes stayed beside a finished run, and an agent read that approval is still missing. What a run says at its end is kept with it, and a plan tells what all of its runs said, such as a new setting the product needs.
+- **Two settings for the rounds of repairs changed nothing.** A run counts the attempts of the author and those of another agent. They are gone, and the number in the panel is what a run makes.
+- **The language for documents reached only the chat.** The agents that write them are told now.
+- **Opening a model in the settings no longer changes it.** The picker of BB reports a model by itself when it is shown with one it does not know.
+- **Work that was delivered when BB stopped is finished when BB is back,** also when it had waited for your yes. It was out already, but its folder was gone, so it asked for a second yes that could not be given, or sent for a repair, and "Выложить" never came. See [ADR-031](docs/adr/ADR-031-the-word-of-the-owner-is-carried-out-by-the-program.md).
+- **A merged branch is deleted by what it was merged into,** not by what is open in the owner's folder.
+- **A proposal says whose folder it is for when that is not the one the screen is about.** One project of BB may hold many clients, and "Одобрить и запустить" starts the work where the proposal was made. An agent that names no folder gets the one of its chat.
+- **An idea is kept with the folder it will be saved in,** also while the machine is away, and nothing can be typed before that folder is known.
+
 ## [1.21.1] — 2026-12-23
 
 ### Why this release exists

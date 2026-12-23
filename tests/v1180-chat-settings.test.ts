@@ -44,7 +44,7 @@ describe("a chat without settings of its own", () => {
   it("tells the agent the quality loop of the settings, the only place where the owner sets it", async () => {
     const { settings } = pmRoom();
     await settings.setComposerPrefs("thr-own", prefs("pm-and-graph"));
-    await settings.updateSettings({ ...await settings.getSettings(), defaultQualityLoopMode: "zero-bug-hunt" });
+    await settings.updateSettings({ ...await settings.getCommonSettings(), defaultQualityLoopMode: "zero-bug-hunt" });
     for (const request of [
       { threadId: "thr-own", allowDefault: false },
       { threadId: "", allowDefault: true },
@@ -70,7 +70,7 @@ describe("a change of the settings", () => {
       settings.updateSettings({ roleModels: { fixer: model } }), settings.updateSettings({ roleModels: { "code-worker": model } }),
       settings.updateSettings({ gitDelivery: { prDraft: true } }), settings.updateSettings({ slopFreeZones: ["src/pay/**"] }),
     ]);
-    expect(await settings.getSettings()).toMatchObject({
+    expect(await settings.getCommonSettings()).toMatchObject({
       maxParallelWorkers: 7, nightReviewerModel: "own-model", slopFreeZones: ["src/pay/**"],
       roleModels: { fixer: model, "code-worker": model }, gitDelivery: { baseBranch: "release", prDraft: true, branchPrefix: "feat/" },
     });

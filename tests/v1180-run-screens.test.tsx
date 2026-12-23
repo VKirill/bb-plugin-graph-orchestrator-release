@@ -25,7 +25,7 @@ describe.each([["chat card", card], ["full panel", panel]])("a stopped run on th
     // Written for agents: in reach, and nothing the owner has to read.
     expect(screen.getByText("K1 loses a line").closest("details")?.open).toBe(false);
     expect(shown()).toContain("Разбираться в них вам не нужно.");
-    expect(shown()).toContain("Результат сдаётся как есть");
+    expect(shown()).toContain("Замечания, которые вам показали, останутся");
   });
 
   it("closes a run only after a second yes", async () => {
@@ -62,6 +62,8 @@ describe.each([["chat card", card], ["full panel", panel]])("a stopped run on th
     bb.answers["handoffPauseOrResume"] = { ok: false, reasonCode: "unchecked_edits", message: "src/a.ts", pipeline: null };
     open();
     fireEvent.click(await screen.findByRole("button", { name: "Принять и завершить" }));
+    expect(callsOf("handoffPauseOrResume")).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Да, принять" }));
     await screen.findByText(/изменились файлы/);
     await announce({ type: "handoff.pipeline.updated", runId: "run" });
     expect(callsOf("handoffGetStatus").length).toBeGreaterThan(2);

@@ -16,10 +16,11 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { experimental_spawnPortableOutputProcess } from "@get-bb/plugin-sdk/host";
-import type { AiFactoryConfig } from "@/src/contracts/ai-factory-config";
 import type {
   InspectRepoGroundingHostInput,
   InspectRepoGroundingHostOutput,
+  NotesAbove,
+  ProjectNotes,
   RepoGroundingAdrFile,
   PmPlanningArtifactFileInput,
   WritePmPlanningArtifactsHostInput,
@@ -27,13 +28,16 @@ import type {
   WrittenPmPlanningArtifact,
 } from "@/src/contracts/pm-schemas";
 import { ARCHITECTURE_RULES_FILE } from "@/src/contracts/architecture-schemas";
+import type { FindConnectedHostInput, FindConnectedHostOutput } from "@/src/contracts/section-schemas";
 import { FOR_OWNER_FILE, type ForOwner, forOwnerSchema, PAGES_CHANGED } from "@/src/contracts/pm-schemas";
 import { canonicalizeWorkspacePaths } from "@/src/shared/workspace-paths";
 import { computeGitBlobSha1FromBytes } from "@/src/modules/memory-hub";
 import { readAiFactoryNotes } from "@/src/shared/ai-factory-notes";
 import { isPathWithinRoot, readContainedText, resolveContainedPath } from "@/src/shared/contained-file";
 import { createLogger } from "@/src/shared/logger";
+import { goalThatHolds } from "@/src/shared/notes-that-hold";
 import { replaceFile } from "@/src/shared/replace-file";
+import { repositoryAround, sectionPlaceOf } from "@/src/shared/repository-around";
 
 export const DEFAULT_AST_GREP_CANDIDATES = [
   "/opt/homebrew/bin/ast-grep",
@@ -555,31 +559,14 @@ function readForOwner(canonicalRoot: string): ForOwner | null {
   }
 }
 
-function readWikiGroundingFiles(canonicalRoot: string): {
-  productMapMarkdown: string | null;
-  architectureMarkdown: string | null;
-  inFlightMarkdown: string | null;
-  roadmapMarkdown: string | null;
-  ideasMarkdown: string | null;
-  rulesMarkdown: string | null;
-  packageJsonRaw: string | null;
-  aiFactoryDescriptionMarkdown: string | null;
-  aiFactoryArchitectureMarkdown: string | null;
-  aiFactoryRoadmapMarkdown: string | null;
-  aiFactoryConfig: AiFactoryConfig | null;
-  aiFactoryRules: InspectRepoGroundingHostOutput["aiFactoryRules"];
-  architectureRulesText: string | null;
-  forOwner: ForOwner | null;
-  adrFiles: RepoGroundingAdrFile[];
-  adrCount: number;
-} {
-  const productMapMarkdown = readContainedText(canonicalRoot, ".orchestrator/wiki/PRODUCT-MAP.md");
+const PRODUCT_MAP_PAGE = ".orchestrator/wiki/PRODUCT-MAP.md";
+
+function readProjectNotes(canonicalRoot: string): ProjectNotes {
+  const productMapMarkdown = readContainedText(canonicalRoot, PRODUCT_MAP_PAGE);
   const architectureMarkdown = readContainedText(canonicalRoot, ".orchestrator/wiki/ARCHITECTURE.md");
-  const inFlightMarkdown = readContainedText(canonicalRoot, ".orchestrator/wiki/IN-FLIGHT.md");
   const roadmapMarkdown = readContainedText(canonicalRoot, ".orchestrator/wiki/ROADMAP.md");
   const ideasMarkdown = readContainedText(canonicalRoot, ".orchestrator/wiki/IDEAS.md");
   const rulesMarkdown = readContainedText(canonicalRoot, ".orchestrator/wiki/RULES.md");
-  const packageJsonRaw = readRootPackageJson(canonicalRoot);
   const aiFactory = readAiFactoryNotes(canonicalRoot);
   const own = readOwnDecisionRecords(canonicalRoot);
   const wikiRecords: RepoGroundingAdrFile[] = [];
@@ -607,11 +594,9 @@ function readWikiGroundingFiles(canonicalRoot: string): {
   return {
     productMapMarkdown,
     architectureMarkdown,
-    inFlightMarkdown,
     roadmapMarkdown,
     ideasMarkdown,
     rulesMarkdown,
-    packageJsonRaw,
     aiFactoryDescriptionMarkdown: aiFactory.descriptionMarkdown,
     aiFactoryArchitectureMarkdown: aiFactory.architectureMarkdown,
     aiFactoryRoadmapMarkdown: aiFactory.roadmapMarkdown,
@@ -622,6 +607,26 @@ function readWikiGroundingFiles(canonicalRoot: string): {
     adrFiles: [...own.records, ...wikiRecords],
     adrCount: own.total + wikiRecords.length,
   };
+}
+
+/** The same answer as in the passport of a folder, from two of its pages. */
+function isConnected(folder: string): boolean {
+  const canonicalRoot = canonicalizeRoot(folder);
+  if (canonicalRoot === null) return false;
+  const goalIn = (root: string) => ({
+    productMapMarkdown: readContainedText(root, PRODUCT_MAP_PAGE), aiFactoryDescriptionMarkdown: readAiFactoryNotes(root).descriptionMarkdown,
+  });
+  const top = repositoryAround(canonicalRoot)?.top ?? canonicalRoot;
+  return goalThatHolds(goalIn(canonicalRoot), top === canonicalRoot ? null : { way: "../", notes: goalIn(top) }).notes.productMapMarkdown !== null;
+}
+
+export function findConnectedOnHost({ folders }: FindConnectedHostInput): FindConnectedHostOutput {
+  return { connected: folders.filter(isConnected) };
+}
+
+function readNotesAbove(canonicalRoot: string): NotesAbove | null {
+  const top = repositoryAround(canonicalRoot)?.top ?? canonicalRoot;
+  return top === canonicalRoot ? null : { folder: top, way: toPosixPath(path.relative(canonicalRoot, top)) + "/", notes: readProjectNotes(top) };
 }
 
 function executableCandidateExists(candidate: string): boolean {
@@ -746,6 +751,7 @@ function unavailableGroundingOutput(workspaceRoot: string): InspectRepoGrounding
   return {
     unavailable: "The folder " + workspaceRoot + " does not exist or cannot be read on this machine. Check the path and the machine.",
     canonicalWorkspaceRoot: path.resolve(workspaceRoot),
+    section: null,
     hasSourceFiles: false,
     hasPackageOrBuildManifest: false,
     detectedStacks: [],
@@ -768,8 +774,21 @@ function unavailableGroundingOutput(workspaceRoot: string): InspectRepoGrounding
     aiFactoryRules: [],
     architectureRulesText: null,
     forOwner: null,
+    hasAgentsFile: false,
+    above: null,
     repositoriesInside: [],
   };
+}
+
+/** Above the top of a repository, and above a folder that is in none, lie the texts of other projects. */
+function hasAgentsFile(canonicalRoot: string): boolean {
+  const has = (folder: string): boolean => existsSync(path.join(folder, "AGENTS.md"));
+  const folders: string[] = [];
+  for (let at = canonicalRoot; ; at = path.dirname(at)) {
+    folders.push(at);
+    if (existsSync(path.join(at, ".git"))) return folders.some(has);
+    if (path.dirname(at) === at) return has(canonicalRoot);
+  }
 }
 
 const NAMED_REPOSITORIES = 30;
@@ -815,10 +834,10 @@ export async function inspectRepoGroundingOnHost(
   const files = scanRepositoryFiles(canonicalWorkspaceRoot, maxFiles);
   const entryPoints = collectEntryPoints(files);
   const detectedStacks = detectStacks(canonicalWorkspaceRoot, files);
-  const wikiFiles = readWikiGroundingFiles(canonicalWorkspaceRoot);
   const astGrepAvailable = await detectAstGrepAvailability(input, canonicalWorkspaceRoot, deps);
   const output: InspectRepoGroundingHostOutput = {
     canonicalWorkspaceRoot,
+    section: sectionPlaceOf(canonicalWorkspaceRoot),
     hasSourceFiles: files.some((file) => showsAProject(file.relPath)),
     hasPackageOrBuildManifest: files.some((file) => STACK_OF_NAME[posixBasename(file.relPath)] !== undefined),
     detectedStacks,
@@ -826,7 +845,11 @@ export async function inspectRepoGroundingOnHost(
     symbols: extractSymbols(canonicalWorkspaceRoot, files, entryPoints),
     astGrepAvailable,
     inspectedFileCount: files.length,
-    ...wikiFiles,
+    ...readProjectNotes(canonicalWorkspaceRoot),
+    inFlightMarkdown: readContainedText(canonicalWorkspaceRoot, ".orchestrator/wiki/IN-FLIGHT.md"),
+    packageJsonRaw: readRootPackageJson(canonicalWorkspaceRoot),
+    above: readNotesAbove(canonicalWorkspaceRoot),
+    hasAgentsFile: hasAgentsFile(canonicalWorkspaceRoot),
     repositoriesInside: repositoriesInside(canonicalWorkspaceRoot),
   };
   logger.debug("inspectRepoGrounding", "Repository grounding inspected on host", {

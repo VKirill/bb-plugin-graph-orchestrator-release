@@ -57,6 +57,8 @@ describe("v1.1.1 language policy (English system docs / Russian chat) and AIF-gr
       aiFactoryArchitectureMarkdown: described,
       inspection: {
         canonicalWorkspaceRoot: "/tmp/feedgen",
+        section: { folder: "/tmp/feedgen", top: null },
+        above: null,
         hasSourceFiles: true,
         hasPackageOrBuildManifest: true,
         detectedStacks: ["next", "typescript", "vitest"],
@@ -73,6 +75,7 @@ describe("v1.1.1 language policy (English system docs / Russian chat) and AIF-gr
         aiFactoryRules: [],
         forOwner: null,
         architectureRulesText: null,
+        hasAgentsFile: false,
         repositoriesInside: [],
         packageJsonRaw: JSON.stringify({
           scripts: {

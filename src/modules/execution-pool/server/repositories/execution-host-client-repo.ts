@@ -38,6 +38,7 @@ import type {
   WriteRunPlanHostInput,
   WriteRunPlanHostOutput,
 } from "@/src/contracts/run-workspace-schemas";
+import type { InspectCarefulPathsHostInput, InspectCarefulPathsHostOutput } from "@/src/contracts/careful-places-schemas";
 import type { InspectProjectChecksHostInput, InspectProjectChecksHostOutput } from "@/src/contracts/project-checks-schemas";
 import { SECRET_SCAN_DIFF_ARGS, unpushedSecretScanArgs } from "../../models/stage0-checks";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
@@ -58,7 +59,7 @@ import {
   writeRunPlanOnHost,
   type RunWorkspaceHostOptions,
 } from "./run-workspace-host-repo";
-import { inspectProjectChecksOnHost } from "./project-checks-host-repo";
+import { inspectCarefulPathsOnHost, inspectProjectChecksOnHost } from "./project-checks-host-repo";
 import { findRevertedRunsOnHost } from "./run-reverts-host-repo";
 import { readLivePageOnHost } from "./live-page-host-repo";
 
@@ -106,6 +107,7 @@ export interface ExecutionHostCaller {
     input: InspectProjectChecksHostInput,
     options: ExecutionHostCallOptions,
   ): Promise<InspectProjectChecksHostOutput>;
+  inspectCarefulPaths(input: InspectCarefulPathsHostInput, options: ExecutionHostCallOptions): Promise<InspectCarefulPathsHostOutput>;
   openReadingCopy(
     input: OpenReadingCopyHostInput,
     options: ExecutionHostCallOptions,
@@ -472,6 +474,8 @@ export function createExecutionHostClientRepo(
       (input, call) => client.call("checkArchitecture", input, call)),
     inspectProjectChecks: hostMethod("inspectProjectChecks", inspectProjectChecksOnHost,
       (input, call) => client.call("inspectProjectChecks", input, call)),
+    inspectCarefulPaths: hostMethod("inspectCarefulPaths", inspectCarefulPathsOnHost,
+      (input, call) => client.call("inspectCarefulPaths", input, call)),
     openReadingCopy: hostMethod("openReadingCopy", openReadingCopyOnHost,
       (input, call) => client.call("openReadingCopy", input, call)),
     writeRunPlan: hostMethod("writeRunPlan", writeRunPlanOnHost,

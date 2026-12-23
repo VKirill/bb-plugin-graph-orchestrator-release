@@ -1,18 +1,10 @@
 /** For the machine of the project only: it needs node:fs. */
 import { parse } from "yaml";
-import type { AiFactoryConfig } from "@/src/contracts/ai-factory-config";
+import { type AiFactoryConfig, USUAL_AI_FACTORY_PATHS } from "@/src/contracts/ai-factory-config";
 import { readContainedText } from "@/src/shared/contained-file";
 import { redactForProject } from "@/src/shared/redaction";
 
 export const AI_FACTORY_CONFIG_FILE = ".ai-factory/config.yaml";
-const USUAL_PATHS: AiFactoryConfig["paths"] = {
-  description: ".ai-factory/DESCRIPTION.md",
-  architecture: ".ai-factory/ARCHITECTURE.md",
-  roadmap: ".ai-factory/ROADMAP.md",
-  rules: ".ai-factory/RULES.md",
-  baseRules: ".ai-factory/rules/base.md",
-};
-
 /** One wrong value costs that value, not the file. */
 function textAt(content: unknown, ...keys: readonly string[]): string | null {
   let value = content;
@@ -37,11 +29,11 @@ function readConfig(canonicalRoot: string): AiFactoryConfig | null {
     docsLanguage: textAt(content, "language", "artifacts"),
     baseBranch: textAt(content, "git", "base_branch"),
     paths: {
-      description: textAt(content, "paths", "description") ?? USUAL_PATHS.description,
-      architecture: textAt(content, "paths", "architecture") ?? USUAL_PATHS.architecture,
-      roadmap: textAt(content, "paths", "roadmap") ?? USUAL_PATHS.roadmap,
-      rules: textAt(content, "paths", "rules_file") ?? USUAL_PATHS.rules,
-      baseRules: textAt(content, "rules", "base") ?? USUAL_PATHS.baseRules,
+      description: textAt(content, "paths", "description") ?? USUAL_AI_FACTORY_PATHS.description,
+      architecture: textAt(content, "paths", "architecture") ?? USUAL_AI_FACTORY_PATHS.architecture,
+      roadmap: textAt(content, "paths", "roadmap") ?? USUAL_AI_FACTORY_PATHS.roadmap,
+      rules: textAt(content, "paths", "rules_file") ?? USUAL_AI_FACTORY_PATHS.rules,
+      baseRules: textAt(content, "rules", "base") ?? USUAL_AI_FACTORY_PATHS.baseRules,
     },
   };
 }
@@ -58,7 +50,7 @@ export interface AiFactoryNotes {
 /** What AI Factory wrote about a project, wherever its settings put it. */
 export function readAiFactoryNotes(canonicalRoot: string): AiFactoryNotes {
   const config = readConfig(canonicalRoot);
-  const paths = config?.paths ?? USUAL_PATHS;
+  const paths = config?.paths ?? USUAL_AI_FACTORY_PATHS;
   // These texts leave for the hub and for agents. Nothing of them is ever written back.
   const read = (file: string): string | null => {
     const text = readContainedText(canonicalRoot, file);

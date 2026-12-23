@@ -38,3 +38,7 @@ Every architectural decision in `bb-plugin-graph-orchestrator` is recorded here 
 | [ADR-027](ADR-027-the-checks-of-any-project.md) | Accepted | The Checks of Any Project | Survey of the owner's 96 repositories, comparison with AI Factory, 2026-12-23 |
 | [ADR-028](ADR-028-a-result-is-proven-in-the-form.md) | Accepted | A Result Is Proven in the Form, and Measured by the Owner's Words | Comparison with AI Factory by two models, 2026-12-23 |
 | [ADR-029](ADR-029-a-run-nobody-needs-is-closed.md) | Accepted | A Run Nobody Needs Is Closed | Screenshots and wish of the owner, 22 open runs on the live hub, 2026-12-23 |
+| [ADR-030](ADR-030-a-section-stands-on-its-own.md) | Accepted | A Section Stands on Its Own | Sections of the owner and the live hub counted, 2026-12-23 |
+| [ADR-031](ADR-031-the-word-of-the-owner-is-carried-out-by-the-program.md) | Accepted | The Word of the Owner Is Carried Out by the Program | Wish of the owner, answers of GitHub's command line, workflows of the owner's projects, 2026-12-23 |
+| [ADR-032](ADR-032-a-big-plan-is-carried-out-in-parts.md) | Accepted | A Big Plan Is Carried Out in Parts, Without a Person in Between | What the owner wants the plugin to be, 2026-12-23 |
+| [ADR-033](ADR-033-models-nobody-chose.md) | Accepted | Models Nobody Chose Are Picked by the Program | Wish of the owner, a clean BB 0.52.0 without a signed-in provider, 2026-12-23 |

@@ -63,3 +63,5 @@ export {
   type PmToolName,
   type PmToolsOptions,
 } from "./handlers/pm-tools";
+export { createProviderCatalogRepo, type ProviderCatalogRepo } from "./repositories/provider-catalog-repo";
+export { createModelChoiceService, type ModelChoiceService } from "./services/model-choice-service";

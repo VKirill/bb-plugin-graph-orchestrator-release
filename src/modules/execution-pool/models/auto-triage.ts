@@ -10,6 +10,7 @@ import {
   classifyRepoPath,
   isInfraPath,
   NORMAL_ROUTE_MAX_CODE_FILES,
+  matchesRiskZone,
   normalizeRepoPath,
   riskTagsOfPaths,
   TINY_ROUTE_MAX_CODE_FILES,
@@ -122,6 +123,17 @@ function moduleBucketOf(relPath: string): string {
 }
 
 /**
+ * The marked file that only the goal of a marketing text names. Such a run may write into a page of the site and is read as a
+ * text, and the goal does not tell a page to be changed from one whose tone is to be met. Cards and tasks do. A post ends in a
+ * text and a description of code reads it, so those are not asked.
+ */
+export function unclearCostlyFile(input: HandoffAutoTriageInput): string | null {
+  if (input.requestedWorkType !== "marketing-ads" || input.requestedRouteKind === "research" || (input.waveTasks ?? []).length > 0) return null;
+  return extractPathsFromText(`${input.title}\n${input.goal}`)
+    .find((path) => classifyRepoPath(path) === "code" && (input.slopFreeZones ?? []).some((zone) => matchesRiskZone(path, zone))) ?? null;
+}
+
+/**
  * Chooses the stages of a run before it starts. Two separate questions:
  * - size and the unknown decide which stages are needed, counted by source files (tests, documents and
  *   lock files come along with a change and do not count);
@@ -189,9 +201,9 @@ export function evaluateHandoffAutoTriage(input: HandoffAutoTriageInput): Handof
   const isContentOrMarketing =
     effectiveWorkType === "content-post" || effectiveWorkType === "marketing-ads";
   if (effectiveRouteKind === "docs" && declaredPaths.size > 0) {
-    // A page or a data file may be the text itself, so writers keep those.
-    const codePaths = [...declaredPaths].filter((path) =>
-      classifyRepoPath(path) === "code" && (!isContentOrMarketing || PROGRAM_EXTENSION_RE.test(path)));
+    // A page or a data file may be the text itself, so writers keep those, unless a mistake in it is costly: only runs for code are read for that.
+    const codePaths = [...declaredPaths].filter((path) => classifyRepoPath(path) === "code" &&
+      (!isContentOrMarketing || PROGRAM_EXTENSION_RE.test(path) || (input.slopFreeZones ?? []).some((zone) => matchesRiskZone(path, zone))));
     if (codePaths.length > 0) {
       effectiveRouteKind = "feature";
       reasons.push(

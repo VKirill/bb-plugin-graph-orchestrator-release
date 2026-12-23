@@ -32,11 +32,35 @@ afterEach(cleanup);
 
 const openSidebar = (): void => {
   render(slot(ThreadRightSidebarPanel, { threadId: "A" }));
-  fireEvent.click(screen.getByRole("tab", { name: "В работе" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Сейчас" }));
 };
 const card = async (name = "Invented brief") => within(await screen.findByRole("article", { name }));
 
-describe.each([["side panel", openSidebar], ["PM room", () => { render(<PmWorldModelTab />); }]])("an approval in the %s", (_name, open) => {
+describe.each([["side panel", openSidebar], ["PM room", () => { render(<PmWorldModelTab />); }]])("a proposal in the %s", (_name, open) => {
+  it.each([
+    ["another section", { workspaceRoot: "/work/flowers", hostId: "host-P" }, "другая папка: /work/flowers"],
+    ["the same folder on another machine", { workspaceRoot: "/work/P", hostId: "laptop" }, "папка /work/P, на другом компьютере"],
+    ["another machine, without a folder", { hostId: "laptop" }, "на другом компьютере"],
+  ])("says that it is for %s", async (_whose, place, words) => {
+    bb.answers["pmListDiscoveryBriefs"] = [brief(place)];
+    open();
+    expect((await card("Invented brief, " + words)).getByText(words)).toBeTruthy();
+  });
+
+  it.each([["the folder of the screen", { workspaceRoot: "/work/P/", hostId: "host-P" }], ["a folder nobody wrote down", {}]])("names no folder for %s", async (_whose, place) => {
+    bb.answers["pmListDiscoveryBriefs"] = [brief(place)];
+    open();
+    await waitFor(async () => expect((await card()).queryByText(/папка|проект/)).toBeNull());
+  });
+
+  it("says that nobody knows the folder when another chat has made it", async () => {
+    bb.answers["pmListDiscoveryBriefs"] = [brief({ threadId: "chat-of-flowers" })];
+    open();
+    expect((await screen.findByText(/^предложено в (?:другом )?чате, его папка неизвестна$/)).className).toBe("go-brief-place");
+  });
+});
+
+describe.each([["side panel", openSidebar], ["PM room", () => { render(<PmWorldModelTab />); }]])("an approval in the %s", (name, open) => {
   it("is about the variant on the screen, and the run gets all of it", async () => {
     open();
     const proposal = await card();
@@ -108,12 +132,12 @@ describe.each([["side panel", openSidebar], ["PM room", () => { render(<PmWorldM
 
   it.each([
     // What the brief says, and what the approval adds from the screen, which stands at /work/P on host-P.
-    [{ hostId: "host-B" }, {}],
-    [{ workspaceRoot: "/work/b" }, {}],
-    [{ threadId: "its-own-chat" }, {}],
+    [{ hostId: "host-B" }, {}, ", на другом компьютере"],
+    [{ workspaceRoot: "/work/b" }, {}, ", другая папка: /work/b"],
+    [{ threadId: "its-own-chat" }, {}, name === "side panel" ? ", предложено в другом чате, его папка неизвестна" : ", предложено в чате, его папка неизвестна"],
     [{ hostId: "host-P" }, { workspaceRoot: "/work/P", hostId: "host-P" }],
     [{}, { workspaceRoot: "/work/P", hostId: "host-P" }],
-  ])("is started where the server stored it, whatever the screen shows: %o", async (named, sent) => {
+  ])("is started where the server stored it, whatever the screen shows: %o", async (named, sent, otherPlace = "") => {
     const proposal = { ...chosen, ...named };
     bb.answers["pmListDiscoveryBriefs"] = [proposal];
     const stored = { workspaceRoot: "/stored", hostId: "host-S" };
@@ -122,7 +146,7 @@ describe.each([["side panel", openSidebar], ["PM room", () => { render(<PmWorldM
     // The screen knows its own place by now.
     await waitFor(() => expect(callsOf("pmGetProjectPassport").length).toBeGreaterThan(0));
     await act(async () => undefined);
-    fireEvent.click((await card()).getByRole("button", { name: "Одобрить и запустить" }));
+    fireEvent.click((await card("Invented brief" + otherPlace)).getByRole("button", { name: "Одобрить и запустить" }));
     await screen.findByText("Работа запущена: Invented brief");
     const placeOf = ({ workspaceRoot, hostId }: Record<string, unknown>) => ({ workspaceRoot, hostId });
     expect(placeOf(callsOf("pmApproveDiscoveryBrief")[0]!)).toEqual({ workspaceRoot: undefined, hostId: undefined, ...sent });
@@ -139,12 +163,19 @@ describe.each([["side panel", openSidebar], ["PM room", () => { render(<PmWorldM
   });
 });
 
+it("a proposal of the chat the panel stands beside needs no word about its folder", async () => {
+  bb.answers["pmListDiscoveryBriefs"] = [brief({ threadId: "A" }), brief({ briefId: "other", title: "Of another chat", threadId: "B" })];
+  openSidebar();
+  await card("Of another chat, предложено в другом чате, его папка неизвестна");
+  expect((await card()).queryByText(/предложено/)).toBeNull();
+});
+
 it("a list of every project says whose each proposal is", async () => {
   bb.page = { projectId: null, threadId: null };
   bb.answers["pmListDiscoveryBriefs"] = [brief({ briefId: "one", projectId: "ProjectOne" }), brief({ briefId: "two", projectId: "ProjectTwo", workspaceRoot: "/work/two" })];
   render(<PmWorldModelTab />);
   expect((await card("Invented brief, проект ProjectOne")).getByText("проект ProjectOne")).toBeTruthy();
-  expect((await card("Invented brief, проект ProjectTwo, /work/two")).getByText("проект ProjectTwo, /work/two")).toBeTruthy();
+  expect((await card("Invented brief, проект ProjectTwo, папка /work/two")).getByText("проект ProjectTwo, папка /work/two")).toBeTruthy();
 });
 
 describe("the request made from a brief", () => {

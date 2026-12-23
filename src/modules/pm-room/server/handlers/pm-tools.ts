@@ -199,7 +199,7 @@ export function registerPmTools(bb: BbPluginApi, options: PmToolsOptions): void 
 
     bb.agents.registerTool({
       name: "graph_orchestrator_pm_save_idea",
-      description: "Append a brainstorm idea or roadmap milestone to .orchestrator/wiki/IDEAS.md or ROADMAP.md without launching implementation work. Write title and summary in concise English (unless docsLanguage=ru) to keep system docs token-efficient.",
+      description: "Note an idea or a milestone of the roadmap in .orchestrator/wiki/IDEAS.md or ROADMAP.md. No work begins. Kind idea: title and summary in the owner's language and words, because the owner reads them in the list of the project. Kind milestone: concise English unless docsLanguage is ru.",
       parameters: pmSaveIdeaOrMilestoneInputSchema,
       async execute(params, ctx) {
         const caller = extractVkCaller(ctx);

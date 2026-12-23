@@ -13,6 +13,7 @@ import {
 } from "@/src/modules/execution-pool/server";
 import { readLivePageOnHost } from "@/src/modules/execution-pool/server/host";
 import { complete } from "./fixtures/forms";
+import { sectionAt } from "./fixtures/sections";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
@@ -169,7 +170,7 @@ describe("a delivered run", () => {
       now += ms;
       await driver.reconcileRunningPipelines();
     };
-    const trust = () => ledger.getTrackRecord("proj", "backend", "low");
+    const trust = () => ledger.getTrackRecord(sectionAt("/work/project", "proj"), "backend", "low");
     return { finish, checks, lookAfter, notices, chat, trust, events: () => events, pass: (ms: number) => { now += ms; }, sweepTwice: () => Promise.all([driver.reconcileRunningPipelines(), driver.reconcileRunningPipelines()]) };
   }
 

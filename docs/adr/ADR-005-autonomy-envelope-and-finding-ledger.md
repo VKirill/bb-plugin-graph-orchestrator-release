@@ -4,6 +4,8 @@
 - **Date:** 2026-12-21 (`v1.6.0`)
 - **Sources:** Aviator *Fighting Slop* (`Hs6nyeN5-bw`), Anthropic *Machine Trust* (`_uyN-ie7L9g`), Qodo *Should This Merge?* (`u97zh6Rx8to`).
 
+Since v1.22.0 both ledgers are kept by section and stand in new tables, see [ADR-030](ADR-030-a-section-stands-on-its-own.md).
+
 ## Context
 Without persistent memory of finding dispositions, critics repeatedly re-flag accepted risks or scope approvals (such as `vitest.config.ts`) across rounds and future runs. Similarly, global boolean `allowGreenAutoAdvance` treats a brand-new high-risk project identically to a low-risk repository with 20 consecutive clean deliveries.
 

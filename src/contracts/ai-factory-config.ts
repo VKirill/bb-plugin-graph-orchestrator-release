@@ -16,3 +16,12 @@ export const aiFactoryConfigSchema = z.strictObject({
   }),
 });
 export type AiFactoryConfig = z.infer<typeof aiFactoryConfigSchema>;
+
+/** Where its notes lie when nobody chose other places. */
+export const USUAL_AI_FACTORY_PATHS: AiFactoryConfig["paths"] = {
+  description: ".ai-factory/DESCRIPTION.md",
+  architecture: ".ai-factory/ARCHITECTURE.md",
+  roadmap: ".ai-factory/ROADMAP.md",
+  rules: ".ai-factory/RULES.md",
+  baseRules: ".ai-factory/rules/base.md",
+};

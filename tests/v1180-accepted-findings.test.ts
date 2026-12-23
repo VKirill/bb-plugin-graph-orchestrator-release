@@ -7,6 +7,7 @@ import {
   acceptedOnFiles, notedFindings, planNextHandoffTransition, stageResultProblems, verdictOfStageResult,
 } from "@/src/modules/execution-pool";
 import { createAutonomyLedgerSqliteRepo } from "@/src/modules/execution-pool/server";
+import { sectionAt } from "./fixtures/sections";
 
 const TEXT = "src/export.ts:7 leaves archived orders out — the owner exports a year and archived orders are missing";
 const task = (nodeId: string, file: string) => ({ nodeId, title: nodeId, prompt: "Do " + nodeId, waveIndex: 0, ownsPaths: [file], dependsOn: [] });
@@ -32,29 +33,29 @@ const form = (input: object): StageResult => stageResultInputSchema.parse({ stat
 describe("a finding the owner took as it is", () => {
   it("has a number that stays, and holds runs again once it is taken back", () => {
     const repo = ledger();
-    const accept = (blockerText: string) => repo.recordFindingDecision({ projectId: "proj", blockerText, disposition: "accepted_risk" });
+    const accept = (blockerText: string) => repo.recordFindingDecision({ section: sectionAt("/work/project", "proj"), blockerText, disposition: "accepted_risk" });
     accept("F2 " + TEXT);
     accept("src/page.ts:1 the colour");
-    const [, first] = repo.listAcceptedFindings("proj");
+    const [, first] = repo.listAcceptedFindings(sectionAt("/work/project", "proj"));
     expect(first).toMatchObject({ number: "A1", text: TEXT });
     accept("F9 " + TEXT);
-    expect(repo.listAcceptedFindings("proj").map(({ number }) => number).sort()).toEqual(["A1", "A2"]);
-    expect(repo.listAcceptedFindings("another")).toEqual([]);
+    expect(repo.listAcceptedFindings(sectionAt("/work/project", "proj")).map(({ number }) => number).sort()).toEqual(["A1", "A2"]);
+    expect(repo.listAcceptedFindings(sectionAt("/work/project", "another"))).toEqual([]);
     expect(repo.forgetAcceptedFinding("another", "A1")).toBe(false);
     expect(repo.forgetAcceptedFinding("proj", "A1")).toBe(true);
-    expect(repo.listAcceptedFindings("proj")).toHaveLength(1);
+    expect(repo.listAcceptedFindings(sectionAt("/work/project", "proj"))).toHaveLength(1);
   });
 
   it("leaves its number to nobody else, because a reviewer that reads now may still name it", () => {
     const repo = ledger();
-    const accept = (blockerText: string) => repo.recordFindingDecision({ projectId: "proj", blockerText, disposition: "accepted_risk" });
+    const accept = (blockerText: string) => repo.recordFindingDecision({ section: sectionAt("/work/project", "proj"), blockerText, disposition: "accepted_risk" });
     accept("F2 " + TEXT);
     expect(repo.forgetAcceptedFinding("proj", "A1")).toBe(true);
     expect(repo.forgetAcceptedFinding("proj", "A1")).toBe(false);
     accept("src/page.ts:1 the colour");
-    expect(repo.listAcceptedFindings("proj").map(({ number }) => number)).toEqual(["A2"]);
+    expect(repo.listAcceptedFindings(sectionAt("/work/project", "proj")).map(({ number }) => number)).toEqual(["A2"]);
     accept("F2 " + TEXT);
-    expect(repo.listAcceptedFindings("proj").map(({ number }) => number).sort()).toEqual(["A1", "A2"]);
+    expect(repo.listAcceptedFindings(sectionAt("/work/project", "proj")).map(({ number }) => number).sort()).toEqual(["A1", "A2"]);
   });
 
   it("is known again by its number, in whatever words a reviewer meets it", () => {

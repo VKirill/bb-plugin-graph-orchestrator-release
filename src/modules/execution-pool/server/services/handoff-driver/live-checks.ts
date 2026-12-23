@@ -60,6 +60,8 @@ export function createLiveChecks(run: DriverParts): LiveChecksPart {
     receipt: GitDeliveryReceipt | null,
     before: ReadonlyMap<string, LivePageAnswer>,
   ): HandoffLiveCheck[] {
+    // A part of a plan goes online with the whole, hours later. Until then every page would count as not seen.
+    if (pipeline.runWorkspace?.delivery?.ofPlan === "part") return [];
     const checks = newLiveChecks(pipeline, receipt?.mergedToBase === true, before);
     if (checks.length > 0) {
       handoffRepo.saveLiveChecks(pipeline.pipelineId, checks);
@@ -69,7 +71,8 @@ export function createLiveChecks(run: DriverParts): LiveChecksPart {
   }
 
   async function lookAgain(pipeline: HandoffPipelineRecord): Promise<void> {
-    const waitedMs = nowFn() - (pipeline.completedAt ?? pipeline.updatedAt);
+    const releasedAt = pipeline.pullRequest?.releasedAt ?? null;
+    const waitedMs = nowFn() - (releasedAt ?? pipeline.completedAt ?? pipeline.updatedAt);
     const before = pipeline.liveChecks ?? [];
     const after = await Promise.all(before.map(async (check) =>
       check.state !== "waiting" || check.page === undefined ? check : afterLook(check, await look(pipeline, check.page), waitedMs)));
@@ -81,7 +84,8 @@ export function createLiveChecks(run: DriverParts): LiveChecksPart {
     run.publishPipelineUpdated(pipeline.pipelineId);
     // Until now nobody knew whether the work had reached anybody, so it had not counted for trust. Only merged work is waited for.
     const trust = trustAfterLooking(after, true);
-    if (trust !== null) run.recordTrust(pipeline, trust);
+    // Work that waited as a pull request was counted when it was finished. Only that it does not show up is news.
+    if (trust !== null && (releasedAt === null || trust === "failed")) run.recordTrust(pipeline, trust);
   }
 
   /** One at a time: the sweep after a restart may meet the one of the clock, and both would tell the owner. */

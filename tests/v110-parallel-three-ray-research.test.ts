@@ -90,6 +90,7 @@ describe("v1.1.0 3-ray parallel research fan-out (research-arch, research-patter
         publishRealtime: vi.fn(),
       },
       getSettings: () => ({
+        slopFreeZones: [],
         parallelResearchEnabled: true,
         parentChatNotifications: "errors-and-human",
       }),
@@ -176,7 +177,7 @@ describe("v1.1.0 3-ray parallel research fan-out (research-arch, research-patter
         notifyThread: vi.fn().mockResolvedValue(undefined),
         publishRealtime: vi.fn(),
       },
-      getSettings: () => ({ parallelResearchEnabled: true }),
+      getSettings: () => ({ slopFreeZones: [], parallelResearchEnabled: true }),
     });
 
     await driver.startPipeline({

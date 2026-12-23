@@ -145,7 +145,7 @@ describe("v1.15.0 a research report is stored whole", () => {
           ({ threadId: "thr_" + String(++spawned), reused: false, providerId: "p", model: "m" })),
       },
       coreBridgeService: { notifyThread: vi.fn().mockResolvedValue(undefined), publishRealtime: vi.fn() },
-      getSettings: () => ({ parallelResearchEnabled: true }),
+      getSettings: () => ({ slopFreeZones: [], parallelResearchEnabled: true }),
     });
     const started = await driver.startPipeline({
       runId: "run-research-store", projectId: "proj-invented", routeKind: "research", workType: "research-docs",

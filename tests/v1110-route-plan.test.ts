@@ -29,6 +29,7 @@ import {
   createHandoffSqliteRepo,
 } from "@/src/modules/execution-pool/server";
 import { complete } from "./fixtures/forms";
+import { wholeProject } from "./fixtures/sections";
 
 const ZONES = ["migrations/**", "**/billing/**", "auth/**", "AGENTS.md"];
 
@@ -315,7 +316,7 @@ describe("a stored run", () => {
     await env.idle(2);
     expect(env.roles).toEqual(["code-worker", "code-critic"]);
     expect(env.repo.getPipelineByRunId("run-tiny")?.status).toBe("completed");
-    expect(env.ledger.getTrackRecord("proj-invented", "backend", "low")).toMatchObject({ cleanStreak: 1 });
+    expect(env.ledger.getTrackRecord(wholeProject("proj-invented"), "backend", "low")).toMatchObject({ cleanStreak: 1 });
     env.db.close();
   });
 
@@ -329,7 +330,7 @@ describe("a stored run", () => {
     await env.idle(3);
     await env.idle(4, "\nHANDOFF_MERGE_LANE: green");
     expect(env.repo.getPipelineByRunId("run-tiny")).toMatchObject({ status: "completed", fixRound: 1 });
-    expect(env.ledger.getTrackRecord("proj-invented", "backend", "low")).toBeNull();
+    expect(env.ledger.getTrackRecord(wholeProject("proj-invented"), "backend", "low")).toBeNull();
     env.db.close();
   });
 

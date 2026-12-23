@@ -1,4 +1,5 @@
 import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from "@get-bb/plugin-sdk";
+import type { BigPlan } from "@/src/contracts/big-plan-schemas";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import type { NightReviewerService } from "@/src/modules/night-reviewer/server";
 import type { ShadowDecisionsService } from "../services/shadow-decisions-service";
@@ -9,6 +10,7 @@ import type { HandoffDriverService } from "../services/handoff-driver-service";
 
 export interface HandoffCliDeps {
   handoffDriverService: HandoffDriverService;
+  listOpenPlans: (projectId: string) => readonly BigPlan[];
   autonomyLedgerRepo: Pick<AutonomyLedgerSqliteRepo, "listAcceptedFindings" | "forgetAcceptedFinding">;
   coreBridgeService: CoreBridgeService;
   getStatusSnapshot: (signal: AbortSignal) => Promise<{
@@ -34,6 +36,9 @@ export interface HandoffCliDeps {
   shadowDecisions?: Pick<ShadowDecisionsService, "report">;
   runWorkspaces?: Pick<RunWorkspaceService, "releaseFinished">;
 }
+
+/** The most one call of the list returns. */
+const MOST_LISTED = 200;
 
 function formatStageLine(stage: {
   stageKey: string;
@@ -108,20 +113,23 @@ export function registerHandoffCli(bb: BbPluginApi, deps: HandoffCliDeps): void 
               values: ["running", "awaiting_human", "paused", "completed", "failed", "closed"] as const,
               description: "Filter by pipeline status",
             },
-            limit: { type: "integer", min: 1, max: 200, default: 20, description: "Maximum number of pipelines to show (1-200)" },
+            limit: { type: "integer", min: 1, max: MOST_LISTED, default: 20, description: "Maximum number of pipelines to show (1-200)" },
             json: { type: "boolean", description: "Output JSON" },
           },
           run({ options }) {
             const endOp = deps.coreBridgeService.beginOperation("cli.graph-orchestrator.list");
             try {
               const limit = options.limit ?? 20;
-              const pipelines = deps.handoffDriverService.listPipelines({
+              // One more than asked for tells whether there are more. The most one call returns is asked for as it is.
+              const found = deps.handoffDriverService.listPipelines({
                 ...(options.project === undefined ? {} : { projectId: options.project }),
                 ...(options.status === undefined ? {} : { status: options.status }),
-                limit,
+                limit: Math.min(MOST_LISTED, limit + 1),
               });
+              const pipelines = found.slice(0, limit);
+              const isCut = found.length > limit || found.length === MOST_LISTED;
               if (options.json) {
-                return { exitCode: 0, stdout: JSON.stringify({ pipelines }, null, 2) + "\n" };
+                return { exitCode: 0, stdout: JSON.stringify({ pipelines, isCut }, null, 2) + "\n" };
               }
               if (pipelines.length === 0) {
                 return { exitCode: 0, stdout: "No handoff pipelines found.\n" };
@@ -131,10 +139,34 @@ export function registerHandoffCli(bb: BbPluginApi, deps: HandoffCliDeps): void 
                 " | " + pipeline.routeKind + "/" + (pipeline.workType ?? "backend") +
                 " | " + pipeline.title,
               );
+              if (isCut) lines.push("Only the newest " + String(limit) + " are shown. --limit shows up to " + String(MOST_LISTED) + ", --project and --status ask for fewer.");
               return { exitCode: 0, stdout: lines.join("\n") + "\n" };
             } finally {
               endOp();
             }
+          },
+        }),
+
+        claims: cliCommand({
+          summary: "List what claims a step of a project's plan: runs not finished, not released yet or made for a milestone, and open big plans with the parts still ahead",
+          options: {
+            project: { type: "string", description: "BB project ID", required: true },
+          },
+          run({ options }) {
+            // While a plan waits for work around the code or for a person, none of its runs may exist that would lead to it.
+            const ahead = deps.listOpenPlans(options.project).flatMap(({ planId, status, title, workspaceRoot, parts }) => [
+              ["plan " + planId, status, title, workspaceRoot].join(" | "),
+              ...parts.filter((part) => part.status !== "done" && part.status !== "dropped")
+                .map((part) => "  " + [part.partId, part.status, part.title].join(" | ")),
+            ]);
+            const runs = deps.handoffDriverService.listClaims(options.project).map((run) => [
+              run.runId,
+              run.status + (run.status === "completed" && run.pullRequest?.releasedAt === null ? ", waits for the release by the owner" : ""),
+              run.title,
+              ...(run.milestone ? ["milestone " + JSON.stringify(run.milestone)] : []),
+              run.runWorkspace?.sourcePath ?? run.workspaceRoot ?? "folder unknown",
+            ].join(" | "));
+            return { exitCode: 0, stdout: ([...ahead, ...runs].join("\n") || "Nothing claims a step of the plan.") + "\n" };
           },
         }),
 
@@ -222,7 +254,7 @@ export function registerHandoffCli(bb: BbPluginApi, deps: HandoffCliDeps): void 
                 }
                 return { exitCode: 0, stdout: options.forget + " holds runs again.\n" };
               }
-              const accepted = deps.autonomyLedgerRepo.listAcceptedFindings(options.project);
+              const accepted = deps.autonomyLedgerRepo.listAcceptedFindings({ projectId: options.project, hostId: null, folder: null });
               if (options.json) return { exitCode: 0, stdout: JSON.stringify({ accepted }, null, 2) + "\n" };
               return {
                 exitCode: 0,

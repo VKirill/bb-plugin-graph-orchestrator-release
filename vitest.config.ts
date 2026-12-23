@@ -45,13 +45,13 @@ export default defineConfig({
   test: {
     globalSetup: ["@get-bb/plugin-sdk/testing/vitest-global-setup"],
     // What works for every test, and programs that tests start without importing them.
-    forceRerunTriggers: ["**/package.json", "**/package-lock.json", "**/vitest.config.ts", "**/tests/support/direct-imports.ts", "**/tests/fixtures/**/*.mjs"],
+    forceRerunTriggers: ["**/package.json", "**/package-lock.json", "**/vitest.config.ts", "**/tests/support/direct-imports.ts", "**/tests/support/screen-tests.ts", "**/tests/fixtures/**/*.mjs"],
     // A delivery test starts git some eighty times: 0.8 s on macOS, 5.7 s on an idle Windows with 4 cores, and over
     // 15 s there beside the rest of the suite. A test that hangs still fails.
     testTimeout: process.platform === "win32" ? 45_000 : 15_000,
     silent: "passed-only",
     projects: [
-      { extends: true, test: { name: "alone", include: ALONE } },
+      { extends: true, test: { name: "alone", include: ALONE, setupFiles: ["tests/support/screen-tests.ts"] } },
       // A process for every file loaded nearly the same code 160 times. Sharing it takes a quarter off the whole work.
       { extends: true, test: { name: "shared", isolate: false, include: ["tests/*.test.{ts,tsx}"], exclude: ALONE } },
     ],

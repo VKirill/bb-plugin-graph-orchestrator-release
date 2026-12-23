@@ -6,6 +6,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import type { ExperimentalPanelController } from "@get-bb/plugin-sdk/app";
 import type { ComposerPrefs, DialogMode } from "@/src/contracts/pm-schemas";
+import { howFar, usePlansHere } from "@/src/modules/big-plan/ui";
 import {
   GRAPH_ORCHESTRATOR_NEW_THREAD_ACTION_ID,
   GRAPH_ORCHESTRATOR_SIDEBAR_TAB_ID,
@@ -16,7 +17,7 @@ import { MAIN_PAGE } from "./main-page-links";
 import { useOptionalNavigate } from "./optional-bb";
 import { SeveralProjects } from "./project-facts";
 import { CONNECTION_WORDS, setupOf, useProjectPassport } from "./project-passport";
-import { inFolder } from "./project-setup-prompts";
+import { inFolder } from "@/src/shared/sections";
 import { useReadyText, useUnsentReason, writeToChat } from "./write-to-chat";
 
 export const PM_COMPOSER_POPUP_ID = "pm-controls-popup";
@@ -154,8 +155,10 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
   const context = useBbContext();
   const panel = useOptionalAppPanel();
   const navigate = useOptionalNavigate();
-  const passport = useProjectPassport(targetOfComposer(composer, context.projectId));
+  const target = targetOfComposer(composer, context.projectId);
+  const passport = useProjectPassport(target);
   const { connection } = passport;
+  const [plan] = usePlansHere(target, passport.data);
   const unsent = useUnsentReason(composer);
   const [panelError, setPanelError] = useState("");
   const disabled = !known || saving;
@@ -231,7 +234,7 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
       <div className="go-mini-master-row">
         <div className="go-mini-copy">
           <strong>Граф-менеджер</strong>
-          <span>{!known ? "Узнаём, включён ли он в этом чате…" : masterEnabled ? "Вкл: чат с AI-PM и запуск работ" : "Выкл: обычный чат"}</span>
+          <span>{!known ? "Узнаём, включён ли он в этом чате…" : masterEnabled ? "Агент обсудит задачу и передаст её в работу" : "Обычный чат, без оркестратора"}</span>
         </div>
         <button
           type="button"
@@ -256,7 +259,7 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
           />
           <span>
             <strong>Прожарка</strong>
-            <small>1–2 вопроса с вариантами до старта</small>
+            <small>Задаст один-два важных вопроса до начала</small>
           </span>
         </label>
         <label className={ideas ? "go-check-card go-check-card-on" : "go-check-card"}>
@@ -268,11 +271,12 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
           />
           <span>
             <strong>Идеи</strong>
-            <small>Варианты A/B/C и сохранение в IDEAS.md</small>
+            <small>Предложит варианты и запишет их в список дел</small>
           </span>
         </label>
       </div>
 
+      {plan === undefined ? null : <button type="button" className="go-mini-panel-btn" onClick={openRightPanel}>План: сделано {howFar(plan)}</button>}
       {connection === "several-projects" && passport.data !== null ? <SeveralProjects names={passport.data.projectsInside} />
         : folder === null ? null : <p className="go-muted go-mini-folder">Папка: <code className="go-mono">{folder}</code></p>}
       <div className="go-mini-actions-row">

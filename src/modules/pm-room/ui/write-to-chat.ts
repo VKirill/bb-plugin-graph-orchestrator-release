@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { BbNavigate, PluginComposerApi } from "@get-bb/plugin-sdk/app";
-import { inFolder } from "./project-setup-prompts";
+import { inFolder } from "@/src/shared/sections";
 import { type ActionResult, describeFailure } from "./target-data";
 
 /** The field needs a moment to take over the new text before it can be sent. */

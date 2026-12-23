@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import {
   baseBranchProblem, branchPrefixProblem, composerBelongsTo, NewThreadRightSidebarPanel, targetOfScreen, ThreadRightSidebarPanel,
 } from "@/src/modules/pm-room/ui";
-import { announce, bb, callsOf, composerOf, later, passport, pipeline, resetBb, slot, stageThread } from "./fixtures/app-sdk";
+import { withChanges } from "@/src/modules/pm-room";
+import { announce, bb, callsOf, composerOf, later, passport, pipeline, resetBb, slot, stageThread, unfold } from "./fixtures/app-sdk";
 
 vi.mock("@get-bb/plugin-sdk/app", async () => (await import("./fixtures/app-sdk")).appSdk);
 
@@ -20,7 +21,7 @@ beforeEach(() => {
   resetBb();
   bb.projectOfThread = { A: "P", B: "Q" };
   bb.answers["settingsGet"] = SETTINGS;
-  bb.answers["settingsUpdate"] = (changes: object) => ({ ...SETTINGS, ...changes });
+  bb.answers["settingsUpdate"] = (changes: object) => withChanges(SETTINGS as never, changes);
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
 });
 afterEach(cleanup);
@@ -29,6 +30,7 @@ describe("the panel of chat A while the caret is in chat B", () => {
   it("asks about A only and does not write into B", async () => {
     bb.activeComposer = composerOf("B", "Q");
     render(sidebar("A"));
+    openTab("Проект");
     expect((await button("Проверить настройку")).disabled).toBe(true);
     expect(callsOf("pmGetProjectPassport")).toEqual([{ projectId: "P", threadId: "A" }]);
   });
@@ -37,6 +39,7 @@ describe("the panel of chat A while the caret is in chat B", () => {
     bb.activeComposer = composerOf("B", "Q");
     bb.composer = composerOf("A", "P");
     render(sidebar("A"));
+    openTab("Проект");
     fireEvent.click(await button("Проверить настройку"));
     await screen.findByText("Запрос отправлен в чат.");
     expect(bb.composer.submit).toHaveBeenCalledOnce();
@@ -47,6 +50,7 @@ describe("the panel of chat A while the caret is in chat B", () => {
   it("does not take the field of a chat for the one of a new chat", async () => {
     bb.activeComposer = composerOf("B", "Q");
     render(slot(NewThreadRightSidebarPanel, { projectId: "P" }));
+    openTab("Проект");
     expect((await button("Проверить настройку")).disabled).toBe(true);
     expect(callsOf("pmGetProjectPassport")).toEqual([{ projectId: "P" }]);
   });
@@ -55,6 +59,7 @@ describe("the panel of chat A while the caret is in chat B", () => {
 it("a project that cannot be read says why", async () => {
   bb.answers["pmGetProjectPassport"] = passport("P", { connected: false, workspaceRoot: null, hostId: null, problem: "The folder /work/P does not exist." });
   render(sidebar("A"));
+  openTab("Проект");
   await screen.findByText(/Папку проекта не удалось прочитать.*\/work\/P does not exist/);
 });
 
@@ -73,6 +78,7 @@ describe("a request to the chat", () => {
     const taken = later<undefined>();
     bb.composer = composerOf("A", "P", { submit: vi.fn(() => taken.promise) });
     render(sidebar("A"));
+    openTab("Проект");
     fireEvent.click(await button("Проверить настройку"));
     await waitFor(() => expect(bb.composer!.submit).toHaveBeenCalled());
     expect(screen.queryByText(/отправлен/)).toBeNull();
@@ -83,6 +89,7 @@ describe("a request to the chat", () => {
   it("does not send a text the owner had begun", async () => {
     bb.composer = composerOf("A", "P", { isEmpty: false });
     render(sidebar("A"));
+    openTab("Проект");
     fireEvent.click(await button("Проверить настройку"));
     await screen.findByText(/уже был ваш текст/);
     expect(bb.composer.submit).not.toHaveBeenCalled();
@@ -95,8 +102,9 @@ describe("a plan item", () => {
     bb.answers["pmGetProjectPassport"] = ({ projectId }: { projectId: string }) => (projectId === "Q" ? ofQ.promise : passport(projectId));
     bb.answers["pmSaveIdeaOrMilestone"] = { kind: "idea", relPath: "IDEAS.md" };
     const view = render(sidebar("A"));
-    openTab("План");
-    await screen.findByText(/План пока пуст/);
+    openTab("Проект");
+    await screen.findByText(/Список пока пуст/);
+    fireEvent.click(await button("+ добавить"));
     view.rerender(sidebar("B"));
     expect(screen.getByLabelText<HTMLInputElement>("Название").disabled).toBe(true);
     expect((await button("Сохранить идею")).disabled).toBe(true);
@@ -113,30 +121,27 @@ describe("the work of a project", () => {
     const waiting = pipeline({ runId: "old", title: "Old and waiting" });
     const running = Array.from({ length: 20 }, (_, index) => pipeline({ runId: "r" + String(index), title: "Newer " + String(index), status: "running" }));
     const all = [...running, waiting];
-    bb.answers["handoffListPipelines"] = ({ status, limit }: { status?: string; limit: number }) => all.filter((run) => status === undefined || run.status === status).slice(0, limit);
+    bb.answers["handoffListPipelines"] = ({ status, limit }: { status?: string; limit: number }) => all.filter((run) => run.status === status).slice(0, limit);
     bb.answers["handoffGetStatus"] = ({ runId }: { runId: string }) => ({ pipeline: all.find((run) => run.runId === runId), stageThreads: [] });
     render(sidebar("A"));
-    openTab("В работе");
-    await screen.findByText("Old and waiting");
-    expect(screen.queryByText("Newer 19")).toBeNull();
-    fireEvent.click(await button("Показать ещё 13"));
-    expect(await screen.findByText("Newer 19")).toBeTruthy();
+    const asked = await screen.findByRole("region", { name: "Нужно от вас" });
+    expect(asked.textContent).toContain("Old and waiting");
+    expect(asked.textContent).toContain("Blue or green?");
+    expect(screen.getByRole("region", { name: "В других чатах проекта" }).textContent).toContain("Newer 19");
   });
 
   it("keeps a run that stopped days ago folded away until it is asked for", async () => {
     vi.setSystemTime(4 * 24 * 60 * 60_000);
     const old = pipeline({ runId: "old", title: "Old and waiting" });
     bb.answers["handoffListPipelines"] = ({ status }: { status?: string }) => (status === old.status ? [old] : []);
-    bb.answers["handoffGetStatus"] = { pipeline: old, stageThreads: [] };
     render(sidebar("A"));
-    openTab("В работе");
-    const folded = await screen.findByText("Давно без движения: 1");
-    expect(screen.getByText("Сейчас нет активной работы.")).toBeTruthy();
+    await screen.findByText("Давно без движения");
+    expect(screen.queryByText("Нужно от вас")).toBeNull();
     expect(screen.queryByText("Old and waiting")).toBeNull();
-    const details = folded.closest("details")!;
-    details.open = true;
-    fireEvent(details, new Event("toggle"));
-    expect(await screen.findByText("Old and waiting")).toBeTruthy();
+    unfold("Давно без движения");
+    fireEvent.click(await button(/Old and waiting/));
+    // There it can be closed or taken up again.
+    expect(bb.navigate.toPluginPanel).toHaveBeenCalledWith("graph-orchestrator", { subPath: "runs/old" });
   });
 
   it("offers to accept a text or to work on it, and keeps a refusal", async () => {
@@ -145,7 +150,7 @@ describe("the work of a project", () => {
     bb.answers["handoffGetStatus"] = { pipeline: run, stageThreads: [stageThread("content_voice_review", "editor", { verdict: "fail", blockers: ["dull opening"] })] };
     bb.answers["handoffPauseOrResume"] = { ok: false, reasonCode: "advance_not_available", pipeline: null };
     render(sidebar("A"));
-    openTab("В работе");
+    openTab("Сейчас");
     expect(await button("Принять текст как есть")).toBeTruthy();
     fireEvent.click(await button("Доработать текст"));
     await screen.findByText(/Отсюда так продолжить нельзя/);
@@ -164,13 +169,12 @@ describe("the buttons of a run that has moved on", () => {
     bb.answers["handoffListPipelines"] = ({ status }: { status: string }) => (status === run.status ? [run] : []);
     bb.answers["handoffGetStatus"] = () => ({ pipeline: run, stageThreads: [] });
     render(sidebar("A"));
-    openTab("В работе");
+    openTab("Сейчас");
     await button("Принять эту часть и идти дальше");
     run = checks;
     bb.answers["handoffGetStatus"] = () => { if (how === "fails") throw new Error("offline"); return new Promise(() => undefined); };
     await announce({ type: "handoff.pipeline.updated", runId: run.runId });
-    await screen.findByText(/Проверка сборки/);
-    expect(screen.getByText("Install a browser")).toBeTruthy();
+    await screen.findByText("Install a browser");
     expect(screen.queryByRole("button", { name: /Принять|Доработать|без этих проверок/ })).toBeNull();
     bb.answers["handoffGetStatus"] = { pipeline: checks, stageThreads: [stageThread("stage0_verify", "host", { role: "host", blockers: ["[environment] no browser"] })] };
     bb.answers["handoffPauseOrResume"] = { ok: false, reasonCode: "run_moved_on", pipeline: null };
@@ -188,7 +192,7 @@ it("a card that missed its event reads its stages again once the list knows more
   bb.answers["handoffGetStatus"] = () => ({ pipeline: run, stageThreads: [] });
   bb.answers["handoffPauseOrResume"] = () => ({ ok: false, reasonCode: "run_moved_on", pipeline: run });
   render(sidebar("A"));
-  openTab("В работе");
+  openTab("Сейчас");
   const old = await button("Принять эту часть и идти дальше");
   // No event reaches this device. The answer to the press is the first news.
   run = pipeline({ stage: "plan_critic", ownerNeed: "Another question", updatedAt: 9 });
@@ -203,7 +207,7 @@ describe("the models and branches", () => {
     const queue = [first, second];
     bb.answers["settingsGet"] = () => queue.shift()!.promise;
     render(sidebar("A"));
-    openTab("Модели");
+    openTab("Настройки");
     await announce({ type: "settings.updated" });
     await second.resolve(SETTINGS);
     await first.resolve(SETTINGS);
@@ -213,19 +217,26 @@ describe("the models and branches", () => {
   it("keep the old model until another one is chosen", async () => {
     bb.providers = [{ id: "p1" }];
     render(sidebar("A"));
-    openTab("Модели");
-    fireEvent.click(await button("Выбрать из доступных"));
-    fireEvent.click(await button("Отмена"));
+    openTab("Настройки");
+    await screen.findByText("Модели");
+    unfold("Все роли по отдельности: 17");
+    // Its provider is gone from BB, so its name is all there is to show.
+    const role = screen.getByText("Пишет код программы").closest("details")!;
+    expect(role.querySelector("summary")!.textContent).toContain("M Old");
+    role.open = true;
+    fireEvent(role, new Event("toggle"));
+    fireEvent.click(await within(role).findByRole("button", { name: "Выбор модели p1", hidden: true }));
     expect(callsOf("settingsUpdate")).toEqual([]);
-    fireEvent.click(await button("Выбрать из доступных"));
-    fireEvent.click(await button("Выбор модели p1"));
+    fireEvent.click(await within(role).findByRole("button", { name: "Выбрать M New", hidden: true }));
     await waitFor(() => expect(callsOf("settingsUpdate")).toHaveLength(1));
     expect(callsOf("settingsUpdate")[0]).toEqual({ roleModels: { "code-worker": { providerId: "p1", model: "m-new", reasoningLevel: "high" } } });
   });
 
   it("save a branch name when it is finished and valid", async () => {
     render(sidebar("A"));
-    openTab("Модели");
+    openTab("Настройки");
+    await screen.findByText("Дополнительно");
+    unfold("Дополнительно");
     const field = await screen.findByLabelText("Основная ветка");
     for (const value of ["r", "release", "release 2"]) fireEvent.change(field, { target: { value } });
     fireEvent.keyDown(field, { key: "Enter" });
@@ -248,7 +259,8 @@ it("names git refuses are caught before they are saved", () => {
 it("a new scenario never replaces one that is there, not even a switched-off one", async () => {
   bb.answers["playbookList"] = ({ status }: { status?: string }) => (status === "active" ? [] : [{ slug: "backend-feature", title: "Функция сервера" }]);
   render(sidebar("A"));
-  openTab("План");
+  openTab("Настройки");
+  unfold("Сценарии-плейбуки");
   fireEvent.click(await button("+ Добавить сценарий"));
   fireEvent.change(screen.getByLabelText("Код латиницей"), { target: { value: "Backend Feature" } });
   fireEvent.change(screen.getByLabelText("Название сценария"), { target: { value: "Mine" } });

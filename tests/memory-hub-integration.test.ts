@@ -79,6 +79,12 @@ const memoryIntegrationHostWorker = experimental_defineHostEntry({
     writeWikiPage: memoryHostHandlers.writeWikiPage,
     writeEvolveBlockSkill: memoryHostHandlers.writeEvolveBlockSkill,
     computeIdentityManifestSha: memoryHostHandlers.computeIdentityManifestSha,
+    async locateSections() {
+      return notImplemented();
+    },
+    async findConnected() {
+      return notImplemented();
+    },
     async inspectRepoGrounding() {
       return notImplemented();
     },

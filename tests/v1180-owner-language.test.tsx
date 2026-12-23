@@ -2,12 +2,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { loadPluginApp } from "@get-bb/plugin-sdk/testing/app";
+import { PART_NOTES } from "@/src/modules/big-plan";
+import { GraphPlanDirectiveCard } from "@/src/modules/big-plan/ui";
 import { HandoffPipelinePanel } from "@/src/modules/execution-pool/ui";
 import {
   GraphOrchDirectiveCard, MainPage, OrchestratorSettingsSection, PmAbcInteractionForm, PmComposerControls, PmWorldModelTab, ThreadRightSidebarPanel,
 } from "@/src/modules/pm-room/ui";
 import { note, overview } from "./fixtures/memory";
-import { bb, brief, composerOf, passport, pipeline, resetBb, slot, stageThread } from "./fixtures/app-sdk";
+import { bb, bigPlan, brief, composerOf, inPlan, passport, pipeline, planPart, resetBb, slot, stageThread } from "./fixtures/app-sdk";
 
 vi.mock("@get-bb/plugin-sdk/app", async (original) => ({ ...await original<object>(), ...(await import("./fixtures/app-sdk")).appSdk }));
 
@@ -38,9 +40,17 @@ function namelessControls(root: Element): string[] {
 
 const SETTINGS = {
   roleModels: { "code-worker": { providerId: "p1", model: "m", reasoningLevel: "high" } }, maxParallelWorkers: 2, defaultQualityLoopMode: "blockers-only",
-  envCatalogStatus: {}, slopFreeZones: [], envCatalogBindings: ["KEY"], maxFixRoundsBlockers: 1, maxFixRoundsZeroBug: 1, allowGreenAutoAdvance: true,
+  envCatalogStatus: {}, slopFreeZones: [], envCatalogBindings: ["KEY"], allowGreenAutoAdvance: true,
   nightlyDistillerEnabled: true, nightReviewerModel: "m", shadowDecisionsEnabled: false, repowiseUrl: "u", gitnexusUrl: "u",
 };
+
+/** A part in every state, and everything a plan may ask of the owner. */
+const PLAN = bigPlan({ parts: [
+  planPart("P1", { status: "done" }), planPart("P2", { status: "working", runId: "shop-p2-1" }), planPart("P3", { status: "stuck", waitsFor: "agent" }), planPart("P4"),
+  planPart("P5", { kind: "outside", status: "working", waitsFor: "agent" }), planPart("P6", { kind: "owner", task: "Оплатите домен.", status: "working", waitsFor: "owner" }),
+  planPart("P7", { status: "stuck", waitsFor: "owner", note: "Its run failed twice." }), planPart("P8", { status: "stuck", waitsFor: "owner", note: "Какая валюта?" }),
+  planPart("whole", { status: "stuck", waitsFor: "owner", runId: "shop-whole-1", note: PART_NOTES.needs_yes }),
+] });
 
 beforeEach(() => {
   resetBb();
@@ -48,10 +58,11 @@ beforeEach(() => {
   bb.projectOfThread = { A: "P" };
   bb.composer = composerOf("A", "P");
   Object.assign(bb.answers, {
+    bigPlanGet: PLAN, bigPlanList: [PLAN],
     settingsGet: SETTINGS, status: { runtimeMode: "stock", pluginVersion: "1", vkCapabilities: {} }, pmListDiscoveryBriefs: [brief()],
     pmGetComposerPrefs: { participationMode: "pm-and-graph" },
     handoffListPipelines: ({ status }: { status: string }) => (status === "awaiting_human" ? [pipeline()] : []),
-    handoffGetStatus: { pipeline: pipeline({ setAside: [] }), stageThreads: [stageThread("review_fanout", "code-critic"), stageThread("merge_judge", "code-critic")] },
+    handoffGetStatus: ({ runId }: { runId: string }) => (runId === "shop-whole-1" ? { pipeline: pipeline({ runId, ...inPlan("shop", "whole") }), stageThreads: [] } : { pipeline: pipeline({ setAside: [] }), stageThreads: [stageThread("review_fanout", "code-critic"), stageThread("merge_judge", "code-critic")] }),
     pmGetProjectPassport: passport("P"), memoryListWiki: [note()], distillerGetOverview: overview(),
     nightReviewerListLessons: { lessons: [], variants: [], latestNight: null },
     pmGetWorldModel: { initialized: true, syncedAt: 0, productMapMarkdown: "", architectureMarkdown: "", inFlightMarkdown: "", featureIds: [], noGos: [], slopFreeZonePatterns: [], adrSummaries: [] },
@@ -60,10 +71,22 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+/** Some lines build what is inside them only when they are opened, and there may be more of them inside. */
+async function openEveryFold(): Promise<void> {
+  for (let closed = document.querySelectorAll<HTMLDetailsElement>("details:not([open])"); closed.length > 0; closed = document.querySelectorAll("details:not([open])")) {
+    for (const details of Array.from(closed)) {
+      details.open = true;
+      fireEvent(details, new Event("toggle"));
+    }
+    await act(async () => undefined);
+  }
+}
+
 const interaction = { interaction: { id: "i", threadId: "A", title: "Выбор", payload: { brief: brief() }, createdAt: 1, expiresAt: null }, submit: vi.fn(), cancel: vi.fn() };
 const SCREENS: [string, () => void | Promise<void>][] = [
   ["chat card", () => { render(slot(GraphOrchDirectiveCard, { attributes: { run: "run" }, message: { id: "m" } })); }],
   ["chat card without a run", () => { render(slot(GraphOrchDirectiveCard, { attributes: { run: "" }, message: { id: "m" } })); }],
+  ["plan card", () => { render(slot(GraphPlanDirectiveCard, { attributes: { id: "shop" }, message: { id: "m", threadId: "B" } })); }],
   ["full panel", () => { render(<HandoffPipelinePanel runId="run" />); }],
   ["variants", () => { render(slot(PmAbcInteractionForm, interaction)); }],
   ["settings", () => { render(<OrchestratorSettingsSection />); }],
@@ -74,12 +97,13 @@ const SCREENS: [string, () => void | Promise<void>][] = [
   ["main page without runs", () => { bb.answers["handoffListPipelines"] = []; render(slot(MainPage, { subPath: "" })); }],
   ["memory without a project", () => { bb.page = { projectId: null, threadId: null }; render(slot(MainPage, { subPath: "memory" })); }],
   ["message field", () => { render(<PmComposerControls />); fireEvent.click(document.querySelector(".go-composer-trigger")!); }],
-  ...["Проект", "В работе", "Модели", "План"].map((name): [string, () => Promise<void>] => ["side panel, " + name, async () => {
+  ...["Сейчас", "Проект", "Настройки"].map((name): [string, () => Promise<void>] => ["side panel, " + name, async () => {
     render(slot(ThreadRightSidebarPanel, { threadId: "A" }));
     fireEvent.click(screen.getByRole("tab", { name }));
     await act(async () => undefined);
-    const add = screen.queryByRole("button", { name: "+ Добавить сценарий" });
-    if (add !== null) fireEvent.click(add);
+    for (const more of screen.queryAllByRole("button", { name: "+ добавить" })) fireEvent.click(more);
+    await openEveryFold();
+    for (const more of screen.queryAllByRole("button", { name: "+ Добавить сценарий" })) fireEvent.click(more);
   }]),
 ];
 
@@ -95,7 +119,8 @@ describe("what the owner reads", () => {
 
   it("is Russian in the menus of BB too", async () => {
     const { default: app } = await import("@/app");
-    const { navPanels, settingsSections } = await loadPluginApp(app);
+    const { navPanels, settingsSections, messageDirectives } = await loadPluginApp(app);
+    expect(messageDirectives.map(({ id }) => id)).toEqual(["graph-orch", "graph-plan"]);
     const titles = [...navPanels.map(({ title }) => title ?? ""), ...settingsSections.flatMap(({ title, description }) => [title ?? "", description ?? ""])];
     expect(titles.length).toBeGreaterThan(2);
     expect(titles.filter((title) => !/[а-я]/i.test(title))).toEqual([]);

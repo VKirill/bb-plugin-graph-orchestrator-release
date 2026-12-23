@@ -17,9 +17,11 @@ import {
   settingsUpdateInputSchema,
   type SettingsUpdateInput,
 } from "@/src/contracts/pm-schemas";
+import type { SectionOrProject } from "@/src/contracts/section-schemas";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
-import { DEFAULT_SLOP_FREE_ZONES, withChanges } from "@/src/modules/pm-room";
+import { carefulPathsFromTop, DEFAULT_SLOP_FREE_ZONES, type LanguageSettings, MODEL_ROLES, withChanges } from "@/src/modules/pm-room";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
+import { keyOfSection, topAbove } from "@/src/shared/sections";
 import type { SettingsKvRepo } from "../repositories/settings-kv-repo";
 
 export const DEFAULT_COMPOSER_PREFS: ComposerPrefs = {
@@ -46,25 +48,7 @@ export const DEFAULT_GIT_DELIVERY_SETTINGS: GitDeliverySettings = {
 };
 
 export const DEFAULT_ORCHESTRATOR_SETTINGS: OrchestratorSettings = {
-  roleModels: {
-    "pm-readonly": null,
-    "research-arch": null,
-    "research-patterns": null,
-    "research-deps": null,
-    "spec-architect": null,
-    "plan-critic": null,
-    "code-worker": null,
-    "frontend-worker": null,
-    "content-writer": null,
-    "content-editor": null,
-    "marketing-strategist": null,
-    fixer: null,
-    "fixer-strong": null,
-    "spec-critic": null,
-    "code-critic": null,
-    "security-critic": null,
-    "visual-critic": null,
-  },
+  roleModels: Object.fromEntries(MODEL_ROLES.map((role) => [role, null])),
   autoEscalateFailures: 2,
   coderFixAttempts: 1,
   fixerEscalationAttempts: 1,
@@ -72,9 +56,8 @@ export const DEFAULT_ORCHESTRATOR_SETTINGS: OrchestratorSettings = {
   parallelResearchEnabled: true,
   docsLanguage: "en",
   chatLanguage: "ru",
+  technicalTerms: "translate",
   defaultQualityLoopMode: "blockers-only",
-  maxFixRoundsBlockers: 2,
-  maxFixRoundsZeroBug: 5,
   maxParallelWorkers: 3,
   allowGreenAutoAdvance: true,
   slopFreeZones: [...DEFAULT_SLOP_FREE_ZONES],
@@ -102,12 +85,23 @@ export interface ResolveComposerPrefsRequest {
   allowDefault: boolean;
 }
 
+/** `isOfWholeProject`: made for the whole project of BB before v1.22.0, because this section has none of its own yet. */
+export type SettingsOfSection = ProjectSettings & Pick<ProjectSettingsOutput, "isOfWholeProject">;
+
 export interface SettingsService {
-  /** The common settings, or with a project what holds there. */
-  getSettings(projectId?: string): Promise<OrchestratorSettings>;
-  getProjectSettings(projectId: string): Promise<ProjectSettings>;
+  /** What holds for the owner, whatever the project. Nothing that belongs to a run may be read from here. */
+  getCommonSettings(): Promise<OrchestratorSettings>;
+  /** What holds in a section: the common settings with its own on top, and the costly places marked at the top of its repository. */
+  getSettings(section: SectionOrProject): Promise<OrchestratorSettings>;
+  getProjectSettings(section: SectionOrProject): Promise<SettingsOfSection>;
+  /** The only way to change what a section has of its own. What it does not name stays. */
   updateProjectSettings(update: ProjectSettingsUpdateInput): Promise<ProjectSettingsOutput>;
-  getCachedSettings(): OrchestratorSettings;
+  /**
+   * How the agent of a chat talks. BB asks for it without waiting and a session keeps the answer, so it comes from memory.
+   * Whether a folder is a working copy of a section or a link to one only its machine can say: `isCertain` is false when
+   * that could change the answer.
+   */
+  languagesOfChat(chat: { projectId: string | null; hostId: string | null; folder: string | null }): { languages: LanguageSettings; isCertain: boolean };
   getSettingsWithEnvStatus(signal?: AbortSignal): Promise<SettingsGetOutput>;
   /** Takes only what is to change. */
   updateSettings(changes: SettingsUpdateInput): Promise<OrchestratorSettings>;
@@ -203,6 +197,18 @@ export function parseResilientComposerPrefs(raw: unknown): ComposerPrefs {
   return canonicalComposerPrefs(output as ComposerPrefs);
 }
 
+/** Field by field: one that a newer version stored must not cost the section all the others. */
+function parseOwnSettings(value: unknown): ProjectSettings {
+  const raw = asFieldObject(value);
+  const stored = asFieldObject(raw["changes"]);
+  const changes = Object.fromEntries(Object.entries(projectSettingsChangesSchema.shape).flatMap(([field, schema]) => {
+    const parsed = schema.safeParse(stored[field]);
+    return parsed.success && parsed.data !== undefined ? [[field, parsed.data]] : [];
+  })) as ProjectSettingsChanges;
+  const marked = Array.isArray(raw["carefulPaths"]) ? raw["carefulPaths"] : [];
+  return { isOwn: raw["isOwn"] === true, changes, carefulPaths: marked.filter((path): path is string => typeof path === "string" && path !== "") };
+}
+
 function sameJsonValue(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
@@ -215,6 +221,11 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
   const threadPrefs = new Map<string, ComposerPrefs | null>();
   let cachedDefaultPrefs: ComposerPrefs = defaultComposerPrefs();
   let cachedSettings: OrchestratorSettings = defaultOrchestratorSettings();
+  /** By `keyOfSection`. */
+  const ownSettings = new Map<string, ProjectSettings>();
+  /** By the id of the project of BB, as they were made before v1.22.0. */
+  const projectSettings = new Map<string, ProjectSettings>();
+  let areOwnSettingsRead = false;
 
   // Warm default composer prefs and settings from KV asynchronously so fresh threads use saved global defaults.
   void settingsKvRepo.readRawComposerPrefs(null).then(({ value }) => {
@@ -228,29 +239,38 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
     }
   }).catch(() => undefined);
 
-  async function getSettings(projectId?: string): Promise<OrchestratorSettings> {
-    const common = parseResilientOrchestratorSettings(await settingsKvRepo.readRawSettings());
-    cachedSettings = common;
-    if (projectId === undefined) return common;
-    const { isOwn, changes } = await getProjectSettings(projectId);
-    return isOwn ? withChanges(common, changes) : common;
+  void Promise.all([settingsKvRepo.readAllSectionSettings(), settingsKvRepo.readAllProjectSettings()]).then(([ofSections, ofProjects]) => {
+    // Whatever was saved in the meantime is newer.
+    for (const [key, raw] of ofSections) if (!ownSettings.has(key)) ownSettings.set(key, parseOwnSettings(raw));
+    for (const [projectId, raw] of ofProjects) projectSettings.set(projectId, parseOwnSettings(raw));
+    areOwnSettingsRead = true;
+  }).catch(() => undefined);
+
+  async function getCommonSettings(): Promise<OrchestratorSettings> {
+    cachedSettings = parseResilientOrchestratorSettings(await settingsKvRepo.readRawSettings());
+    return cachedSettings;
   }
 
-  async function getProjectSettings(projectId: string): Promise<ProjectSettings> {
-    const raw = asFieldObject(await settingsKvRepo.readRawProjectSettings(projectId));
-    const stored = asFieldObject(raw["changes"]);
-    // Field by field: one that a newer version stored must not cost the project all the others.
-    const changes = Object.fromEntries(Object.entries(projectSettingsChangesSchema.shape).flatMap(([field, schema]) => {
-      const parsed = schema.safeParse(stored[field]);
-      return parsed.success && parsed.data !== undefined ? [[field, parsed.data]] : [];
-    })) as ProjectSettingsChanges;
-    return { isOwn: raw["isOwn"] === true, changes };
+  async function getSettings(section: SectionOrProject): Promise<OrchestratorSettings> {
+    const common = await getCommonSettings();
+    const { isOwn, changes, carefulPaths } = await getProjectSettings(section);
+    const settings = isOwn ? withChanges(common, changes) : common;
+    const above = topAbove(section);
+    const fromTop = above === null ? [] : carefulPathsFromTop(above.way, common.slopFreeZones, await getProjectSettings(above.top));
+    return { ...settings, slopFreeZones: [...new Set([...settings.slopFreeZones, ...carefulPaths, ...fromTop])] };
+  }
+
+  async function getProjectSettings(section: SectionOrProject): Promise<SettingsOfSection> {
+    const ofSection = section.folder === null ? null : await settingsKvRepo.readRawSectionSettings(section) ?? null;
+    const ofProject = ofSection === null ? await settingsKvRepo.readRawProjectSettings(section.projectId) ?? null : null;
+    return { ...parseOwnSettings(ofSection ?? ofProject), isOfWholeProject: ofProject !== null };
   }
 
   function updateProjectSettings(update: ProjectSettingsUpdateInput): Promise<ProjectSettingsOutput> {
     return oneAfterAnother(async () => {
-      const { projectId, isOwn, changes, reset } = projectSettingsUpdateInputSchema.parse(update);
-      const current = await getProjectSettings(projectId);
+      const { section, isOwn, changes, carefulPaths, reset } = projectSettingsUpdateInputSchema.parse(update);
+      // The first change takes over what held here until now, also when that was made for the whole project of BB.
+      const current = await getProjectSettings(section);
       const before = reset === true ? {} : current.changes;
       const next = projectSettingsSchema.parse({
         isOwn: isOwn ?? current.isOwn,
@@ -260,19 +280,36 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
           ...(changes?.roleModels === undefined ? {} : { roleModels: { ...before.roleModels, ...changes.roleModels } }),
           ...(changes?.gitDelivery === undefined ? {} : { gitDelivery: { ...before.gitDelivery, ...changes.gitDelivery } }),
         },
+        carefulPaths: [...new Set([...(reset === true ? [] : current.carefulPaths), ...(carefulPaths ?? [])])],
       });
-      await settingsKvRepo.writeProjectSettings(projectId, next);
-      coreBridgeService.publishRealtime?.("graph-orchestrator", { type: "settings.updated", projectId, changedFields: Object.keys(changes ?? {}) });
-      return { ...next, settings: await getSettings(projectId) };
+      await settingsKvRepo.writeSectionSettings(section, next);
+      ownSettings.set(keyOfSection(section), next);
+      coreBridgeService.publishRealtime?.("graph-orchestrator", {
+        type: "settings.updated", projectId: section.projectId, changedFields: [...Object.keys(changes ?? {}), ...(carefulPaths === undefined ? [] : ["carefulPaths"])],
+      });
+      return { ...next, settings: await getSettings(section), section, isOfWholeProject: false };
     });
   }
 
-  function getCachedSettings(): OrchestratorSettings {
-    return cachedSettings;
+  const inForce = (own: ProjectSettings | undefined): OrchestratorSettings => own?.isOwn === true ? withChanges(cachedSettings, own.changes) : cachedSettings;
+
+  function languagesOfChat({ projectId, hostId, folder }: { projectId: string | null; hostId: string | null; folder: string | null }): { languages: LanguageSettings; isCertain: boolean } {
+    const ofProject = projectId === null ? undefined : projectSettings.get(projectId);
+    if (folder === null) return { languages: inForce(ofProject), isCertain: areOwnSettingsRead };
+    const ofSection = hostId === null ? undefined : ownSettings.get(keyOfSection({ hostId, folder }));
+    const languages = inForce(ofSection ?? ofProject);
+    const isOther = (own: ProjectSettings): boolean => {
+      const { chatLanguage, docsLanguage, technicalTerms } = inForce(own);
+      return chatLanguage !== languages.chatLanguage || docsLanguage !== languages.docsLanguage || technicalTerms !== languages.technicalTerms;
+    };
+    return {
+      languages,
+      isCertain: areOwnSettingsRead && (ofSection !== undefined || ![...ownSettings].some(([key, own]) => (hostId === null || key.startsWith(hostId + ":")) && isOther(own))),
+    };
   }
 
   async function getSettingsWithEnvStatus(signal?: AbortSignal): Promise<SettingsGetOutput> {
-    const settings = await getSettings();
+    const settings = await getCommonSettings();
     const envCatalogStatus = await coreBridgeService.probeEnvCatalogKeys({
       keyNames: settings.envCatalogBindings,
       signal,
@@ -296,7 +333,7 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
   }
 
   async function applyChanges(changes: SettingsUpdateInput): Promise<OrchestratorSettings> {
-    const current = await getSettings();
+    const current = await getCommonSettings();
     const validated = orchestratorSettingsSchema.parse(withChanges(current, settingsUpdateInputSchema.parse(changes)));
     const changedFields = ORCHESTRATOR_SETTINGS_FIELDS.filter(
       (field) => !sameJsonValue(current[field], validated[field]),
@@ -358,10 +395,11 @@ export function createSettingsService(options: SettingsServiceOptions): Settings
   }
 
   return {
+    getCommonSettings,
     getSettings,
     getProjectSettings,
     updateProjectSettings,
-    getCachedSettings,
+    languagesOfChat,
     getSettingsWithEnvStatus,
     updateSettings,
     getComposerPrefs,

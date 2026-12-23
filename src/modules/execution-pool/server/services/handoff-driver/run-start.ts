@@ -5,6 +5,7 @@ import {
   handoffStartPipelineInputSchema,
   type HandoffStartPipelineOutput,
 } from "@/src/contracts/handoff-schemas";
+import { MOST_FOLDERS_AT_ONCE, type SectionOrProject } from "@/src/contracts/section-schemas";
 import {
   buildHandoffPreviewDirective,
   buildRoutePlan,
@@ -12,6 +13,7 @@ import {
   DEFAULT_RESEARCH_RAY,
   evaluateAutonomyTrackRecord,
   evaluateHandoffAutoTriage,
+  unclearCostlyFile,
   explainRoutePlan,
   initialHandoffStageForRoute,
   pathsCardsRelyOn,
@@ -21,6 +23,9 @@ import {
   WHOLE_REQUEST,
 } from "@/src/modules/execution-pool";
 import { redactForProject } from "@/src/shared/redaction";
+import { sectionFrom } from "@/src/shared/sections";
+import { notesFolderOf, sectionOfRun } from "../../../models/project-notes";
+import type { PlaceInPlan } from "../run-workspace-service";
 import type { DriverParts } from "./parts";
 import {
   DEFAULT_AUTO_ESCALATE_FAILURES,
@@ -33,7 +38,7 @@ import {
 
 /** What the other parts and the service use of this one. */
 export interface RunStartPart {
-  startPipeline: (input: HandoffStartPipelineCallInput) => Promise<HandoffStartPipelineOutput>;
+  startPipeline: (input: HandoffStartPipelineCallInput, ofPlan?: PlaceInPlan) => Promise<HandoffStartPipelineOutput>;
 }
 
 interface PlaceOfRun {
@@ -45,7 +50,7 @@ interface PlaceOfRun {
 export function createRunStart(run: DriverParts): RunStartPart {
   const { startingRunIds, handoffRepo, logger, coreBridgeService, deps } = run;
 
-  async function startPipeline(input: HandoffStartPipelineCallInput): Promise<HandoffStartPipelineOutput> {
+  async function startPipeline(input: HandoffStartPipelineCallInput, ofPlan?: PlaceInPlan): Promise<HandoffStartPipelineOutput> {
     const parsed = handoffStartPipelineInputSchema.parse(input);
     // Creating the working copy takes seconds; a repeated call must not build the same copy twice.
     if (startingRunIds.has(parsed.runId)) {
@@ -58,7 +63,7 @@ export function createRunStart(run: DriverParts): RunStartPart {
     }
     startingRunIds.add(parsed.runId);
     try {
-      return await startParsedPipeline(parsed);
+      return await startParsedPipeline(parsed, ofPlan);
     } finally {
       startingRunIds.delete(parsed.runId);
     }
@@ -108,7 +113,23 @@ export function createRunStart(run: DriverParts): RunStartPart {
     return { environmentId: named.environmentId ?? (folder === known.workspacePath ? known.environmentId : null), workspaceRoot: folder, hostId: known.hostId };
   }
 
-  /** Trust in this project is read right after this, so work that was undone since the last run has to count by then. */
+  /** Whose settings and memory the run follows. A folder that is not there keeps its name; the preparation says so then. */
+  async function sectionOfPlace(projectId: string, { workspaceRoot, hostId }: PlaceOfRun): Promise<SectionOrProject> {
+    const asNamed = workspaceRoot === null ? null : { folder: workspaceRoot, top: null };
+    if (deps.locateSections === undefined || hostId === null || workspaceRoot === null) return sectionFrom(projectId, hostId, asNamed);
+    // Runs from before v1.22.0 are asked for in the same call: this run is the first to read what they left by section.
+    const earlier = handoffRepo.listRunsWithoutSection(projectId, hostId).map((run) => ({ run, folder: notesFolderOf(run) }));
+    const folders = [...new Set([workspaceRoot, ...earlier.flatMap(({ folder }) => folder ?? [])])].slice(0, MOST_FOLDERS_AT_ONCE);
+    const answers = await deps.locateSections(hostId, folders);
+    const sectionOf = new Map(folders.map((folder, index) => [folder, answers[index] ?? null]));
+    for (const { run, folder } of earlier) {
+      const found = folder === null ? null : sectionOf.get(folder) ?? null;
+      if (found !== null) handoffRepo.noteSection(run.pipelineId, found);
+    }
+    return sectionFrom(projectId, hostId, sectionOf.get(workspaceRoot) ?? asNamed);
+  }
+
+  /** Trust in this section is read right after this, so work that was undone since the last run has to count by then. */
   async function noteReverts(projectId: string, workspacePath: string | null, hostId: string | null): Promise<void> {
     if (deps.findRevertedRuns === undefined || workspacePath === null || hostId === null) return;
     try {
@@ -117,7 +138,7 @@ export function createRunStart(run: DriverParts): RunStartPart {
         if (undone === null) continue;
         logger.info("startPipeline", "Work of an earlier run was undone", { runId, commit: revert.commit });
         deps.autonomyLedgerRepo?.recordRunOutcome({
-          projectId: undone.projectId,
+          section: sectionOfRun(undone),
           workType: undone.workType ?? "backend",
           riskTier: riskTierOfRun(undone),
           outcome: "reverted",
@@ -128,7 +149,7 @@ export function createRunStart(run: DriverParts): RunStartPart {
     }
   }
 
-  async function startParsedPipeline(parsed: HandoffStartPipelineInput): Promise<HandoffStartPipelineOutput> {
+  async function startParsedPipeline(parsed: HandoffStartPipelineInput, ofPlan: PlaceInPlan | undefined): Promise<HandoffStartPipelineOutput> {
     const existing = handoffRepo.getPipelineByRunId(parsed.runId);
     if (existing !== null) {
       return {
@@ -148,9 +169,20 @@ export function createRunStart(run: DriverParts): RunStartPart {
     const points = pointsOfRequest(parsed.doneWhen ?? []);
     const wholeGoal = points.length === 0 ? parsed.goal
       : parsed.goal + "\n\nDone when:\n" + points.map((point, index) => String(index + 1) + ". " + point).join("\n");
-    const settings = await run.resolveSettings(parsed.projectId);
-    const qualityLoopMode = parsed.qualityLoopMode ?? settings.defaultQualityLoopMode ?? "blockers-only";
     const place = await placeOfRun(parsed);
+    let section: SectionOrProject;
+    try {
+      section = await sectionOfPlace(parsed.projectId, place);
+    } catch (error) {
+      // The settings of another folder could deliver the work in a way nobody agreed to here.
+      return {
+        ok: false, reasonCode: "machine_unavailable", pipeline: null,
+        message: "The machine with " + String(place.workspaceRoot) + " did not answer: " + normalizeError(error) +
+          ". Nothing was started; repeat the same call when the machine is online.",
+      };
+    }
+    const settings = await run.resolveSettings(section);
+    const qualityLoopMode = parsed.qualityLoopMode ?? settings.defaultQualityLoopMode ?? "blockers-only";
     const useTwoTierFixer =
       parsed.coderFixAttempts !== undefined ||
       parsed.fixerEscalationAttempts !== undefined ||
@@ -167,23 +199,33 @@ export function createRunStart(run: DriverParts): RunStartPart {
       (useTwoTierFixer
         ? Math.max(1, (resolvedCoderFixAttempts ?? 0) + (resolvedFixerEscalationAttempts ?? 0))
         : qualityLoopMode === "zero-bug-hunt"
-          ? settings.maxFixRoundsZeroBug ?? DEFAULT_MAX_FIX_ROUNDS_ZERO_BUG
-          : settings.maxFixRoundsBlockers ?? DEFAULT_MAX_FIX_ROUNDS_BLOCKERS);
-    const triage = evaluateHandoffAutoTriage({
+          ? DEFAULT_MAX_FIX_ROUNDS_ZERO_BUG
+          : DEFAULT_MAX_FIX_ROUNDS_BLOCKERS);
+    const request = {
       requestedRouteKind: parsed.routeKind,
       requestedWorkType: parsed.workType,
       title: parsed.title,
       goal: wholeGoal,
       waveTasks: givenTasks,
       fromCards,
-      slopFreeZones: settings.slopFreeZones ?? [],
+      slopFreeZones: settings.slopFreeZones,
       ...(parsed.parallelResearchEnabled !== undefined
         ? { parallelResearchEnabled: parsed.parallelResearchEnabled }
         : {}),
       ...(settings.parallelResearchEnabled !== undefined
         ? { defaultParallelResearchEnabled: settings.parallelResearchEnabled }
         : {}),
-    });
+    };
+    const unclear = unclearCostlyFile(request);
+    if (unclear !== null) {
+      return {
+        ok: false, reasonCode: "costly_place_unclear", pipeline: null,
+        message: "Nothing was started. A mistake in " + unclear + " is costly here, and a marketing run is read by nobody who looks after code. " +
+          "When it is to be changed, ask for it as routeKind fix or feature with workType frontend-design or backend, or send a card with it in files. " +
+          "When it is only read, send a card with it in readFirst, or say in the goal what it is without its path.",
+      };
+    }
+    const triage = evaluateHandoffAutoTriage(request);
     const effectiveRouteKind = triage.effectiveRouteKind;
     const effectiveWorkType = triage.effectiveWorkType;
     const resolvedParallelResearch = triage.effectiveParallelResearch;
@@ -208,7 +250,7 @@ export function createRunStart(run: DriverParts): RunStartPart {
     }
     const prepared = await deps.prepareRunWorkspace?.({
       runId: parsed.runId,
-      projectId: parsed.projectId,
+      section,
       routeKind: effectiveRouteKind,
       workType: effectiveWorkType,
       title: parsed.title,
@@ -216,8 +258,9 @@ export function createRunStart(run: DriverParts): RunStartPart {
       sourcePath: place.workspaceRoot,
       hostId: place.hostId,
       uncommittedChanges: parsed.uncommittedChanges,
-      startRef: parsed.startRef,
+      startRef: ofPlan?.branch ?? parsed.startRef,
       expectedPaths: pathsCardsRelyOn(cards),
+      ofPlan,
     });
     if (prepared?.kind === "refused") {
       return {
@@ -236,6 +279,7 @@ export function createRunStart(run: DriverParts): RunStartPart {
       environmentId: prepared?.own?.environmentId ?? place.environmentId,
       workspaceRoot: prepared?.own?.workspacePath ?? place.workspaceRoot,
       hostId: prepared?.own?.hostId ?? place.hostId,
+      section: section.folder === null ? null : { folder: section.folder, top: section.top },
       runWorkspace: prepared?.runWorkspace ?? null,
       parentThreadId: parsed.parentThreadId ?? null,
       routeKind: effectiveRouteKind,
@@ -265,7 +309,7 @@ export function createRunStart(run: DriverParts): RunStartPart {
         size: triage.routeSize ?? "normal",
         knownPaths: triage.knownPaths ?? [],
         riskTags: triage.signals.highRiskHits,
-        riskZones: settings.slopFreeZones ?? [],
+        riskZones: settings.slopFreeZones,
         researchRays: !resolvedParallelResearch
           ? []
           : parsed.parallelResearchEnabled === true ? RESEARCH_FANOUT_RAYS : [DEFAULT_RESEARCH_RAY],
@@ -277,7 +321,7 @@ export function createRunStart(run: DriverParts): RunStartPart {
           return false;
         }
         const track = deps.autonomyLedgerRepo.getTrackRecord(
-          parsed.projectId,
+          section,
           effectiveWorkType,
           triage.riskTier,
         );
@@ -292,7 +336,8 @@ export function createRunStart(run: DriverParts): RunStartPart {
           totalReverts: track.totalReverts,
         }).autoMergeEligible;
       })(),
-      allowGreenAutoAdvance: settings.allowGreenAutoAdvance ?? true,
+      // A part of a plan goes nowhere but into the branch of the plan. The yes of the owner belongs to the whole.
+      allowGreenAutoAdvance: (ofPlan !== undefined && !ofPlan.isWhole) || (settings.allowGreenAutoAdvance ?? true),
       stage: firstStage,
       waveTasks: startTasks,
     });
@@ -312,7 +357,7 @@ export function createRunStart(run: DriverParts): RunStartPart {
         ...(pipeline.routePlan === null || pipeline.routePlan === undefined
           ? []
           : [explainRoutePlan(pipeline.routeKind, pipeline.routePlan, pipeline.waveTasks.length)]),
-        ...(fromCards ? run.earlierNotesOn(pipeline.projectId, startTasks.flatMap(task => task.ownsPaths)) : []),
+        ...(fromCards ? run.earlierNotesOn(section, startTasks.flatMap(task => task.ownsPaths)) : []),
       ];
       return {
         ok: true,

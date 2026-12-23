@@ -16,6 +16,7 @@ import {
 import {
   classifyDeliveryFailure,
   evaluateDeliveryClosingProgress,
+  isDelivered,
   WORKING_COPY_FAULT_MARKER,
 } from "../../../models/delivery-recovery";
 import type { CommittedCheck } from "../git-delivery-service";
@@ -205,6 +206,14 @@ export function createDelivery(run: DriverParts): DeliveryPart {
     if (deps.deliverAndCleanup === undefined) {
       return { pipeline, receipt: null, canComplete: true };
     }
+    const stored = handoffRepo.getPipelineById(pipeline.pipelineId) ?? pipeline;
+    if (isDelivered(stored)) {
+      // The hub stopped while the copy was taken away. That is brought to its end, and nothing is delivered a second time.
+      await deps.releaseRunWorkspace?.(stored).catch((error: unknown) => {
+        logger.warn("gitDelivery", "The copy of a delivered run stays", { runId: pipeline.runId, error: normalizeError(error) });
+      });
+      return { pipeline, receipt: null, canComplete: true };
+    }
     const invokeDelivery = async (): Promise<{ receipt: GitDeliveryReceipt | null; error: string | null }> => {
       try {
         await run.takeOutSetAside(pipeline.pipelineId);
@@ -217,6 +226,8 @@ export function createDelivery(run: DriverParts): DeliveryPart {
         return {
           receipt: await deps.deliverAndCleanup!({
             pipeline, stageThreads, passport: passportOf(pipeline, stageThreads), checkCommitted: () => checkCommitted(pipeline),
+            onPullRequest: (pullRequest) => handoffRepo.savePullRequest(pipeline.pipelineId, pullRequest),
+            onDelivered: () => handoffRepo.noteDelivered(pipeline.pipelineId),
           }),
           error: null,
         };

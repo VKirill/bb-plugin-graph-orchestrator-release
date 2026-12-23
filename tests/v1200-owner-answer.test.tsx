@@ -9,14 +9,16 @@ vi.mock("@get-bb/plugin-sdk/app", async () => (await import("./fixtures/app-sdk"
 
 const field = () => screen.findByLabelText<HTMLTextAreaElement>("Ответ своими словами (необязательно)");
 const type = async (text: string) => fireEvent.change(await field(), { target: { value: text } });
-const press = async (name = "Принять и завершить") => fireEvent.click(await screen.findByRole("button", { name }));
+const press = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
+/** It ends the run and delivers, so it is asked twice. */
+const accept = async () => { await press("Принять и завершить"); await press("Да, принять"); };
 const stageThreads = [stageThread("review_fanout", "code-critic"), stageThread("merge_judge", "judge")];
 
 const card = (runId: string) => { render(slot(GraphOrchDirectiveCard, { attributes: { run: runId }, message: { id: "m" } })); };
 const panel = (runId: string) => { render(<HandoffPipelinePanel runId={runId} />); };
 const sidebar = () => {
   render(slot(ThreadRightSidebarPanel, { threadId: "A" }));
-  fireEvent.click(screen.getByRole("tab", { name: "В работе" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Сейчас" }));
 };
 
 /** Texts are kept by run for as long as the page lives, so every test has a run of its own. */
@@ -38,7 +40,7 @@ describe.each([["chat card", card], ["full panel", panel], ["side panel", sideba
   it("goes along with the button and the state it answers, and is gone then", async () => {
     open(runId);
     await type("  Green, please.\nNot blue. ");
-    await press();
+    await accept();
     await waitFor(() => expect(callsOf("handoffPauseOrResume")).toEqual([{ runId, action: "advance", seenUpdatedAt: 1, answer: "Green, please.\nNot blue." }]));
     await waitFor(async () => expect((await field()).value).toBe(""));
     expect(window.sessionStorage).toHaveLength(0);
@@ -50,7 +52,7 @@ describe.each([["chat card", card], ["full panel", panel], ["side panel", sideba
     await type("Green");
     await announce({ type: "handoff.pipeline.updated", runId });
     expect((await field()).value).toBe("Green");
-    await press();
+    await accept();
     await screen.findByText(/работа ушла дальше/);
     expect((await field()).value).toBe("Green");
     cleanup();
@@ -61,7 +63,7 @@ describe.each([["chat card", card], ["full panel", panel], ["side panel", sideba
   it("is not needed", async () => {
     open(runId);
     await type("   ");
-    await press();
+    await accept();
     await waitFor(() => expect(callsOf("handoffPauseOrResume")).toEqual([{ runId, action: "advance", seenUpdatedAt: 1 }]));
     await act(async () => undefined);
   });
@@ -81,17 +83,28 @@ it("is taken by a run that stops again at once", async () => {
   bb.answers["handoffPauseOrResume"] = { ok: true, reasonCode: "continued", pipeline: pipeline({ runId, ownerNeed: "And the size?" }) };
   card(runId);
   await type("Green");
-  await press();
+  await accept();
   await screen.findByText(/остановилась снова/);
   expect((await field()).value).toBe("");
 });
 
 it("that is too long is said so instead of being cut", async () => {
   card(runId);
+  await press("Принять и завершить");
   await type("я".repeat(4001));
+  expect((await screen.findByRole<HTMLButtonElement>("button", { name: "Да, принять" })).disabled).toBe(true);
   expect((await screen.findByText(/можно не больше 4000 знаков, а сейчас 4001/)).getAttribute("role")).toBe("alert");
   expect((await screen.findByRole<HTMLButtonElement>("button", { name: "Принять и завершить" })).disabled).toBe(true);
   expect((await field()).value).toHaveLength(4001);
+});
+
+it("does not go with a run that is closed: nobody would read it", async () => {
+  card(runId);
+  await type("Green");
+  await press("Закрыть, больше не нужно");
+  await press("Да, закрыть");
+  await waitFor(() => expect(callsOf("handoffPauseOrResume")).toEqual([{ runId, action: "close", seenUpdatedAt: 1 }]));
+  expect((await field()).value).toBe("Green");
 });
 
 it("is asked for only while the run waits, and what was typed does not go with another button", async () => {
@@ -148,11 +161,11 @@ describe("a text that was typed under another question", () => {
     expect(screen.getByText(/Это вы писали к прошлому вопросу «Blue or green\?»/)).toBeTruthy();
     // Going on typing is no decision: the question may have changed in the middle of a word.
     await type("Yes, go ahead. Please");
-    await press();
+    await accept();
     await waitFor(() => expect(callsOf("handoffPauseOrResume")).toEqual([{ runId, action: "advance", seenUpdatedAt: 9 }]));
     expect((await field()).value).toBe("Yes, go ahead. Please");
     await press("Ответить этим и на новый вопрос");
-    await press();
+    await accept();
     await waitFor(() => expect(callsOf("handoffPauseOrResume").at(-1)).toEqual({ runId, action: "advance", seenUpdatedAt: 9, answer: "Yes, go ahead. Please" }));
   });
 
@@ -176,7 +189,7 @@ describe("a text that was typed under another question", () => {
     await press("Стереть");
     expect((await field()).value).toBe("");
     await type("Large");
-    await press();
+    await accept();
     await waitFor(() => expect(callsOf("handoffPauseOrResume")).toEqual([{ runId, action: "advance", seenUpdatedAt: 11, answer: "Large" }]));
   });
 });

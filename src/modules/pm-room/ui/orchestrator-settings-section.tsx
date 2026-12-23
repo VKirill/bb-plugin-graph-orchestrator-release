@@ -18,6 +18,7 @@ import {
 } from "@/src/contracts/pm-schemas";
 import type { VkCapabilities, rpcContract } from "@/src/contracts/rpc";
 import { codeCanBeReadByAnother } from "@/src/shared/model-maker";
+import { MODEL_ROLES } from "../models/model-choice";
 import { DEFAULT_GIT_DELIVERY } from "../models/settings-changes";
 import { baseBranchProblem, branchPrefixProblem, COMMON_BASE_BRANCH_NOTE } from "./branch-name";
 import { ModelDisplayChip, resolveModelDisplay } from "./model-display";
@@ -29,6 +30,7 @@ import {
   type SettingsDraft,
   withDraft,
 } from "./settings-draft";
+import { ROLE_WORDS } from "./role-words";
 import { WHERE_OWN_SETTINGS_STAY } from "./run-words";
 import { TabBar } from "./tab-bar";
 import { useAction, useTargetData } from "./target-data";
@@ -46,46 +48,6 @@ const SETTINGS_TABS: readonly { id: SettingsTabId; label: string }[] = [
   { id: "memory", label: "Память и ключи" },
   { id: "bb-core", label: "Возможности BB" },
 ];
-
-const STANDARD_ROLE_IDS = [
-  "pm-readonly",
-  "research-arch",
-  "research-patterns",
-  "research-deps",
-  "spec-architect",
-  "plan-critic",
-  "code-worker",
-  "frontend-worker",
-  "content-writer",
-  "content-editor",
-  "marketing-strategist",
-  "fixer",
-  "fixer-strong",
-  "spec-critic",
-  "code-critic",
-  "security-critic",
-  "visual-critic",
-] as const;
-
-const ROLE_LABELS: Record<string, string> = {
-  "pm-readonly": "ИИ-менеджер: разговор и идеи",
-  "research-arch": "Исследователь: архитектура",
-  "research-patterns": "Исследователь: стиль кода",
-  "research-deps": "Исследователь: связи и риски",
-  "spec-architect": "Архитектор и план",
-  "plan-critic": "Проверяющий план",
-  "code-worker": "Программист: сервер",
-  "frontend-worker": "Программист: экраны, дизайн, 3D",
-  "content-writer": "Автор текстов",
-  "content-editor": "Редактор текстов",
-  "marketing-strategist": "Маркетинг и реклама",
-  fixer: "Исправляет первым",
-  "fixer-strong": "Исправляет сложное",
-  "spec-critic": "Сверяет с заданием",
-  "code-critic": "Проверяет код",
-  "security-critic": "Проверяет безопасность",
-  "visual-critic": "Проверяет экраны",
-};
 
 const VK_HOOK_KEYS: readonly (keyof VkCapabilities)[] = [
   "sessionPolicy",
@@ -143,8 +105,8 @@ function RoleModelRow(props: RoleModelRowProps): React.JSX.Element {
     return (
       <div className="go-role-row">
         <div>
-          <strong>{ROLE_LABELS[props.roleId] ?? props.roleId}</strong>
-          <p className="go-muted">Модель выберет оркестратор.</p>
+          <strong>{(ROLE_WORDS as Record<string, string>)[props.roleId] ?? props.roleId}</strong>
+          <p className="go-muted">Подберёт сам по тем поставщикам, в которых вы вошли.</p>
         </div>
         <button
           type="button"
@@ -169,7 +131,7 @@ function RoleModelRow(props: RoleModelRowProps): React.JSX.Element {
     <div className="go-role-row go-role-row-bound">
       <div className="go-role-row-head">
         <div>
-          <strong>{ROLE_LABELS[props.roleId] ?? props.roleId}</strong>
+          <strong>{(ROLE_WORDS as Record<string, string>)[props.roleId] ?? props.roleId}</strong>
           <div className="go-muted">
             {(() => {
               const entry = resolveModelDisplay(binding, providerOptions);
@@ -326,9 +288,9 @@ export function OrchestratorSettingsSection(): React.JSX.Element {
 
   const roleIds = useMemo(() => {
     const extra = Object.keys(settings?.roleModels ?? {}).filter(
-      (roleId) => !(STANDARD_ROLE_IDS as readonly string[]).includes(roleId),
+      (roleId) => !(MODEL_ROLES as readonly string[]).includes(roleId),
     );
-    return [...STANDARD_ROLE_IDS, ...extra];
+    return [...MODEL_ROLES, ...extra];
   }, [settings]);
 
   if (settings === null || saved === null) {
@@ -496,28 +458,6 @@ export function OrchestratorSettingsSection(): React.JSX.Element {
               <option value="all">То же и о начатых исправлениях</option>
               <option value="off">Только о конце, остановке и вопросах</option>
             </select>
-          </div>
-          <div className="go-field">
-            <label htmlFor="go-max-fix-blockers">Кругов исправлений, если исправлять только важное</label>
-            <input
-              id="go-max-fix-blockers"
-              type="number"
-              min={1}
-              value={settings.maxFixRoundsBlockers}
-              disabled={disabled}
-              onChange={(event) => patchSettings({ maxFixRoundsBlockers: numericInputValue(event.target.value, 1) })}
-            />
-          </div>
-          <div className="go-field">
-            <label htmlFor="go-max-fix-zero">Кругов исправлений, если исправлять всё</label>
-            <input
-              id="go-max-fix-zero"
-              type="number"
-              min={1}
-              value={settings.maxFixRoundsZeroBug}
-              disabled={disabled}
-              onChange={(event) => patchSettings({ maxFixRoundsZeroBug: numericInputValue(event.target.value, 1) })}
-            />
           </div>
           <div className="go-field">
             <label htmlFor="go-max-workers">Сколько агентов работают одновременно</label>

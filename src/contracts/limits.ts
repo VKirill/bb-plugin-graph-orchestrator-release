@@ -18,3 +18,6 @@ export const ownerWordsSchema = z.string().trim().min(1).max(6000).describe(
 export const MOST_PARALLEL_WORKERS = 32;
 /** For the settings and for the start of a run. */
 export const parallelWorkersSchema = z.number().int().positive().max(MOST_PARALLEL_WORKERS);
+
+/** The request of a run. */
+export const MOST_GOAL_CHARS = 12_000;

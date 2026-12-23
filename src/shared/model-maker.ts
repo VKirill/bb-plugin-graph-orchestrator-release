@@ -33,6 +33,9 @@ export interface RoleModel {
   serviceTier?: string | undefined;
 }
 
+/** Whoever writes or repairs code. The coder stands first: the others follow the first one that is chosen. */
+export const WRITING_ROLES = ["code-worker", "frontend-worker", "fixer", "fixer-strong"] as const;
+
 /** Where another reader is taken from: models the owner chose for judging. */
 export const JUDGING_ROLES = ["code-critic", "spec-critic", "security-critic", "plan-critic", "merge-judge"] as const;
 
@@ -45,10 +48,9 @@ export function independentReader(own: RoleModel, others: readonly RoleModel[], 
   return [own, ...others].find((choice) => !isAuthor(choice)) ?? null;
 }
 
-/** Whether any setting of the owner lets another company read what the coder writes. */
+/** Whether the settings let another company read the code, whichever of the writing roles wrote it. */
 export function codeCanBeReadByAnother(roleModels: Readonly<Record<string, RoleModel | null | undefined>>): boolean {
-  const coder = roleModels["code-worker"];
-  const judges = JUDGING_ROLES.flatMap((role) => roleModels[role] ?? []);
-  if (!coder || judges.length === 0) return true;
-  return independentReader(judges[0]!, judges.slice(1), [makerOfModel(coder.providerId, coder.model) ?? ""]) !== null;
+  const [first, ...others] = JUDGING_ROLES.flatMap((role) => roleModels[role] ?? []);
+  return first === undefined || WRITING_ROLES.flatMap((role) => roleModels[role] ?? [])
+    .every(({ providerId, model }) => independentReader(first, others, [makerOfModel(providerId, model) ?? ""]) !== null);
 }

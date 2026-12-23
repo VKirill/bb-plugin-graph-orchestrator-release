@@ -5,6 +5,7 @@ import {
 import { planNextHandoffTransition, type HandoffPlannerAction } from "@/src/modules/execution-pool";
 import { createBbRuntimeRepo } from "@/src/modules/core-bridge/server";
 import { createHandoffDriverService, createRunWorkspaceService } from "@/src/modules/execution-pool/server";
+import { wholeProject } from "./fixtures/sections";
 
 const task = (nodeId: string, waveIndex = 0, dependsOn: string[] = []) =>
   ({ nodeId, title: nodeId, prompt: "Do " + nodeId, waveIndex, ownsPaths: ["src/" + nodeId + ".ts"], dependsOn });
@@ -236,7 +237,7 @@ describe("a run that was not told where to work", () => {
       getGitDeliverySettings: async () => ({ worktreeIsolation: "managed-worktree" }), hostCaller: {}, coreBridgeService: {},
     } as never);
     expect(await service.prepare({
-      runId: "run", projectId: "proj", routeKind: "fix", workType: "backend", title: "Fix", taskText: "Fix", sourcePath: null, hostId: "host",
+      runId: "run", section: wholeProject("proj"), routeKind: "fix", workType: "backend", title: "Fix", taskText: "Fix", sourcePath: null, hostId: "host",
     } as never)).toMatchObject({ kind: "refused", reasonCode: "source_folder_unknown" });
   });
 
@@ -246,7 +247,7 @@ describe("a run that was not told where to work", () => {
       hostCaller: { inspectRunSource: async () => ({ kind: "repository", repoRoot: "/work/project", branch: "main", headCommit: "a".repeat(40), changedFiles: ["src/a.ts"], changedFileCount: 312, unfinishedOperation: null, defaultBranch: "main", existingBranches: ["main"] }) },
     } as never);
     expect(await service.prepare({
-      runId: "run", projectId: "proj", routeKind: "fix", workType: "backend", title: "Fix", taskText: "Fix", sourcePath: "/work/project", hostId: "host",
+      runId: "run", section: wholeProject("proj"), routeKind: "fix", workType: "backend", title: "Fix", taskText: "Fix", sourcePath: "/work/project", hostId: "host",
     } as never)).toMatchObject({ kind: "refused", reasonCode: "uncommitted_changes", uncommittedFiles: ["src/a.ts"], uncommittedFileCount: 312 });
   });
 
@@ -256,7 +257,7 @@ describe("a run that was not told where to work", () => {
       hostCaller: { inspectRunSource: async () => ({ kind, repoRoot: null, branch: null, changedFiles: [], unfinishedOperation: null }) },
     } as never);
     const prepare = (startRef?: string) => service.prepare({
-      runId: "run", projectId: "proj", routeKind: "fix", workType: "backend", title: "Fix", taskText: "Fix", sourcePath: "/work/project", hostId: "host", startRef,
+      runId: "run", section: wholeProject("proj"), routeKind: "fix", workType: "backend", title: "Fix", taskText: "Fix", sourcePath: "/work/project", hostId: "host", startRef,
     } as never);
     expect(await prepare("release")).toMatchObject({ kind: "refused", reasonCode: "start_ref_needs_own_copy" });
     expect(await prepare()).toMatchObject({ kind: "ready", runWorkspace: { mode: "shared" } });

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach } from "vitest";
 import { handoffPipelineRecordSchema, type HandoffPipelineRecord, type HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
 import type { GitDeliverySettings } from "@/src/contracts/pm-schemas";
+import type { RunPullRequest } from "@/src/contracts/run-workspace-schemas";
 import { createExecutionHostClientRepo, createGitDeliveryService } from "@/src/modules/execution-pool/server";
 import { removeRunWorkspaceOnHost, writeReviewChangeOnHost } from "@/src/modules/execution-pool/server/host";
 import { DEFAULT_GIT_DELIVERY_SETTINGS } from "@/src/modules/pm-room/server";
@@ -84,19 +85,22 @@ export async function makeRun(options: { startBranch?: string } = {}) {
   });
 
   return {
-    root, git, workspace, inCopy, remote, copy, pipeline,
+    root, git, workspace, inCopy, remote, copy, pipeline, caller,
     /** What Stage-0 records: the exact files that were checked. */
     async check(): Promise<Partial<HandoffPipelineRecord>> {
       const { change, error } = await writeReviewChangeOnHost({ workspacePath: workspace, baseCommit: copy.baseCommit!, round: "r0" });
       if (change === null) throw new Error(String(error));
       return { reviewChange: change };
     },
-    deliver(
+    /** The receipt together with the pull request, which delivery reports by itself. */
+    async deliver(
       settings: Partial<GitDeliverySettings>,
       overrides: Partial<HandoffPipelineRecord> = {},
-      onCommand?: (argv: readonly string[]) => { exitCode: number; stderr: string } | undefined,
+      onCommand?: (argv: readonly string[]) => { exitCode: number; stderr: string; stdout?: string } | undefined,
+      onStep: (step: "pull request" | "copy") => void = () => undefined,
     ) {
-      return createGitDeliveryService({
+      let pullRequest: RunPullRequest | null = null;
+      const receipt = await createGitDeliveryService({
         coreBridgeService: {},
         hostCaller: {
           scanAddedSecrets: caller.scanAddedSecrets, inspectRunSource: caller.inspectRunSource,
@@ -104,16 +108,21 @@ export async function makeRun(options: { startBranch?: string } = {}) {
             const scripted = onCommand?.(input.argv);
             return scripted === undefined ? caller.runZeroLeakWorker(input, route) : {
               launched: true, exitCode: scripted.exitCode, timedOut: false, durationMs: 1, exposedEnvKeys: [],
-              stdoutSnippet: "", stderrSnippet: scripted.stderr,
+              stdoutSnippet: scripted.stdout ?? "", stderrSnippet: scripted.stderr,
             };
           },
         },
         getGitDeliverySettings: () => ({ ...DEFAULT_GIT_DELIVERY_SETTINGS, deliveryTarget: "push-branch", ...settings }),
         releaseRunWorkspace: async () => {
+          onStep("copy");
           const { removed, reason } = await removeRunWorkspaceOnHost({ repoRoot: root, worktreePath: copy.worktreePath! });
           return { released: removed, reason };
         },
-      }).deliverAndCleanup({ pipeline: pipeline(overrides), stageThreads: [CHECKED], checkCommitted: () => Promise.resolve({ kind: "passed" }) });
+      }).deliverAndCleanup({
+        pipeline: pipeline(overrides), stageThreads: [CHECKED], checkCommitted: () => Promise.resolve({ kind: "passed" }),
+        onPullRequest: (opened) => { onStep("pull request"); pullRequest = opened; },
+      });
+      return { ...receipt, pullRequest: pullRequest as RunPullRequest | null };
     },
   };
 }

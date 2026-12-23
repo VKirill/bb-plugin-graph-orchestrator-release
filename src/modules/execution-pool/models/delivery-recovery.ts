@@ -1,6 +1,9 @@
 import type { HandoffPipelineRecord } from "@/src/contracts/handoff-schemas";
+import { GREEN_APPROVAL_NEED } from "@/src/contracts/stage-keys";
 import { isMachineFaultBlocker, OWNER_ACCEPTED_CHECK, stripFindingLabel } from "./autonomy-and-feedback";
 import { newlyUnchecked } from "./stage0-checks";
+
+export { GREEN_APPROVAL_NEED };
 
 export type DeliveryFailureClass = "transient" | "agent-fixable" | "owner-only" | "unknown";
 
@@ -26,6 +29,9 @@ export const WORKING_COPY_FAULT_MARKER = "the reviewed files could not be put ba
 /** Both begin the message, because what follows quotes the output of a check, which may name any other fault. */
 export const HOOKED_COMMIT_FAILED_MARKER = "the project's commit hooks changed the checked files, and the checks fail on the result";
 export const HOOKED_COMMIT_UNKNOWN_MARKER = "the project's commit hooks changed the checked files, and the result could not be checked";
+
+/** Git leaves files in peace that somebody is working on, and the branch of a plan is open in a folder with such files. */
+export const PLAN_BRANCH_BLOCKED_MARKER = "the branch of the plan could not take this part";
 
 const OWNER_ONLY_FAILURE_RE =
   /authentication failed|auth(?:entication|orization)? (?:failure|failed|required|error)|unauthorized|not authorized|permission denied|access denied|forbidden|\b403\b|could not read username|missing (?:credential|credentials|token|secret)|(?:credential|credentials|token|secret) (?:missing|required|not configured)|ssh key|deploy key|write access|protected[- ]branch|branch protection|repository rule|policy (?:denies|forbids|requires|rejects|blocks)/i;
@@ -77,6 +83,18 @@ export function classifyDeliveryFailure(rawMessage: string): DeliveryFailureClas
       ownerNeed: bounded(
         "Nothing was delivered: the run's own copy could not be brought back to the checked files. " +
           "Repair the copy, then advance the run to deliver it. Evidence: " + message,
+        800,
+      ),
+    };
+  }
+  if (message.startsWith(PLAN_BRANCH_BLOCKED_MARKER)) {
+    return {
+      kind: "owner-only",
+      retryOnce: false,
+      openItem,
+      ownerNeed: bounded(
+        "The part is finished and checked, but the branch of the plan could not take it, because files in a folder that has this branch open are in the way. " +
+          "Commit them, move them away or open another branch there; then the part can be delivered as it is. Evidence: " + message,
         800,
       ),
     };
@@ -197,4 +215,15 @@ export function verdictOnCommit(
   const isAcceptedByOwner = (earlierSummary ?? "").includes("not-checked=" + OWNER_ACCEPTED_CHECK);
   const silent = [...(isAcceptedByOwner ? [] : blockers), ...newlyUnchecked(result.summary, earlierSummary)];
   return silent.length === 0 ? { kind: "passed" } : { kind: "unknown", reason: silent.join(" | ") };
+}
+
+/** Its work is where it belongs, and its folder is gone or about to go. Whatever happens now, such a run can only end. */
+export function isDelivered({ runWorkspace }: Pick<HandoffPipelineRecord, "runWorkspace">): boolean {
+  return runWorkspace?.mode === "own" && (runWorkspace.deliveredAt ?? runWorkspace.removedAt ?? null) !== null;
+}
+
+/** The run stands at its very end: the work is checked, and it needs a yes or a cleared way, no more repairs. */
+export function onlyDeliveryIsLeft({ status, ownerNeed, error }: Pick<HandoffPipelineRecord, "status" | "ownerNeed" | "error">): boolean {
+  if (status !== "awaiting_human" || (ownerNeed ?? null) === null) return false;
+  return ownerNeed === GREEN_APPROVAL_NEED || (error !== null && classifyDeliveryFailure(error).ownerNeed === ownerNeed);
 }

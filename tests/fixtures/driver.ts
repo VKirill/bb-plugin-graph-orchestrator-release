@@ -31,11 +31,14 @@ export function driverWithAgents(deps: Partial<HandoffDriverServiceDeps> = {}) {
   repo.migrate();
   const ledger = createAutonomyLedgerSqliteRepo(bb, { db, nowFn });
   const prompts = new Map<string, string>();
+  /** Under which chat each agent stands in the list of BB. */
+  const chatsAbove = new Set<string | undefined>();
   const notices: { title: string; body: string }[] = [];
   const driver = createHandoffDriverService({
     handoffRepo: repo, autonomyLedgerRepo: ledger, nowFn,
     executionPoolService: {
-      spawnRoleThread: ({ role, prompt }: { role: string; prompt: string }) => {
+      spawnRoleThread: ({ role, prompt, parentThreadId }: { role: string; prompt: string; parentThreadId?: string }) => {
+        chatsAbove.add(parentThreadId);
         const threadId = "thr-" + String(prompts.size + 1);
         prompts.set(threadId, prompt);
         return Promise.resolve({ ok: true, role, threadId, reused: false, policyEnforcement: "stock-advisory", via: "stock-sqlite-key" });
@@ -63,7 +66,7 @@ export function driverWithAgents(deps: Partial<HandoffDriverServiceDeps> = {}) {
   const submit = (stageKey: string, form: Partial<StageResultInput>): StageResultOutput =>
     driver.submitStageResult(chat(stageKey), { status: "pass", summary: "Done.", ...form });
   return {
-    db, repo, ledger, driver, notices, pipeline, threads, chat, submit,
+    db, repo, ledger, driver, notices, chatsAbove, pipeline, threads, chat, submit,
     keys: () => threads().map(({ stageKey }) => stageKey),
     prompt: (stageKey: string) => prompts.get(chat(stageKey))!,
     pass: (ms: number) => { now += ms; },

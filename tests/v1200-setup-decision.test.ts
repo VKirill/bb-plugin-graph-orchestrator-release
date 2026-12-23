@@ -38,10 +38,11 @@ function setup() {
   const service = createPmRoomService({
     pmSqliteRepo: {} as never, codeIntelRepo: {} as never, nowFn: () => 1_700_000_000_000,
     memoryHubService: { syncProjectWiki: async () => ({}) } as never,
-    settingsService: { getSettings: async () => DEFAULT_ORCHESTRATOR_SETTINGS } as never,
+    settingsService: { getSettings: async () => DEFAULT_ORCHESTRATOR_SETTINGS, getCommonSettings: async () => DEFAULT_ORCHESTRATOR_SETTINGS, getProjectSettings: async () => ({ isOwn: false, changes: {}, carefulPaths: [] }) } as never,
     coreBridgeService: { kvSet, kvGet: async () => undefined, publishRealtime: () => undefined } as unknown as CoreBridgeService,
     callHost: { inspectRepoGrounding: inspectRepoGroundingOnHost, inspectProjectRules: inspectProjectRulesOnHost, writePmPlanningArtifacts: writePmPlanningArtifactsOnHost } as unknown as PmHostCaller,
     checkArchitecture: async (input) => { checkMeanwhile(); return checkArchitectureOnHost(input); },
+    inspectCarefulPaths: () => Promise.reject(new Error("nobody named a careful path")),
   });
   const ask = (extra: object) => service.onboardProject({ projectId: "P", workspaceRoot: root, hostId: "h", primaryGoal: "Sell tickets", ...extra } as Parameters<typeof service.onboardProject>[0]);
   return { ask, kvSet };

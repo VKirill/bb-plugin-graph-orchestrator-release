@@ -1,8 +1,7 @@
 /** What the setup buttons write into the chat. The way itself is in skills/graph-project-setup. */
-const SKILL = "по навыку graph-project-setup";
+import type { SetupStepId } from "@/src/contracts/pm-schemas";
 
-/** A project of BB may hold several repositories, so the text names the one the button was pressed for. The owner sees it before it is sent. */
-export const inFolder = (prompt: string, folder: string | null): string => folder === null ? prompt : prompt + "\n\nПапка проекта: " + folder;
+const SKILL = "по навыку graph-project-setup";
 
 export const PROJECT_CONNECT_PROMPT =
   `Подключи этот проект к Graph Orchestrator ${SKILL}. Я не программист: изучи проект сам и спрашивай карточками с понятными вариантами. ` +
@@ -17,3 +16,24 @@ export const PROJECT_AUDIT_PROMPT =
 export const PROJECT_ALIGN_PROMPT =
   `Помоги привести старый код этого проекта к выбранной схеме ${SKILL}. Предложи не больше трёх частей кода, с которых стоит начать, ` +
   "и скажи про каждую: что станет проще и что может сломаться. Дай мне выбрать на карточке и начинай только с выбранной.";
+
+/** The button for the next step, wherever a screen has one. The way is in references/next-step.md of the skill. */
+export const NEXT_STEP_PROMPT =
+  `Посоветуй следующий шаг по плану этого проекта ${SKILL}, раздел «Choose the next step». Посмотри план, список идей и работы, которые уже идут. ` +
+  "Скажи простыми словами, что это даст и почему именно сейчас, и предложи варианты карточкой. До моего ответа ничего не начинай.";
+
+const oneStep = (what: string): string =>
+  `Сделай один шаг настройки этого проекта ${SKILL}: ${what} Я не программист, поэтому говори простыми словами. ` +
+  "Согласие спроси карточкой и до моего ответа ничего не меняй. Остальные шаги не трогай.";
+
+/** One request for every step of models/setup-steps.ts. */
+export const SETUP_STEP_PROMPTS: Record<SetupStepId, string> = {
+  known: oneStep("изучи проект, скажи, что это за программа и для кого она, и запиши это для агентов."),
+  saved: oneStep("включи историю изменений (git) и сохрани в ней то, что есть сейчас. Сначала проверь, что туда не попадут пароли, ключи и личные данные."),
+  layout: oneStep("помоги выбрать, как разложить код, и запиши выбранное. У каждого варианта объясни, что он значит в моём проекте."),
+  checks: oneStep("посмотри, какие автоматические проверки подойдут этому проекту, предложи самые нужные и добавь их отдельной работой."),
+  rules: oneStep("сделай так, чтобы программа сама следила за тем, как разложен код. Скажи, сколько мест не подходит уже сейчас."),
+  careful: oneStep("найди места, где ошибка обойдётся дороже всего, дай мне выбрать и отметь их, чтобы программа проверяла там правки строже."),
+  map: oneStep("составь короткую памятку для агентов, файл AGENTS.md: что где лежит и чего нельзя делать."),
+  server: oneStep("сохрани основную версию проекта на GitHub, в закрытом хранилище, которое видно только мне. Сначала проверь, что в истории изменений нет паролей и ключей."),
+};

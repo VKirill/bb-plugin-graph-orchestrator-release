@@ -8,7 +8,7 @@ import { announce, bb, callsOf, resetBb } from "./fixtures/app-sdk";
 vi.mock("@get-bb/plugin-sdk/app", async () => (await import("./fixtures/app-sdk")).appSdk);
 
 const SAVED = orchestratorSettingsSchema.parse({
-  roleModels: {}, autoEscalateFailures: 2, defaultQualityLoopMode: "blockers-only", maxFixRoundsBlockers: 2, maxFixRoundsZeroBug: 5,
+  roleModels: {}, autoEscalateFailures: 2, defaultQualityLoopMode: "blockers-only",
   maxParallelWorkers: 3, allowGreenAutoAdvance: true, slopFreeZones: ["src/pay/**"],
   nightlyDistillerEnabled: true, nightReviewerModel: "m", repowiseUrl: "local", gitnexusUrl: "local", envCatalogBindings: [],
 });

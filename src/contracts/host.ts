@@ -29,7 +29,11 @@ import {
   writePmPlanningArtifactsHostInputSchema,
   writePmPlanningArtifactsHostOutputSchema,
 } from "./pm-schemas";
+import { inspectCarefulPathsHostInputSchema, inspectCarefulPathsHostOutputSchema } from "./careful-places-schemas";
 import { inspectProjectChecksHostInputSchema, inspectProjectChecksHostOutputSchema } from "./project-checks-schemas";
+import {
+  findConnectedHostInputSchema, findConnectedHostOutputSchema, locateSectionsHostInputSchema, locateSectionsHostOutputSchema,
+} from "./section-schemas";
 import {
   createRunWorkspaceHostInputSchema,
   createRunWorkspaceHostOutputSchema,
@@ -153,6 +157,10 @@ export const execHostEndpoints = {
     input: inspectProjectChecksHostInputSchema,
     output: inspectProjectChecksHostOutputSchema,
   },
+  inspectCarefulPaths: {
+    input: inspectCarefulPathsHostInputSchema,
+    output: inspectCarefulPathsHostOutputSchema,
+  },
   openReadingCopy: {
     input: openReadingCopyHostInputSchema,
     output: openReadingCopyHostOutputSchema,
@@ -226,6 +234,14 @@ const memoryAndPmHostEndpoints = {
   writeWikiPage: {
     input: writeWikiPageHostInputSchema,
     output: writeWikiPageHostOutputSchema,
+  },
+  locateSections: {
+    input: locateSectionsHostInputSchema,
+    output: locateSectionsHostOutputSchema,
+  },
+  findConnected: {
+    input: findConnectedHostInputSchema,
+    output: findConnectedHostOutputSchema,
   },
   inspectRepoGrounding: {
     input: inspectRepoGroundingHostInputSchema,

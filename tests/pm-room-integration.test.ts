@@ -89,11 +89,13 @@ const pmOnlyRpcContract = defineRpcContract({
   pmSaveDiscoveryDraft: rpcContract.pmSaveDiscoveryDraft,
   pmRequestAbcChoice: rpcContract.pmRequestAbcChoice,
   pmApproveDiscoveryBrief: rpcContract.pmApproveDiscoveryBrief,
+  pmListConnectedSections: rpcContract.pmListConnectedSections,
   pmListDiscoveryBriefs: rpcContract.pmListDiscoveryBriefs,
   pmGetComposerPrefs: rpcContract.pmGetComposerPrefs,
   pmSetComposerPrefs: rpcContract.pmSetComposerPrefs,
   settingsGet: rpcContract.settingsGet,
   settingsUpdate: rpcContract.settingsUpdate,
+  modelsInUse: rpcContract.modelsInUse,
   projectSettingsGet: rpcContract.projectSettingsGet,
   projectSettingsUpdate: rpcContract.projectSettingsUpdate,
 });
@@ -112,6 +114,8 @@ function createPmIntegrationHostWorker(options?: { spawnFn?: SpawnFn }) {
       writeWikiPage: memoryHostHandlers.writeWikiPage,
       writeEvolveBlockSkill: memoryHostHandlers.writeEvolveBlockSkill,
       computeIdentityManifestSha: memoryHostHandlers.computeIdentityManifestSha,
+      locateSections: pmHostHandlers.locateSections,
+      findConnected: pmHostHandlers.findConnected,
       async inspectRepoGrounding(input) {
         return inspectRepoGroundingOnHost(input, { spawnFn });
       },
@@ -188,6 +192,7 @@ function createPmIntegrationEnv(options?: PmIntegrationEnvOptions): PmIntegratio
   const pmHostCaller = createPmHostClientRepo(host.bb);
   const pmRoomService = createPmRoomService({
     checkArchitecture: () => Promise.reject(new Error("nobody asked for the architecture")),
+    inspectCarefulPaths: () => Promise.reject(new Error("nobody named a careful path")),
     pmSqliteRepo,
     settingsService,
     codeIntelRepo,
@@ -198,6 +203,7 @@ function createPmIntegrationEnv(options?: PmIntegrationEnvOptions): PmIntegratio
   });
 
   host.bb.rpc.register(pmOnlyRpcContract, createPmRpcHandlers({
+    modelChoiceService: {} as never,
     pmRoomService,
     settingsService,
     coreBridgeService,
@@ -438,7 +444,7 @@ describe("pm-room settings KV resilience", () => {
     try {
       await env.host.bb.storage.kv.set(SETTINGS_KV_KEY, {
         autoEscalateFailures: 7,
-        maxFixRoundsBlockers: 4,
+        fixerEscalationAttempts: 4,
         maxActiveReviews: 4,
         maxParallelWorkers: "corrupted",
         defaultQualityLoopMode: "legacy-everything",
@@ -448,9 +454,9 @@ describe("pm-room settings KV resilience", () => {
         slopFreeZones: ["custom-slop/**"],
         legacyUnknownField: "kept-out",
       });
-      const settings = await env.settingsService.getSettings();
+      const settings = await env.settingsService.getCommonSettings();
       expect(settings.autoEscalateFailures).toBe(7);
-      expect(settings.maxFixRoundsBlockers).toBe(4);
+      expect(settings.fixerEscalationAttempts).toBe(4);
       expect(settings).not.toHaveProperty("maxActiveReviews");
       expect(settings.slopFreeZones).toEqual(["custom-slop/**"]);
       expect(settings.maxParallelWorkers).toBe(DEFAULT_ORCHESTRATOR_SETTINGS.maxParallelWorkers);
@@ -463,7 +469,7 @@ describe("pm-room settings KV resilience", () => {
         ...settings,
         coderFixAttempts: 11,
       })).rejects.toThrow();
-      expect((await env.settingsService.getSettings()).coderFixAttempts).toBe(DEFAULT_ORCHESTRATOR_SETTINGS.coderFixAttempts);
+      expect((await env.settingsService.getCommonSettings()).coderFixAttempts).toBe(DEFAULT_ORCHESTRATOR_SETTINGS.coderFixAttempts);
 
       const withEnvStatus = await env.settingsService.getSettingsWithEnvStatus();
       expect(withEnvStatus.envCatalogStatus["MCP_MESH_TOKEN"]).toEqual({

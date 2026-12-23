@@ -6,6 +6,7 @@ import {
   handoffListPipelinesOutputSchema,
   handoffPauseOrResumeInputSchema,
   handoffPauseOrResumeOutputSchema,
+  handoffReleaseInputSchema,
   handoffSidebarThreadStatusesInputSchema,
   handoffSidebarThreadStatusesOutputSchema,
   handoffStartPipelineInputSchema,
@@ -33,6 +34,10 @@ export const handoffRpcEndpoints = {
     input: handoffPauseOrResumeInputSchema,
     output: handoffPauseOrResumeOutputSchema,
   },
+  handoffRelease: {
+    input: handoffReleaseInputSchema,
+    output: handoffPauseOrResumeOutputSchema,
+  },
   handoffSidebarThreadStatuses: {
     input: handoffSidebarThreadStatusesInputSchema,
     output: handoffSidebarThreadStatusesOutputSchema,
@@ -46,7 +51,7 @@ type FullHandoffRpcHandlers = ExperimentalPluginRpcHandlersWithContext<HandoffRp
 
 export type HandoffRpcHandlers = Pick<
   FullHandoffRpcHandlers,
-  "handoffStartPipeline" | "handoffGetStatus" | "handoffListPipelines" | "handoffPauseOrResume" | "handoffSidebarThreadStatuses"
+  "handoffStartPipeline" | "handoffGetStatus" | "handoffListPipelines" | "handoffPauseOrResume" | "handoffRelease" | "handoffSidebarThreadStatuses"
 >;
 
 export interface HandoffRpcHandlersDeps {
@@ -166,6 +171,20 @@ export function createHandoffRpcHandlers(deps: HandoffRpcHandlersDeps): HandoffR
           code: errorCode(error),
         });
         throw error;
+      } finally {
+        endOp();
+      }
+    },
+
+    async handoffRelease(input, ctx) {
+      const caller = extractVkCaller(ctx);
+      if (!operatorAllowed(caller)) {
+        logger.warn("rpc", "RPC handoffRelease rejected for an untrusted caller", { caller, runId: input.runId });
+        return { ok: false, reasonCode: "operator_caller_forbidden", pipeline: null };
+      }
+      const endOp = coreBridgeService.beginOperation("rpc.handoffRelease");
+      try {
+        return await handoffDriverService.releaseRun(input);
       } finally {
         endOp();
       }

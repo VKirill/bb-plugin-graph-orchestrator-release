@@ -1,4 +1,8 @@
+import {
+  BIG_PLAN_MIGRATION_STATEMENTS, BIG_PLAN_TOOL_NAMES, createBigPlanRpcHandlers, createBigPlanService, createBigPlanSqliteRepo, openPlanBranch, registerBigPlanTools,
+} from "@/src/modules/big-plan/server";
 import type { GitDeliverySettings } from "@/src/contracts/pm-schemas";
+import type { SectionOrProject } from "@/src/contracts/section-schemas";
 import { rpcContract } from "@/src/contracts/rpc";
 import {
   buildOrchestratorStatus,
@@ -8,8 +12,11 @@ import {
   type LifecycleHandler,
 } from "@/src/modules/core-bridge/server";
 import {
-  liveRunFiles,
   folderOfCommand,
+  leftOutOfRun,
+  liveRunFiles,
+  GREEN_APPROVAL_NEED,
+  onlyDeliveryIsLeft,
   readinessOf,
   resolveStage0EnvironmentWorkspace,
   reviewRoundOf,
@@ -17,6 +24,7 @@ import {
   type Stage0WorkspaceSource,
   stageToolsFor,
   verdictOnArchitecture,
+  MAX_CLOSING_ROUNDS,
 } from "@/src/modules/execution-pool";
 import {
   type ConnectedHandoffDriverDeps,
@@ -25,6 +33,7 @@ import {
   HANDOFF_TWO_TIER_MIGRATION_STATEMENTS,
   HANDOFF_V160_MIGRATION_STATEMENTS,
   HANDOFF_TOOL_NAMES,
+  LEDGER_BY_SECTION_MIGRATION_STATEMENTS,
   createAutonomyLedgerSqliteRepo,
   createGeminiDecisionsRepo,
   createShadowDecisionsService,
@@ -33,6 +42,7 @@ import {
   createExecutionHostClientRepo,
   createExecutionPoolService,
   createGitDeliveryService,
+  createReleaseService,
   createRunWorkspaceService,
   createHandoffDriverService,
   createHandoffRpcHandlers,
@@ -41,6 +51,7 @@ import {
   createProjectContextService,
   registerHandoffCli,
   registerHandoffTools,
+  sectionOfRun,
 } from "@/src/modules/execution-pool/server";
 import {
   NIGHT_REVIEWER_MIGRATION_STATEMENTS,
@@ -75,7 +86,7 @@ import {
   registerMemoryTools,
   registerPlaybookDreamerTools,
 } from "@/src/modules/memory-hub/server";
-import { buildDialogModeInstructions, DEFAULT_GIT_DELIVERY, projectRulesNotice } from "@/src/modules/pm-room";
+import { buildDialogModeInstructions, buildOnDemandInstructions, DEFAULT_GIT_DELIVERY, docsLanguageOfRun, isShelfOfProjects, modelOfRole, projectRulesNotice } from "@/src/modules/pm-room";
 import {
   PM_ONBOARDING_TOOL_NAMES,
   PM_ROOM_MIGRATION_STATEMENTS,
@@ -86,10 +97,13 @@ import {
   createPmRpcHandlers,
   createPmSqliteRepo,
   createSettingsKvRepo,
+  createModelChoiceService,
+  createProviderCatalogRepo,
   createSettingsService,
   registerPmTools,
 } from "@/src/modules/pm-room/server";
 import { createLogger } from "@/src/shared/logger";
+import { sectionFrom } from "@/src/shared/sections";
 import type { RoleModel } from "@/src/shared/model-maker";
 import {
   DAG_SQLITE_MIGRATION_STATEMENTS,
@@ -174,6 +188,7 @@ export const ALL_PLUGIN_TOOL_NAMES = [
   ...PM_TOOL_NAMES,
   ...PM_ONBOARDING_TOOL_NAMES,
   ...HANDOFF_TOOL_NAMES,
+  ...BIG_PLAN_TOOL_NAMES,
   ...DISTILLER_TOOL_NAMES,
   ...PLAYBOOK_DREAMER_TOOL_NAMES,
 ] as const;
@@ -198,6 +213,8 @@ export const ALL_MIGRATION_STATEMENTS = [
   ...SHADOW_DECISIONS_MIGRATION_STATEMENTS,
   ...DISTILLER_SUMMARY_MIGRATION_STATEMENTS,
   ...PLAYBOOK_DREAMER_AUTHOR_MIGRATION_STATEMENTS,
+  ...BIG_PLAN_MIGRATION_STATEMENTS,
+  ...LEDGER_BY_SECTION_MIGRATION_STATEMENTS,
 ] as const;
 const logger = createLogger("GraphOrchestratorServer");
 let activeLifecycleHandler: LifecycleHandler | null = null;
@@ -265,33 +282,12 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
   const settingsService = createSettingsService({ settingsKvRepo, coreBridgeService });
   // Hydrate settings and default composer prefs eagerly on boot so Turn 1 of fresh threads
   // after a server restart or plugin update uses persisted owner preferences immediately.
-  void settingsService.getSettings().catch(() => undefined);
+  void settingsService.getCommonSettings().catch(() => undefined);
   void settingsService.getComposerPrefs(null).catch(() => undefined);
   const executionHostClientRepo = createExecutionHostClientRepo(bb);
-  const resolveRoleModel = async (roleKey: string, projectId?: string): Promise<RoleModel | null> => {
-    const settings = await settingsService.getSettings(projectId);
-    const direct = settings.roleModels[roleKey];
-    if (direct !== undefined && direct !== null) {
-      return direct;
-    }
-    const fallbackMap: Record<string, readonly string[]> = {
-      "merge-judge": ["spec-critic"],
-      "frontend-worker": ["code-critic", "code-worker"],
-      "content-writer": ["spec-architect", "pm-readonly"],
-      "content-editor": ["code-critic", "spec-critic"],
-      "marketing-strategist": ["pm-readonly", "spec-architect"],
-      "research-arch": ["pm-readonly"],
-      "research-patterns": ["code-critic", "pm-readonly"],
-      "research-deps": ["spec-architect", "spec-critic", "pm-readonly"],
-    };
-    for (const candidate of fallbackMap[roleKey] ?? []) {
-      const fallback = settings.roleModels[candidate];
-      if (fallback !== undefined && fallback !== null) {
-        return fallback;
-      }
-    }
-    return null;
-  };
+  const modelChoiceService = createModelChoiceService({ catalog: createProviderCatalogRepo(bb), nowFn });
+  const resolveRoleModel = async (roleKey: string, section: SectionOrProject): Promise<RoleModel | null> =>
+    modelOfRole(roleKey, await modelChoiceService.fillOpenRoles((await settingsService.getSettings(section)).roleModels, section.hostId));
   const executionPoolService = createExecutionPoolService({
     coreBridgeService,
     resolveRoleModelBinding: resolveRoleModel,
@@ -317,21 +313,22 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
       }
     },
     getModelName: async () => {
-      const settings = await settingsService.getSettings();
+      const settings = await settingsService.getCommonSettings();
       return settings.nightReviewerModel;
     },
     nowFn,
   });
-  const getGitDeliverySettings = async (projectId: string): Promise<GitDeliverySettings> =>
-    (await settingsService.getSettings(projectId)).gitDelivery ?? DEFAULT_GIT_DELIVERY;
+  const getGitDeliverySettings = async (section: SectionOrProject): Promise<GitDeliverySettings> =>
+    (await settingsService.getSettings(section)).gitDelivery ?? DEFAULT_GIT_DELIVERY;
+  const baseBranchOfProject = async (section: SectionOrProject): Promise<string | null> => {
+    const { isOwn, changes } = await settingsService.getProjectSettings(section);
+    return isOwn ? changes.gitDelivery?.baseBranch ?? null : null;
+  };
   const runWorkspaceService = createRunWorkspaceService({
     coreBridgeService,
     hostCaller: executionHostClientRepo,
     getGitDeliverySettings,
-    baseBranchOfProject: async (projectId) => {
-      const { isOwn, changes } = await settingsService.getProjectSettings(projectId);
-      return isOwn ? changes.gitDelivery?.baseBranch ?? null : null;
-    },
+    baseBranchOfProject,
     listRunsWithCopy: (projectId) => handoffSqliteRepo.listRunsWithCopy(projectId),
     markRunWorkspaceRemoved: (pipelineId) => handoffSqliteRepo.markRunWorkspaceRemoved(pipelineId),
     storeReadingCopy: (pipelineId, copy) => handoffSqliteRepo.storeReadingCopy(pipelineId, copy),
@@ -342,6 +339,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     getGitDeliverySettings,
     releaseRunWorkspace: (pipeline) => runWorkspaceService.release(pipeline),
   });
+  const releaseService = createReleaseService({ hostCaller: executionHostClientRepo, git: gitDeliveryService });
   const memorySqliteRepo = createMemorySqliteRepo(bb);
   const memoryHostClientRepo = createMemoryHostClientRepo(bb);
   const memoryHubService = createMemoryHubService({
@@ -377,9 +375,13 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     coreBridgeService,
     callHost: pmHostClientRepo,
     checkArchitecture: (input, options) => executionHostClientRepo.checkArchitecture(input, options),
+    inspectCarefulPaths: (input, options) => executionHostClientRepo.inspectCarefulPaths(input, options),
     readReadiness: async ({ workspaceRoot, hostId, signal }) => readinessOf(await executionHostClientRepo.inspectProjectChecks(
       { workspacePath: workspaceRoot }, { hostId, timeoutMs: 30_000, ...(signal === undefined ? {} : { signal }) })),
-    listLiveRunFiles: (projectId) => liveRunFiles(handoffSqliteRepo.listUnfinishedRuns({ projectId }), nowFn()),
+    listLiveRunFiles: (section) => {
+      const elsewhere = new Set(handoffSqliteRepo.runsBySection(section).elsewhere);
+      return liveRunFiles(handoffSqliteRepo.listUnfinishedRuns({ projectId: section.projectId }).filter(({ runId }) => !elsewhere.has(runId)), nowFn());
+    },
     isAutonomousRun: (runId) => handoffSqliteRepo.getPipelineByRunId(runId) !== null,
     isRunStarting: (runId) => handoffDriverService.isStarting(runId),
   });
@@ -404,9 +406,9 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
           deadEnds: ep.deadEnd !== undefined ? [ep.deadEnd.avoidanceRule] : [],
           rawTracePtr: "handoff://" + (ep.runId ?? "unknown") + "/" + ep.role,
         }),
-      listDeadEnds: ({ projectId, limit }) =>
+      listDeadEnds: ({ section, limit }) =>
         memoryHubService
-          .listDeadEnds({ projectId, limit: limit ?? 5 })
+          .listDeadEnds({ projectId: section.projectId, notFromRuns: handoffSqliteRepo.runsBySection(section).elsewhere, limit: limit ?? 5 })
           .map((item) => ({
             symptom: item.failureSignature ?? item.taskArchetype,
             failedApproach: item.failureEvidencePtr,
@@ -443,14 +445,15 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
   const projectContextService = createProjectContextService({
     readPassport: (place) => pmRoomService.getProjectPassport(place),
     readWarmup: (pipeline) => learningLoopService.readProjectWarmup(pipeline),
+    readDocsLanguage: async (pipeline) => docsLanguageOfRun(await settingsService.getSettings(sectionOfRun(pipeline))),
     matchPlaybook: (goal, domain) => playbookDreamerService.matchPlaybook(goal, domain),
     listTaste: (query) => playbookDreamerService.listTasteExemplars(query),
   });
-  const autonomyLedgerRepo = createAutonomyLedgerSqliteRepo(bb, { nowFn });
+  const autonomyLedgerRepo = createAutonomyLedgerSqliteRepo(bb, { nowFn, runsBySection: (section) => handoffSqliteRepo.runsBySection(section) });
   const shadowDecisionsService = createShadowDecisionsService({
     repo: createShadowDecisionsSqliteRepo(bb),
     model: createGeminiDecisionsRepo({ getKey: (signal) => coreBridgeService.getEnvCatalogSecret("GEMINI_API_KEY", signal) }),
-    isOn: async () => (await settingsService.getSettings()).shadowDecisionsEnabled,
+    isOn: async () => (await settingsService.getCommonSettings()).shadowDecisionsEnabled,
     nowFn,
   });
   const handoffDriverService = createHandoffDriverService({
@@ -462,8 +465,9 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     probeHost: async (hostId, signal) => {
       await executionHostClientRepo.probeWorkerProcess({ pid: 1 }, { hostId, signal, timeoutMs: 5000 });
     },
-    getSettings: async (projectId) => {
-      const settings = await settingsService.getSettings(projectId);
+    locateSections: async (hostId, folders) => (await pmHostClientRepo.locateSections({ folders: [...folders] }, { hostId })).sections,
+    getSettings: async (section) => {
+      const settings = await settingsService.getSettings(section);
       return {
         maxParallelWorkers: settings.maxParallelWorkers,
         defaultQualityLoopMode: settings.defaultQualityLoopMode,
@@ -473,8 +477,6 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
         parentChatNotifications: settings.parentChatNotifications ?? "errors-and-human",
         parallelResearchEnabled: settings.parallelResearchEnabled ?? true,
         slopFreeZones: settings.slopFreeZones,
-        maxFixRoundsBlockers: settings.maxFixRoundsBlockers,
-        maxFixRoundsZeroBug: settings.maxFixRoundsZeroBug,
         allowGreenAutoAdvance: settings.allowGreenAutoAdvance,
       };
     },
@@ -583,7 +585,8 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
             {
               workspacePath: resolvedWorkspaceRoot,
               sourcePath: pipeline.runWorkspace?.mode === "own" ? pipeline.runWorkspace.sourcePath : null,
-              startCommit: ownBase ?? "HEAD",
+              startCommit: startingCode.commit ?? "HEAD",
+              everyFolder: pipeline.runWorkspace?.delivery?.ofPlan === "whole",
             },
             { hostId: resolvedHostId, timeoutMs: 65000 },
           ),
@@ -635,8 +638,12 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     },
     resolveProjectContext: (pipeline) => projectContextService.read(pipeline),
     prepareRunWorkspace: (input) => runWorkspaceService.prepare(input),
+    onRunChanged: (runId) => bigPlanService.onRunChanged(runId),
+    chatOfPlan: (pipeline) => bigPlanService.chatOf(pipeline),
+    isPlanPaused: (pipeline) => bigPlanService.isPausedFor(pipeline),
     deliverAndCleanup: (input) => gitDeliveryService.deliverAndCleanup(input),
     releaseRunWorkspace: (pipeline) => runWorkspaceService.release(pipeline),
+    releasePullRequest: (pipeline, pullRequest) => releaseService.release(pipeline, pullRequest),
     writePlan: (pipeline) => runWorkspaceService.writePlan(pipeline),
     takeOutTaskFiles: (pipeline, entry) => runWorkspaceService.takeOutTaskFiles(pipeline, entry),
     openReadingCopy: (pipeline) => runWorkspaceService.openReadingCopy(pipeline),
@@ -659,6 +666,37 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     onPipelineSettled: (input) => learningLoopService.recordRunLearningAndSyncWiki(input),
     nowFn,
   } satisfies ConnectedHandoffDriverDeps);
+  const bigPlanService = createBigPlanService({
+    repo: createBigPlanSqliteRepo(bb),
+    startRun: (input, ofPlan) => handoffDriverService.startPipeline(input, ofPlan),
+    readRun: (runId) => handoffSqliteRepo.getPipelineByRunId(runId),
+    changeRun: (input) => handoffDriverService.pauseOrResume(input),
+    mostClosingRounds: MAX_CLOSING_ROUNDS,
+    needsYes: ({ ownerNeed }) => ownerNeed === GREEN_APPROVAL_NEED,
+    onlyDeliveryIsLeft,
+    leftOutOf: (run) => leftOutOfRun(run).map(({ tasks, branchName }) =>
+      tasks.map(({ nodeId, title }) => nodeId + " " + title).join(", ") + (branchName === null ? "" : " (its work so far is on the local branch " + branchName + ")")).join("; ") || null,
+    findPlace: async (input) => {
+      const { workspaceRoot, hostId, projectsInside, problem } = await pmRoomService.getProjectPassport(input);
+      if (workspaceRoot === null || hostId === null) return { problem: problem ?? "The folder of this project could not be found." };
+      return !isShelfOfProjects(projectsInside) ? { workspaceRoot, hostId } : {
+        problem: workspaceRoot + " is no project: it holds several repositories (" + projectsInside.join(", ") + "). Start the plan from a chat of the section meant.",
+      };
+    },
+    openBranch: async ({ projectId, ...place }, branch, leavesUncommitted) => {
+      const { sections } = await pmHostClientRepo.locateSections({ folders: [place.workspaceRoot] }, { hostId: place.hostId });
+      const section = sectionFrom(projectId, place.hostId, sections[0] ?? null);
+      return openPlanBranch({
+        inspectRunSource: (input, call) => executionHostClientRepo.inspectRunSource(input, call),
+        runCommand: (command, call) => executionHostClientRepo.runZeroLeakWorker(command, call),
+      }, place, branch, leavesUncommitted, { ofProject: await baseBranchOfProject(section), common: (await getGitDeliverySettings(section)).baseBranch });
+    },
+    tellChat: async (message) => (await coreBridgeService.notifyThread({ ...message, level: "info" })).delivered !== false,
+    publish: (planId) => coreBridgeService.publishRealtime("graph-orchestrator", { type: "big-plan.updated", planId }),
+    logger: createLogger("BigPlanService"),
+    nowFn,
+  });
+
   activeLifecycleHandler = coreBridgeService.createLifecycleHandler();
   coreBridgeService.registerRolePolicies({
     pluginToolNames: ALL_PLUGIN_TOOL_NAMES,
@@ -677,14 +715,10 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
       if (prefs.participationMode === "on-demand") {
         return {
           tools: [...ALL_PLUGIN_TOOL_NAMES],
-          instructions: [
-            "Graph Orchestrator is active in On-Demand mode for this thread.",
-            `Active preferences: route=${prefs.routeOverride}, qualityLoop=${prefs.qualityLoopMode}, appetite=${prefs.appetitePreset}.`,
-            "Use graph_orchestrator_* tools when the owner asks to ground a project, check playbooks/dreamer digest, draft a discovery brief, start a run, or look at runs and memory.",
-          ].join("\n"),
+          instructions: buildOnDemandInstructions(prefs),
         };
       }
-      const cachedSettings = settingsService.getCachedSettings();
+      const { languages, isCertain } = settingsService.languagesOfChat({ projectId: ctx?.projectId ?? null, hostId: ctx?.hostId ?? null, folder: ctx?.workspacePath ?? null });
       const contextBits = [
         ...(threadId !== "" ? [`parentThreadId=${threadId}`] : []),
         ...(ctx?.projectId ? [`projectId=${ctx.projectId}`] : []),
@@ -694,10 +728,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
       return {
         tools: [...ALL_PLUGIN_TOOL_NAMES],
         instructions: [
-          buildDialogModeInstructions(prefs, {
-            docsLanguage: cachedSettings.docsLanguage ?? "en",
-            chatLanguage: cachedSettings.chatLanguage ?? "ru",
-          }),
+          buildDialogModeInstructions(prefs, languages, isCertain),
           ...(contextBits.length > 0 ? [`Active thread context (pass to graph_orchestrator_* tools): ${contextBits.join(", ")}.`] : []),
           "Core workflow: (1) inspect passport/grounding via graph_orchestrator_pm_passport or graph_orchestrator_pm_ground and check memory via graph_orchestrator_memory_search; (2) if the project is not onboarded yet, offer the owner to connect it and then follow the skill graph-project-setup; (3) check graph_orchestrator_playbook_list for a matching domain playbook and graph_orchestrator_dreamer_digest for learned taste rules; (4) for feature work, propose 3 concrete A/B/C options with appetite and No-Gos via graph_orchestrator_pm_propose_brief (never self-approve G1); (5) after G1 approval or for standalone content/fix/research/marketing work, launch graph_orchestrator_handoff_start with matching routeKind and workType; copy the sentences in which the owner asked for it unchanged into ownerWords, here and in a brief; (6) emit ::graph-orch{run=\"<runId>\" brief=\"<briefId>\"} on milestones and record lessons via graph_orchestrator_distiller_record_event.",
         ].join("\n"),
@@ -776,6 +807,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
       try {
         await handoffDriverService.handleThreadArchived({ threadId });
         await handoffDriverService.handleParentThreadDeleted({ threadId });
+        await bigPlanService.onChatDeleted(threadId);
       } catch (error) {
         logger.error("events", "Autonomous handoff thread.deleted handler failed", {
           threadId,
@@ -825,22 +857,28 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
       }
     },
     ...createMemoryRpcHandlers({ memoryHubService, coreBridgeService }),
-    ...createPmRpcHandlers({ pmRoomService, settingsService, coreBridgeService, includeOnboardingHandlers: true }),
+    ...createPmRpcHandlers({ pmRoomService, settingsService, modelChoiceService, coreBridgeService, includeOnboardingHandlers: true }),
     ...createHandoffRpcHandlers({ handoffDriverService, coreBridgeService }),
+    ...createBigPlanRpcHandlers(bigPlanService),
     ...createDistillerRpcHandlers({ distillerService, coreBridgeService }),
     ...createPlaybookDreamerRpcHandlers({ service: playbookDreamerService, coreBridgeService }),
     ...createNightReviewerRpcHandlers({ nightReviewerService, coreBridgeService }),
   });
-  registerMemoryTools(bb, { memoryHubService, coreBridgeService });
+  registerMemoryTools(bb, {
+    memoryHubService, coreBridgeService,
+    runsElsewhere: async (chat) => handoffSqliteRepo.runsBySection(await pmRoomService.findSection(chat)).elsewhere,
+  });
   registerPmTools(bb, { pmRoomService, coreBridgeService, includeOnboardingTools: true });
   registerHandoffTools(bb, { handoffDriverService, coreBridgeService });
+  registerBigPlanTools(bb, bigPlanService);
   registerHandoffCli(bb, {
     handoffDriverService,
+    listOpenPlans: (projectId) => bigPlanService.list({ projectId, isOpen: true }),
     autonomyLedgerRepo,
     coreBridgeService,
     getStatusSnapshot: getStatus,
     getConfiguredModelCount: async () => {
-      const settings = await settingsService.getSettings();
+      const settings = await settingsService.getCommonSettings();
       return Object.values(settings.roleModels).filter((binding) => binding !== null).length;
     },
     playbookDreamer: playbookDreamerService,
@@ -855,6 +893,8 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     cron: "*/1 * * * *",
     timeoutMs: 30000,
     run: async (signal) => {
+      // First the plans: one that is paused holds its runs before anything they have missed is made up for.
+      await bigPlanService.sweep();
       try {
         const reconciled = await handoffDriverService.reconcileRunningPipelines(signal);
         if (reconciled.reconciledThreads > 0) {
@@ -868,7 +908,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     },
   });
   const startupReconcileTimer = setTimeout(() => {
-    void handoffDriverService.reconcileRunningPipelines().then(
+    void bigPlanService.sweep().then(() => handoffDriverService.reconcileRunningPipelines()).then(
       (reconciled) => {
         if (reconciled.reconciledThreads > 0) {
           logger.info("startup", "Startup sweep reconciled missed handoff completions", reconciled);
@@ -888,7 +928,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     cron: "0 3 * * *",
     timeoutMs: 60000,
     run: async () => {
-      const settings = await settingsService.getSettings();
+      const settings = await settingsService.getCommonSettings();
       if (!settings.nightlyDistillerEnabled) {
         return;
       }
@@ -942,7 +982,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     cron: "30 3 * * *",
     timeoutMs: 600000,
     run: (signal) => runNightJob({
-      service: nightReviewerService, logger, isEnabled: async () => (await settingsService.getSettings()).nightlyDistillerEnabled,
+      service: nightReviewerService, logger, isEnabled: async () => (await settingsService.getCommonSettings()).nightlyDistillerEnabled,
     }, signal),
   });
   logger.info("startup", "Graph Orchestrator server composition registered", {
