@@ -9,6 +9,8 @@ import { createRunWorkspaceService } from "@/src/modules/execution-pool/server";
 import {
   createRunWorkspaceOnHost, openReadingCopyOnHost, removeRunWorkspaceOnHost, writeReviewChangeOnHost,
 } from "@/src/modules/execution-pool/server/host";
+import { inFolder, repositoryWith } from "./support/projects";
+import { copyReady } from "./support/ready-copy";
 
 const folders: string[] = [];
 afterEach(async () => {
@@ -29,14 +31,7 @@ const write = (root: string, file: string, content: string): void => {
 async function changedRun(folder = "") {
   const root = temp("project");
   const git = gitIn(root);
-  git("init", "-q", "-b", "main");
-  git("config", "user.email", "invented@example.invalid");
-  git("config", "user.name", "Invented");
-  git("config", "core.autocrlf", "false");
-  write(root, join(folder, ".gitignore"), "dist/\n");
-  write(root, join(folder, "src/a.txt"), "one\n");
-  git("add", "-A");
-  git("commit", "-q", "-m", "init");
+  copyReady(root, repositoryWith, inFolder(folder, { ".gitignore": "dist/\n", "src/a.txt": "one\n" }));
   const copy = await createRunWorkspaceOnHost(
     { sourcePath: join(root, folder), slug: "run-one", branchName: "feat/run-one", uncommittedChanges: "leave", taskText: "The request." },
     { worktreesRoot: temp("trees") },

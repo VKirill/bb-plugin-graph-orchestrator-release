@@ -14,6 +14,8 @@ import {
   restoreReviewedFilesOnHost,
   writeReviewChangeOnHost,
 } from "@/src/modules/execution-pool/server/host";
+import { repositoryWith } from "./support/projects";
+import { copyReady } from "./support/ready-copy";
 
 // Invented token assembled at runtime so the repository never holds a literal secret.
 const INVENTED_SECRET = "AKIA" + "ABCDEFGHIJKLMNOP";
@@ -45,15 +47,7 @@ function read(root: string, file: string): string {
 function makeRepo() {
   const root = tempFolder("repo");
   const git = gitIn(root);
-  git("init", "-q", "-b", "main");
-  git("config", "user.email", "invented@example.invalid");
-  git("config", "user.name", "Invented");
-  git("config", "core.autocrlf", "false");
-  write(root, ".gitignore", "node_modules/\n.env\ndist/\n");
-  write(root, "src/a.txt", "one\n");
-  write(root, "src/b.txt", "two\n");
-  git("add", "-A");
-  git("commit", "-q", "-m", "init");
+  copyReady(root, repositoryWith, { ".gitignore": "node_modules/\n.env\ndist/\n", "src/a.txt": "one\n", "src/b.txt": "two\n" });
   const worktreesRoot = tempFolder("trees");
   const create = (input: Partial<Parameters<typeof createRunWorkspaceOnHost>[0]> = {}) => createRunWorkspaceOnHost(
     { sourcePath: root, slug: "run-one", branchName: "feat/run-one", uncommittedChanges: "leave", ...input },

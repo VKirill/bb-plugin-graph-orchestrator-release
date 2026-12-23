@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { handoffPipelineRecordSchema, type HandoffPipelineRecord, type HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
 import { createExecutionHostClientRepo, createGitDeliveryService } from "@/src/modules/execution-pool/server";
 import { createRunWorkspaceOnHost, inspectRunSourceOnHost, writeReviewChangeOnHost } from "@/src/modules/execution-pool/server/host";
+import { projectWithServer } from "./support/projects";
+import { copyReady } from "./support/ready-copy";
 
 const folders: string[] = [];
 const cleanups: Array<() => Promise<unknown> | unknown> = [];
@@ -39,18 +41,10 @@ const SETTINGS = {
 };
 
 function project() {
-  const origin = temp("origin");
-  gitIn(origin)("init", "-q", "--bare", "-b", "main");
-  const root = temp("project");
+  const both = temp("project");
+  copyReady(both, projectWithServer, { "a.txt": "one\n", ".gitignore": "notes.txt\n" });
+  const [root, origin] = [join(both, "owner"), join(both, "origin")];
   const git = gitIn(root);
-  git("init", "-q", "-b", "main");
-  for (const [key, value] of [["user.email", "invented@example.invalid"], ["user.name", "Invented"], ["core.autocrlf", "false"], ["commit.gpgsign", "false"]] as const) git("config", key, value);
-  put(root, "a.txt", "one\n");
-  put(root, ".gitignore", "notes.txt\n");
-  git("add", "-A");
-  git("commit", "-q", "-m", "init");
-  git("remote", "add", "origin", origin);
-  git("push", "-q", "origin", "main");
   const host = createFakePluginHost({ pluginId: "graph-orchestrator", dataDir: temp("bb") });
   cleanups.push(() => host.harness.lifecycle.dispose());
   const caller = createExecutionHostClientRepo(host.bb, { allowLocalHostFallback: true });

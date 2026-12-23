@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { type AddressInfo, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -12,6 +12,8 @@ import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import { createExecutionHostClientRepo, createGitDeliveryService, createRunWorkspaceService } from "@/src/modules/execution-pool/server";
 import { createRunWorkspaceOnHost, inspectRunSourceOnHost, writeReviewChangeOnHost } from "@/src/modules/execution-pool/server/host";
 import { createSettingsKvRepo, createSettingsService, DEFAULT_GIT_DELIVERY_SETTINGS } from "@/src/modules/pm-room/server";
+import { emptyRepository } from "./support/projects";
+import { copyReady } from "./support/ready-copy";
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
@@ -24,23 +26,27 @@ const temp = (): string => {
 };
 const gitIn = (root: string) => (...args: string[]): string => execFileSync("git", args, { cwd: root, stdio: "pipe" }).toString().trim();
 
-/** A project whose main branch is called `branch`, with a server of its own. The clone never noted what the server calls it. */
-function projectOn(branch: string, extra: string[] = []) {
-  const root = temp();
-  const server = temp();
+function makeProjectOn(folder: string, branch: string, extra: string[]): void {
+  const [root, server] = [join(folder, "owner"), join(folder, "server")];
+  for (const each of [root, server]) mkdirSync(each);
   const git = gitIn(root);
   gitIn(server)("init", "-q", "--bare", "-b", branch);
-  git("init", "-q", "-b", branch);
-  git("config", "user.email", "invented@example.invalid");
-  git("config", "user.name", "Invented");
-  git("config", "core.autocrlf", "false");
+  copyReady(root, emptyRepository);
+  if (branch !== "main") git("symbolic-ref", "HEAD", "refs/heads/" + branch);
   writeFileSync(join(root, "a.txt"), "one\n");
   git("add", "-A");
   git("commit", "-q", "-m", "init");
   git("remote", "add", "origin", server);
   for (const other of extra) git("branch", other);
   git("push", "-q", "origin", branch, ...extra);
-  return { root, git, server: gitIn(server) };
+}
+
+/** A project whose main branch is called `branch`, with a server of its own. The clone never noted what the server calls it. */
+function projectOn(branch: string, extra: string[] = []) {
+  const folder = temp();
+  copyReady(folder, makeProjectOn, branch, extra);
+  const root = join(folder, "owner");
+  return { root, git: gitIn(root), server: gitIn(join(folder, "server")) };
 }
 
 function workspaces(settings: Partial<GitDeliverySettings> = {}, ofProject: string | null = null) {

@@ -33,6 +33,8 @@ import {
   takeOutTaskFilesOnHost,
 } from "@/src/modules/execution-pool/server/host";
 import { formatWaveExecutionDetail } from "@/src/modules/pm-room/ui";
+import { inFolder, repositoryWith } from "./support/projects";
+import { copyReady } from "./support/ready-copy";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -376,14 +378,9 @@ function tempFolder(name: string): string {
 async function makeCopy(options: { folder?: string; uncommitted?: Record<string, string> } = {}) {
   const root = tempFolder("owner");
   const git = gitIn(root);
-  git("init", "-q", "-b", "main");
-  git("config", "user.email", "invented@example.invalid");
-  git("config", "user.name", "Invented");
-  git("config", "core.autocrlf", "false");
-  const project = options.folder === undefined ? root : join(root, options.folder);
-  put(project, { "src/one.ts": "one\n", "src/three.ts": "three\n", "src/old.ts": "old\n", "src/Three/keep.ts": "keep\n" });
-  git("add", "-A");
-  git("commit", "-q", "-m", "init");
+  const project = join(root, options.folder ?? "");
+  const files = { "src/one.ts": "one\n", "src/three.ts": "three\n", "src/old.ts": "old\n", "src/Three/keep.ts": "keep\n" };
+  copyReady(root, repositoryWith, inFolder(options.folder, files));
   put(project, options.uncommitted ?? {});
   const copy = await createRunWorkspaceOnHost(
     { sourcePath: project, slug: "run-one", branchName: "feat/run-one", uncommittedChanges: options.uncommitted === undefined ? "leave" : "include" },

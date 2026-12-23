@@ -9,9 +9,11 @@ import { classifyDeliveryFailure, HOOKED_COMMIT_FAILED_MARKER, HOOKED_COMMIT_UNK
 import {
   type CommittedCheck, createExecutionHostClientRepo, createGitDeliveryService, type HandoffStage0CheckResult,
 } from "@/src/modules/execution-pool/server";
-import { createRunWorkspaceOnHost, writeReviewChangeOnHost } from "@/src/modules/execution-pool/server/host";
+import { writeReviewChangeOnHost } from "@/src/modules/execution-pool/server/host";
 import { DEFAULT_GIT_DELIVERY_SETTINGS } from "@/src/modules/pm-room/server";
 import { driverWithAgents, RECEIPT } from "./fixtures/driver";
+import { projectWithServer } from "./support/projects";
+import { readyRun } from "./support/ready-run";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -33,21 +35,13 @@ const CHECKS: HandoffStageThreadRecord = {
 
 /** A checked change in the run's own copy, a server to send it to, and a project whose commit hook does `hook`. */
 async function checkedRun(hook: string) {
-  const [root, origin, trees] = [folder(), folder(), folder()];
-  const [git, remote] = [gitIn(root), gitIn(origin)];
-  remote("init", "-q", "--bare", "-b", "main");
-  git("init", "-q", "-b", "main");
-  for (const [name, value] of [["user.email", "invented@example.invalid"], ["user.name", "Invented"], ["core.autocrlf", "false"]]) git("config", name!, value!);
-  writeFileSync(join(root, "price.txt"), "price = 1\n");
-  git("add", "-A");
-  git("commit", "-q", "-m", "init");
-  git("remote", "add", "origin", origin);
-  git("push", "-q", "origin", "main");
+  const { folder: project, copy } = await readyRun({ slug: "run", branchName: "feat/run" }, projectWithServer, { "price.txt": "price = 1\n" });
+  cleanups.push(() => rmSync(project, { recursive: true, force: true, maxRetries: 5 }));
+  const root = join(project, "owner");
+  const remote = gitIn(join(project, "origin"));
   mkdirSync(join(root, ".git", "hooks"), { recursive: true });
   writeFileSync(join(root, ".git", "hooks", "pre-commit"), "#!/bin/sh\n" + hook + "\n");
   chmodSync(join(root, ".git", "hooks", "pre-commit"), 0o755);
-  const copy = await createRunWorkspaceOnHost({ sourcePath: root, slug: "run", branchName: "feat/run", uncommittedChanges: "leave" }, { worktreesRoot: trees });
-  if (!copy.ok) throw new Error("no copy: " + JSON.stringify(copy));
   const workspace = copy.workspacePath!;
   writeFileSync(join(workspace, "price.txt"), "price = 2\n");
   const { change } = await writeReviewChangeOnHost({ workspacePath: workspace, baseCommit: copy.baseCommit!, round: "r0" });

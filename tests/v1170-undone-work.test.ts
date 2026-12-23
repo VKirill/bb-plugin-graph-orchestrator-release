@@ -12,6 +12,8 @@ import {
   createAutonomyLedgerSqliteRepo, createHandoffDriverService, createHandoffSqliteRepo,
 } from "@/src/modules/execution-pool/server";
 import { findRevertedRunsOnHost } from "@/src/modules/execution-pool/server/host";
+import { repositoryWith } from "./support/projects";
+import { copyReady } from "./support/ready-copy";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -25,14 +27,13 @@ function project() {
     cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, GIT_AUTHOR_NAME: "A", GIT_AUTHOR_EMAIL: "a@invalid", GIT_COMMITTER_NAME: "A", GIT_COMMITTER_EMAIL: "a@invalid" },
   }).trim();
-  git("init", "-q", "-b", "main");
+  copyReady(root, repositoryWith, { "start.txt": "start" });
   const commit = (file: string, message: string): string => {
     writeFileSync(join(root, file), message);
     git("add", "-A");
     git("commit", "-q", "-m", message);
     return git("rev-parse", "HEAD");
   };
-  commit("start.txt", "start");
   const deliver = (runId: string): string => commit(runId + ".txt", `feat: ${runId}\n\nGraph-Orchestrator-Run: ${runId}`);
   const undo = (sha: string, ...extra: string[]): string => {
     git("revert", "--no-edit", ...extra, sha);

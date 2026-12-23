@@ -1,5 +1,6 @@
 /** Runs git in a project of the owner: without its hooks, without questions and without changing its index by reading. */
 import { execFile } from "node:child_process";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { projectZeroLeakEnv } from "../../models/worker-env";
 
@@ -98,8 +99,17 @@ export async function gitCommitOrNull(cwd: string, rev: string, options?: GitCal
   return result.code === 0 ? result.stdout.trim() : null;
 }
 
-export async function gitDirOf(cwd: string, options?: GitCallOptions): Promise<string> {
-  return path.resolve(cwd, (await git(cwd, ["rev-parse", "--git-dir"], options)).trim());
+/**
+ * Where git keeps its own files of a checkout, given its top folder. The answer stands there: `.git` is the folder itself,
+ * or a file that names it. This was the most frequent question to git, and a start of git takes 30 ms on Windows.
+ */
+export async function gitDirOf(topFolder: string, options?: GitCallOptions): Promise<string> {
+  const entry = path.join(topFolder, ".git");
+  const kind = await stat(entry).catch(() => null);
+  if (kind?.isDirectory() === true) return entry;
+  const folder = kind === null ? undefined : /^gitdir: (.+?)\r?\n?$/.exec(await readFile(entry, "utf8"))?.[1];
+  if (folder !== undefined) return path.resolve(topFolder, folder);
+  return path.resolve(topFolder, (await git(topFolder, ["rev-parse", "--git-dir"], options)).trim());
 }
 
 /** The folder git calls its top, written as this machine writes paths. Git itself answers "C:/project" on Windows. */

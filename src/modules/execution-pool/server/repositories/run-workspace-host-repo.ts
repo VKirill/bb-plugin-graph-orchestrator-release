@@ -158,6 +158,48 @@ async function branchExists(repoRoot: string, branch: string, call: GitCallOptio
     await gitCommitOrNull(repoRoot, "refs/remotes/origin/" + branch, call) !== null;
 }
 
+interface FolderLook {
+  repoRoot: string;
+  gitDir: string;
+  branch: string | null;
+  headCommit: string | null;
+  changedFiles: string[];
+  hasConflicts: boolean;
+}
+
+/** Two questions to git tell everything about a folder. Null: it is no repository, and git itself says so. */
+async function lookAtFolder(folder: string, call: GitCallOptions): Promise<FolderLook | null> {
+  const place = await runGit(folder, ["rev-parse", "--show-toplevel", "--absolute-git-dir"], call);
+  if (place.code !== 0) {
+    // Of a broken one git says nearly the same, but it names the lost place, or the entry still stands here.
+    if (/not a git repository \(or any/i.test(place.stderr) && !await pathExists(path.join(folder, ".git"))) return null;
+    throw new GitError("git could not read " + folder + ": " + place.stderr.trim().slice(0, 500));
+  }
+  const [top = "", gitDir = ""] = place.stdout.split(/\r?\n/);
+  const repoRoot = await realpath(top);
+  const look: FolderLook = { repoRoot, gitDir: path.resolve(gitDir), branch: null, headCommit: null, changedFiles: [], hasConflicts: false };
+  const entries = splitNul(await git(repoRoot, [
+    "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignore-submodules=none",
+  ], call));
+  /** How many fields stand before the name of the file. */
+  const fieldsBefore: Record<string, number> = { "1": 8, "2": 9, u: 10, "?": 1, "!": 1 };
+  for (let index = 0; index < entries.length; index += 1) {
+    const fields = entries[index]!.split(" ");
+    const kind = fields[0]!;
+    if (kind === "#") {
+      const value = fields.slice(2).join(" ");
+      if (fields[1] === "branch.oid" && value !== "(initial)") look.headCommit = value;
+      if (fields[1] === "branch.head" && value !== "(detached)") look.branch = value;
+      continue;
+    }
+    look.changedFiles.push(fields.slice(fieldsBefore[kind]).join(" "));
+    if (kind === "u") look.hasConflicts = true;
+    // A rename is followed by its old name as an entry of its own.
+    if (kind === "2") index += 1;
+  }
+  return look;
+}
+
 export async function inspectRunSourceOnHost(
   input: InspectRunSourceHostInput,
   options: RunWorkspaceHostOptions = {},
@@ -172,35 +214,11 @@ export async function inspectRunSourceOnHost(
     return { kind: "missing", ...nothing };
   }
   const call = { signal: options.signal };
-  const top = await runGit(sourcePath, ["rev-parse", "--show-toplevel"], call);
-  if (top.code !== 0) {
-    // Of a broken one git says nearly the same, but it names the lost place, or the entry still stands here.
-    if (/not a git repository \(or any/i.test(top.stderr) && !await pathExists(path.join(sourcePath, ".git"))) {
-      return { kind: "not-a-repository", ...nothing };
-    }
-    throw new GitError("git could not read " + sourcePath + ": " + top.stderr.trim().slice(0, 500));
-  }
-  const repoRoot = await realpath(top.stdout.replace(/\r?\n$/, ""));
-  const headCommit = await gitCommitOrNull(repoRoot, "HEAD", call);
-  if (headCommit === null) {
-    return { kind: "no-commits", ...nothing, repoRoot };
-  }
-  // The full name: git shortens a branch that shares its name with a tag to "heads/<name>".
-  const branch = await runGit(repoRoot, ["symbolic-ref", "--quiet", "HEAD"], call);
-  // With -z a rename is followed by its old name as a separate entry without a status.
-  const entries = splitNul(await git(repoRoot, [
-    "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none",
-  ], call));
-  const changedFiles: string[] = [];
-  let conflicts = 0;
-  for (let index = 0; index < entries.length; index += 1) {
-    const status = entries[index]!.slice(0, 2);
-    changedFiles.push(entries[index]!.slice(3));
-    if (/U|AA|DD/.test(status)) conflicts += 1;
-    if (/[RC]/.test(status)) index += 1;
-  }
-  const gitDir = await gitDirOf(repoRoot, call);
-  let unfinishedOperation = conflicts > 0 ? "files with merge conflicts" : null;
+  const look = await lookAtFolder(sourcePath, call);
+  if (look === null) return { kind: "not-a-repository", ...nothing };
+  const { repoRoot, gitDir, headCommit, changedFiles } = look;
+  if (headCommit === null) return { kind: "no-commits", ...nothing, repoRoot };
+  let unfinishedOperation = look.hasConflicts ? "files with merge conflicts" : null;
   for (const [marker, name] of [
     ["MERGE_HEAD", "merge"], ["rebase-merge", "rebase"], ["rebase-apply", "rebase"], ["CHERRY_PICK_HEAD", "cherry-pick"],
   ] as const) {
@@ -216,7 +234,7 @@ export async function inspectRunSourceOnHost(
     isDefaultBranchCertain: main.isCertain,
     existingBranches,
     repoRoot,
-    branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : null,
+    branch: look.branch,
     headCommit,
     changedFiles: changedFiles.slice(0, CHANGED_FILES_LIMIT).map(redactSecrets),
     changedFileCount: changedFiles.length,
@@ -669,11 +687,8 @@ export async function createRunWorkspaceOnHost(
     parentRuleFiles: [], reused: false, missingPaths,
   });
   try {
-    const source = await inspectRunSourceOnHost({ sourcePath: parsed.sourcePath }, options);
-    if (source.kind !== "repository" || source.repoRoot === null) {
-      return failed("no working copy can be made of " + parsed.sourcePath + ": " + source.kind);
-    }
-    return await oneAtATime(source.repoRoot, async () => buildRunWorkspace(parsed, options));
+    const repoRoot = await realpath(await topFolderOf(parsed.sourcePath, { signal: options.signal }));
+    return await oneAtATime(repoRoot, async () => buildRunWorkspace(parsed, options));
   } catch (error) {
     logger.warn("createRunWorkspace", "Working copy was not created", { error: errorText(error) });
     return failed(errorText(error), error instanceof MissingPathsError ? error.paths : []);

@@ -1,4 +1,4 @@
-<!-- Verified 2026-12-23 against 52c0575. -->
+<!-- Verified 2026-12-23 against v1.20.0. -->
 # AGENTS.md
 
 > Map of this project for AI agents. When it and the code disagree, the code is right: say so in your report. Change this file only with the owner's consent.
@@ -24,20 +24,16 @@ The owner is not a programmer. Chat replies and new screen texts are in Russian;
 bb-plugin-graph-orchestrator/
 ├── src/
 │   ├── contracts/             # calls between hub, project machine and browser, as Zod schemas
-│   ├── shared/                # the logger, which hides secrets
+│   ├── shared/                # what every layer uses: hiding secrets, the logger, reading notes of AI Factory
 │   └── modules/
 │       ├── execution-pool/    # a run from start to delivery: stages, cards, own copy, checks, git
 │       ├── pm-room/           # talk with the owner, project setup, settings, cards in chat
 │       ├── memory-hub/        # project notes, lessons and their search
 │       ├── night-reviewer/    # nightly choice of lessons from finished runs
-│       ├── core-bridge/       # what the VK build of BB can do beyond stock BB
-│       ├── dag-engine/        # earlier manual pipeline; its helpers are still shared
-│       ├── spec-planner/      # earlier manual pipeline: specifications and their critics
-│       ├── review-gate/       # earlier manual pipeline: review and verdict
-│       ├── creative-portfolio/ # variants of creative work and their later results
-│       └── growth-packs/      # missing tools, steps only the owner can do, site and ads checks
+│       └── core-bridge/       # what the VK build of BB can do beyond stock BB
 ├── tests/                     # Vitest, one flat folder
 ├── docs/adr/                  # why it is built this way
+├── skills/                    # graph-project-setup, the setup of a project; references/aif is AI Factory's and stays unchanged
 ├── reference/                 # other people's code, only for reading: never import it
 └── .orchestrator/             # what the plugin keeps about this project: notes and run records
 ```
@@ -67,6 +63,7 @@ The three files at the top only wire things together; new logic goes into a modu
 
 ```bash
 npx vitest run tests/<file>.test.ts              # while working
+npm run test:changed                             # after an edit: only the tests it can touch; with "-- <whole commit hash>" everything since it
 npm run typecheck && npm test && npm run build   # before a commit; npm test also runs the linter
 test-bench .                                     # before a release: the pushed commit on clean Linux, macOS, Windows
 ```
@@ -81,7 +78,7 @@ test-bench .                                     # before a release: the pushed 
 | Screens | `../docs/DESIGN.md` | You change anything the owner sees |
 | Rules of all BB plugins | `../AGENTS.md` | You release, install or add a plugin |
 
-`docs/m1-…` to `docs/m7-…` are the plans of the first modules, not today's state.
+`docs/m2-m3-…` and `docs/m7-…` are the plans of the first modules, not today's state.
 
 ## AI Context Files
 
@@ -89,7 +86,7 @@ test-bench .                                     # before a release: the pushed 
 |---|---|
 | `.orchestrator/wiki/PRODUCT-MAP.md` | The goal and what the product will not do |
 | `.orchestrator/runs/` | One record per delivered run: the request, the findings, why it was built this way |
-| `.ai-factory/ARCHITECTURE.md` | Borders between modules in detail. Its file tree stops at v1.6.0 |
+| `.ai-factory/ARCHITECTURE.md` | Borders between modules in detail |
 
 ## Agent Rules
 
@@ -124,7 +121,7 @@ test-bench .                                     # before a release: the pushed 
 
 **Tests, commits and records**
 
-- A fixed bug gets a test that fails without the fix. Tests that need git use real git in a folder from `mkdtempSync(path.join(os.tmpdir(), "go-"))`.
+- A fixed bug gets a test that fails without the fix. A decision is tested as a pure function with a table; git costs 5 ms a call on macOS and 30 on Windows, so a test starts it only when git itself is the question. Tests that need git use real git in a folder from `mkdtempSync(path.join(os.tmpdir(), "go-"))`.
 - Commit as `type(module): what is different now`. One change, one commit; do not squash a release into one.
 - The same commit adds the entry in `CHANGELOG.md` with the reason behind it. A change of routes, stages, checks, storage or independence of agents also needs a record in `docs/adr/`; when a fix makes an existing record wrong, correct the record too.
 - Why a line is as it is: `git blame`, then the run or `ADR-…` the commit names; if it names none, search `docs/adr/` and `CHANGELOG.md`.

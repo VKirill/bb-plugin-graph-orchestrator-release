@@ -9,6 +9,8 @@ import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import { checkArchitectureOnHost } from "@/src/modules/execution-pool/server/host";
 import { createPmRoomService, DEFAULT_ORCHESTRATOR_SETTINGS, type PmHostCaller } from "@/src/modules/pm-room/server";
 import { inspectProjectRulesOnHost, inspectRepoGroundingOnHost, writePmPlanningArtifactsOnHost } from "@/src/modules/pm-room/server/host";
+import { repositoryWith } from "./support/projects";
+import { copyReady } from "./support/ready-copy";
 
 let root: string;
 const write = (file: string, text: string): void => {
@@ -20,13 +22,7 @@ const git = (...args: string[]): string => execFileSync("git", args, { cwd: root
 
 beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "go-")));
-  git("init", "-q", "-b", "main");
-  git("config", "user.email", "invented@example.invalid");
-  git("config", "user.name", "Invented");
-  write("src/models/a.ts", 'import { b } from "../services/b";\n');
-  write("src/services/b.ts", "export const b = 1;\n");
-  git("add", "-A");
-  git("commit", "-q", "-m", "init");
+  copyReady(root, repositoryWith, { "src/models/a.ts": 'import { b } from "../services/b";\n', "src/services/b.ts": "export const b = 1;\n" });
 });
 afterEach(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
 

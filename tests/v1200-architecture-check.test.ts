@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { type ArchitectureRules, architectureRulesSchema } from "@/src/contracts/architecture-schemas";
 import { verdictOnArchitecture } from "@/src/modules/execution-pool";
 import { checkArchitectureOnHost } from "@/src/modules/execution-pool/server/host";
+import { inFolder, repositoryWith } from "./support/projects";
+import { copyReady } from "./support/ready-copy";
 
 const folders: string[] = [];
 afterEach(async () => {
@@ -33,12 +35,8 @@ function project(files: Record<string, string>, folder = "") {
     git("commit", "-q", "--allow-empty", "-m", "x");
     return git("rev-parse", "HEAD");
   };
-  git("init", "-q", "-b", "main");
-  git("config", "user.email", "invented@example.invalid");
-  git("config", "user.name", "Invented");
-  git("config", "core.autocrlf", "false");
-  write(files);
-  return { root, git, write, commit, start: commit() };
+  copyReady(top, repositoryWith, inFolder(folder, files));
+  return { root, git, write, commit, start: git("rev-parse", "HEAD") };
 }
 
 const LAYERS: ArchitectureRules = architectureRulesSchema.parse({

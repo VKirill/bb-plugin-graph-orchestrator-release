@@ -6,6 +6,16 @@ Format: `[version] — YYYY-MM-DD` · Every release MUST update this file and re
 
 ---
 
+## [1.20.1] — 2026-12-23
+
+### Why this release exists
+The tests took 444 seconds on Windows. Nearly all of it was waiting for programs to start: a delivery asks git some eighty questions, and Windows needs 30 ms to start any program where Linux needs 2. A run of the owner asks the same questions.
+
+### Changed
+- **A look at a folder asks git twice instead of five times.** Every run looks several times: before it starts, when its copy is made, and at the delivery.
+- **Where git keeps its own files is read from the checkout.** It was the most frequent question of all, and the answer stands in the file `.git`.
+- **The tests start git 8,500 times instead of 12,400.** A project, its server and a run's copy are made once in a process and copied for each test, and on Windows the tests call the real git instead of the small program that starts it. Ten errors put into the delivery on purpose are noticed as before. Windows needs 63 seconds now, on a bench with eight threads and without a virus scanner; macOS 26.
+
 ## [1.20.0] — 2026-12-23
 
 ### Why this release exists

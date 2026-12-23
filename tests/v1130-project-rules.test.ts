@@ -5,6 +5,8 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { describeAgentsFile, findProjectRulesDrift, measureProjectRules, projectRulesNotice, verifiedCommitOf, verifiedMark } from "@/src/modules/pm-room";
 import { inspectProjectRulesOnHost } from "@/src/modules/pm-room/server/host";
+import { emptyRepository } from "./support/projects";
+import { copyReady } from "./support/ready-copy";
 
 let root: string;
 const git = (...args: string[]) =>
@@ -21,7 +23,7 @@ const commit = (message: string) => {
 
 beforeEach(() => {
   root = mkdtempSync(path.join(os.tmpdir(), "go-rules-"));
-  git("init", "-q");
+  copyReady(root, emptyRepository);
 });
 afterEach(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 

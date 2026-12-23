@@ -14,6 +14,8 @@ import {
   type ExecutionHostCaller,
 } from "@/src/modules/execution-pool/server";
 import { DEFAULT_GIT_DELIVERY_SETTINGS } from "@/src/modules/pm-room/server";
+import { emptyRepository, repositoryWith } from "./support/projects";
+import { copyReady } from "./support/ready-copy";
 
 // Invented token assembled at runtime so the repository never holds a literal secret.
 const INVENTED_SECRET = "AKIA" + "ABCDEFGHIJKLMNOP";
@@ -26,17 +28,42 @@ afterEach(async () => {
   }
 });
 
-function makeRepo(): { root: string; git: (...args: string[]) => string } {
+/** A repository, with `files` in its first commit or without a commit. */
+function makeRepo(files?: Record<string, string>): { root: string; git: (...args: string[]) => string } {
   const root = mkdtempSync(join(tmpdir(), "go-v190-safe-staging-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const git = (...args: string[]): string => execFileSync("git", args, { cwd: root, stdio: "pipe" }).toString();
-  git("init", "-q", "-b", "main");
-  git("config", "user.email", "invented@example.invalid");
-  git("config", "user.name", "Invented");
-  // The SDK test setup hides the user's git config from this process, but the worker reads the real
-  // one. A repository setting makes both sides agree on line endings on Windows.
-  git("config", "core.autocrlf", "false");
+  if (files === undefined) copyReady(root, emptyRepository);
+  else copyReady(root, repositoryWith, files);
   return { root, git };
+}
+
+/** A repository on branch `feature/invented` in `owner` whose first commit is already on the bare `origin`. */
+function makeProject(folder: string): void {
+  const [root, origin] = [join(folder, "owner"), join(folder, "origin")];
+  for (const each of [root, origin]) mkdirSync(each);
+  repositoryWith(root, { "index.ts": "export const a = 1;\n" });
+  const git = (...args: string[]): unknown => execFileSync("git", args, { cwd: root, stdio: "pipe" });
+  git("init", "-q", "--bare", origin);
+  git("remote", "add", "origin", origin);
+  git("push", "-q", "origin", "main");
+  git("checkout", "-q", "-b", "feature/invented");
+}
+
+/** The same, but origin/main holds a commit with a secret, and the feature branch adds a clean one on top. */
+function makeProjectWithSecretOnMain(folder: string): void {
+  copyReady(folder, makeProject);
+  const root = join(folder, "owner");
+  const git = (...args: string[]): unknown => execFileSync("git", args, { cwd: root, stdio: "pipe" });
+  git("checkout", "-q", "main");
+  writeFileSync(join(root, "public.txt"), INVENTED_SECRET + "\n");
+  git("add", "-A");
+  git("commit", "-q", "-m", "public");
+  git("push", "-q", "origin", "main");
+  git("checkout", "-q", "feature/invented");
+  git("merge", "-q", "--ff-only", "main");
+  writeFileSync(join(root, "index.ts"), "export const a = 2;\n");
+  git("commit", "-q", "-am", "clean");
 }
 
 function makeLocalCaller(): ExecutionHostCaller {
@@ -209,13 +236,9 @@ describe("v1.9.0 safe staging", () => {
   });
 
   it("refuses to commit a secret in a sibling folder of a subfolder workspace", async () => {
-    const { root, git } = makeRepo();
+    const { root, git } = makeRepo({ "packages/app/index.ts": "export const a = 1;\n" });
     const workspaceRoot = join(root, "packages", "app");
-    mkdirSync(workspaceRoot, { recursive: true });
     mkdirSync(join(root, "packages", "other"), { recursive: true });
-    writeFileSync(join(workspaceRoot, "index.ts"), "export const a = 1;\n");
-    git("add", "-A");
-    git("commit", "-q", "-m", "init");
     writeFileSync(join(workspaceRoot, "index.ts"), "export const a = 2;\n");
     writeFileSync(join(root, "packages", "other", "secret.txt"), "token = " + INVENTED_SECRET + "\n");
     // A repository that limits diffs to the current folder must not narrow the scan either.
@@ -241,13 +264,10 @@ describe("v1.9.0 safe staging", () => {
   });
 
   it("puts work done on a detached HEAD on a branch that is pushed", async () => {
-    const { root, git } = makeRepo();
+    const { root, git } = makeRepo({ "index.ts": "export const a = 1;\n" });
     const origin = mkdtempSync(join(tmpdir(), "go-v190-safe-staging-origin-"));
     cleanups.push(() => rmSync(origin, { recursive: true, force: true }));
     execFileSync("git", ["init", "-q", "--bare", origin], { stdio: "pipe" });
-    writeFileSync(join(root, "index.ts"), "export const a = 1;\n");
-    git("add", "-A");
-    git("commit", "-q", "-m", "init");
     git("remote", "add", "origin", origin);
     git("checkout", "-q", "--detach");
     writeFileSync(join(root, "index.ts"), "export const a = 2;\n");
@@ -285,12 +305,8 @@ describe("v1.9.0 safe staging", () => {
   it.each(["late.txt", "ключ.txt"])(
     "rescans the index, so a secret written after the scan is not committed (%s)",
     async (lateName) => {
-      const { root, git } = makeRepo();
+      const { root, git } = makeRepo({ "packages/app/index.ts": "export const a = 1;\n" });
       const workspaceRoot = join(root, "packages", "app");
-      mkdirSync(workspaceRoot, { recursive: true });
-      writeFileSync(join(workspaceRoot, "index.ts"), "export const a = 1;\n");
-      git("add", "-A");
-      git("commit", "-q", "-m", "init");
       writeFileSync(join(workspaceRoot, "index.ts"), "export const a = 2;\n");
       const lateFile = join(root, "packages", lateName);
       const local = makeLocalCaller();
@@ -370,19 +386,14 @@ describe("v1.9.0 safe staging", () => {
   const PUSH: Partial<GitDeliverySettings> = { deliveryTarget: "push-branch" };
 
   /** A repository on branch `feature/invented` whose first commit is already on a bare origin. */
-  function makeRepoWithOrigin(): ReturnType<typeof makeRepo> & { remoteCommits: () => string } {
-    const repo = makeRepo();
-    const origin = mkdtempSync(join(tmpdir(), "go-v190-safe-staging-origin-"));
-    cleanups.push(() => rmSync(origin, { recursive: true, force: true }));
-    execFileSync("git", ["init", "-q", "--bare", origin], { stdio: "pipe" });
-    writeFileSync(join(repo.root, "index.ts"), "export const a = 1;\n");
-    repo.git("add", "-A");
-    repo.git("commit", "-q", "-m", "init");
-    repo.git("remote", "add", "origin", origin);
-    repo.git("push", "-q", "origin", "main");
-    repo.git("checkout", "-q", "-b", "feature/invented");
+  function makeRepoWithOrigin(make = makeProject): ReturnType<typeof makeRepo> & { remoteCommits: () => string } {
+    const project = mkdtempSync(join(tmpdir(), "go-v190-safe-staging-"));
+    cleanups.push(() => rmSync(project, { recursive: true, force: true }));
+    copyReady(project, make);
+    const [root, origin] = [join(project, "owner"), join(project, "origin")];
     return {
-      ...repo,
+      root,
+      git: (...args) => execFileSync("git", args, { cwd: root, stdio: "pipe" }).toString(),
       remoteCommits: () => execFileSync(
         "git", ["for-each-ref", "--format=%(refname:short) %(objectname)"], { cwd: origin, stdio: "pipe" },
       ).toString().trim(),
@@ -582,24 +593,10 @@ describe("v1.9.0 safe staging", () => {
     return remote;
   }
 
-  /** origin/main holds a commit with a secret, and the feature branch adds a clean one on top. */
-  function publishSecretOnMain(root: string, git: (...args: string[]) => string): void {
-    git("checkout", "-q", "main");
-    writeFileSync(join(root, "public.txt"), INVENTED_SECRET + "\n");
-    git("add", "-A");
-    git("commit", "-q", "-m", "public");
-    git("push", "-q", "origin", "main");
-    git("checkout", "-q", "feature/invented");
-    git("merge", "-q", "--ff-only", "main");
-    writeFileSync(join(root, "index.ts"), "export const a = 2;\n");
-    git("commit", "-q", "-am", "clean");
-  }
-
   it.each(["set-url", "set-url --push"])(
     "asks the real push destination what it has, not the local tracking refs (%s)",
     async (change) => {
-      const { root, git } = makeRepoWithOrigin();
-      publishSecretOnMain(root, git);
+      const { root, git } = makeRepoWithOrigin(makeProjectWithSecretOnMain);
       const other = makeBareRemote();
       git("remote", ...change.split(" "), "origin", other);
 
@@ -630,8 +627,7 @@ describe("v1.9.0 safe staging", () => {
   });
 
   it("does not blame a clean branch for old commits when origin moved on or no tracking refs exist", async () => {
-    const { root, git, remoteCommits } = makeRepoWithOrigin();
-    publishSecretOnMain(root, git);
+    const { root, git, remoteCommits } = makeRepoWithOrigin(makeProjectWithSecretOnMain);
     const other = mkdtempSync(join(tmpdir(), "go-v190-safe-staging-peer-"));
     cleanups.push(() => rmSync(other, { recursive: true, force: true }));
     const peer = (...args: string[]): void => {
@@ -866,10 +862,7 @@ describe("v1.9.0 safe staging", () => {
   });
 
   it.skipIf(process.platform === "win32")("runs the pre-commit and commit-msg hooks and respects their refusal", async () => {
-    const { root, git } = makeRepo();
-    writeFileSync(join(root, "index.ts"), "export const a = 1;\n");
-    git("add", "-A");
-    git("commit", "-q", "-m", "init");
+    const { root, git } = makeRepo({ "index.ts": "export const a = 1;\n" });
     writeFileSync(join(root, "index.ts"), "export const a = 2;\n");
     const service = realService(root);
 
@@ -912,10 +905,7 @@ describe("v1.9.0 safe staging", () => {
   );
 
   it("stops at a real index.lock without touching the index or committing", async () => {
-    const { root, git } = makeRepo();
-    writeFileSync(join(root, "index.ts"), "export const a = 1;\n");
-    git("add", "-A");
-    git("commit", "-q", "-m", "init");
+    const { root, git } = makeRepo({ "index.ts": "export const a = 1;\n" });
     writeFileSync(join(root, "index.ts"), "export const a = 2;\n");
     const lockPath = join(root, ".git", "index.lock");
     writeFileSync(lockPath, "");

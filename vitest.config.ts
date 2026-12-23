@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -5,6 +6,13 @@ import { defineConfig, type Plugin } from "vitest/config";
 import { directImports } from "./tests/support/direct-imports.ts";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
+
+if (process.platform === "win32") {
+  // The git on the PATH of Windows is a small program that starts the real one: 31 ms a call instead of 20, 9,000 times.
+  const programs = execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim();
+  process.env["PATH"] = path.resolve(programs, "../../bin") + path.delimiter + (process.env["PATH"] ?? "");
+}
+
 const testsWith = (pattern: RegExp): string[] => readdirSync(path.join(root, "tests"))
   .filter((file) => /\.test\.tsx?$/.test(file) && pattern.test(readFileSync(path.join(root, "tests", file), "utf8")))
   .map((file) => "tests/" + file);
@@ -36,8 +44,8 @@ export default defineConfig({
   },
   test: {
     globalSetup: ["@get-bb/plugin-sdk/testing/vitest-global-setup"],
-    // Programs and data that tests start or read without importing them.
-    forceRerunTriggers: ["**/package.json", "**/package-lock.json", "**/vitest.config.ts", "**/tests/support/**", "**/tests/fixtures/**", "**/tools/**"],
+    // What works for every test, and programs that tests start without importing them.
+    forceRerunTriggers: ["**/package.json", "**/package-lock.json", "**/vitest.config.ts", "**/tests/support/direct-imports.ts", "**/tests/fixtures/**/*.mjs"],
     // A delivery test starts git some eighty times: 0.8 s on macOS, 5.7 s on an idle Windows with 4 cores, and over
     // 15 s there beside the rest of the suite. A test that hangs still fails.
     testTimeout: process.platform === "win32" ? 45_000 : 15_000,

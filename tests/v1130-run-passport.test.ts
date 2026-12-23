@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -23,12 +23,13 @@ import {
 } from "@/src/modules/execution-pool";
 import { createExecutionHostClientRepo, createGitDeliveryService } from "@/src/modules/execution-pool/server";
 import {
-  createRunWorkspaceOnHost,
   removeRunWorkspaceOnHost,
   restoreReviewedFilesOnHost,
   writeReviewChangeOnHost,
 } from "@/src/modules/execution-pool/server/host";
 import { DEFAULT_GIT_DELIVERY_SETTINGS } from "@/src/modules/pm-room/server";
+import { projectWithServer } from "./support/projects";
+import { readyRun } from "./support/ready-run";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 
@@ -213,38 +214,20 @@ describe("who is asked for the reason", () => {
 async function makeRun(options: {
   keepsPassports?: boolean; ignore?: string; files?: Record<string, string>; hooks?: Record<string, string>; agentCommits?: boolean;
 } = {}) {
-  const root = tempFolder("owner");
-  const origin = tempFolder("origin");
+  const { folder: project, copy } = await readyRun({ slug: "run-one", branchName: "feat/run-one" }, projectWithServer, {
+    "a.txt": "one\n",
+    ...(options.ignore === undefined ? {} : { ".gitignore": options.ignore }),
+    ...(options.keepsPassports === false ? {} : { ".orchestrator/wiki/RULES.md": "- rule\n" }),
+    ...options.files,
+  });
+  cleanups.push(() => rmSync(project, { recursive: true, force: true, maxRetries: 5 }));
+  const root = join(project, "owner");
   const git = gitIn(root);
-  gitIn(origin)("init", "-q", "--bare", "-b", "main");
-  git("init", "-q", "-b", "main");
-  git("config", "user.email", "invented@example.invalid");
-  git("config", "user.name", "Invented");
-  git("config", "core.autocrlf", "false");
-  writeFileSync(join(root, "a.txt"), "one\n");
-  if (options.ignore !== undefined) writeFileSync(join(root, ".gitignore"), options.ignore);
-  if (options.keepsPassports !== false) {
-    mkdirSync(join(root, ".orchestrator", "wiki"), { recursive: true });
-    writeFileSync(join(root, ".orchestrator", "wiki", "RULES.md"), "- rule\n");
-  }
-  for (const [file, text] of Object.entries(options.files ?? {})) {
-    mkdirSync(dirname(join(root, file)), { recursive: true });
-    writeFileSync(join(root, file), text);
-  }
-  git("add", "-A");
-  git("commit", "-q", "-m", "init");
   for (const [name, script] of Object.entries(options.hooks ?? {})) {
     mkdirSync(join(root, ".git", "hooks"), { recursive: true });
     writeFileSync(join(root, ".git", "hooks", name), "#!/bin/sh\n" + script + "\n");
     chmodSync(join(root, ".git", "hooks", name), 0o755);
   }
-  git("remote", "add", "origin", origin);
-  git("push", "-q", "origin", "main");
-  const copy = await createRunWorkspaceOnHost(
-    { sourcePath: root, slug: "run-one", branchName: "feat/run-one", uncommittedChanges: "leave" },
-    { worktreesRoot: tempFolder("trees") },
-  );
-  if (!copy.ok) throw new Error("no copy: " + JSON.stringify(copy));
   const workspace = copy.workspacePath!;
   writeFileSync(join(workspace, "a.txt"), "two\n");
   if (options.agentCommits === true) gitIn(workspace)("commit", "-q", "--no-verify", "-a", "-m", "saved by the agent");

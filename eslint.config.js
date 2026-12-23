@@ -176,4 +176,14 @@ export default [
       ],
     },
   },
+  {
+    // Test files share a process, and a shared file is loaded once in it: its clean-up would belong to the first test file only.
+    files: ["tests/support/**", "tests/fixtures/**"],
+    rules: {
+      "no-restricted-syntax": ["error", ...GIT_THAT_THROWS_WORK_AWAY, {
+        selector: "Program > ExpressionStatement > CallExpression[callee.name=/^(before|after)(Each|All)$/]",
+        message: "Only the first test file of a process would get this. Export a function that every test file calls.",
+      }],
+    },
+  },
 ];
