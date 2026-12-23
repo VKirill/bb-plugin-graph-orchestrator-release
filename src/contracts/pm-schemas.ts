@@ -493,6 +493,8 @@ export const inspectRepoGroundingHostOutputSchema = z.strictObject({
   /** The rules of the architecture as they are in the file, so that a setup replaces only what it has seen. */
   architectureRulesText: z.string().nullable().default(null),
   forOwner: forOwnerSchema.nullable().default(null),
+  /** Repositories below a folder that git itself does not know, as far as two levels down. */
+  repositoriesInside: z.array(z.string().min(1)).default([]),
 });
 export type InspectRepoGroundingHostOutput = z.infer<typeof inspectRepoGroundingHostOutputSchema>;
 
@@ -546,12 +548,13 @@ export const pmWikiPathsSchema = z.strictObject({
 });
 export type PmWikiPaths = z.infer<typeof pmWikiPathsSchema>;
 
+const OTHER_FOLDER = "Only for another folder than the one of this chat";
 export const pmGetProjectPassportInputSchema = z.strictObject({
   projectId: z.string().min(1),
   threadId: z.string().min(1).optional(),
   environmentId: z.string().min(1).optional(),
   sectionFolderId: z.string().min(1).optional(),
-  workspaceRoot: z.string().min(1).optional(),
+  workspaceRoot: z.string().min(1).optional().describe(OTHER_FOLDER),
   hostId: z.string().min(1).optional(),
 });
 export type PmGetProjectPassportInput = z.infer<typeof pmGetProjectPassportInputSchema>;
@@ -602,6 +605,8 @@ export const pmGetProjectPassportOutputSchema = z.strictObject({
   structure: projectStructureSummarySchema.nullable().default(null),
   /** Null for a project that was set up before v1.20.0. */
   forOwner: forOwnerSchema.nullable().default(null),
+  /** Repositories below a folder that is none itself. With several of them it is a shelf and no project. */
+  projectsInside: z.array(z.string().min(1)).default([]),
   /** Why the project is not connected. */
   problem: z.string().min(1).optional(),
 });
@@ -612,7 +617,7 @@ export const pmOnboardProjectInputSchema = z.strictObject({
   threadId: z.string().min(1).optional(),
   environmentId: z.string().min(1).optional(),
   sectionFolderId: z.string().min(1).optional(),
-  workspaceRoot: z.string().min(1).optional(),
+  workspaceRoot: z.string().min(1).optional().describe(OTHER_FOLDER),
   hostId: z.string().min(1).optional(),
   productTitle: z.string().min(1).optional(),
   primaryGoal: z.string().min(1),

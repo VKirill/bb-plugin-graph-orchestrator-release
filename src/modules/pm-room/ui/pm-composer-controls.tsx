@@ -14,7 +14,9 @@ import { useComposerPrefs } from "./composer-prefs";
 import { targetOfComposer } from "./composer-target";
 import { MAIN_PAGE } from "./main-page-links";
 import { useOptionalNavigate } from "./optional-bb";
+import { SeveralProjects } from "./project-facts";
 import { CONNECTION_WORDS, setupOf, useProjectPassport } from "./project-passport";
+import { inFolder } from "./project-setup-prompts";
 import { useReadyText, useUnsentReason, writeToChat } from "./write-to-chat";
 
 export const PM_COMPOSER_POPUP_ID = "pm-controls-popup";
@@ -189,14 +191,16 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
 
   const isProjectOnboarded = connection === "connected";
   const setup = setupOf(connection);
+  const folder = passport.data?.workspaceRoot ?? null;
+  const setupText = inFolder(setup.prompt, folder);
   const askAboutProject = useCallback(() => {
     setPanelError("");
     setHostPopupOpen(composer.key, false);
     props.onClose?.();
     // This window is closed by now. A refusal is shown beside the message field and here once it is opened again.
-    void writeToChat(composer, setup.prompt, { send: true })
+    void writeToChat(composer, setupText, { send: true })
       .then((result) => { if (!result.ok) setPanelError(result.error); });
-  }, [composer, setup.prompt, props]);
+  }, [composer, setupText, props]);
 
   return (
     // Nothing in this window is typed into, so no tap may take the focus from the message field: see the icon below.
@@ -269,8 +273,10 @@ function PmComposerControlsPanel(props: ControlsPanelProps): React.JSX.Element {
         </label>
       </div>
 
+      {connection === "several-projects" && passport.data !== null ? <SeveralProjects names={passport.data.projectsInside} />
+        : folder === null ? null : <p className="go-muted go-mini-folder">Папка: <code className="go-mono">{folder}</code></p>}
       <div className="go-mini-actions-row">
-        {connection === "no-project" ? null : connection === "unknown" ? (
+        {connection === "no-project" || connection === "several-projects" ? null : connection === "unknown" ? (
           <button type="button" className="go-mini-primary-btn" onClick={() => void passport.refresh()}>
             Проверить проект ещё раз
           </button>

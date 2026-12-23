@@ -42,6 +42,7 @@ import {
   appendRoadmapMilestoneMarkdown,
   buildDefaultProjectRulesMarkdown,
   buildProjectPassport,
+  isShelfOfProjects,
   computeDiscoveryBriefSha,
   decisionRecordCount,
   describeGrounding,
@@ -171,7 +172,8 @@ export interface PmRoomService {
   groundProject(input: PmGroundProjectServiceInput): Promise<GroundingReport>;
   saveDiscoveryDraft(
     rawInput: Record<string, unknown> | DiscoveryBriefDraftInput,
-    opts?: { signal?: AbortSignal },
+    /** `askedIn` is the chat of the agent. A draft that belongs to a chat already stays there. */
+    opts?: { signal?: AbortSignal; askedIn?: string },
   ): Promise<DiscoveryBriefRecord>;
   requestAbcChoice(input: PmRequestAbcChoiceServiceInput): Promise<PmRequestAbcChoiceOutput>;
   approveDiscoveryBrief(input: PmApproveDiscoveryBriefServiceInput): Promise<ApproveDiscoveryBriefOutput>;
@@ -307,6 +309,18 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       : { found: false, problem: inspection.unavailable };
   }
 
+  /** What is written for one project must not lie above several: there it would hold for all of them. */
+  async function inspectToWrite(place: ProjectPlace, signal: AbortSignal | undefined): Promise<InspectedPlace> {
+    const target = await inspectPlace(place, signal);
+    if (!target.found) return target;
+    const projects = target.inspection.repositoriesInside;
+    return !isShelfOfProjects(projects) ? target : {
+      found: false,
+      problem: target.workspaceRoot + " is no project: it holds several repositories (" + projects.join(", ") + "). Nothing was written. " +
+        "Each of them has a setup of its own. Work from a chat of its section, or name its folder and machine.",
+    };
+  }
+
   async function getWorldModel(input: PmGetWorldModelServiceInput): Promise<WorldModelSnapshot> {
     const { projectId, signal } = input;
     const settings = await settingsService.getSettings(projectId);
@@ -409,7 +423,7 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
   async function onboardOnce(input: PmOnboardProjectServiceInput, firstLook: { rulesText?: string | null }): Promise<PmOnboardProjectOutput> {
     const { signal, ...schemaPayload } = input;
     const parsed = pmOnboardProjectInputSchema.parse(schemaPayload);
-    const target = await inspectPlace(await placeOf({ ...parsed, signal }), signal);
+    const target = await inspectToWrite(await placeOf({ ...parsed, signal }), signal);
     if (!target.found) {
       throw new Error("Cannot onboard the project. " + target.problem);
     }
@@ -582,7 +596,7 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
   async function saveIdeaOrMilestoneOnce(input: PmSaveIdeaOrMilestoneServiceInput): Promise<PmSaveIdeaOrMilestoneOutput> {
     const { signal, ...schemaPayload } = input;
     const parsed = pmSaveIdeaOrMilestoneInputSchema.parse(schemaPayload);
-    const target = await inspectPlace(await placeOf({ ...parsed, signal }), signal);
+    const target = await inspectToWrite(await placeOf({ ...parsed, signal }), signal);
     if (!target.found) {
       throw new Error("Cannot save the " + parsed.kind + ". " + target.problem);
     }
@@ -780,7 +794,7 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
 
   async function saveDiscoveryDraft(
     rawInput: Record<string, unknown> | DiscoveryBriefDraftInput,
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; askedIn?: string },
   ): Promise<DiscoveryBriefRecord> {
     const stripped = stripBriefAuthorityFields(rawInput);
     if (stripped.strippedKeys.length > 0) {
@@ -796,7 +810,8 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     if (refusal !== null) {
       throw new Error(refusal);
     }
-    const place = await draftPlace(parsed, stored, opts?.signal);
+    const threadId = parsed.threadId ?? stored?.threadId ?? opts?.askedIn ?? null;
+    const place = await draftPlace({ ...parsed, threadId }, stored, opts?.signal);
     const sketchRelPath = parsed.touchesUi ? briefFiles(briefId).sketch : null;
     // A later version of the draft that leaves them out does not take them back.
     const ownerWords = parsed.ownerWords === undefined ? stored?.ownerWords : redactForProject(parsed.ownerWords);
@@ -830,7 +845,7 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     const record: DiscoveryBriefRecord = {
       ...core,
       briefId,
-      threadId: parsed.threadId ?? stored?.threadId ?? null,
+      threadId,
       status: "awaiting_approval",
       briefSha,
       approvedBriefSha: null,

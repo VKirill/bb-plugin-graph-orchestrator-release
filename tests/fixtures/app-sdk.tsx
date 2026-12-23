@@ -120,7 +120,7 @@ export function passport(projectId: string, extra: Partial<PmGetProjectPassportO
   return {
     projectId, connected: true, onboarded: true, mode: "brownfield", workspaceRoot: "/work/" + projectId, hostId: "host-" + projectId,
     detectedStacks: [], entryPoints: [], productSummary: "", architectureSummary: "", noGos: [], adrCount: 0,
-    roadmapMilestones: [], ideasCount: 0, readiness: null, structure: null, forOwner: null, hasAiFactory: false, wikiPaths: { productMap: "a", architecture: "b", roadmap: "c", ideas: "d", inFlight: "e" }, ...extra,
+    roadmapMilestones: [], ideasCount: 0, readiness: null, structure: null, forOwner: null, projectsInside: [], hasAiFactory: false, wikiPaths: { productMap: "a", architecture: "b", roadmap: "c", ideas: "d", inFlight: "e" }, ...extra,
   };
 }
 

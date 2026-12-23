@@ -6,7 +6,7 @@ import { keyOfTarget, type ScreenTarget } from "./composer-target";
 import { useOptionalNavigate } from "./optional-bb";
 import { usePlanItem } from "./plan-item";
 import { ProjectChoice, useChosenProject } from "./project-choice";
-import { ProjectFacts } from "./project-facts";
+import { ProjectFacts, SeveralProjects } from "./project-facts";
 import { CONNECTION_WORDS, type ProjectPassport, setupOf, useProjectPassport } from "./project-passport";
 import { PROJECT_ALIGN_PROMPT } from "./project-setup-prompts";
 import { plural } from "./run-words";
@@ -159,7 +159,8 @@ export function PmWorldModelTab(): React.JSX.Element {
               : "Выберите проект, чтобы увидеть, что о нём известно, или подключить его."}
           </p>
         ) : null}
-        {target === null || passport?.connected !== true ? null : (
+        {connection === "several-projects" && passport !== null ? <SeveralProjects names={passport.projectsInside} /> : null}
+        {target === null || passport?.connected !== true || connection === "several-projects" ? null : (
           <ProjectFacts
             passport={passport}
             structureAction={navigate === null ? null : (
@@ -169,7 +170,7 @@ export function PmWorldModelTab(): React.JSX.Element {
             )}
           />
         )}
-        {target === null || navigate === null || connection === "unknown" ? null : (
+        {target === null || navigate === null || connection === "unknown" || connection === "several-projects" ? null : (
           <>
             <button
               type="button" className="go-btn go-btn-primary" disabled={passport === null}

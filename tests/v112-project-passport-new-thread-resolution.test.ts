@@ -36,6 +36,7 @@ function makeInspection(workspaceRoot: string, onboarded: boolean): InspectRepoG
     aiFactoryRules: [],
     forOwner: null,
     architectureRulesText: null,
+    repositoriesInside: [],
     packageJsonRaw: JSON.stringify({ name: "feed-gen", scripts: { test: "vitest run" } }),
     aiFactoryDescriptionMarkdown: null,
     aiFactoryArchitectureMarkdown: null,

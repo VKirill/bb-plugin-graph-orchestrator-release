@@ -73,6 +73,7 @@ describe("v1.1.1 language policy (English system docs / Russian chat) and AIF-gr
         aiFactoryRules: [],
         forOwner: null,
         architectureRulesText: null,
+        repositoriesInside: [],
         packageJsonRaw: JSON.stringify({
           scripts: {
             dev: "next dev",

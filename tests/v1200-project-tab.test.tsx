@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
   PmComposerControls, PmWorldModelTab, PROJECT_ALIGN_PROMPT, PROJECT_AUDIT_PROMPT, PROJECT_CONNECT_PROMPT, ThreadRightSidebarPanel,
 } from "@/src/modules/pm-room/ui";
@@ -56,6 +56,33 @@ it.each([
   expect(callsOf("pmGetWorldModel")).toEqual([]);
 });
 
+const SITES = Array.from({ length: 8 }, (_, index) => "site-" + String(index + 1));
+it.each([
+  ["project page", () => { render(<PmWorldModelTab />); }],
+  ["side panel", () => { bb.projectOfThread = { A: "P" }; bb.composer = composerOf("A", "P"); render(slot(ThreadRightSidebarPanel, { threadId: "A" })); }],
+  ["message field", () => { bb.composer = composerOf("shelf", "P"); render(<PmComposerControls />); fireEvent.click(document.querySelector(".go-composer-trigger")!); }],
+])("in a folder above several projects the %s offers a section instead of the setup", async (_name, open) => {
+  bb.answers["pmGetProjectPassport"] = passport("P", { onboarded: false, projectsInside: SITES });
+  open();
+  await screen.findByText(/В этой папке лежат отдельные проекты: site-1, site-2, site-3, site-4, site-5, site-6 и ещё 2\./);
+  expect(screen.queryByRole("button", { name: /Подключить проект|Проверить настройку/, hidden: true })).toBeNull();
+  expect(screen.queryByText("Пока неизвестно.")).toBeNull();
+});
+
+it.each([
+  ["side panel", () => { bb.projectOfThread = { A: "P" }; bb.composer = composerOf("A", "P"); render(slot(ThreadRightSidebarPanel, { threadId: "A" })); }],
+  ["message field", () => { bb.composer = composerOf("one", "P"); render(<PmComposerControls />); fireEvent.click(document.querySelector(".go-composer-trigger")!); }],
+])("the %s shows the folder before anything is pressed, and the text names it", async (_name, open) => {
+  bb.answers["pmGetProjectPassport"] = passport("P", { onboarded: false });
+  bb.answers["pmGetComposerPrefs"] = { participationMode: "pm-and-graph", routeOverride: "auto", qualityLoopMode: "blockers-only", appetitePreset: "small" };
+  open();
+  await screen.findByText("/work/P");
+  const connect = await screen.findByRole<HTMLButtonElement>("button", { name: "Подключить проект", hidden: true });
+  await waitFor(() => expect(connect.disabled).toBe(false));
+  await act(async () => { fireEvent.click(connect); });
+  expect(bb.composer!.replace.mock.calls).toEqual([[{ text: PROJECT_CONNECT_PROMPT + IN_P, mentions: [] }]]);
+});
+
 it("shows what is known in plain words, and one line for a check in several folders", async () => {
   bb.answers["pmGetProjectPassport"] = passport("P", {
     productSummary: "Sell tickets", noGos: ["Never delete orders"], readiness: READY, structure: { name: "Vertical Slices", file: ".ai-factory/ARCHITECTURE.md" },
@@ -91,12 +118,12 @@ it("says what is missing, and nothing about what nobody has looked at", async ()
   const view = render(<PmWorldModelTab />);
   await screen.findByText("Автоматических проверок нет: ошибки в коде увидит только проверяющий агент.");
   expect((await card()).textContent).toContain("Код под контролем версийНет.");
-  expect((await card()).textContent).toContain("Устройство кода не описано.");
+  expect((await card()).textContent).toContain("Как разложен кодПока не описано.");
   expect(screen.queryByRole("button", { name: "Привести код к этой схеме" })).toBeNull();
   view.unmount();
   bb.answers["pmGetProjectPassport"] = passport("P");
   render(<PmWorldModelTab />);
-  await screen.findByText("Пока не записана.");
+  await screen.findByText("Пока неизвестно.");
   expect((await card()).textContent).not.toMatch(/контролем версий|проверок/);
 });
 

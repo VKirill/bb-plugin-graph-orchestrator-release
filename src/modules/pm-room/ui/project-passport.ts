@@ -2,17 +2,22 @@ import { useCallback } from "react";
 import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import type { PmGetProjectPassportOutput } from "@/src/contracts/pm-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
+import { isShelfOfProjects } from "../models/project-folder";
 import { keyOfTarget, placeOfTarget, type ScreenTarget } from "./composer-target";
 import { PROJECT_AUDIT_PROMPT, PROJECT_CONNECT_PROMPT } from "./project-setup-prompts";
 import { type TargetData, useTargetData } from "./target-data";
 
-/** "checking" and "unknown" are not "not-connected": only a passport that was read says whether a project is connected. */
-export type Connection = "no-project" | "checking" | "unknown" | "not-connected" | "connected";
+/**
+ * "checking" and "unknown" are not "not-connected": only a passport that was read says whether a project is connected.
+ * "several-projects" is a folder above them: there is nothing to connect, only a section to choose.
+ */
+export type Connection = "no-project" | "checking" | "unknown" | "several-projects" | "not-connected" | "connected";
 
 export const CONNECTION_WORDS: Record<Connection, string> = {
   "no-project": "Нет проекта",
   checking: "Проверяем…",
   unknown: "Не удалось проверить",
+  "several-projects": "Выберите раздел",
   "not-connected": "Не подключён",
   connected: "Подключён",
 };
@@ -36,6 +41,7 @@ export function unreadProject(problem: string | undefined): string {
 
 function connectionOf(target: ScreenTarget | null, reading: TargetData<PmGetProjectPassportOutput>): Connection {
   if (target === null) return "no-project";
+  if (reading.data !== null && isShelfOfProjects(reading.data.projectsInside)) return "several-projects";
   if (reading.data !== null) return reading.data.connected && reading.data.onboarded !== false ? "connected" : "not-connected";
   return reading.error !== "" && !reading.loading ? "unknown" : "checking";
 }

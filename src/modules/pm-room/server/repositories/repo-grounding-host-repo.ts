@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
+  type Dirent,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -767,7 +768,36 @@ function unavailableGroundingOutput(workspaceRoot: string): InspectRepoGrounding
     aiFactoryRules: [],
     architectureRulesText: null,
     forOwner: null,
+    repositoriesInside: [],
   };
+}
+
+const NAMED_REPOSITORIES = 30;
+
+/** Empty for a repository and for any folder inside one. Hidden folders and those of tools hold no project of the owner. */
+function repositoriesInside(canonicalRoot: string): string[] {
+  for (let at = canonicalRoot; ; at = path.dirname(at)) {
+    if (existsSync(path.join(at, ".git"))) return [];
+    if (path.dirname(at) === at) break;
+  }
+  const found: string[] = [];
+  const look = (folder: string, name: string, levelsLeft: number): void => {
+    let entries: Dirent[] = [];
+    try {
+      entries = readdirSync(folder, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries.sort((left, right) => compareBinaryStrings(left.name, right.name))) {
+      if (!entry.isDirectory() || entry.name.startsWith(".") || IGNORED_DIRECTORY_NAMES.has(entry.name.toLowerCase())) continue;
+      if (found.length >= NAMED_REPOSITORIES) return;
+      const inner = path.join(folder, entry.name);
+      if (existsSync(path.join(inner, ".git"))) found.push(name + entry.name);
+      else if (levelsLeft > 0) look(inner, name + entry.name + "/", levelsLeft - 1);
+    }
+  };
+  look(canonicalRoot, "", 1);
+  return found;
 }
 
 export async function inspectRepoGroundingOnHost(
@@ -797,6 +827,7 @@ export async function inspectRepoGroundingOnHost(
     astGrepAvailable,
     inspectedFileCount: files.length,
     ...wikiFiles,
+    repositoriesInside: repositoriesInside(canonicalWorkspaceRoot),
   };
   logger.debug("inspectRepoGrounding", "Repository grounding inspected on host", {
     inspectedFileCount: output.inspectedFileCount,

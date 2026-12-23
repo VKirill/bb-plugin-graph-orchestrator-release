@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { BbNavigate, PluginComposerApi } from "@get-bb/plugin-sdk/app";
+import { inFolder } from "./project-setup-prompts";
 import { type ActionResult, describeFailure } from "./target-data";
 
 /** The field needs a moment to take over the new text before it can be sent. */
@@ -74,8 +75,7 @@ export function openChatWith(
   navigate: Pick<BbNavigate, "toCompose">, place: { projectId: string; workspaceRoot: string | null; hostId: string | null }, prompt: string,
 ): void {
   const { projectId, workspaceRoot, hostId } = place;
-  // A project of BB may hold several repositories, so the text names the one it was asked about.
-  const text = workspaceRoot === null ? prompt : prompt + "\n\nПапка проекта: " + workspaceRoot;
+  const text = inFolder(prompt, workspaceRoot);
   handedOut.add(text);
   onItsWay = { projectId, text, until: Date.now() + NEW_CHAT_OPENS_MS };
   navigate.toCompose({ projectId, ...(hostId === null ? {} : { hostId }), initialPrompt: text, focusPrompt: true });

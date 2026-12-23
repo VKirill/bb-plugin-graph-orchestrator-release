@@ -1117,6 +1117,7 @@ export function buildProjectPassport(params: BuildProjectPassportParams): PmGetP
     hasAiFactory: [aiFactoryDescription, aiFactoryArchitecture, aiFactoryRoadmap].some((markdown) => markdown !== null),
     readiness: connected ? params.readiness ?? null : null,
     forOwner: params.forOwner ?? inspection?.forOwner ?? null,
+    projectsInside: [...(inspection?.repositoriesInside ?? [])],
     structure: aiFactoryArchitecture === null ? null : {
       name: architectureName(aiFactoryArchitecture),
       file: places.architecture,

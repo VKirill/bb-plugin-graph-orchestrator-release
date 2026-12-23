@@ -25,7 +25,7 @@ The program chooses by the files a request names and by the risk, and measures t
 
 ## What it knows and learns
 
-- **Project setup** is the skill `graph-project-setup`: the agent studies the project with the steps of AI Factory, asks at most two questions, recommends one architecture in plain words and writes after one consent. The owner answers by pressing on cards. Pages of people are never written over.
+- **Project setup** is the skill `graph-project-setup`: the agent studies the project with the steps of AI Factory, asks on cards anybody can answer, recommends one architecture in plain words and writes after one consent. The owner answers by pressing on cards. Pages of people are never written over.
 - **Settings** are common to all projects or a project's own ([ADR-026](docs/adr/ADR-026-settings-of-one-project.md)).
 - **Proposals:** for larger work the agent shows up to three variants with a time limit; the owner approves one, and the run gets exactly that.
 - **Memory** keeps project notes, episodes and dead ends across projects and gives an agent a small part of them, marked as data, without passwords.

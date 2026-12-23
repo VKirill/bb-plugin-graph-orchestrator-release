@@ -3,6 +3,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -825,5 +826,69 @@ describe("pm onboarding service end-to-end", () => {
     } finally {
       await disposeOnboardingIntegrationEnv(env, [workspaceRoot]);
     }
+  });
+
+  describe("one project of BB with several sites, each a repository of its own", () => {
+    const SITES = ["cakes.ru", "shelf/tents.ru"];
+    async function inClients(work: (env: OnboardingIntegrationEnv, clients: string, site: string) => Promise<void>): Promise<void> {
+      const env = createOnboardingIntegrationEnv();
+      const clients = makeWorkspace();
+      try {
+        for (const site of SITES) {
+          mkdirSync(join(workspacePath(clients, site), ".git"), { recursive: true });
+          writeWorkspaceFile(clients, site + "/index.html", "<h1>Site</h1>");
+        }
+        const site = workspacePath(clients, SITES[0]!);
+        stubThreadWorkspace(env, { threadId: "thr_section", projectId: "proj-clients", workspaceRoot: site });
+        await work(env, clients, site);
+      } finally {
+        await disposeOnboardingIntegrationEnv(env, [clients]);
+      }
+    }
+    const asked = { projectId: "proj-clients", primaryGoal: "Sell cakes." };
+    const call = async (env: OnboardingIntegrationEnv, tool: string, input: unknown) =>
+      parseToolJson(await env.host.harness.behavior.callAgentTool(tool, input, { threadId: "thr_section", projectId: "proj-clients" }));
+
+    it("the setup goes into the section of the chat, also when the agent does not name it", async () => {
+      await inClients(async (env, clients, site) => {
+        // Another section was connected before. Its folder is the one the hub remembers for the project.
+        await env.coreBridgeService.kvSet("pm_onboarded_workspace:proj-clients", {
+          workspaceRoot: workspacePath(clients, SITES[1]!), hostId: ENROLLED_HOST_ID,
+        });
+        expect((await call(env, "graph_orchestrator_pm_passport", { projectId: "proj-clients" }))["workspaceRoot"]).toBe(realpathSync(site));
+        await call(env, "graph_orchestrator_pm_onboard", asked);
+        await call(env, "graph_orchestrator_pm_save_idea", { projectId: "proj-clients", kind: "idea", title: "Gift cards" });
+        expect(readFileSync(join(site, ".orchestrator", "wiki", "IDEAS.md"), "utf8")).toContain("Gift cards");
+        expect(existsSync(join(site, ".orchestrator", "wiki", "PRODUCT-MAP.md"))).toBe(true);
+        for (const other of [clients, workspacePath(clients, SITES[1]!)]) expect(existsSync(join(other, ".orchestrator"))).toBe(false);
+      });
+    });
+
+    it("nothing is written into the folder above the sites, and the answer names them", async () => {
+      await inClients(async (env, clients) => {
+        const above = { workspaceRoot: clients, hostId: ENROLLED_HOST_ID };
+        for (const refused of [
+          call(env, "graph_orchestrator_pm_onboard", { ...asked, ...above }),
+          call(env, "graph_orchestrator_pm_onboard", { ...asked, ...above, preview: true }),
+          call(env, "graph_orchestrator_pm_save_idea", { projectId: "proj-clients", ...above, kind: "idea", title: "Gift cards" }),
+        ]) await expect(refused).rejects.toThrow("it holds several repositories (" + SITES.join(", ") + ")");
+        expect(existsSync(join(clients, ".orchestrator"))).toBe(false);
+        expect((await call(env, "graph_orchestrator_pm_passport", { projectId: "proj-clients", ...above }))["projectsInside"]).toEqual(SITES);
+      });
+    });
+
+    it("one repository deeper down is named and refuses nothing; a repository names none of those inside", async () => {
+      await inClients(async (env, clients, site) => {
+        const insideOf = async (workspaceRoot: string) =>
+          (await call(env, "graph_orchestrator_pm_passport", { projectId: "proj-clients", workspaceRoot, hostId: ENROLLED_HOST_ID }))["projectsInside"];
+        const shelf = workspacePath(clients, "shelf");
+        expect(await insideOf(shelf)).toEqual(["tents.ru"]);
+        await call(env, "graph_orchestrator_pm_onboard", { ...asked, workspaceRoot: shelf, hostId: ENROLLED_HOST_ID });
+        expect(existsSync(join(shelf, ".orchestrator", "wiki", "PRODUCT-MAP.md"))).toBe(true);
+        for (const part of ["modules/a", "modules/b"]) mkdirSync(join(workspacePath(site, part), ".git"), { recursive: true });
+        expect(await insideOf(site)).toEqual([]);
+        expect(await insideOf(workspacePath(site, "modules"))).toEqual([]);
+      });
+    });
   });
 });

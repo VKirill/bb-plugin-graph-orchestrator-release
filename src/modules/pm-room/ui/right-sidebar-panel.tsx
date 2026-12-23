@@ -35,8 +35,9 @@ import { liveCheckLines, revertNotice } from "./graph-orch-directive-card";
 import { MAIN_PAGE } from "./main-page-links";
 import { ModelDisplayChip, ModelProviderLogo, resolveModelDisplay } from "./model-display";
 import { useOptionalNavigate, useOptionalProviders } from "./optional-bb";
-import { ProjectFacts } from "./project-facts";
+import { ProjectFacts, SeveralProjects } from "./project-facts";
 import { type Connection, CONNECTION_WORDS, type ProjectPassport, setupOf, useProjectPassport } from "./project-passport";
+import { inFolder } from "./project-setup-prompts";
 import { usePlanItem } from "./plan-item";
 import { RunPlan } from "./run-plan";
 import { type PressControl, RunStop, useRunControl } from "./run-stop";
@@ -386,11 +387,12 @@ function ProjectTab(props: {
         <div className="go-sidebar-card-head">
           <div>
             <h3>Паспорт проекта</h3>
-            <p>{connected ? "Проект виден оркестратору." : isKnown ? "Оркестратор ещё не знает этот проект." : CONNECTION_WORDS[connection]}</p>
+            <p>{connected ? "Проект виден оркестратору." : isKnown ? "Оркестратор ещё не знает этот проект." : connection === "several-projects" ? "Здесь лежит не один проект." : CONNECTION_WORDS[connection]}</p>
           </div>
         </div>
         {[error, problem].filter((text) => text !== "").map((text) => <div key={text} className="go-sidebar-error" role="alert">{text}</div>)}
-        {passport?.connected === true ? <ProjectFacts passport={passport} structureAction={null} /> : null}
+        {passport?.connected !== true ? null : connection === "several-projects"
+          ? <SeveralProjects names={passport.projectsInside} /> : <ProjectFacts passport={passport} structureAction={null} />}
         <WikiFileChips
           passport={passport}
           files={[
@@ -401,12 +403,12 @@ function ProjectTab(props: {
         />
         {connection === "unknown" ? (
           <button type="button" className="go-sidebar-primary-btn" onClick={() => void refresh()}>Проверить ещё раз</button>
-        ) : (
+        ) : connection === "several-projects" ? null : (
           <button
             type="button"
             className="go-sidebar-primary-btn"
             disabled={!props.promptAvailable || !isKnown}
-            onClick={() => props.onPrompt(setup.prompt, { autoSubmit: true })}
+            onClick={() => props.onPrompt(inFolder(setup.prompt, passport?.workspaceRoot ?? null), { autoSubmit: true })}
           >
             <BbIcon name={connected ? "RefreshCw" : "Sparkles"} className="go-sidebar-btn-icon" aria-hidden="true" />
             <span>{isKnown ? setup.label : CONNECTION_WORDS[connection]}</span>

@@ -55,6 +55,17 @@ function errorCode(error: unknown): string {
   return error instanceof Error ? error.name : "unknown";
 }
 
+/** One project of BB may hold many repositories, and only the chat says which one is meant. An agent need not name it. */
+function ownThreadId(ctx: unknown): string | undefined {
+  const threadId = typeof ctx === "object" && ctx !== null ? (ctx as { threadId?: unknown }).threadId : undefined;
+  return typeof threadId === "string" && threadId.trim() !== "" ? threadId.trim() : undefined;
+}
+
+function inOwnChat<T extends { threadId?: string }>(params: T, ctx: unknown): T {
+  const threadId = params.threadId ?? ownThreadId(ctx);
+  return threadId === undefined ? params : { ...params, threadId };
+}
+
 export function registerPmTools(bb: BbPluginApi, options: PmToolsOptions): void {
   const logger = options.logger ?? createLogger("PmTools");
   const pmRoomService = options.pmRoomService;
@@ -72,7 +83,7 @@ export function registerPmTools(bb: BbPluginApi, options: PmToolsOptions): void 
           caller,
           projectId: params.projectId,
         });
-        const report = await pmRoomService.groundProject({ ...params, signal: ctx.signal });
+        const report = await pmRoomService.groundProject({ ...inOwnChat(params, ctx), signal: ctx.signal });
         return JSON.stringify(report);
       } catch (error) {
         logger.error("tool", "Tool graph_orchestrator_pm_ground failed", {
@@ -103,7 +114,7 @@ export function registerPmTools(bb: BbPluginApi, options: PmToolsOptions): void 
         const { promptOwner, ...draftInput } = params;
         const draft = await pmRoomService.saveDiscoveryDraft(
           draftInput as Record<string, unknown>,
-          { signal: ctx.signal },
+          { signal: ctx.signal, askedIn: ownThreadId(ctx) },
         );
         if (promptOwner === true && draft.threadId !== null) {
           void pmRoomService.requestAbcChoice({
@@ -143,7 +154,7 @@ export function registerPmTools(bb: BbPluginApi, options: PmToolsOptions): void 
             caller,
             projectId: params.projectId,
           });
-          const passport = await pmRoomService.getProjectPassport({ ...params, signal: ctx.signal });
+          const passport = await pmRoomService.getProjectPassport({ ...inOwnChat(params, ctx), signal: ctx.signal });
           return JSON.stringify(passport);
         } catch (error) {
           logger.error("tool", "Tool graph_orchestrator_pm_passport failed", {
@@ -171,7 +182,7 @@ export function registerPmTools(bb: BbPluginApi, options: PmToolsOptions): void 
             projectId: params.projectId,
             importAiFactory: params.importAiFactory,
           });
-          const result = await pmRoomService.onboardProject({ ...params, signal: ctx.signal });
+          const result = await pmRoomService.onboardProject({ ...inOwnChat(params, ctx), signal: ctx.signal });
           return JSON.stringify(result);
         } catch (error) {
           logger.error("tool", "Tool graph_orchestrator_pm_onboard failed", {
@@ -199,7 +210,7 @@ export function registerPmTools(bb: BbPluginApi, options: PmToolsOptions): void 
             projectId: params.projectId,
             kind: params.kind,
           });
-          const result = await pmRoomService.saveIdeaOrMilestone({ ...params, signal: ctx.signal });
+          const result = await pmRoomService.saveIdeaOrMilestone({ ...inOwnChat(params, ctx), signal: ctx.signal });
           return JSON.stringify(result);
         } catch (error) {
           logger.error("tool", "Tool graph_orchestrator_pm_save_idea failed", {

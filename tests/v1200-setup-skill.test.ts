@@ -34,6 +34,19 @@ describe("the skill that sets a project up", () => {
     expect(readdirSync("skills").filter((name) => existsSync("skills/" + name + "/SKILL.md"))).toEqual(["graph-project-setup"]);
   });
 
+  it("puts nothing on a card that only a programmer or a form would say", () => {
+    const cards = text(SKILL + "/SKILL.md").split("## The cards")[1]!.split("\n## ")[0]!;
+    // The words the owner reads: what stands in quotes, and the column that says what an option means.
+    const said = [...cards.matchAll(/«[^»]+»/g)].map(([words]) => words).concat(cards.split("\n").filter((line) => line.trim().startsWith("| ")).slice(1).map((line) => line.split("|").slice(2).join(" ")));
+    expect(said.length).toBeGreaterThan(20);
+    expect(said.filter((words) => /цел[ьи]|запрет|требован|архитектур|модул|слой|слоя|паттерн|стек|фреймворк|репозитор|бэкенд/i.test(words))).toEqual([]);
+    // The four patterns are those of AI Factory, by their names there.
+    const patterns = text(AIF + "/aif-architecture/SKILL.md");
+    for (const [, name] of cards.matchAll(/^\s*\| (Layered|Structured Modules|Explicit Architecture|Microservices) \|/gm)) expect(patterns).toContain(name);
+    expect(cards.match(/^\s*\| (?:Layered|Structured Modules|Explicit Architecture|Microservices) \|/gm)).toHaveLength(4);
+    for (const prompt of [PROJECT_CONNECT_PROMPT, PROJECT_AUDIT_PROMPT]) expect(prompt).not.toMatch(/цель|запрет/i);
+  });
+
   it("is what every setup button asks for, and the owner answers by pressing before anything is written", () => {
     for (const prompt of [PROJECT_CONNECT_PROMPT, PROJECT_AUDIT_PROMPT, PROJECT_ALIGN_PROMPT]) {
       expect(prompt).toContain("graph-project-setup");

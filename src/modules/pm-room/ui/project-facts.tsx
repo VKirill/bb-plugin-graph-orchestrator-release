@@ -30,6 +30,19 @@ function Checks({ checks, notChecked }: ProjectReadiness): React.JSX.Element {
   );
 }
 
+const NAMED_PROJECTS = 6;
+
+/** Stands where the button of the setup would: one setup above several projects would hold for all of them. */
+export function SeveralProjects({ names }: { names: readonly string[] }): React.JSX.Element {
+  const rest = names.length - NAMED_PROJECTS;
+  return (
+    <p className="go-muted">
+      В этой папке лежат отдельные проекты: {names.slice(0, NAMED_PROJECTS).join(", ")}{rest > 0 ? " и ещё " + String(rest) : ""}.
+      Каждый подключается сам: откройте чат в его разделе и нажмите «Подключить проект» там. Если раздела ещё нет, создайте его для папки этого проекта.
+    </p>
+  );
+}
+
 /** What is known about a project that was read. Whatever nobody has looked at is left out instead of being called missing. */
 export function ProjectFacts({ passport, structureAction }: {
   passport: PmGetProjectPassportOutput;
@@ -41,10 +54,16 @@ export function ProjectFacts({ passport, structureAction }: {
   const noGos = forOwner?.noGos ?? passport.noGos;
   return (
     <dl className="go-facts">
-      <dt>Цель</dt>
-      <dd>{goal === "" ? "Пока не записана." : goal}</dd>
-      <dt>Чего делать нельзя</dt>
-      <dd>{noGos.length === 0 ? "Запретов пока нет." : <ul>{noGos.map((noGo) => <li key={noGo}>{noGo}</li>)}</ul>}</dd>
+      {passport.workspaceRoot === null ? null : (
+        <>
+          <dt>Папка</dt>
+          <dd><code className="go-mono">{passport.workspaceRoot}</code></dd>
+        </>
+      )}
+      <dt>Что это за программа</dt>
+      <dd>{goal === "" ? "Пока неизвестно." : goal}</dd>
+      <dt>Где агенты осторожны</dt>
+      <dd>{noGos.length === 0 ? "Особых мест пока нет." : <ul>{noGos.map((noGo) => <li key={noGo}>{noGo}</li>)}</ul>}</dd>
       {readiness === null ? null : (
         <>
           <dt>Код под контролем версий</dt>
@@ -53,9 +72,9 @@ export function ProjectFacts({ passport, structureAction }: {
           <dd><Checks {...readiness} /></dd>
         </>
       )}
-      <dt>Устройство кода</dt>
+      <dt>Как разложен код</dt>
       <dd>
-        {structure === null ? "Устройство кода не описано." : (
+        {structure === null ? "Пока не описано." : (
           <>
             <span>{forOwner?.architecture ?? structure.name + "."} Описано в файле <code className="go-mono">{structure.file}</code>.</span>
             {structureAction}

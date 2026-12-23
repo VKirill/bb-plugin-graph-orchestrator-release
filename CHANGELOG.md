@@ -6,6 +6,20 @@ Format: `[version] — YYYY-MM-DD` · Every release MUST update this file and re
 
 ---
 
+## [1.21.0] — 2026-12-23
+
+### Why this release exists
+The owner read which questions the setup asks and could not answer them: "the goal is to earn money, that is all", and what a restriction is he does not know. They were ours; AI Factory has none like them, and its choice between four layouts of the code, each explained, had been put away into the summary.
+
+### Changed
+- **The setup of a project asks what anybody can answer.** The agent reads the project and says what it understood, instead of asking for a goal. It names two or three real places where a mistake would be expensive, instead of asking for restrictions, and "decide yourself" is the first answer.
+- **How the code is laid out is chosen on a card of its own,** from the four patterns of AI Factory. Each is explained by something from everyday life, with an example from the project, what it is good for and what it costs. See [ADR-025](docs/adr/ADR-025-one-setup-and-an-architecture-to-strive-for.md).
+- **"Советую" stands only where the project gives a reason.** What the owner wants to make is not the agent's to advise. Tried with agents of two makers, on an empty folder and on a large shop: every card named real things of the project, and nothing was written before the consent.
+- **At the end the agent says in five lines how work goes from here,** and offers a small first task.
+- **The setup stays in the section it was asked for.** One project of BB may hold many repositories, as "Клиенты" does. The buttons knew the section, but the tools of the agent did not know the chat they were called from: an agent that named no folder got that of the whole project, or of the section connected last. All of them had named it so far; now nobody has to. The folder stands on every screen before the button is pressed, and in the text the button writes.
+- **Nothing is written above several repositories.** In such a folder the setup and saved ideas would hold for all of them. The machine of the project names what lies inside, the hub refuses, and the screens offer to choose a section where the button was. Looked at in 138 folders of the owner: seven are shelves of this kind, one of them a section, and in three sections the code lies one folder deeper, which the agent is told now.
+- **The project page says "Что это за программа", "Где агенты осторожны" and "Как разложен код"** where it said goal, prohibitions and structure.
+
 ## [1.20.1] — 2026-12-23
 
 ### Why this release exists
