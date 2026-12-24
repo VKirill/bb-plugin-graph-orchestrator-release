@@ -471,18 +471,13 @@ describe("the driver", () => {
 
   const PASS = "Checked.\nHANDOFF_STATUS: PASS\nHANDOFF_BLOCKERS: none\nHANDOFF_MERGE_LANE: green";
 
-  it("puts the checked files back for the judge of a risky change as well", async () => {
+  it("puts the checked files back for a risky change as well, which no judge reads any more", async () => {
     const harness = createHarness([], { ownCopy: true, riskTier: "high" });
     try {
       await harness.driver.reconcileRunningPipelines();
-      const reviewers = [...harness.spawns];
+      expect(harness.spawns.map((spawn) => spawn.modelRole)).toEqual(["code-critic"]);
       harness.order.length = 0;
-      for (const reviewer of reviewers) {
-        await harness.driver.handleThreadIdle({ threadId: reviewer.threadId, lastAssistantText: PASS });
-      }
-      expect(harness.order).toEqual(["restore b", "spawn merge-judge"]);
-      harness.order.length = 0;
-      await harness.driver.handleThreadIdle({ threadId: harness.spawns.at(-1)!.threadId, lastAssistantText: PASS });
+      await harness.driver.handleThreadIdle({ threadId: harness.spawns[0]!.threadId, lastAssistantText: PASS });
       expect(harness.order).toEqual(["restore b", "restore b", "deliver"]);
       expect(harness.pipeline().status).toBe("completed");
     } finally {
@@ -495,7 +490,7 @@ describe("the driver", () => {
     try {
       await harness.driver.reconcileRunningPipelines();
       const reviewers = [...harness.spawns];
-      expect(reviewers.length).toBeGreaterThan(1);
+      expect(reviewers.map((spawn) => spawn.modelRole)).toEqual(["code-critic"]);
       expect(new Set(reviewers.map((spawn) => spawn.access))).toEqual(new Set(["review"]));
       harness.order.length = 0;
       for (const reviewer of reviewers) {
@@ -561,16 +556,12 @@ describe("the driver", () => {
     }
   });
 
-  /** Runs every reviewer to the judge, whose verdict waits for the owner. */
-  async function stopAtJudge(harness: ReturnType<typeof createHarness>): Promise<void> {
+  /** Runs the review to a question that only the owner can answer. */
+  async function stopAtReview(harness: ReturnType<typeof createHarness>): Promise<void> {
     await harness.driver.reconcileRunningPipelines();
-    for (const reviewer of [...harness.spawns]) {
-      harness.advance(1000);
-      await harness.driver.handleThreadIdle({ threadId: reviewer.threadId, lastAssistantText: PASS });
-    }
     harness.advance(1000);
     await harness.driver.handleThreadIdle({
-      threadId: harness.spawns.at(-1)!.threadId,
+      threadId: harness.spawns[0]!.threadId,
       lastAssistantText: "Needs a word.\nHANDOFF_STATUS: blocked\nHANDOFF_BLOCKERS: [\"The owner must choose the price\"]\n" +
         "HANDOFF_LANE: yellow\nHANDOFF_STOP_REASON: owner_input\nHANDOFF_OWNER_NEED: Choose the price",
     });
@@ -581,7 +572,7 @@ describe("the driver", () => {
     let edited = ["src/price.ts"];
     const harness = createHarness([], { ownCopy: true, riskTier: "high", uncheckedFiles: () => edited });
     try {
-      await stopAtJudge(harness);
+      await stopAtReview(harness);
       const refused = await harness.driver.pauseOrResume({ runId: "run-1100", action: "advance" });
       expect(refused).toMatchObject({ ok: false, reasonCode: "unchecked_edits", message: expect.stringContaining("src/price.ts") as unknown });
       expect(harness.order).not.toContain("deliver");

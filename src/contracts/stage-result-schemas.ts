@@ -29,10 +29,17 @@ export const FINDING_EFFECT_MEANINGS: Record<FindingEffect, string> = {
   outside_change: "this change neither made nor touched it",
 };
 
+/** The most characters of each free text of a form. A longer one is cut at a whole sentence, not refused. */
+export const STAGE_TEXT_LIMITS = {
+  summary: 4000, problem: 2500, scenario: 1200, ownerNeed: 1000, why: 2000, proof: 2000, reproduction: 2000, how: 2000, whyNotEarlier: 1000,
+} as const;
+
+const atMost = (limit: number): string => " At most " + String(limit) + " characters.";
+
 export const reviewFindingSchema = z.strictObject({
   number: z.string().regex(/^[FCA][1-9]\d*$/).optional().describe("The number of the listed finding this one continues, for example F2, or A17 when the owner accepted it in an earlier run. Leave it out for a new one"),
-  problem: z.string().trim().min(1).max(2500).describe("file:line and what is wrong there"),
-  scenario: z.string().trim().min(1).max(1200).describe("Who does what, and what happens then"),
+  problem: z.string().trim().min(1).max(STAGE_TEXT_LIMITS.problem).describe("file:line and what is wrong there." + atMost(STAGE_TEXT_LIMITS.problem)),
+  scenario: z.string().trim().min(1).max(STAGE_TEXT_LIMITS.scenario).describe("Who does what, and what happens then." + atMost(STAGE_TEXT_LIMITS.scenario)),
   effect: z.enum(FINDING_EFFECTS).describe(
     "What the scenario proves. " + FINDING_EFFECTS.map((effect) => effect + ": " + FINDING_EFFECT_MEANINGS[effect]).join(". "),
   ),
@@ -53,7 +60,7 @@ export const POINT_ANSWERS = ["met", "missing", "not_shown"] as const;
 export const pointAnswerSchema = z.strictObject({
   number: z.string().trim().min(1).max(170).describe("The number of the point, for example K1.2"),
   answer: z.enum(POINT_ANSWERS).describe("not_shown: nobody could show it here, for example without access. It holds nothing, the owner is told"),
-  proof: z.string().trim().min(1).max(600).describe("The command and its exit code, file:line, or what you saw; with not_shown the reason"),
+  proof: z.string().trim().min(1).max(STAGE_TEXT_LIMITS.proof).describe("The command and its exit code, file:line, or what you saw; with not_shown the reason." + atMost(STAGE_TEXT_LIMITS.proof)),
 });
 export type PointAnswer = z.infer<typeof pointAnswerSchema>;
 
@@ -61,10 +68,10 @@ export const reproductionSchema = z.strictObject({
   result: z.enum(["shown", "not_shown", "no_check"]).describe(
     "shown: the check failed before the change and passes after it. not_shown: it passed before the change already. no_check: nothing you can run or look at here shows the fault",
   ),
-  check: z.string().trim().max(600).optional().describe("The smallest check that shows the fault as its user meets it: a command, a search or steps by hand"),
-  before: z.string().trim().max(600).optional().describe("What it gave before the change, with the exit code"),
-  after: z.string().trim().max(600).optional().describe("What the same check gave after the change"),
-  instead: z.string().trim().max(600).optional().describe("With no_check: why there is none, and what you saw instead"),
+  check: z.string().trim().max(STAGE_TEXT_LIMITS.reproduction).optional().describe("The smallest check that shows the fault as its user meets it: a command, a search or steps by hand." + atMost(STAGE_TEXT_LIMITS.reproduction)),
+  before: z.string().trim().max(STAGE_TEXT_LIMITS.reproduction).optional().describe("What it gave before the change, with the exit code." + atMost(STAGE_TEXT_LIMITS.reproduction)),
+  after: z.string().trim().max(STAGE_TEXT_LIMITS.reproduction).optional().describe("What the same check gave after the change." + atMost(STAGE_TEXT_LIMITS.reproduction)),
+  instead: z.string().trim().max(STAGE_TEXT_LIMITS.reproduction).optional().describe("With no_check: why there is none, and what you saw instead." + atMost(STAGE_TEXT_LIMITS.reproduction)),
 });
 export type Reproduction = z.infer<typeof reproductionSchema>;
 
@@ -77,9 +84,9 @@ export const preventionSchema = z.strictObject({
     "The earliest one that works. structure: architecture, a data structure or a type makes the mistake impossible. " +
       "check: an automatic test, a static check or validation up front catches it. rule: only a written rule for agents is left",
   ),
-  how: z.string().trim().min(1).max(600).describe("The root cause, and what now prevents this type of mistake, with file:line when it is in this change"),
+  how: z.string().trim().min(1).max(STAGE_TEXT_LIMITS.how).describe("The root cause, and what now prevents this type of mistake, with file:line when it is in this change." + atMost(STAGE_TEXT_LIMITS.how)),
   /** Models leave it empty with structure, where nothing is earlier. */
-  whyNotEarlier: z.string().trim().max(400).optional().describe("With check or rule: why no earlier stage works here"),
+  whyNotEarlier: z.string().trim().max(STAGE_TEXT_LIMITS.whyNotEarlier).optional().describe("With check or rule: why no earlier stage works here." + atMost(STAGE_TEXT_LIMITS.whyNotEarlier)),
 });
 export type Prevention = z.infer<typeof preventionSchema>;
 
@@ -91,7 +98,7 @@ export const stageResultInputSchema = z.strictObject({
   status: handoffVerdictStatusSchema.describe(
     "pass: your task is done, or you found nothing that holds the run. fail: something must be repaired. blocked: you cannot finish without something from outside",
   ),
-  summary: z.string().trim().min(1).max(4000).describe("One or two sentences with the evidence"),
+  summary: z.string().trim().min(1).max(STAGE_TEXT_LIMITS.summary).describe("One or two sentences with the evidence." + atMost(STAGE_TEXT_LIMITS.summary)),
   blockers: z.array(z.string().trim().min(1).max(4000)).max(60).default([]).describe(
     "One entry per problem that holds the run, with its number when it has one and file:line. Empty when status is pass; remarks that hold nothing belong into your text",
   ),
@@ -104,15 +111,18 @@ export const stageResultInputSchema = z.strictObject({
   stopReason: z.enum(["none", "no_progress", "owner_input", "no_go"]).optional().describe(
     "owner_input: only the owner can supply something. no_go: going on would break a limit of the goal. no_progress: repairs no longer help. Otherwise none",
   ),
-  ownerNeed: z.string().trim().max(1000).optional().describe("With owner_input or no_go: one plain sentence naming exactly what is needed"),
+  ownerNeed: z.string().trim().max(STAGE_TEXT_LIMITS.ownerNeed).optional().describe("With owner_input or no_go: one plain sentence naming exactly what is needed." + atMost(STAGE_TEXT_LIMITS.ownerNeed)),
   waveTasks: z.array(plannedWaveTaskSchema).max(MOST_TASKS).optional().describe("Only the architect: the tasks of the plan"),
-  why: z.string().trim().max(600).optional().describe(
-    "Only when you had a real choice: what you chose, what you decided against and the reason, in one or two sentences. It is kept with the code for later readers",
+  why: z.string().trim().max(STAGE_TEXT_LIMITS.why).optional().describe(
+    "Only when you had a real choice: what you chose, what you decided against and the reason, in one or two sentences. It is kept with the code for later readers." + atMost(STAGE_TEXT_LIMITS.why),
   ),
   points: z.array(pointAnswerSchema).max(MOST_TASKS * MOST_POINTS_OF_A_TASK).optional().describe(
     "One entry for each numbered point that must be true at the end, when your instructions ask for them",
   ),
-  reproduction: reproductionSchema.optional().describe("Only when your task repairs something that does not work: the proof that the fault was there and is gone"),
+  reproduction: reproductionSchema.optional().describe(
+    "Only when your task repairs something that does not work: the proof that the fault was there and is gone. Fields: result, check, before, after, instead; each text at most " +
+      String(STAGE_TEXT_LIMITS.reproduction) + " characters",
+  ),
   prevention: preventionSchema.optional().describe(
     "Only a repair: how mistakes of this type are kept from happening again, at the earliest stage that works",
   ),

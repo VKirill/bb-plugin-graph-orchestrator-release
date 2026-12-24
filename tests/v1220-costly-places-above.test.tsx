@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HandoffStartPipelineOutput } from "@/src/contracts/handoff-schemas";
 import type { PmGetProjectPassportOutput, PmOnboardProjectOutput, ProjectSettingsChanges, ProjectSettingsOutput } from "@/src/contracts/pm-schemas";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
-import { reviewersForRoutePlan, sectionOfRun } from "@/src/modules/execution-pool";
+import { riskTierOfRun, sectionOfRun } from "@/src/modules/execution-pool";
 import { analyzeBrownfieldGrounding, DEFAULT_SLOP_FREE_ZONES, setupProgressOf } from "@/src/modules/pm-room";
 import { createSettingsKvRepo, createSettingsService } from "@/src/modules/pm-room/server";
 import { PmWorldModelTab } from "@/src/modules/pm-room/ui";
@@ -106,15 +106,16 @@ describe("the settings of a folder inside a repository", () => {
     };
     const run = await started("Repair the sum in src/ledger/sum.ts.");
     expect(run).toMatchObject({ riskTier: "high", section: { folder: "/shop/apps/bot", top: "/shop" } });
-    expect(run.routePlan!.reviewers).toContain("security-critic");
+    expect(run.routePlan!.reviewers).toEqual(["code-critic"]);
     expect((await settings.getSettings(sectionOfRun(run))).slopFreeZones).toEqual(run.routePlan!.riskZones);
 
     const harmless = await started("Repair the title in src/pages/home.ts.");
     expect(harmless.riskTier).toBe("low");
     // The measured change names its files from the top of the repository.
-    const changed = (file: string) => reviewersForRoutePlan(harmless.routePlan!, {
-      patchPath: "p", baseCommit: "a".repeat(40), tree: "b".repeat(40), round: "r0", fileCount: 1, added: 1, deleted: 0, files: [{ path: file, added: 1, deleted: 0 }],
-    }).includes("security-critic");
+    const changed = (file: string) => riskTierOfRun({
+      riskTier: harmless.riskTier, routePlan: harmless.routePlan,
+      reviewChange: { patchPath: "p", baseCommit: "a".repeat(40), tree: "b".repeat(40), round: "r0", fileCount: 1, added: 1, deleted: 0, files: [{ path: file, added: 1, deleted: 0 }] },
+    }) === "high";
     expect(["apps/bot/src/pages/home.ts", "apps/bot/src/ledger/sum.ts", "apps/web/a.ts"].map(changed)).toEqual([false, true, true]);
   });
 
@@ -133,6 +134,8 @@ describe("costly places marked by the setup at the top of a repository", () => {
   const CODE = {
     ".gitignore": ".orchestrator/\n.ai-factory/\n", "apps/bot/src/ledger/sum.ts": "export const a = 1;\n", "apps/bot/src/home.ts": "export const h = 1;\n", "apps/web/src/w.ts": "export const w = 1;\n",
   };
+  // A code project is not set up without a check that can run.
+  const CHECKS = { checks: [{ name: "node", folder: ".", command: [process.execPath, "-e", "0"] }] };
   async function shopWith(paths: string[]) {
     const [root, trees] = [temp(), temp()];
     copyReady(root, repositoryWith, CODE);
@@ -144,7 +147,7 @@ describe("costly places marked by the setup at the top of a repository", () => {
     });
     cleanups.push(plugin.close);
     const setUp = (chat: string, more: object) =>
-      plugin.tool("graph_orchestrator_pm_onboard", { projectId: "P", primaryGoal: "Sell courses.", ...more }, chat) as unknown as Promise<PmOnboardProjectOutput>;
+      plugin.tool("graph_orchestrator_pm_onboard", { projectId: "P", primaryGoal: "Sell courses.", checks: CHECKS, ...more }, chat) as unknown as Promise<PmOnboardProjectOutput>;
     await setUp("top", { carefulPlaces: [{ words: "Счета", paths }] });
     return { root, plugin, setUp, passport: (chat: string) => plugin.rpc<PmGetProjectPassportOutput>("pmGetProjectPassport", { projectId: "P", threadId: chat }) };
   }
@@ -173,7 +176,6 @@ describe("costly places marked by the setup at the top of a repository", () => {
       runId: "run", projectId: "P", routeKind: "fix", workType: "backend", title: "Repair", goal: "Repair the sum in src/ledger/sum.ts.", parentThreadId: "bot",
     });
     expect(run).toMatchObject({ ok: true, pipeline: { riskTier: "high" } });
-    expect(run.pipeline!.routePlan!.reviewers).toContain("security-critic");
   });
 
   it("get there by the way the refusal names, when the folder has no notes of its own", async () => {
@@ -190,8 +192,7 @@ describe("costly places marked by the setup at the top of a repository", () => {
     const run = await plugin.rpc<HandoffStartPipelineOutput>("handoffStartPipeline", {
       runId: "run", projectId: "P", routeKind: "fix", workType: "backend", title: "Repair", goal: "Repair the sum in src/ledger/sum.ts.", parentThreadId: "bot",
     });
-    expect(run).toMatchObject({ ok: true });
-    expect(run.pipeline!.routePlan!.reviewers).toContain("security-critic");
+    expect(run).toMatchObject({ ok: true, pipeline: { riskTier: "high" } });
   });
 
   it("may be the whole folder; a place without files there is not named", async () => {

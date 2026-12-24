@@ -38,8 +38,8 @@ export type PlanStep =
   | { type: "finish" }
   | { type: "tell_end" };
 
-/** One part at a time writes code: each starts from what the one before has left, and a run has several coders of its own. */
-const MOST_AT_WORK = 1;
+/** Parts that write code at the same time, each in its own copy. One that needs the result of another says so in dependsOn. */
+export const MOST_AT_WORK = 3;
 const MOST_ATTEMPTS = 2;
 /** A start that was lost on its way, or refused by a machine that is away, is made again under the same number. */
 const ASK_FOR_A_START_AGAIN_AFTER_MS = 2 * 60_000;
@@ -56,6 +56,43 @@ export const isSettled = ({ status }: Pick<PlanPart, "status">): boolean => stat
 
 export const isReady = (part: PlanPart, plan: Pick<BigPlan, "parts">): boolean =>
   part.status === "waiting" && part.dependsOn.every((id) => plan.parts.some((other) => other.partId === id && isSettled(other)));
+
+/** The folders and the file a path names, up to the first pattern. Nothing left means everything. */
+function segmentsOf(path: string): string[] {
+  const segments = path.replaceAll("\\", "/").split("/").filter((segment) => segment !== "" && segment !== ".");
+  const pattern = segments.findIndex((segment) => /[*?]/.test(segment));
+  return (pattern < 0 ? segments : segments.slice(0, pattern)).map((segment) => segment.toLowerCase());
+}
+
+const holds = (outer: readonly string[], inner: readonly string[]): boolean => outer.every((segment, index) => inner[index] === segment);
+
+/** Whether two parts may write into the same files. A part that names none is ordered by dependsOn alone. */
+function mayWriteTheSame(one: PlanPart, other: PlanPart): boolean {
+  const others = (other.ownsPaths ?? []).map(segmentsOf);
+  return (one.ownsPaths ?? []).map(segmentsOf).some((path) => others.some((taken) => holds(path, taken) || holds(taken, path)));
+}
+
+const isAtWork = ({ kind, status }: PlanPart): boolean => kind === "build" && status === "working";
+
+/** Ready parts that wait only because a part at work names the same files. For the log. */
+export function heldByPaths(plan: Pick<BigPlan, "parts">): { partId: string; behind: string }[] {
+  const atWork = plan.parts.filter(isAtWork);
+  return plan.parts.filter((part) => part.kind === "build" && isReady(part, plan)).flatMap((part) => {
+    const behind = atWork.find((other) => mayWriteTheSame(part, other));
+    return behind === undefined ? [] : [{ partId: part.partId, behind: behind.partId }];
+  });
+}
+
+/** The ready parts that may begin beside those at work and beside each other. */
+function partsThatMayBegin(ready: readonly PlanPart[], atWork: readonly PlanPart[]): PlanPart[] {
+  const begun: PlanPart[] = [];
+  for (const part of ready) {
+    // An answered run and those begun meanwhile may all be at work; no further one joins them.
+    if (atWork.length + begun.length >= MOST_AT_WORK) break;
+    if (![...atWork, ...begun].some((other) => mayWriteTheSame(part, other))) begun.push(part);
+  }
+  return begun;
+}
 
 const cut = (text: string): string => (text.length <= OWNER_NEED_MAX_CHARS ? text : text.slice(0, OWNER_NEED_MAX_CHARS - 1) + "…");
 
@@ -88,6 +125,7 @@ function stepsOfRun(part: PlanPart, run: RunState | undefined, now: number): Pla
     case "paused":
       return [];
     case "completed":
+      // Only a run of an earlier version leaves cards out.
       return change(run.leftOut === null ? DONE(now) : stuckWith(PART_NOTES.cards_left_out + run.leftOut));
     case "closed":
       return change(stuckWith(PART_NOTES.closed));
@@ -162,12 +200,11 @@ export function nextSteps(plan: BigPlan, runs: ReadonlyMap<string, RunState>, no
   const known = withChanges(plan, seen);
   if (known.parts.every(isSettled)) return [...seen, { type: "finish" }];
   const ready = known.parts.filter((part) => isReady(part, known));
-  // An answered run and the one begun meanwhile may both be at work; a third one never joins them.
-  const room = Math.max(0, MOST_AT_WORK - known.parts.filter(({ kind, status }) => kind === "build" && status === "working").length);
   // The chat has one agent, so it gets one thing after another. What it could not do alone waits for the owner beside it.
   const isAgentBusy = known.parts.some(({ kind, status, waitsFor }) => kind === "outside" && status === "working" && waitsFor !== "owner");
   const begun: PlanStep[] = [
-    ...ready.filter(({ kind }) => kind === "build").slice(0, room).map(({ partId, attempts }): PlanStep => ({ type: "start_run", partId, attempt: attempts + 1 })),
+    ...partsThatMayBegin(ready.filter(({ kind }) => kind === "build"), known.parts.filter(isAtWork))
+      .map(({ partId, attempts }): PlanStep => ({ type: "start_run", partId, attempt: attempts + 1 })),
     ...ready.filter(({ kind }) => kind === "outside").slice(0, isAgentBusy ? 0 : 1).map(({ partId }): PlanStep => ({ type: "part", partId, change: { status: "working", startedAt: now, ...waitFor("agent") } })),
     ...ready.filter(({ kind }) => kind === "owner").map(({ partId }): PlanStep => ({ type: "part", partId, change: { status: "working", startedAt: now, ...waitFor("owner") } })),
   ];

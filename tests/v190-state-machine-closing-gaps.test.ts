@@ -118,7 +118,7 @@ function waveWorker(): HandoffStageThreadRecord {
 
 describe("v1.9.0 state-machine closing gaps", () => {
   for (const eventType of ["thread.failed", "thread.archived"] as const) {
-    it(eventType + " of a wave-node fixer at the regular cap starts wave closing recovery", () => {
+    it(eventType + " of a wave-node fixer at the regular cap stops for the owner", () => {
       const pipeline = makePipeline({ stage: "fixer", fixRound: 2, maxFixRounds: 2 });
       const fixer = makeStageThread({
         stage: "fixer",
@@ -138,18 +138,9 @@ describe("v1.9.0 state-machine closing gaps", () => {
         ? { type: eventType, threadId: fixer.threadId, error: "invented provider crash" }
         : { type: eventType, threadId: fixer.threadId });
 
-      expect(markActions(actions).some(action => action.status === "failed")).toBe(false);
-      const mark = markActions(actions)[0];
-      expect(mark).toMatchObject({ stage: "fixer", closingRound: 1, error: null });
-      expect(mark?.closingHistory?.[0]).toMatchObject({
-        round: 1,
-        originStage: "wave_exec",
-        originNodeId: "pilot",
-      });
-      expect(spawnActions(actions)[0]?.threads[0]).toMatchObject({
-        stageKey: "fixer:c1",
-        modelRole: "fixer-strong",
-      });
+      expect(markActions(actions)[0]).toMatchObject({ stage: "wave_exec", status: "awaiting_human", humanStopReason: "no_progress" });
+      expect(spawnActions(actions)).toHaveLength(0);
+      expect(actions.find(action => action.type === "notify_parent")).toMatchObject({ body: expect.stringContaining("repair the invented pilot defect") as string });
     });
   }
 
@@ -172,14 +163,14 @@ describe("v1.9.0 state-machine closing gaps", () => {
     expect(actions.some(action => action.type === "run_host_stage0")).toBe(false);
     expect(spawnActions(actions)).toHaveLength(0);
     expect(markActions(actions)[0]).toMatchObject({
-      stage: "merge_judge",
+      stage: "fixer",
       status: "awaiting_human",
       humanStopReason: "owner_input",
     });
     expect(markActions(actions)[0]?.ownerNeed).toContain("CAPTCHA");
   });
 
-  it("carries a merge-judge closing fixer's new ordinary item into the next closing round", () => {
+  it("stops for the owner with a merge-judge closing fixer's new ordinary item", () => {
     const freshItem = "src/invented.ts:42 repair the new empty-result regression";
     const pipeline = makePipeline({
       stage: "fixer",
@@ -197,10 +188,9 @@ describe("v1.9.0 state-machine closing gaps", () => {
 
     const actions = planNextHandoffTransition(pipeline, [fixer], { type: "manual.resume" });
     expect(actions.some(action => action.type === "run_host_stage0")).toBe(false);
-    const mark = markActions(actions)[0];
-    expect(mark).toMatchObject({ stage: "fixer", closingRound: 2, error: null });
-    expect(mark?.closingHistory?.find(entry => entry.round === 2)?.openItems).toEqual(["C2 " + freshItem]);
-    expect(spawnActions(actions)[0]?.threads[0]?.stageKey).toBe("fixer:c2");
+    expect(markActions(actions)[0]).toMatchObject({ status: "awaiting_human", humanStopReason: "no_progress", error: null });
+    expect(actions.find(action => action.type === "notify_parent")).toMatchObject({ body: expect.stringContaining(freshItem) as string });
+    expect(spawnActions(actions)).toHaveLength(0);
   });
 
   it("treats identical short closing items as repeated items for no-progress detection", () => {

@@ -12,6 +12,7 @@ import {
   buildHierarchicalStagePrompt,
   cardProblems,
   cardsToWaveTasks,
+  compactProjectContext,
   composeProjectContext,
   MAX_STAGE_PROMPT_CHARS,
 } from "@/src/modules/execution-pool";
@@ -102,7 +103,8 @@ describe("the rule about documents and code", () => {
 
     expect(prompt.length).toBeLessThanOrEqual(MAX_STAGE_PROMPT_CHARS);
     expect(prompt).toContain(task.prompt);
-    expect(prompt).toContain(projectContextSummary);
+    // A coder gets the beginning of the standing rules, in whole lines.
+    expect(prompt).toContain(compactProjectContext(projectContextSummary));
     expect(prompt).toContain(waveTasks[1]!.title);
     expect(prompt).toContain("[background shortened");
     expect(occurrences(prompt, RULE)).toBe(1);

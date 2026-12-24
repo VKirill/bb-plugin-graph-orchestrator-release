@@ -18,7 +18,7 @@ import type {
 import type { LivePageAnswer, ReviewChange, RunPullRequest, RunRevert } from "@/src/contracts/run-workspace-schemas";
 import type { SectionOrProject, SectionPlace } from "@/src/contracts/section-schemas";
 import type { StageResult, StageResultOutput } from "@/src/contracts/stage-result-schemas";
-import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
+import type { CoreBridgeService, ThreadTokenUsageSummary } from "@/src/modules/core-bridge/server";
 import type { AiSlopAnalysisResult, GitDeliveryReceipt } from "@/src/modules/execution-pool";
 import type { RoleModel } from "@/src/shared/model-maker";
 import type { StructuredLogger } from "@/src/shared/logger";
@@ -50,6 +50,8 @@ export interface HandoffStage0CheckInput {
   stageKey: string;
   waveIndex: number;
   round: number;
+  /** The checks run on what delivery has committed: the last look, at everything, and nobody reads a patch. */
+  committed?: boolean;
   /** Called once with the change file, before the first check runs. The checks do not wait for it. */
   onChangeReady?: (change: ReviewChange) => void;
 }
@@ -61,6 +63,15 @@ export interface HandoffStage0CheckResult {
   error?: string;
   /** The change file written for the reviewers. */
   reviewChange?: ReviewChange | null;
+}
+
+export interface FastCoderSelfCheckResult {
+  ok: boolean;
+  tree: string | null;
+  /** Snapshot state after the check; differs from `tree` when workspace files changed during await. */
+  afterTree?: string | null;
+  blockers: string[];
+  summary?: string;
 }
 
 export interface HandoffDriverServiceDeps {
@@ -120,6 +131,11 @@ export interface HandoffDriverServiceDeps {
   }) => Promise<boolean | null> | boolean | null;
   probeHost?: (hostId: string, signal?: AbortSignal) => Promise<void>;
   staleThreadTimeoutMs?: number;
+  /** How long a result on its way is waited for before the agent is asked for it again. */
+  missingStatusGraceMs?: number;
+  /** Quick checks of a coder's copy while the coder can still repair. `ok` also when nothing could be told. */
+  runFastCoderSelfCheck?: (input: { pipeline: HandoffPipelineRecord; record: HandoffStageThreadRecord }) =>
+    Promise<FastCoderSelfCheckResult>;
   onPipelineSettled?: (input: {
     pipeline: HandoffPipelineRecord;
     stageThreads: readonly HandoffStageThreadRecord[];
@@ -135,7 +151,7 @@ export interface HandoffDriverServiceDeps {
  * What the plugin itself has to hand over. A part that is optional for a test is easily written and never connected: the
  * check after a delivery and the memory of accepted findings were. Here a missing one does not compile.
  */
-export type ConnectedHandoffDriverDeps = Required<Omit<HandoffDriverServiceDeps, "logger" | "nowFn" | "staleThreadTimeoutMs" | "runContentAiDetect">> &
+export type ConnectedHandoffDriverDeps = Required<Omit<HandoffDriverServiceDeps, "logger" | "nowFn" | "staleThreadTimeoutMs" | "missingStatusGraceMs" | "runContentAiDetect">> &
   Pick<HandoffDriverServiceDeps, "nowFn">;
 
 /** A chat that has ended or broken off. */
@@ -150,9 +166,11 @@ export interface HandoffDriverService {
   startPipeline(input: HandoffStartPipelineCallInput, ofPlan?: PlaceInPlan): Promise<HandoffStartPipelineOutput>;
   /** A start is preparing the working copy; the run is not stored yet. */
   isStarting(runId: string): boolean;
-  handleThreadIdle(input: ThreadEnd & { lastAssistantText: string | null }): Promise<void>;
+  handleThreadIdle(input: ThreadEnd & { lastAssistantText: string | null; tokenUsage?: ThreadTokenUsageSummary }): Promise<void>;
   /** Takes the form of a stage agent, or says what to correct while the agent still works. */
   submitStageResult(threadId: string, form: unknown): StageResultOutput;
+  /** The same, after the quick checks of a coder that says it has finished. */
+  submitStageResultAsync(threadId: string, form: unknown): Promise<StageResultOutput>;
   handleThreadFailed(input: ThreadEnd & { error: string | null }): Promise<void>;
   handleThreadArchived(input: ThreadEnd): Promise<void>;
   handleParentThreadDeleted(input: { threadId: string }): Promise<{ cleanedPipelines: number }>;

@@ -79,6 +79,8 @@ export interface GitDeliveryService {
 const EMPTY_TREE_SHA1 = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const EMPTY_TREE_SHA256 = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
 const GIT_OID_RE = /^[0-9a-f]{40,64}$/i;
+/** As many runs as may end at the same time, with room to spare. */
+const MAX_MERGE_CAS_ATTEMPTS = 5;
 
 function firstUrl(text: string): string | null {
   const match = text.match(/https?:\/\/[^\s"'<>]+/i);
@@ -587,24 +589,36 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
       if (base === null) return { kind: "failed", reason: "the base branch " + baseBranch + " does not exist" };
       await requireMovedBranch(root, hostId, baseBranch, base, null);
     }
-    if (await isAncestor(root, hostId, runCommit, base)) {
-      // Merged by an earlier attempt. The commit that brought it in is sent, not what the owner added since.
-      const since = await requireGit(root, hostId, ["rev-list", "--first-parent", "--ancestry-path", runCommit + ".." + base]);
-      const next = since.split(/\r?\n/).filter(Boolean).at(-1) ?? null;
-      // Without a merge the run's commit is itself part of the branch, and the next one is somebody else's.
-      const broughtInByMerge = next !== null && await resolveOid(root, hostId, next + "^1") !== runCommit;
-      return { kind: "merged", commit: broughtInByMerge ? next : runCommit };
-    }
-    const merged = await runCmd(root, hostId, ["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", base, runCommit], 60000);
-    const [tree = "", ...conflicts] = merged.stdout.split(/\r?\n/).filter(Boolean);
-    if (merged.exitCode === 1 && conflicts.length > 0) {
-      return { kind: "failed", reason: "merge conflict with " + baseBranch + " in " + conflicts.slice(0, 20).join(", ") };
-    }
-    if (merged.exitCode !== 0 || !GIT_OID_RE.test(tree)) throw new Error(gitStepFailure("git merge-tree", merged));
-    const commit = await requireGit(root, hostId, ["commit-tree", tree, "-p", base, "-p", runCommit, "-m", message]);
+    // Runs that end at the same time move the same branch, such as parts of a big plan. Whoever comes second merges again.
+    for (let attempt = 1; ; attempt += 1) {
+      if (await isAncestor(root, hostId, runCommit, base)) {
+        // Merged by an earlier attempt. The commit that brought it in is sent, not what the owner added since.
+        const since = await requireGit(root, hostId, ["rev-list", "--first-parent", "--ancestry-path", runCommit + ".." + base]);
+        const next = since.split(/\r?\n/).filter(Boolean).at(-1) ?? null;
+        // Without a merge the run's commit is itself part of the branch, and the next one is somebody else's.
+        const broughtInByMerge = next !== null && await resolveOid(root, hostId, next + "^1") !== runCommit;
+        return { kind: "merged", commit: broughtInByMerge ? next : runCommit };
+      }
+      const merged = await runCmd(root, hostId, ["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", base, runCommit], 60000);
+      const [tree = "", ...conflicts] = merged.stdout.split(/\r?\n/).filter(Boolean);
+      if (merged.exitCode === 1 && conflicts.length > 0) {
+        logger.warn("mergeIntoBase", "The work conflicts with the branch", { baseBranch, runCommit, base, attempt, conflicts: conflicts.length });
+        return { kind: "failed", reason: "merge conflict with " + baseBranch + " in " + conflicts.slice(0, 20).join(", ") };
+      }
+      if (merged.exitCode !== 0 || !GIT_OID_RE.test(tree)) throw new Error(gitStepFailure("git merge-tree", merged));
+      const commit = await requireGit(root, hostId, ["commit-tree", tree, "-p", base, "-p", runCommit, "-m", message]);
 
-    const reason = await moveForward(root, hostId, baseBranch, commit, base);
-    return reason === null ? { kind: "merged", commit } : { kind: "refused", reason };
+      const reason = await moveForward(root, hostId, baseBranch, commit, base);
+      if (reason === null) return { kind: "merged", commit };
+      const latest: string | null = await resolveOid(root, hostId, baseRef + "^{commit}");
+      // A branch that stands where it stood was not taken by somebody else: its folder refuses the work, and would again.
+      if (latest === null || latest === base || attempt >= MAX_MERGE_CAS_ATTEMPTS) {
+        logger.warn("mergeIntoBase", "The branch did not take the work", { baseBranch, runCommit, attempt, reason });
+        return { kind: "refused", reason };
+      }
+      logger.info("mergeIntoBase", "The branch moved meanwhile; merging again", { baseBranch, runCommit, attempt, seen: base, latest });
+      base = latest;
+    }
   }
 
   async function settleRelease({ root, hostId, mainBranch, merge, runBranch }: ReleasedWork): Promise<string | null> {

@@ -20,6 +20,7 @@ import {
   stageResultProblems,
   stageToolsFor,
   type HandoffPlannerEvent,
+  CARD_MAX_FILES,
 } from "@/src/modules/execution-pool";
 import { createHandoffDriverService, createHandoffSqliteRepo } from "@/src/modules/execution-pool/server";
 import { complete } from "./fixtures/forms";
@@ -38,6 +39,9 @@ function task(nodeId: string, extra: Partial<HandoffWaveTask> = {}): HandoffWave
     dependsOn: [], doneWhen: ["It works"], ...extra,
   };
 }
+
+/** One more than a card may own without a size exception. */
+const TOO_MANY_FILES = Array.from({ length: CARD_MAX_FILES + 1 }, (_, index) => "src/" + String(index + 1) + ".ts");
 
 function run(overrides: Partial<Record<keyof HandoffPipelineRecord, unknown>> = {}): HandoffPipelineRecord {
   return handoffPipelineRecordSchema.parse({
@@ -107,16 +111,20 @@ describe("the form of a stage", () => {
   });
 
   it("lets a plan that is only too large through after two refusals", () => {
-    const large = form(pass({ waveTasks: [task("a", { ownsPaths: ["1", "2", "3", "4", "5", "6"].map((name) => "src/" + name + ".ts") })] }));
-    expect(stageResultProblems("spec_architect", large, run(), 1).join()).toMatch(/owns 6 files/);
+    const large = form(pass({ waveTasks: [task("a", { ownsPaths: TOO_MANY_FILES })] }));
+    expect(stageResultProblems("spec_architect", large, run(), 1).join()).toMatch(/owns 21 files/);
     expect(stageResultProblems("spec_architect", large, run(), 2)).toEqual([]);
   });
 
-  it("is named once in the instructions, with the lines only as the way out", () => {
+  it("is named once in the instructions, with the lines only where the agent has no such tool", () => {
     const prompt = buildHierarchicalStagePrompt("review_fanout", run(), { criticKind: "code-critic" });
     expect(prompt.split(STAGE_RESULT_TOOL_NAME)).toHaveLength(2);
-    expect(prompt.split("HANDOFF_STATUS")).toHaveLength(2);
-    expect(prompt).toContain("Only when you have no such tool");
+    expect(prompt).not.toContain("HANDOFF_STATUS");
+    expect(prompt).not.toContain("Only when you have no such tool");
+    const withoutTool = buildHierarchicalStagePrompt("review_fanout", run(), { criticKind: "code-critic", supportsStageResultTool: false });
+    expect(withoutTool.split("HANDOFF_STATUS")).toHaveLength(2);
+    expect(withoutTool.split(STAGE_RESULT_TOOL_NAME)).toHaveLength(2);
+    expect(withoutTool).toContain("Only when you have no such tool");
   });
 });
 
@@ -278,13 +286,15 @@ describe("a stored run", () => {
 
   it("does not send back a large plan that its form let through", async () => {
     const env = setup();
-    await env.driver.startPipeline({ ...start, routeKind: "feature", goal: "Change src/a.ts and src/b.ts to work together." });
-    while (env.stored(env.spawned.length)?.stage !== "spec_architect") {
+    // Three modules and access rules: too much for one coder, so an architect plans it.
+    await env.driver.startPipeline({ ...start, routeKind: "feature", goal: "Change src/auth/login.ts, api/session.ts and web/form.ts to work together." });
+    for (let step = 0; env.stored(env.spawned.length)?.stage !== "spec_architect"; step += 1) {
+      expect(step).toBeLessThan(10);
       const open = env.repo.listStageThreads(env.repo.getPipelineByRunId("run-form")!.pipelineId).filter((row) => row.status === "running");
       for (const row of open) await env.driver.handleThreadIdle({ threadId: row.threadId, lastAssistantText: "HANDOFF_STATUS: pass\nHANDOFF_SUMMARY: read\nHANDOFF_BLOCKERS: []" });
     }
     const architect = env.spawned.length;
-    const plan = pass({ waveTasks: [task("a", { ownsPaths: ["1", "2", "3", "4", "5", "6"].map((name) => "src/" + name + ".ts") })] });
+    const plan = pass({ waveTasks: [task("a", { ownsPaths: TOO_MANY_FILES })] });
     expect([1, 2, 3].map(() => env.submit(architect, plan).ok)).toEqual([false, false, true]);
     await env.idle(architect, "The plan is handed in.");
     expect(env.spawned.slice(architect).map((chat) => chat.modelRole)).not.toContain("spec-architect");

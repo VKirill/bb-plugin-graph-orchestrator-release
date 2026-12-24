@@ -91,7 +91,7 @@ function makeStageThread(overrides: Partial<HandoffStageThreadRecord>): HandoffS
 }
 
 describe("v1.4.0 resilient wave recovery, partial critic fault-tolerance, and Stage-0 branch manifest", () => {
-  it("transitions wave_exec blocked -> closing round (NOT failed, NOT immediate awaiting_human) and manual.advance proceeds to stage0_verify", () => {
+  it("transitions wave_exec blocked -> a repair (NOT failed, NOT immediate awaiting_human) and manual.advance proceeds to stage0_verify", () => {
     const pipeline = makePipeline();
     const threads: HandoffStageThreadRecord[] = [
       makeStageThread({ threadId: "thr_core", nodeId: "core-guard", waveIndex: 0, verdict: "pass" }),
@@ -117,9 +117,9 @@ describe("v1.4.0 resilient wave recovery, partial critic fault-tolerance, and St
     });
     expect(blockedActions.some((a) => a.type === "mark_status" && a.status === "awaiting_human")).toBe(false);
     expect(blockedActions.some((a) => a.type === "mark_status" && a.status === "failed")).toBe(false);
-    expect(blockedActions.some((a) => a.type === "mark_status" && a.stage === "fixer" && a.closingRound === 1)).toBe(true);
-    const closingSpawn = blockedActions.find((a) => a.type === "spawn_threads");
-    expect(closingSpawn?.type === "spawn_threads" ? closingSpawn.threads[0]?.stageKey : null).toBe("fixer:c1");
+    expect(blockedActions.some((a) => a.type === "mark_status" && a.stage === "fixer" && a.fixRound === 1)).toBe(true);
+    const repairSpawn = blockedActions.find((a) => a.type === "spawn_threads");
+    expect(repairSpawn?.type === "spawn_threads" ? repairSpawn.threads[0]?.stageKey : null).toBe("fixer:r1");
 
     // Operator clicks "Продолжить к проверке" -> manual.advance enters stage0_verify!
     const awaitingPipeline = makePipeline({ status: "awaiting_human", stage: "wave_exec" });
@@ -197,7 +197,7 @@ describe("v1.4.0 resilient wave recovery, partial critic fault-tolerance, and St
     expect(retryActions.some((a) => a.type === "run_host_stage0")).toBe(true);
   });
 
-  it("tolerates a single failed critic in review_fanout and escalates to merge_judge instead of hard-failing", () => {
+  it("tolerates a single failed critic in review_fanout and starts it once more instead of hard-failing", () => {
     const pipeline = makePipeline({ stage: "review_fanout", status: "running", fixRound: 0 });
     const threads: HandoffStageThreadRecord[] = [
       makeStageThread({
@@ -235,7 +235,7 @@ describe("v1.4.0 resilient wave recovery, partial critic fault-tolerance, and St
       threadId: "thr_sec_c",
       error: "transient provider timeout",
     });
-    expect(actions.some((a) => a.type === "spawn_threads" && a.stage === "merge_judge")).toBe(true);
+    expect(actions.flatMap((a) => (a.type === "spawn_threads" ? a.threads.map(({ stageKey }) => stageKey) : []))).toEqual(["review_fanout:r0:security-critic:retry1"]);
     expect(actions.some((a) => a.type === "mark_status" && a.status === "failed")).toBe(false);
   });
 

@@ -8,7 +8,8 @@ import { STAGE_RESULT_TOOL_NAME, WHOLE_CHANGE } from "@/src/contracts/stage-resu
 import { ROLE_POLICY_PROFILES, type OrchestratorRole } from "@/src/modules/core-bridge";
 import { reviewerAnswersPoints } from "./done-points";
 import type { HierarchicalHandoffPromptContext } from "./handoff-prompts";
-import { repairsFault } from "./reproduction";
+import { changeSurfaceOf, type ChangeSurface } from "./change-surface";
+import { owesPrevention, repairsFault } from "./reproduction";
 import { CARD_MAX_CHARS, reviewersForRoutePlan } from "./route-plan";
 import { CARD_MAX_DONE_POINTS, CARD_MAX_FILES } from "./task-cards";
 import { WORK_TYPE_PROFILES, effectiveWorkType } from "./work-types";
@@ -19,6 +20,17 @@ const READ_ONLY_RULE =
 /** Codex brings its own computer-use tool, which BB cannot take away. */
 export const NO_DESKTOP_RULE =
   "Never operate desktop apps, windows or the screen with a computer-use tool, not even to read a file: people work on this machine.";
+
+/** Whether agents of this provider can reach the desktop at all, so that only they are told to leave it alone. */
+export function usesComputer(providerId: string | null | undefined): boolean {
+  return providerId?.toLowerCase().includes("codex") === true;
+}
+
+/** The first message of an agent with the rule about the desktop, once the provider it starts on is known. */
+export function withDesktopRule(prompt: string, providerId: string | null | undefined): string {
+  if (!usesComputer(providerId) || prompt.includes(NO_DESKTOP_RULE)) return prompt;
+  return prompt.replace("<role_boundary>\n", "<role_boundary>\n" + NO_DESKTOP_RULE + "\n");
+}
 
 /** Documents age faster than the code, so a stage is told which of the two to believe. */
 export const CODE_OVER_DOCUMENTS_RULE =
@@ -46,16 +58,20 @@ export const SHIFT_LEFT_RULE =
   "First of all remove the possibility of mistakes with architecture, data structures and type constraints, then catch mistakes with automatic tests, static checks and validation up front, and only after that consider recording the experience gained in AGENTS.md or a skill. " +
   "Without allowing excessive complexity, create mechanisms that prevent mistakes, last long, can be reused and can be verified, so that mistakes of the same type are not repeated wherever that is possible.";
 
-/** What the rule means inside a run, where files outside the task and the owner's own pages are off limits. */
-const SHIFT_LEFT_IN_A_REPAIR =
-  "Hand the outcome in as prevention. Build it only inside the files you may edit; what belongs elsewhere, and any text for AGENTS.md or a skill, you propose there in words instead of editing the file.";
+/** The injected form of the rule: one line, and only for whoever repairs a reported fault. */
+const SHIFT_LEFT_LINE =
+  "This repairs a fault: remove its root cause and make this type of mistake impossible (type or structure), or else caught by a check. " +
+  "Build that only in files you may edit, propose the rest in words, and hand it in as prevention.";
 
 /** Later runs and other agents read these fields, so they share one language. Only ownerNeed is for the owner. */
 const RECORD_LANGUAGE_RULE =
   "Write summary, blockers, findings, why, prevention and the reason of decisionRecord in English, whatever the language of the goal. Write ownerNeed in the language of the goal, because the owner reads it. This rule does not touch the text a content run delivers: that keeps its own language.";
 
-/** The one place that says how a stage hands in its result; the rest of the instructions names the fields. */
-export function resultLines(stage: HandoffStage): string[] {
+/**
+ * The one place that says how a stage hands in its result; the tool itself describes its fields.
+ * `supportsTool` is false only for a provider that starts its agents without the tools of a plugin.
+ */
+export function resultLines(stage: HandoffStage, supportsTool = true, preventionOwed = REPAIRING_STAGES.has(stage)): string[] {
   const fields = ["status pass, fail or blocked", "summary", stage === "review_fanout"
     ? "findings, one entry per problem with problem, scenario and effect, empty when you found none"
     : "blockers, one entry per problem, empty with pass"];
@@ -64,18 +80,17 @@ export function resultLines(stage: HandoffStage): string[] {
     fields.push("waveTasks, the whole plan; every task has nodeId, title, prompt, waveIndex, ownsPaths, dependsOn, workType and doneWhen, sizeException only when needed, repairs true when it repairs something that does not work, live when people meet the result on a running product");
   }
   if (CHOOSING_STAGES.has(stage)) {
-    fields.push("why, only when you had a real choice: what you chose, what you decided against and the reason, in one or two sentences for whoever reads this code in half a year");
+    fields.push("why, only when you had a real choice: what you chose, what you decided against and the reason");
   }
-  if (REPAIRING_STAGES.has(stage)) {
+  if (preventionOwed) {
     fields.push("prevention, required with pass: stage structure, check or rule, the earliest one that works; how, the root cause and what now prevents this type of mistake; whyNotEarlier with check or rule");
   }
   return [
     "When your work is done, hand in the result with the tool " + STAGE_RESULT_TOOL_NAME +
       " (it may be shown with a prefix such as mcp__bb-bridge__). Fields: " + fields.join("; ") + ".",
-    "Use stopReason owner_input or no_go together with ownerNeed only when the owner alone can supply something (login, CAPTCHA, access, paid spend, a product decision the goal leaves open) or a No-Go would be broken.",
-    "The tool answers at once. When it names something to correct, correct it and call again. Write your last message only after it was taken.",
+    "stopReason owner_input or no_go, with ownerNeed, only when the owner alone can supply something (login, access, paid spend, an open product decision) or a No-Go would be broken. Correct what the tool names and call again; write your last message after it was taken.",
     RECORD_LANGUAGE_RULE,
-    ...textResultLines(stage),
+    ...(supportsTool ? [] : textResultLines(stage)),
   ];
 }
 
@@ -94,11 +109,12 @@ function textResultLines(stage: HandoffStage): string[] {
   ];
 }
 
-const NO_CODE_MAPS_RULE =
-  "Do not read code through code-map MCP tools such as gitnexus or repowise: they show another copy of the project.";
+/** The one rule about where code is read, for every stage that reads any. */
+const READ_THE_COPY_RULE =
+  "Read the run's own working copy with local file and search tools (rg, ast-grep outline). Do not use code-map MCP tools such as gitnexus or repowise: they show another copy of the project.";
 
 const REVIEW_THE_PATCH_RULE =
-  "Read the patch file named under Change under review to its end, in parts when it is long: it is the complete change, so do not rebuild it with git. Then open the changed files and their callers in the Shared workspace root. Do not run builds, tests or anything else that writes: the orchestrator runs the checks itself, and whatever you leave there is taken out again before the next stage. Do not read code through code-map MCP tools such as gitnexus or repowise: they show another copy of the project, not this change.";
+  "Read the patch file named under Change under review to its end, in parts when it is long, and do not rebuild it with git. Then open the changed files and their callers. Run no builds, tests or anything that writes: the orchestrator runs the checks itself. " + READ_THE_COPY_RULE;
 
 /** For reviewers that start before the checks of their round have ended. */
 const CHECKS_STILL_RUN_RULE =
@@ -115,10 +131,10 @@ const MISSING_POINT_RULE =
 
 /** Without a bar every round finds a rarer input, and a finished change never gets through. */
 const FINDING_EFFECT_RULE =
-  "Hand in every genuine problem as one entry of findings; taste and style are none. Write its scenario first: who does what, and what happens then. Then choose the effect that this scenario proves. The program decides from the effect what holds the run: rare_case and outside_change are written down for later, everything else is repaired now and read again. So ask who would really do this: a spelling, an input or an order of events that only a constructed test produces is rare_case, even where the code is plainly wrong. The same holds for a test that is merely missing. data_loss and secret_or_access count only when the scenario shows how it comes to that.";
+  "Each genuine problem is one entry of findings; taste and style are none. Write its scenario first (who does what, what happens then), then choose the effect the scenario proves. The program decides from the effect what holds the run: rare_case and outside_change are written down, the rest is repaired now. An input only a constructed test produces, or a test that is merely missing, is rare_case. data_loss and secret_or_access need a scenario that shows how it comes to that.";
 
 const DECISION_RECORD_RULE =
-  "Answer in the field decisionRecord whether this change needs a record in the project's decision folder (often docs/adr). It does only when it makes a choice that is hard to reverse or changes how the parts fit together; a repaired defect needs none. state recorded with the path of the record, not_needed or missing with the reason. A missing record alone does not hold the run: put it into this field, not into findings.";
+  "Answer in the field decisionRecord: only a hard-to-reverse choice or a change of how the parts fit needs a record in the decision folder (often docs/adr). State recorded (path), not_needed or missing (reason); a missing record goes there, not into findings.";
 
 const TASK_OF_FINDING_RULE =
   "This plan has several tasks. Name in the field task of every finding the nodeId it belongs to, or " + WHOLE_CHANGE + " when it belongs to no single task. A task that no finding names counts as accepted: it may be delivered while the others are still open.";
@@ -134,7 +150,7 @@ const SAME_CAUSE_RULE =
 
 const REPAIR_ROUND_RULES: readonly string[] = [
   "This is a repair round. Answer first for each finding listed under Findings of the previous round, by its number: closed, or still open with the file:line that shows it. Hand in one that is still open as a finding with its number in the field number.",
-  "Then read the change once more. A new finding needs the file:line and the input or state that fails. What lies outside this change has the effect outside_change.",
+  "Then read what the repair changed for regressions, not the whole change again. A new finding needs the file:line and the input or state that fails. What lies outside this change has the effect outside_change.",
   "The next rarer variant of a finding that was just closed is rare_case, unless it loses data, leaks a secret or opens access.",
 ];
 
@@ -148,20 +164,34 @@ const SHOW_THE_FAULT_RULE =
   "When the check passes before the change, the fault was not shown: say so, and change nothing at random. Repair only a cause you can name, and only when that is safe; otherwise hand in blocked with what you tried. " +
   "It is your only check: types, lint, tests and build of the whole project run by themselves afterwards. " + REAL_FILE_RULE;
 
-/** Without this the judge would take a missing proof for an open item, and no repair can go back in time. */
+/** Without this a reader would take a missing proof for an open item, and no repair can go back in time. */
 const FAULT_NOT_SHOWN_RULE =
   "A line not-checked=fault-… says that nobody saw the reported fault before the repair. That alone is no blocker: judge by the named cause and the code whether the repair reaches it.";
 
+/** The goal, the bugs, and only the extra risks this change really has. */
+const GOAL_AND_BUGS_RULE =
+  "Check (1) the goal against the owner's words, the goal and its done-when points: every asked behaviour, button and text is there and reachable; " +
+  "(2) concrete runtime, correctness, data-loss and privacy bugs, race conditions, broken migrations and missing tests. For a changed interface or stored format, compare what one real caller and one record saved before get then and now.";
+
+const SECURITY_CHECK_RULE =
+  "This change touches risky paths: also check for auth bypass, path traversal, injection, secret leakage and unsafe deserialization of untrusted input.";
+
+const UI_CHECK_RULE =
+  "This change touches the screen: check layout overlap and clipping, that every asked control is visible and works, and focus, empty and error states.";
+
 function criticMission(
   criticKind: string,
+  surface: ChangeSurface,
   routeKind: HandoffRouteKind = "feature",
   hasPatch = false,
   coversGoal = false,
   answersPoints = false,
+  isReReview = false,
 ): string[] {
-  const goalRules = [...(answersPoints ? [ANSWER_THE_POINTS_RULE] : []), MISSING_POINT_RULE, DECISION_RECORD_RULE];
+  // A re-review reads for closed findings and regressions; a point answered with missing becomes its finding by itself.
+  const goalRules = [...(answersPoints ? [ANSWER_THE_POINTS_RULE] : []), ...(isReReview ? [] : [MISSING_POINT_RULE]), DECISION_RECORD_RULE];
   const sharedWorkspaceRule = hasPatch ? REVIEW_THE_PATCH_RULE :
-    "Inspect only the relevant changed files listed in the Stage-0 manifest directly inside the shared workspace using your available read-only tools (targeted read_file, grep/glob, or plain reading commands); do not expect raw multi-file diffs inline in <handoff_context>. Code Intelligence First: when gitnexus (detect_changes, impact, context) or repowise (get_change_risk, get_symbol) MCP tools are available, use them for the blast radius of code this run did not change.";
+    "Inspect only the relevant changed files listed in the Stage-0 manifest; do not expect raw multi-file diffs inline in <handoff_context>. " + READ_THE_COPY_RULE;
   if (criticKind === "spec-critic") {
     return [
       "Cold review ray: spec-critic.",
@@ -178,10 +208,11 @@ function criticMission(
       "Cold review ray: code-critic.",
       sharedWorkspaceRule,
       ...(coversGoal ? [REVIEW_THE_GOAL_TOO_RULE, ...goalRules] : []),
-      "Hunt concrete runtime bugs, race conditions, edge-case failures, broken migrations, and missing tests. For a changed interface or stored format, compare what one real caller and one record saved before get then and now.",
-      "Every finding must include a file:line citation plus the exact failing scenario or missing test evidence.",
-      "Do not report style nits, subjective naming, formatting, or speculative refactors.",
-      "If you cannot execute or verify a claim, mark it unverified instead of fabricating evidence.",
+      ...(isReReview ? [] : [GOAL_AND_BUGS_RULE]),
+      ...(surface.sensitive ? [SECURITY_CHECK_RULE] : []),
+      // Only a new web screen has a browser proof of its coder; elsewhere nobody was asked for one.
+      ...(surface.ui ? [UI_CHECK_RULE + (surface.web && routeKind === "feature" ? " Check the worker's ego-browser proof on desktop and mobile." : " Read the view code statically.")] : []),
+      "Every finding needs a file:line citation and the failing scenario or missing test evidence; mark what you cannot verify as unverified. No style, naming, formatting or speculative refactors.",
     ];
   }
   if (criticKind === "security-critic") {
@@ -198,15 +229,18 @@ function criticMission(
       "Cold review ray: visual-critic.",
       sharedWorkspaceRule,
       ...(coversGoal ? [REVIEW_THE_GOAL_TOO_RULE, ...goalRules] : []),
-      "Inspect layout overflow, overlap, clipping, responsive desktop and mobile viewports, visual hierarchy, focus states, empty/loading/error states, contrast, and accessibility-critical interactions.",
-      ...(routeKind === "feature"
-        ? [
-            "Audit the upstream worker's ego-browser verification evidence alongside the changed CSS/TSX/HTML files; do not rewrite copy or audit backend architecture.",
-            "Block only concrete user-visible defects or unverified major screen/layout changes — never subjective aesthetic preferences.",
-          ]
-        : [
-            "For localized fix tasks, verify the changed CSS/TSX/HTML statically against the Stage-0 result; do NOT block solely for missing browser screenshots when the change is statically verifiable and Stage-0 passed.",
-          ]),
+      "Inspect layout overflow, overlap, clipping, " + (surface.web ? "responsive desktop and mobile viewports, " : "") +
+        "visual hierarchy, focus states, empty/loading/error states, contrast, and accessibility-critical interactions.",
+      ...(!surface.web
+        ? ["Verify the view code statically; block only concrete user-visible defects."]
+        : routeKind === "feature"
+          ? [
+              "Audit the upstream worker's ego-browser verification evidence alongside the changed CSS/TSX/HTML files; do not rewrite copy or audit backend architecture.",
+              "Block only concrete user-visible defects or unverified major screen/layout changes — never subjective aesthetic preferences.",
+            ]
+          : [
+              "For localized fix tasks, verify the changed CSS/TSX/HTML statically against the Stage-0 result; do NOT block solely for missing browser screenshots when the change is statically verifiable and Stage-0 passed.",
+            ]),
     ];
   }
   if (criticKind === "content-editor") {
@@ -222,6 +256,11 @@ function criticMission(
     "Verify the implementation against the goal, owned paths, tests, security invariants, and evidence without editing files.",
     "Report only material, evidence-backed findings; use blocked when evidence is missing.",
   ];
+}
+
+function faultNotShownLines({ upstreamStageThreads }: HierarchicalHandoffPromptContext): string[] {
+  return (upstreamStageThreads ?? []).some(({ stage, summary }) => stage === "stage0_verify" && summary?.includes("not-checked=fault-") === true)
+    ? [FAULT_NOT_SHOWN_RULE] : [];
 }
 
 /** Reviewers that start beside the checks see their record still running. */
@@ -254,10 +293,15 @@ export function answersForTheGoal(
   return criticKind === "spec-critic" || reviewerCoversGoal(pipeline, criticKind, stageThreads);
 }
 
+/** A fixer is told the rule only when it repairs a reported fault, the same repair whose form asks for prevention. */
+function shiftLeftLines(stage: HandoffStage, pipeline: HandoffPipelineRecord, context: HierarchicalHandoffPromptContext): string[] {
+  return owesPrevention(pipeline, stage, context.repairedNodeId) ? [SHIFT_LEFT_LINE] : [];
+}
+
 function researchRayMission(ray: string, onlyPass = false): string[] {
   const common = [
     "You are a read-only parallel research worker. Do NOT create, edit, delete, or commit any files.",
-    "Code Intelligence First: start with repowise (search_codebase, get_overview, get_context) and gitnexus (query, context, impact) MCP tools plus your file reading and search tools.",
+    READ_THE_COPY_RULE,
     "Write your concise structured findings (exact file:line map, key symbols/contracts, and open questions) into your last message so downstream coders do not re-read files blindly.",
     "Never invent files, symbols, or facts; explicitly mark anything unverified.",
   ];
@@ -312,17 +356,16 @@ export function stageMission(
         ? "Stage: spec architect (targeted revision round " + String(revRound) + "/2)."
         : "Stage: spec architect.",
       "First inspect the supplied project passport summary, wiki facts, architecture constraints, No-Gos, and any research reports in <handoff_context>; do not plan in a vacuum.",
-      "Shared Plan Contract Ruler (same checklist used by plan_critic): one task is one result that one coder finishes and one reviewer checks in one go. Limits checked by a program: at most " + String(CARD_MAX_FILES) + " files in ownsPaths (tests included, no patterns), " + String(CARD_MAX_DONE_POINTS) + " doneWhen points and " + String(CARD_MAX_CHARS) + " characters of prompt. Use 1 task when the whole goal fits these limits, otherwise as many as it takes. A task that cannot be split, such as one rename in 12 files, says why in sizeException.",
+      "Shared Plan Contract Ruler (same checklist used by plan_critic): one task is one result that one coder finishes and one reviewer checks in one go. Limits checked by a program: at most " + String(CARD_MAX_FILES) + " files in ownsPaths (tests included, no patterns), " + String(CARD_MAX_DONE_POINTS) + " doneWhen points and " + String(CARD_MAX_CHARS) + " characters of prompt. Use 1 task when the whole goal fits these limits, otherwise as many as it takes. A task that cannot be split, such as one rename in 25 files, says why in sizeException.",
       "Prefer independent tasks: a chain of dependent tasks runs one after another. Keep EACH task prompt lean with strictly 4 fields: (1) Goal (observable outcome), (2) Files & Boundaries (ownsPaths + non-goals), (3) Key External/API Contracts & Invariants only, (4) Exact Verification Command.",
       "Every numbered point of the goal belongs to a task. Conditions, exceptions, negations, numbers and units are carried over unchanged, and a condition is no permission to bring it about. Write each task's doneWhen as an array of strings, each one checkable: what is true at the end and the command that proves it, or \"a reviewer checks it\".",
       "Plan Diet (CRITICAL): NEVER pre-write full implementation code, helper bodies, internal mocking mechanics, or verbose essays inside task prompts. Coders and code-critics own code-level details; plans own contracts, boundaries, wave order, and verification commands.",
       "No Redundant Verification Waves (CRITICAL): NEVER create a standalone final \"verify\", \"integration-verify\", \"smoke-test\", or \"run-tests-and-push\" wave node. Deterministic Stage-0 automatically runs typecheck, lint, tests, and diff checks right after the last implementation wave in seconds. Every wave node must own real source, config, doc, or test edits.",
-      "Code Intelligence First: when research findings are absent, use repowise (get_overview, search_codebase), gitnexus (context, impact), and ast-grep outline to confirm real file paths and exports before finalizing ownsPaths.",
+      "When research findings are absent, confirm real file paths and exports before finalizing ownsPaths. " + READ_THE_COPY_RULE,
       "When the goal makes a choice that is hard to reverse or changes how the parts fit together and the project keeps decision records (often docs/adr), the task that makes the choice also writes the record.",
       "Every node must declare an accurate workType: backend, frontend-design, content-post, marketing-ads, or research-docs. Parallel nodes must have disjoint ownsPaths. Shared integration work belongs in a later dependent wave. Tasks of one wave start at the same time, so add a dependsOn entry only when a task really needs the result of another one.",
       "Write no git worktree or branch commands into task prompts: the orchestrator manages both.",
-      SHIFT_LEFT_RULE,
-      "For the plan this means: where the goal repairs a defect, the task that repairs it has repairs true, also makes this type of mistake impossible or has a check catch it, and says so in its doneWhen. Add no task for it that the goal does not need.",
+      "Where the goal repairs a defect, the task that repairs it has repairs true, also makes this type of mistake impossible or has a check catch it, and says so in its doneWhen. Add no task for it that the goal does not need.",
       ...(revRound > 0 && (context.blockers ?? []).length > 0
         ? [
             "Revision Mode: fix ONLY the blockers listed under Known blockers; the plan they belong to is under Current wave task graph. Preserve all unflagged tasks, shrink bloated prompts instead of expanding them, and do NOT introduce new scope.",
@@ -354,36 +397,36 @@ export function stageMission(
   }
   if (stage === "wave_exec") {
     const effective = context.task?.workType ?? workType;
+    const { web } = changeSurfaceOf(pipeline, effective, context);
     const needsStyleSkills =
       effective === "content-post" ||
       effective === "marketing-ads" ||
-      (effective === "frontend-design" && pipeline.routeKind === "feature");
-    const needsUiBrowserProof =
-      effective === "frontend-design" && pipeline.routeKind === "feature";
+      (effective === "frontend-design" && web && pipeline.routeKind === "feature");
+    const needsUiBrowserProof = web && effective === "frontend-design" && pipeline.routeKind === "feature";
     return [
       "Stage: wave execution worker.",
       "Act as the " + profile.workerModelRole + " specialist for workType " + effective + ".",
-      "Stay strictly inside the assigned ownsPaths boundary. Do not edit another node's files or expand scope.",
+      "Stay strictly inside the assigned ownsPaths boundary.",
       ...(needsStyleSkills
         ? ["Use the recommended skills when available: " + profile.recommendedSkills.join(", ") + "."]
         : []),
-      "Coder Diet & Code Intelligence First (CRITICAL): reuse the file:line map from upstream research/dependencies instead of re-scanning the repo. Use ast-grep outline <file> before reading files over 150 lines, and rg for the callers of a shared export before editing it, instead of blind directory scans or sequential sed/cat dumps. " + NO_CODE_MAPS_RULE + " Never use ego-browser for exploratory code/DOM hunting before reading source, and do not browse unrelated skill folders.",
+      "Coder Diet & Code Intelligence First: reuse the file:line map from upstream outputs, use ast-grep outline before reading long files and rg for callers of a shared export before editing it. " + READ_THE_COPY_RULE,
       ...(needsUiBrowserProof
         ? [
-            "UI Browser Verification: after editing user-facing UI, run ONE batched ego-browser (ego-lite) verification pass (desktop + mobile viewport check and zero console/runtime errors) so visual-critic has real rendered proof. Open only a copy you started here, and send, pay, delete or change nothing outside it.",
+            "UI Browser Verification: after editing user-facing UI, run ONE batched ego-browser (ego-lite) verification pass (desktop and mobile viewport, zero console errors). Open only a copy you started here, and send, pay, delete or change nothing outside it.",
           ]
-        : [
-            "Do NOT launch ego-browser on non-UI or trivial fix slices unless the goal explicitly asks for live browser QA.",
-          ]),
-      ...(context.task !== undefined && repairsFault(pipeline, context.task) ? [SHOW_THE_FAULT_RULE, SHIFT_LEFT_RULE, SHIFT_LEFT_IN_A_REPAIR] : [
-        "Single Narrow Verification: run ONE focused verification command covering your slice (its own test files), not a project-wide one, which can fail on the unfinished files of a parallel worker; Stage-0 runs typecheck, lint, tests and build right after waves. " + REAL_FILE_RULE,
+        : web
+          ? ["Do NOT launch ego-browser on non-UI or trivial fix slices unless the goal asks for live browser QA."]
+          : []),
+      ...(context.task !== undefined && repairsFault(pipeline, context.task) ? [SHOW_THE_FAULT_RULE, SHIFT_LEFT_LINE] : [
+        "Single Narrow Verification: run ONE focused check of your own slice (its test files), not a project-wide one; Stage-0 runs typecheck, lint, tests and build after the waves. " + REAL_FILE_RULE,
       ]),
-      "Git Boundary: do NOT run git push, open pull requests, or switch branches — leave clean edits on the active workspace/worktree branch for Stage-0 and the orchestrator's delivery step.",
-      "Verdict contract (CRITICAL): return status pass when your assigned ownsPaths slice and its slice-scoped checks pass. Mention any pre-existing out-of-scope repo warnings (e.g. untouched folders) or future owner rollout/deploy prerequisites in your report rather than as status blocked, so Stage-0, cold critics, and Merge Judge evaluate them cleanly. Use status blocked ONLY when a missing secret, missing access, or contradictory requirement literally prevents completing or verifying your own assigned slice.",
+      "Git Boundary: do NOT run git push, open pull requests, or switch branches.",
+      "Verdict contract (CRITICAL): return status pass when your slice and its checks pass; put out-of-scope warnings and later rollout needs in your report. Use status blocked ONLY when a missing secret, missing access or a contradictory requirement prevents finishing your own slice.",
       ...((context.task?.doneWhen ?? []).length > 0
-        ? ["Self-check: read your own diff once against the done-when points and answer each by its number in the field points. One that is missing means status fail."]
+        ? ["Self-check your diff against the done-when points and answer each by its number in the field points; a missing one means status fail."]
         : []),
-      "Explicitly list anything unverified. Zero fabricated checks, zero invented output, zero claims without evidence.",
+      "List anything unverified; invent no checks or output.",
     ];
   }
   if (stage === "stage0_verify") {
@@ -396,11 +439,15 @@ export function stageMission(
   if (stage === "review_fanout") {
     const baseMission = [
       ...criticMission(
-        context.criticKind ?? "unknown", pipeline.routeKind, (pipeline.reviewChange ?? null) !== null,
+        context.criticKind ?? "unknown", changeSurfaceOf(pipeline, workType, context), pipeline.routeKind,
+        (pipeline.reviewChange ?? null) !== null,
         reviewerCoversGoal(pipeline, context.criticKind ?? "unknown", context.upstreamStageThreads),
         reviewerAnswersPoints(pipeline, context.criticKind ?? "unknown", context.upstreamStageThreads),
+        (context.previousFindings ?? []).length > 0,
       ),
       ...(checksStillRun(context.upstreamStageThreads) ? [CHECKS_STILL_RUN_RULE] : []),
+      // No judge comes after the reviewer any more, so it has to know this itself.
+      ...faultNotShownLines(context),
       ...((pipeline.setAside ?? []).length > 0
         ? ["Take what the tasks named under Left this run would have delivered out of the goal first: that it is missing is right and no finding. What is still here has to work without them: anything that still refers to their results is a finding with the effect breaks_existing."]
         : []),
@@ -436,8 +483,7 @@ export function stageMission(
         "Stage: closing-round fixer c" + String(pipeline.closingRound) + "/4 (escalation model).",
         "You receive only the merge judge's open items in <handoff_context>. Close exactly those items — for example rerun the named check, commit already-validated fixes when the item asks for that, or record the missing evidence — and nothing else.",
         ...sameCause,
-        SHIFT_LEFT_RULE,
-        SHIFT_LEFT_IN_A_REPAIR,
+        ...shiftLeftLines(stage, pipeline, context),
         "Do not reopen the approved scope, fix unrelated findings, rewrite unaffected slices, or perform a broad refactor.",
         "Run ONE narrow meaningful verification command covering the closing item and report command plus exit-code evidence. Do NOT run git push, open pull requests, or switch branches.",
         "If an item is impossible because it genuinely requires owner-only input, say exactly what is needed in one sentence instead of guessing or bypassing it.",
@@ -477,9 +523,8 @@ export function stageMission(
             ]),
           ]),
       ...sameCause,
-      SHIFT_LEFT_RULE,
-      SHIFT_LEFT_IN_A_REPAIR,
-      "Jump directly to the cited file:line (use ast-grep outline on large files and rg for the callers of a shared signature before changing it) instead of dumping unrelated files. " + NO_CODE_MAPS_RULE,
+      ...shiftLeftLines(stage, pipeline, context),
+      "Go straight to the cited file:line, and rg for the callers of a shared signature before changing it. " + READ_THE_COPY_RULE,
       "Do not weaken tests, hide failures, rewrite unaffected slices, expand scope, or use blanket refactors to make the gate pass.",
       "Run ONE narrow meaningful verification command covering the fix and report command plus exit-code evidence. Do NOT run git push, open pull requests, or switch branches.",
     ];
@@ -490,9 +535,8 @@ export function stageMission(
       "Earlier fixer attempts repeated the same blockers or stalled. Treat prior failed edits as dead-ends.",
       "Inspect the actual workspace files and git diff directly, diagnose the deeper architectural or edge-case root cause that earlier attempts missed, revert any broken partial patch if needed, and implement a clean alternative root-cause fix.",
       ...((context.closedFindings ?? []).length > 0 ? [SAME_CAUSE_RULE] : []),
-      SHIFT_LEFT_RULE,
-      SHIFT_LEFT_IN_A_REPAIR,
-      NO_CODE_MAPS_RULE,
+      SHIFT_LEFT_LINE,
+      READ_THE_COPY_RULE,
       "Run real verification commands (typecheck, lint, tests) and cite exact exit codes.",
       "Only return status blocked if a genuine external dependency, missing secret, or ambiguous product decision prevents completion.",
     ];
@@ -504,7 +548,6 @@ export function stageMission(
       "Synthesize the full upstream evidence ledger; do not trust summaries that lack verification evidence.",
       "Treat the required Latest-round evidence block as the authoritative minimum evidence set: it survives context truncation and contains verbatim STAGE0 lines plus latest critic verdicts, blockers, and worker/fixer check evidence.",
       "Do not claim Stage-0 output, critic verdicts, or worker checks are missing when they appear in that block; if the Evidence omissions line reports a gap, cite that gap exactly instead of inferring success or failure.",
-      "Score Qodo's three orthogonal risk axes explicitly: Potential Damage, Blast Radius, and Behavioral Complexity.",
       "Treat unknown or missing evidence as red risk, never as neutral.",
       "Green Bar (CRITICAL): when Stage-0 passed (typecheck, lint, test, build, secret scan) AND all review critics returned pass with zero unresolved actionable blockers, choose lane green for low/medium-risk work so autonomous delivery completes cleanly. Non-blocking notes and findings that hold nothing (rare_case, outside_change) do NOT disqualify green. Reserve yellow for unresolved actionable blockers, high-risk zones (payments/auth/migrations/prod deploy), or genuinely missing verification of changed behavior; choose red for unsafe or unknown risk.",
       ...(closingRound > 0
@@ -513,8 +556,7 @@ export function stageMission(
             "Every remaining actionable open item must be a concise entry in blockers; do not hide a yellow/red reason only in prose.",
           ]
         : []),
-      ...((context.upstreamStageThreads ?? []).some(({ stage: other, summary }) => other === "stage0_verify" && summary?.includes("not-checked=fault-") === true)
-        ? [FAULT_NOT_SHOWN_RULE] : []),
+      ...faultNotShownLines(context),
       "When a blocker says that a review is unavailable, that reviewer gave no result after repeated attempts and no fixer can change that: read the patch file named under Change under review and do that review yourself. If you find no defect in its scope, the review counts as done, so do not list it as a blocker and do not choose yellow because of it; name it in the summary.",
       "Structured stop contract: use stopReason none for normal autonomous continuation or completion, owner_input only when the owner must supply login, CAPTCHA, access, paid spend, or a product decision left open by the goal, no_go when continuing would break a No-Go, and no_progress only when verified progress has really stopped.",
     ];

@@ -81,16 +81,20 @@ export function selectNextWaveTasksToDispatch(
 /** The id of the task that is the request itself. A card may be called so too, and is a part of the request all the same. */
 export const WHOLE_REQUEST = "main";
 
+/** The point of a request that came without any, so that somebody has to answer for it. */
+export const WHOLE_REQUEST_POINT = "What the goal asks for is there, with every point the goal names";
+
 export function takesTheWholeRequest(pipeline: HandoffPipelineRecord): boolean {
   if (pipeline.routePlan?.fromCards === true) return false;
   const tasks = effectiveWaveTasks(pipeline);
-  return pipeline.routeKind !== "feature" && tasks.length === 1 && tasks[0]!.nodeId === WHOLE_REQUEST;
+  // A feature has an architect between the words and the coder, unless it went to the coder directly.
+  return (pipeline.routeKind !== "feature" || pipeline.routePlan?.direct === true) && tasks.length === 1 && tasks[0]!.nodeId === WHOLE_REQUEST;
 }
 
 /** The whole request as one task. Without points of its own it has one, so that somebody has to answer for it. */
 function defaultWaveTask(pipeline: HandoffPipelineRecord): HandoffWaveTask {
   return {
-    ...(isCodeRun(pipeline) ? { doneWhen: ["What the goal asks for is there, with every point the goal names"] } : {}),
+    ...(isCodeRun(pipeline) ? { doneWhen: [WHOLE_REQUEST_POINT] } : {}),
     nodeId: WHOLE_REQUEST,
     title: pipeline.title,
     prompt: pipeline.goal,

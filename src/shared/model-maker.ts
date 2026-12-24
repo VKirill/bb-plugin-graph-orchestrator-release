@@ -36,8 +36,13 @@ export interface RoleModel {
 /** Whoever writes or repairs code. The coder stands first: the others follow the first one that is chosen. */
 export const WRITING_ROLES = ["code-worker", "frontend-worker", "fixer", "fixer-strong"] as const;
 
-/** Where another reader is taken from: models the owner chose for judging. */
-export const JUDGING_ROLES = ["code-critic", "spec-critic", "security-critic", "plan-critic", "merge-judge"] as const;
+const CRITIC_ROLES = ["code-critic", "spec-critic", "security-critic", "plan-critic", "merge-judge"] as const;
+
+/**
+ * Where another reader is taken from, in this order: models for judging, then models for writing. The writers are needed
+ * after the stronger repair, which the judges' company wrote: then the first writer's company reads it.
+ */
+export const JUDGING_ROLES = [...CRITIC_ROLES, ...WRITING_ROLES] as const;
 
 /**
  * The model for a reader of code. The owner's choice for the role stays unless its maker wrote the change; then the first
@@ -50,6 +55,8 @@ export function independentReader(own: RoleModel, others: readonly RoleModel[], 
 
 /** Whether the settings let another company read the code, whichever of the writing roles wrote it. */
 export function codeCanBeReadByAnother(roleModels: Readonly<Record<string, RoleModel | null | undefined>>): boolean {
+  // With no judge named there is nothing to say: BB picks who reads.
+  if (CRITIC_ROLES.every((role) => (roleModels[role] ?? null) === null)) return true;
   const [first, ...others] = JUDGING_ROLES.flatMap((role) => roleModels[role] ?? []);
   return first === undefined || WRITING_ROLES.flatMap((role) => roleModels[role] ?? [])
     .every(({ providerId, model }) => independentReader(first, others, [makerOfModel(providerId, model) ?? ""]) !== null);

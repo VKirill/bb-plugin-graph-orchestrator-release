@@ -154,6 +154,9 @@ export function riskTagsOfPaths(paths: readonly string[], zones: readonly string
 
 const REVIEWER_ORDER = ["spec-critic", "code-critic", "security-critic", "visual-critic"] as const;
 
+/** The one independent reader of a code run: goal, correctness and, where they apply, security and the screen. */
+export const UNIFIED_CODE_CRITIC = "code-critic";
+
 function orderedReviewers(kinds: Iterable<string>): string[] {
   const wanted = new Set(kinds);
   return REVIEWER_ORDER.filter((kind) => wanted.has(kind));
@@ -169,35 +172,26 @@ export interface BuildRoutePlanInput {
   riskZones: readonly string[];
   researchRays: readonly string[];
   fromCards?: boolean;
+  direct?: boolean;
   /** Asked for as a repair, even when it needs a plan. */
   repair?: boolean;
 }
 
 /**
- * Which stages a code run needs. Size and the unknown choose the stages; risk only adds a reviewer.
+ * Which stages a code run needs. Size and the unknown choose the stages; one critic reviews every run.
  * Null for texts, documents and research: those keep the stages of their route.
  */
 export function buildRoutePlan(input: BuildRoutePlanInput): HandoffRoutePlan | null {
   if (input.routeKind !== "feature" && input.routeKind !== "fix") return null;
   if (input.workType !== "backend" && input.workType !== "frontend-design") return null;
-  const reviewers = new Set<string>();
-  if (input.workType === "frontend-design") {
-    reviewers.add("visual-critic");
-    const codePaths = input.knownPaths.filter((path) => classifyRepoPath(path) === "code");
-    const stylesOnly = codePaths.length > 0 && codePaths.every((path) => STYLE_PATH_RE.test(path));
-    if (input.size !== "tiny" || !stylesOnly) reviewers.add("code-critic");
-  } else {
-    reviewers.add("code-critic");
-  }
-  if (input.size === "large" || input.size === "unclear") reviewers.add("spec-critic");
-  if (input.riskTags.length > 0) reviewers.add("security-critic");
   return {
     version: 1,
     size: input.size,
     researchRays: [...input.researchRays],
-    reviewers: orderedReviewers(reviewers),
+    reviewers: [UNIFIED_CODE_CRITIC],
     riskZones: [...input.riskZones],
     ...(input.fromCards === true ? { fromCards: true } : {}),
+    ...(input.direct === true ? { direct: true } : {}),
     ...(input.repair === true ? { repair: true } : {}),
   };
 }
@@ -205,20 +199,18 @@ export function buildRoutePlan(input: BuildRoutePlanInput): HandoffRoutePlan | n
 /** One paragraph for the agent that started the run: which stages come, which do not, and why. */
 export function explainRoutePlan(routeKind: HandoffRouteKind, plan: HandoffRoutePlan, coderCount: number): string {
   const fromCards = plan.fromCards === true;
-  const withArchitect = routeKind === "feature" && !fromCards;
+  const withArchitect = routeKind === "feature" && !fromCards && plan.direct !== true;
   const runs = [
     ...(plan.researchRays.length > 0 ? [plan.researchRays.length === 1 ? "research" : `${plan.researchRays.length} research passes`] : []),
     ...(withArchitect ? ["architect"] : []),
     fromCards ? `one coder per card (${coderCount})` : withArchitect ? "coders" : "coder",
     "project checks",
     plan.reviewers.join(" + "),
-    plan.reviewers.includes("security-critic") ? "judge" : "judge (only when a check or a reviewer leaves something open, or the change turns out risky)",
     "delivery",
   ];
   const leftOut = [
     ...(plan.researchRays.length > 0 ? [] : [`research (${fromCards ? "the cards name the files" : "nothing in the request is unknown"})`]),
-    ...(withArchitect ? [] : [`architect (${fromCards ? "the cards are the plan" : "one small task"})`]),
-    ...(plan.reviewers.includes("security-critic") ? [] : ["security-critic (no named file is a risk; it joins when the real change touches one)"]),
+    ...(withArchitect ? [] : [`architect (${fromCards ? "the cards are the plan" : plan.direct === true ? "one cohesive task" : "one small task"})`]),
   ];
   return `Stages: ${runs.join(" → ")}.` + (leftOut.length === 0 ? "" : ` Left out: ${leftOut.join("; ")}.`);
 }
@@ -252,22 +244,16 @@ export function measureReviewChange(change: ReviewChange, riskZones: readonly st
 }
 
 /**
- * Reviewers of this round. The real change can add reviewers to the plan, it never removes one. Who already
- * reviewed this run stays, even when a repair made the change smaller: only that reviewer knows its findings.
+ * Reviewers of this round: the one critic. A run that was reviewed already keeps who read it, several of them
+ * when an earlier version started it, because only they know their findings.
  */
 export function reviewersForRoutePlan(
-  plan: HandoffRoutePlan,
-  change: ReviewChange | null | undefined,
+  _plan: HandoffRoutePlan,
+  _change: ReviewChange | null | undefined,
   alreadyReviewed: Iterable<string> = [],
 ): string[] {
-  const reviewers = new Set([...plan.reviewers, ...alreadyReviewed]);
-  if (change !== null && change !== undefined) {
-    const measured = measureReviewChange(change, plan.riskZones);
-    if (measured.large) reviewers.add("spec-critic");
-    if (measured.hasLogic) reviewers.add("code-critic");
-    if (measured.riskTags.length > 0) reviewers.add("security-critic");
-  }
-  return orderedReviewers(reviewers);
+  const earlier = orderedReviewers(alreadyReviewed);
+  return earlier.length > 0 ? earlier : [UNIFIED_CODE_CRITIC];
 }
 
 /** Risk of a run once its real change is known: the change can raise it, never lower it. */

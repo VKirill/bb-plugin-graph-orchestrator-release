@@ -9,7 +9,7 @@ import {
 } from "@/src/contracts/handoff-schemas";
 import type { StructuredLogger } from "@/src/shared/logger";
 import { redactForProject } from "@/src/shared/redaction";
-import { isSettled, nextSteps, type PartChange, type PlanStep, questionOf, type RunState, stuckWith } from "../../models/conductor";
+import { heldByPaths, isSettled, nextSteps, type PartChange, type PlanStep, questionOf, type RunState, stuckWith } from "../../models/conductor";
 import { PART_NOTES } from "../../models/part-notes";
 import {
   goalOfPart, messageForOwner, messageOfEnd, messageToAgent, partsOfNewPlan, type PlanMessage, type RunOutcome, problemOfParts, runIdOf, withMoreParts, withWholeAhead,
@@ -25,8 +25,6 @@ export interface BigPlanServiceDeps {
   startRun(input: HandoffStartPipelineCallInput, ofPlan: OfPlan): Promise<HandoffStartPipelineOutput>;
   readRun(runId: string): HandoffPipelineRecord | null;
   changeRun(input: HandoffPauseOrResumeCallInput): Promise<HandoffPauseOrResumeOutput>;
-  /** How many rounds of repairs a run gets after its usual ones. */
-  mostClosingRounds: number;
   /** The folder of the chat, or a sentence that says why there is none. */
   findPlace(input: { projectId: string; threadId?: string | undefined; workspaceRoot?: string | undefined; hostId?: string | undefined }): Promise<PlanPlace | { problem: string }>;
   /** The work is finished and checked, and by the settings only the yes of the owner is missing. */
@@ -105,7 +103,8 @@ export function createBigPlanService(deps: BigPlanServiceDeps): BigPlanService {
 
   const stateOf = (run: HandoffPipelineRecord): RunState => ({
     status: run.status, humanStopReason: run.humanStopReason ?? null, ownerNeed: run.ownerNeed ?? null, needsYes: deps.needsYes(run), updatedAt: run.updatedAt,
-    canContinue: run.humanStopReason !== "no_progress" && (run.closingRound ?? 0) < deps.mostClosingRounds, leftOut: deps.leftOutOf(run),
+    // Going on is one more round of repairs, so the rounds bound how often it is done without a person.
+    canContinue: run.humanStopReason !== "no_progress" && run.fixRound < Math.max(2, run.maxFixRounds), leftOut: deps.leftOutOf(run),
   });
 
   const earlierRunsOf = ({ planId, parts }: Pick<BigPlan, "planId" | "parts">): string[] =>
@@ -156,8 +155,14 @@ export function createBigPlanService(deps: BigPlanServiceDeps): BigPlanService {
     switch (step.type) {
       case "part":
         return changePart(planId, step.partId, step.change);
-      case "start_run":
-        return startRun(plan, partOf(step.partId), step.attempt);
+      case "start_run": {
+        const part = partOf(step.partId);
+        logger.info("startRun", "A part is launched", {
+          planId, partId: part.partId, attempt: step.attempt, ownsPaths: part.ownsPaths ?? [],
+          besides: plan.parts.filter(({ kind, status, partId }) => kind === "build" && status === "working" && partId !== part.partId).map(({ partId }) => partId),
+        });
+        return startRun(plan, part, step.attempt);
+      }
       case "continue_run": {
         const answer = await deps.changeRun({ runId: step.runId, action: "continue" });
         if (!answer.ok) changePart(planId, step.partId, stuckWith(PART_NOTES.not_continued + (answer.message ?? answer.reasonCode)));
@@ -196,8 +201,13 @@ export function createBigPlanService(deps: BigPlanServiceDeps): BigPlanService {
         return run === null ? [] : [[run.runId, stateOf(run)]];
       }));
       for (const step of nextSteps(plan, runs, nowFn(), earlier)) await carryOut(planId, step);
+      const after = repo.get(planId);
       // Nothing came of it, for example because BB takes no message now. The next sweep tries again.
-      if (repo.get(planId)?.updatedAt === plan.updatedAt) return;
+      if (after?.updatedAt === plan.updatedAt) {
+        const held = after.status === "running" ? heldByPaths(after) : [];
+        if (held.length > 0) logger.debug("goOn", "Parts wait for a part at work that names the same files", { planId, held });
+        return;
+      }
     }
     logger.warn("goOn", "A plan did not come to rest; the next sweep looks again", { planId });
   }

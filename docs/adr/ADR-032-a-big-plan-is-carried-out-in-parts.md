@@ -1,5 +1,8 @@
 # ADR-032: A Big Plan Is Carried Out in Parts, Without a Person in Between
 
+> [!NOTE]
+> **Superseded in part by [ADR-037](ADR-037-deep-overhaul-model-inversion-and-lean-loop.md).** Up to three build parts run at once; `dependsOn` and overlapping `ownsPaths` keep them apart, and a moved plan branch is merged again. This replaces "one build part at a time" and the rejection of parallel parts. Runs of parts get no closing rounds and leave no cards out. The check of the whole product goes to one coder without planning.
+
 - **Date:** 2026-12-23
 - **Release:** v1.22.0
 - **Builds on:** [ADR-011](ADR-011-own-working-copy-and-reviewed-change.md), [ADR-010](ADR-010-autonomous-closing-rounds.md)

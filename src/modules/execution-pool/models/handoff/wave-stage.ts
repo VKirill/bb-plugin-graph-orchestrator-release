@@ -6,24 +6,17 @@ import type {
 } from "@/src/contracts/handoff-schemas";
 import { baseStageKeyOf } from "@/src/contracts/stage-keys";
 import { lastWorkOnTask, repairedWaveNodeIds } from "@/src/contracts/task-progress";
-import { idsOfSetAside, SET_ASIDE_AFTER_REPAIRS, setTasksAside } from "../set-aside";
+import { idsOfSetAside } from "../set-aside";
 import {
   completePipelineActions,
   failPipelineActions,
-  humanStopActions,
   makeSpawnAction,
   recordFailureReason,
 } from "./actions";
-import { activeClosingRound, closingRoundsUsed } from "./closing-rounds";
 import { runStage0Actions } from "./judge-start";
-import { setAsideNotice } from "./leaving-cards";
-import { ownerOnlyStopActions } from "./owner-stops";
-import { mayRepairAgain, repairsOfOneTask, repairsSoFar } from "./repair-counts";
-import {
-  closingNoProgressStreak,
-  spawnClosingFixerActions,
-  spawnFixerActions,
-} from "./repairs";
+import { ownerOnlyStopActions, repairsStoppedActions } from "./owner-stops";
+import { mayRepairAgain, repairsSoFar } from "./repair-counts";
+import { spawnFixerActions } from "./repairs";
 import { spawnReviewFanoutActions } from "./reviewers";
 import {
   effectivePipelineWorkType,
@@ -34,11 +27,7 @@ import {
   waveWorkerModelRole,
   waveWorkerRole,
 } from "./stage-keys";
-import {
-  type HandoffPlannerAction,
-  MAX_CLOSING_ROUNDS,
-  MISSING_STATUS_BLOCKER,
-} from "./types";
+import { type HandoffPlannerAction, MISSING_STATUS_BLOCKER } from "./types";
 import { uniqueStrings } from "./verdict-text";
 import {
   effectiveWaveTasks,
@@ -61,48 +50,14 @@ export function spawnWaveTasksAction(
   })));
 }
 
-export function waveClosingRecoveryActions(
+/** A card that cannot be repaired any more stops the run where the owner can let the other cards go on. */
+export function waveRepairsStoppedActions(
   pipeline: HandoffPipelineRecord,
-  stageThreads: readonly HandoffStageThreadRecord[],
   blockers: readonly string[],
-  error: string,
-  originNodeId: string | null,
+  why: string,
 ): HandoffPlannerAction[] {
-  const round = activeClosingRound(pipeline);
-  const stopReason = closingRoundsUsed(pipeline) >= MAX_CLOSING_ROUNDS
-    ? "cap_reached" as const
-    : round > 0 && closingNoProgressStreak(pipeline, blockers) >= 2
-      ? "no_progress" as const
-      : null;
-  if (originNodeId !== null && repairsOfOneTask(pipeline, stageThreads, originNodeId) >= SET_ASIDE_AFTER_REPAIRS) {
-    const goOn = waveSetAsideActions(pipeline, stageThreads, originNodeId, blockers);
-    if (goOn !== null) return goOn;
-  }
-  if (stopReason !== null) {
-    const reasonText = stopReason === "cap_reached"
-      ? "Wave recovery stopped because the four-round closing cap was reached with open items remaining: " +
-        blockers.slice(0, 4).join("; ")
-      : "Wave recovery stopped because the same open items did not shrink or change for two consecutive closing rounds: " +
-        blockers.slice(0, 4).join("; ");
-    // Remaining human stop: measured wave-recovery progress really stopped after autonomous closing rounds.
-    return humanStopActions(
-      pipeline,
-      "no_progress",
-      null,
-      "Autonomous closing rounds stopped without progress",
-      reasonText,
-      "error",
-    ).map((action) =>
-      action.type === "mark_status" ? { ...action, stage: "wave_exec" as const } : action
-    );
-  }
-  return spawnClosingFixerActions(
-    pipeline,
-    stageThreads,
-    blockers,
-    error,
-    { stage: "wave_exec", nodeId: originNodeId },
-  );
+  return repairsStoppedActions(pipeline, blockers, why).map((action) =>
+    action.type === "mark_status" ? { ...action, stage: "wave_exec" as const } : action);
 }
 
 export function startWaveExecutionActions(
@@ -256,13 +211,14 @@ export function progressWaveExecution(
         { nodeId: blockedRecord.nodeId, waveIndex: blockedRecord.waveIndex },
       );
     }
-    return waveClosingRecoveryActions(
-      pipeline,
-      stageThreads,
-      blockers,
-      "Wave worker " + (blockedRecord.nodeId ?? blockedRecord.stageKey) + " reported blocked",
-      blockedRecord.nodeId,
-    );
+    const blocked = "Wave worker " + (blockedRecord.nodeId ?? blockedRecord.stageKey) + " reported blocked";
+    if (mayRepairAgain(pipeline, stageThreads, blockedRecord.nodeId)) {
+      return spawnFixerActions(
+        pipeline, stageThreads, pipeline.fixRound + 1, blockers, blocked, false,
+        { nodeId: blockedRecord.nodeId, waveIndex: blockedRecord.waveIndex },
+      );
+    }
+    return waveRepairsStoppedActions(pipeline, blockers, blocked + " and has no repair left.");
   }
   const failedWaveRecord = latestWaveRecords.find(record =>
     !wasClosingFixed(record) &&
@@ -284,7 +240,7 @@ export function progressWaveExecution(
       // Remaining human stop: the failed wave needs owner-only input or hit a No-Go boundary.
       return failedOwnerStop;
     }
-    if (failedWaveRecord.status === "completed" && mayRepairAgain(pipeline, stageThreads, failedWaveRecord.nodeId)) {
+    if (mayRepairAgain(pipeline, stageThreads, failedWaveRecord.nodeId)) {
       return spawnFixerActions(
         pipeline,
         stageThreads,
@@ -295,12 +251,10 @@ export function progressWaveExecution(
         { nodeId: failedWaveRecord.nodeId, waveIndex: failedWaveRecord.waveIndex },
       );
     }
-    return waveClosingRecoveryActions(
+    return waveRepairsStoppedActions(
       pipeline,
-      stageThreads,
       blockers,
-      "wave worker " + (failedWaveRecord.nodeId ?? failedWaveRecord.stageKey) + " did not pass: " + recordFailureReason(failedWaveRecord),
-      failedWaveRecord.nodeId,
+      "Wave worker " + (failedWaveRecord.nodeId ?? failedWaveRecord.stageKey) + " did not pass and has no repair left.",
     );
   }
 
@@ -325,34 +279,5 @@ export function progressWaveExecution(
   return [
     ...(waveIndex === pipeline.currentWaveIndex ? [] : [{ type: "mark_status" as const, currentWaveIndex: waveIndex }]),
     ...(selected.length === 0 ? [] : [spawnWaveTasksAction({ ...pipeline, currentWaveIndex: waveIndex }, selected)]),
-  ];
-}
-
-/** Lets the other coders' tasks go on without one that nobody could finish. */
-export function waveSetAsideActions(
-  pipeline: HandoffPipelineRecord,
-  stageThreads: readonly HandoffStageThreadRecord[],
-  nodeId: string,
-  blockers: readonly string[],
-): HandoffPlannerAction[] | null {
-  const without = setTasksAside(pipeline, [nodeId], blockers);
-  if (without === null) return null;
-  // Waves run one after another: when this one is empty now, all before it are done.
-  const waves = without.pipeline.waveTasks.map(task => task.waveIndex);
-  const later = waves.filter(waveIndex => waveIndex >= pipeline.currentWaveIndex);
-  const currentWaveIndex = later.length > 0 ? Math.min(...later) : Math.max(...waves);
-  const resumed: HandoffPipelineRecord = { ...without.pipeline, stage: "wave_exec", closingRound: 0, currentWaveIndex };
-  return [
-    {
-      type: "mark_status",
-      stage: "wave_exec",
-      closingRound: 0,
-      currentWaveIndex,
-      waveTasks: resumed.waveTasks,
-      setAside: resumed.setAside ?? [],
-      error: null,
-    },
-    setAsideNotice(pipeline, without.entry),
-    ...progressWaveExecution(resumed, stageThreads),
   ];
 }

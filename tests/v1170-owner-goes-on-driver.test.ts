@@ -202,7 +202,9 @@ describe("a second question while the run waits for the owner", () => {
     await env.press("continue");
     for (const about of ["invoice", "order"]) expect(env.prompts.at(-1)).toContain("Except the last " + about + ".");
     // They take no place away from the findings.
-    expect(env.pipeline().closingHistory?.at(-1)?.openItems).toHaveLength(2 + 8);
+    for (const about of ["invoice", "order"]) {
+      for (let index = 0; index < 9; index += 1) expect(env.prompts.at(-1)).toContain("src/" + about + ".ts:" + String(index) + " is wrong");
+    }
   });
 });
 
@@ -258,6 +260,6 @@ it("gives the code to a model of another company than the one that repaired it",
     threadId: write("review_fanout", "review_fanout:r0:code-critic", "code-critic", "codex", "gpt-6.3-astra", "critic"), status: "completed", verdict: "fail", blockers: ["src/a.ts:1 broken"],
   });
   await env.handIn(write("fixer", "fixer:r1", "fixer-strong", "codex", "gpt-6.3-astra"), { prevention: { stage: "structure", how: "The type forbids it." } });
-  expect(env.starts).toEqual(["spec-critic", "code-critic"]);
-  expect(env.models).toEqual([undefined, "claude-opus-5-5"]);
+  expect(env.starts).toEqual(["code-critic"]);
+  expect(env.models).toEqual(["claude-opus-5-5"]);
 });

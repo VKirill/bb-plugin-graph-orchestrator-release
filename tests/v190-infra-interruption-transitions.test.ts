@@ -239,8 +239,8 @@ describe("v1.9.0 infrastructure interruption transitions", () => {
     const actions = planNextHandoffTransition(pipeline, [worker], infraEvent(worker.threadId, true));
 
     expect(spawnActions(actions)[0]?.threads[0]).toMatchObject({
-      stageKey: "fixer:c1",
-      modelRole: "fixer-strong",
+      stageKey: "fixer:r1",
+      modelRole: "fixer",
     });
     expect(spawnActions(actions).some(action =>
       action.threads.some(thread => thread.stageKey === "wave_exec:w0:pilot" && thread.title.includes("infrastructure retry"))

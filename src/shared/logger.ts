@@ -55,6 +55,19 @@ const NON_SENSITIVE_KEY_NAMES = new Set<string>([
   "composerkey",
 ]);
 
+/** Counts of model tokens. Only a number or null under these names is shown; a text stays hidden. */
+const TOKEN_COUNT_KEY_NAMES = new Set<string>([
+  "totaltokens",
+  "tokenstotal",
+  "cachereadtokens",
+  "outputtokens",
+  "tokenusageevents",
+]);
+
+function isTokenCount(key: string, value: unknown): boolean {
+  return TOKEN_COUNT_KEY_NAMES.has(key.toLowerCase()) && (value === null || typeof value === "number");
+}
+
 function isSensitiveKey(key: string): boolean {
   if (NON_SENSITIVE_KEY_NAMES.has(key.toLowerCase())) {
     return false;
@@ -144,7 +157,7 @@ function redactDeep(value: unknown, seen: WeakSet<object>): unknown {
   const source: Record<string, unknown> = value instanceof Error ? toErrorObject(value) : (value as Record<string, unknown>);
   const out: Record<string, unknown> = {};
   for (const key of Object.keys(source)) {
-    if (isSensitiveKey(key)) {
+    if (isSensitiveKey(key) && !isTokenCount(key, source[key])) {
       out[key] = REDACTED_VALUE;
     } else {
       out[key] = redactDeep(source[key], seen);

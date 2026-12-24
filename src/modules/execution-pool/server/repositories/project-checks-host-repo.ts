@@ -10,7 +10,7 @@ import {
 } from "@/src/contracts/project-checks-schemas";
 import { readContainedText, resolveContainedPath } from "@/src/shared/contained-file";
 import { redactForOutside } from "@/src/shared/redaction";
-import { checksOfARun, type DeclaredChecks, declaresChecks, findProjectChecks, folderAroundTests, folderOfFile, isPythonTest, liesIn, type PythonEnvironment } from "../../models/project-checks";
+import { BUILDS_INTO, checksOfARun, type DeclaredChecks, declaresChecks, findProjectChecks, folderAroundTests, folderOfFile, isPythonTest, liesIn, type PythonEnvironment, scopedToChange } from "../../models/project-checks";
 import { git, gitBytes, gitCommitOrNull, type GitCallOptions, runGit, splitNul } from "./git-commands";
 import { filesOfZone } from "../../models/route-plan";
 import { programOf } from "./start-command";
@@ -136,7 +136,7 @@ export async function inspectCarefulPathsOnHost(
 export async function inspectProjectChecksOnHost(
   input: InspectProjectChecksHostInput, options: { signal?: AbortSignal | undefined } = {},
 ): Promise<InspectProjectChecksHostOutput> {
-  const { workspacePath, sourcePath, startCommit, everyFolder } = inspectProjectChecksHostInputSchema.parse(input);
+  const { workspacePath, sourcePath, startCommit, everyFolder, changedBaseCommit } = inspectProjectChecksHostInputSchema.parse(input);
   const call: GitCallOptions = { signal: options.signal, timeoutMs: LOOK_MS };
   const workspace = await realpath(workspacePath);
   const source = sourcePath === null ? null : await realpath(sourcePath).catch(() => null);
@@ -169,6 +169,7 @@ export async function inspectProjectChecksOnHost(
     const now = findProjectChecks({ files: nowFiles, texts: nowTexts, environmentOf, systemPython: SYSTEM_PYTHON });
     ({ checks, notChecked } = checksOfARun(declared, now));
     problem = now.problem;
+    if (changedBaseCommit !== undefined && !everyFolder) checks = scopedToChange(checks, declared, now, changedBaseCommit);
   }
 
   const runnable: ProjectCheck[] = [];
@@ -181,9 +182,12 @@ export async function inspectProjectChecksOnHost(
     // A link could lead a command out of the copy of the run.
     if (folder !== "." && resolveContainedPath(workspace, folder)?.isDirectory !== true) skip("the folder of \"" + command + "\" is not there or is a link");
     else if (programOf(argv[0]!, path.join(workspace, folder)) === undefined) skip("\"" + command + "\" cannot run: " + path.basename(argv[0]!) + " is not installed on this machine");
-    else if (check.name === "cargo-test" && isUnderGit && (await runGit(workspace, ["check-ignore", "-q", path.posix.join(folder, "target/")], call)).code !== 0) {
-      skip("\"cargo test\" builds into target/, which git does not ignore here; a check must not add files");
-    } else runnable.push(check);
+    else {
+      const output = BUILDS_INTO[check.name];
+      if (output !== undefined && isUnderGit && (await runGit(workspace, ["check-ignore", "-q", path.posix.join(folder, output)], call)).code !== 0) {
+        skip("\"" + command + "\" builds into " + output + ", which git does not ignore here; a check must not add files");
+      } else runnable.push(check);
+    }
   }
 
   let elsewhere: string[] = [];

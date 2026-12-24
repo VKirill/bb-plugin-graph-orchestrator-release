@@ -314,7 +314,7 @@ describe("v1.0.2 two-tier N-coder -> M-fixer escalation, quiet notices, Node ski
       level: "info",
     });
 
-    // 2. A worker crash now starts an autonomous closing round instead of an instant failure notice.
+    // 2. A worker crash starts an autonomous repair instead of an instant failure notice.
     await driver.startPipeline({
       runId: "run_crash_closing_recovery",
       projectId: "proj_quiet",
@@ -329,7 +329,7 @@ describe("v1.0.2 two-tier N-coder -> M-fixer escalation, quiet notices, Node ski
       error: "simulated crash",
     });
     expect(driver.getStatus({ runId: "run_crash_closing_recovery" }).pipeline?.status).toBe("running");
-    expect(driver.getStatus({ runId: "run_crash_closing_recovery" }).pipeline?.closingRound).toBe(1);
+    expect(driver.getStatus({ runId: "run_crash_closing_recovery" }).pipeline).toMatchObject({ stage: "fixer", fixRound: 1 });
     expect(notifyThread).toHaveBeenCalledTimes(1);
 
     // 3. A No-Go stop still emits an error notice -> MUST still notify parent chat!

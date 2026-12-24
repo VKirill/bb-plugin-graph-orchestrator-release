@@ -227,7 +227,7 @@ function pipelineFor(harness: ContinueHarness, runId: string): HandoffPipelineRe
 }
 
 describe("v1.9.0 continue command and guaranteed parent notices", () => {
-  it("continues a pre-update awaiting-human row through the CLI with one closing round", async () => {
+  it("continues a pre-update awaiting-human row through the CLI with one ordinary repair", async () => {
     const harness = createHarness();
     try {
       harness.db.prepare(
@@ -270,14 +270,14 @@ describe("v1.9.0 continue command and guaranteed parent notices", () => {
       const continued = pipelineFor(harness, "run_old_continue_invented");
       expect(continued.status).toBe("running");
       expect(continued.stage).toBe("fixer");
-      expect(continued.closingRound).toBe(1);
-      expect(continued.closingHistory).toEqual([
-        { round: 1, openItems: ["C1 record the missing invented smoke evidence"] },
-      ]);
+      expect(continued.fixRound).toBe(1);
+      expect(continued.closingRound).toBe(0);
+      expect(continued.closingHistory).toEqual([]);
       expect(continued.humanStopReason).toBeNull();
       expect(harness.spawns).toHaveLength(1);
       expect(String(harness.spawns[0]?.prompt)).toContain("record the missing invented smoke evidence");
-      expect(String(harness.spawns[0]?.title)).toContain("closing round c1/4");
+      expect(String(harness.spawns[0]?.title)).not.toContain("closing round");
+      expect(harness.handoffRepo.listStageThreads("hp_old_continue").map(record => record.stageKey)).toContain("fixer:r1");
 
       const second = await harness.driver.continuePipeline({ runId: "run_old_continue_invented" });
       expect(second.ok).toBe(false);
@@ -301,7 +301,7 @@ describe("v1.9.0 continue command and guaranteed parent notices", () => {
         routeKind: "feature",
         workType: "backend",
         title: "Invented stopped wave run",
-        goal: "Verify continue keeps the blocked wave node as the closing-round origin.",
+        goal: "Verify continue repairs the blocked wave node before dependent work.",
         qualityLoopMode: "blockers-only",
         maxFixRounds: 2,
         autoEscalateFailures: 2,
@@ -357,10 +357,9 @@ describe("v1.9.0 continue command and guaranteed parent notices", () => {
 
       const result = await harness.driver.continuePipeline({ runId });
       expect(result.ok).toBe(true);
-      expect(result.pipeline?.closingHistory?.[0]).toMatchObject({
-        originStage: "wave_exec",
-        originNodeId: "pilot",
-      });
+      expect(result.pipeline).toMatchObject({ stage: "fixer", fixRound: 1, closingRound: 0, closingHistory: [] });
+      expect(harness.handoffRepo.listStageThreads(pipeline.pipelineId).find(record => record.stageKey === "fixer:r1"))
+        .toMatchObject({ status: "running", nodeId: "pilot" });
     } finally {
       harness.close();
     }
@@ -604,7 +603,7 @@ describe("v1.9.0 continue command and guaranteed parent notices", () => {
   });
 
   it.each(["plan_critic", "spec_architect"] as const)(
-    "preserves %s origin on continue and returns to plan approval before waves instead of Stage-0",
+    "gives a stopped %s plan back to the architect on continue and returns to plan approval before waves",
     async (stoppedStage) => {
       const harness = createHarness();
       try {
@@ -653,31 +652,14 @@ describe("v1.9.0 continue command and guaranteed parent notices", () => {
 
         const continued = await harness.driver.continuePipeline({ runId });
         expect(continued.ok).toBe(true);
-        expect(continued.pipeline?.closingHistory?.[0]).toMatchObject({
-          round: 1,
-          originStage: stoppedStage,
-        });
-        const closingFixer = harness.handoffRepo.listStageThreads(pipeline.pipelineId)
-          .find(record => record.stageKey === "fixer:c1");
-        expect(closingFixer?.status).toBe("running");
-
-        await harness.driver.handleThreadIdle({
-          threadId: closingFixer!.threadId,
-          lastAssistantText: [
-            "HANDOFF_STATUS: pass",
-            "HANDOFF_SUMMARY: resolved the invented planning prerequisite",
-            "HANDOFF_BLOCKERS: []",
-          ].join("\n"),
-        });
-
-        const afterFixer = pipelineFor(harness, runId);
-        const threadsAfterFixer = harness.handoffRepo.listStageThreads(pipeline.pipelineId);
-        expect(afterFixer.stage).toBe("spec_architect");
-        expect(afterFixer.status).toBe("running");
-        expect(afterFixer.closingRound).toBe(0);
-        expect(threadsAfterFixer.some(record => record.stage === "stage0_verify")).toBe(false);
-        const architectR1 = threadsAfterFixer.find(record => record.stageKey === "spec_architect:r1");
+        // A plan is changed by its architect: no repair agent and no checks stand between.
+        expect(continued.pipeline).toMatchObject({ stage: "spec_architect", status: "running", closingRound: 0, closingHistory: [] });
+        const threadsAfterContinue = harness.handoffRepo.listStageThreads(pipeline.pipelineId);
+        expect(threadsAfterContinue.some(record => record.stage === "fixer" || record.stage === "stage0_verify")).toBe(false);
+        const architectR1 = threadsAfterContinue.find(record => record.stageKey === "spec_architect:r1");
         expect(architectR1?.status).toBe("running");
+        expect(harness.spawns).toHaveLength(1);
+        expect(String(harness.spawns[0]?.prompt)).toContain("clarify the invented module boundary in the plan");
 
         await harness.driver.handleThreadIdle({
           threadId: architectR1!.threadId,

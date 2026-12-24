@@ -85,7 +85,7 @@ describe("a finding the owner took as it is", () => {
     };
     const actions = planNextHandoffTransition(run({ stage: "stage0_verify" }), [checks], { type: "stage0.completed", ok: true, summary: "green" }, { acceptedFindings: accepted });
     const prompts = actions.flatMap((action) => (action.type === "spawn_threads" ? action.threads.map(({ prompt }) => prompt) : []));
-    expect(prompts).toHaveLength(2);
+    expect(prompts).toHaveLength(1);
     for (const prompt of prompts) {
       expect(prompt).toContain("- A1 src/export.ts:7");
       expect(prompt).not.toContain("- A2 ");

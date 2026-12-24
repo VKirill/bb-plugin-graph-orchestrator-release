@@ -289,7 +289,7 @@ function spawnActions(actions: readonly HandoffPlannerAction[]): Array<Extract<H
 }
 
 describe("v1.9.0 closing rounds", () => {
-  it("starts a closing round for yellow with blockers, walks c1 through critics and judge, and ends green", async () => {
+  it("holds a yellow judge of an earlier version for the owner, and continue repairs it in an ordinary round", async () => {
     const harness = createClosingHarness();
     try {
       const runId = "run-invented-closing-green";
@@ -305,61 +305,45 @@ describe("v1.9.0 closing rounds", () => {
       });
 
       let state = statusFor(harness, runId);
-      expect(state.pipeline.stage).toBe("fixer");
-      expect(state.pipeline.status).toBe("running");
-      expect(state.pipeline.fixRound).toBe(0);
-      expect(state.pipeline.closingRound).toBe(1);
-      expect(state.pipeline.closingHistory).toEqual([
-        { round: 1, openItems: ["F1 src/invented.ts must handle the empty result case"] },
-      ]);
-      expect(state.pipeline.humanStopReason).toBeNull();
-      expect(state.pipeline.ownerNeed).toBeNull();
-      const fixer = threadByStageKey(state.stageThreads, "fixer:c1");
-      expect(fixer.modelRole).toBe("fixer-strong");
-      expect(String(harness.spawns.at(-1)?.prompt)).toContain("src/invented.ts must handle the empty result case");
-      expect(String(harness.spawns.at(-1)?.prompt)).toContain("closing-round fixer c1/4");
+      expect(state.pipeline).toMatchObject({
+        stage: "merge_judge", status: "awaiting_human", humanStopReason: "no_progress", fixRound: 0,
+        closingRound: 0, closingHistory: [], ownerNeed: null,
+      });
+      expect(harness.spawns).toHaveLength(0);
+      expect(String(harness.notices.at(-1)?.body)).toContain("src/invented.ts must handle the empty result case");
+
+      expect((await harness.driver.continuePipeline({ runId })).ok).toBe(true);
+      state = statusFor(harness, runId);
+      expect(state.pipeline).toMatchObject({ stage: "fixer", status: "running", fixRound: 1, closingRound: 0, closingHistory: [] });
+      const fixer = threadByStageKey(state.stageThreads, "fixer:r1");
+      expect(harness.spawns).toHaveLength(1);
+      expect(String(harness.spawns[0]?.prompt)).toContain("src/invented.ts must handle the empty result case");
+      expect(String(harness.spawns[0]?.prompt)).not.toContain("closing-round fixer");
 
       await harness.driver.handleThreadIdle({
         threadId: fixer.threadId,
         lastAssistantText: passText("empty result handling fixed and narrowly verified"),
       });
       state = statusFor(harness, runId);
-      expect(threadByStageKey(state.stageThreads, "stage0_verify:c1").verdict).toBe("pass");
-      const critics = state.stageThreads.filter(record =>
-        record.stage === "review_fanout" && record.stageKey.startsWith("review_fanout:c1:"));
-      expect(critics.length).toBeGreaterThan(0);
-      for (const critic of critics) {
-        await harness.driver.handleThreadIdle({
-          threadId: critic.threadId,
-          lastAssistantText: passText(critic.modelRole + " closing review is clean"),
-        });
-      }
-
-      // Payments, access and the like get a judge again after the closing round.
-      state = statusFor(harness, runId);
-      const closingJudge = threadByStageKey(state.stageThreads, "merge_judge:c1");
-      expect(closingJudge.status).toBe("running");
-      expect(String(harness.spawns.at(-1)?.prompt)).toContain("closing round c1/4");
+      expect(threadByStageKey(state.stageThreads, "stage0_verify:r1").verdict).toBe("pass");
+      const critics = state.stageThreads.filter(record => record.stage === "review_fanout");
+      expect(critics.map(critic => critic.stageKey)).toEqual(["review_fanout:r1:code-critic"]);
       await harness.driver.handleThreadIdle({
-        threadId: closingJudge.threadId,
-        lastAssistantText: judgeText({
-          status: "pass",
-          lane: "green",
-          summary: "all closing items are verified closed",
-          blockers: [],
-        }),
+        threadId: critics[0]!.threadId,
+        lastAssistantText: passText("review after the repair is clean"),
       });
 
+      // Payments, access and the like get no second judge either.
       state = statusFor(harness, runId);
-      expect(state.pipeline.stage).toBe("done");
-      expect(state.pipeline.status).toBe("completed");
-      expect(state.pipeline.fixRound).toBe(0);
+      expect(state.pipeline).toMatchObject({ stage: "done", status: "completed", fixRound: 1, closingRound: 0 });
+      expect(state.stageThreads.filter(record => record.stage === "merge_judge").map(record => record.stageKey))
+        .toEqual(["merge_judge:r0"]);
     } finally {
       harness.close();
     }
   });
 
-  it("turns a yellow zero-blocker judge summary into a missing-check closing item", async () => {
+  it("tells the owner what a yellow zero-blocker judge missed, and continue ends through one repair and one critic", async () => {
     const harness = createClosingHarness();
     try {
       const runId = "run-invented-yellow-zero-blockers";
@@ -375,39 +359,36 @@ describe("v1.9.0 closing rounds", () => {
       });
 
       let state = statusFor(harness, runId);
-      expect(state.pipeline.stage).toBe("fixer");
-      expect(state.pipeline.closingRound).toBe(1);
-      expect(state.pipeline.closingHistory?.[0]?.openItems[0]).toContain("live smoke check was not rerun");
-      expect(String(harness.spawns.at(-1)?.prompt)).toContain("live smoke check was not rerun");
-      expect(state.pipeline.status).toBe("running");
+      expect(state.pipeline).toMatchObject({ stage: "merge_judge", status: "awaiting_human", closingRound: 0 });
+      expect(harness.spawns).toHaveLength(0);
+      expect(String(harness.notices.at(-1)?.body)).toContain("live smoke check was not rerun");
 
-      const fixer = threadByStageKey(state.stageThreads, "fixer:c1");
+      expect((await harness.driver.continuePipeline({ runId })).ok).toBe(true);
+      state = statusFor(harness, runId);
+      const fixer = threadByStageKey(state.stageThreads, "fixer:r1");
       await harness.driver.handleThreadIdle({
         threadId: fixer.threadId,
         lastAssistantText: passText("missing live smoke check rerun and evidence recorded"),
       });
       state = statusFor(harness, runId);
-      expect(threadByStageKey(state.stageThreads, "stage0_verify:c1").verdict).toBe("pass");
-      const critics = state.stageThreads.filter(record =>
-        record.stage === "review_fanout" && record.stageKey.startsWith("review_fanout:c1:"));
-      expect(critics.length).toBeGreaterThan(0);
-      for (const critic of critics) {
-        expect(harness.driver.submitStageResult(critic.threadId, { status: "pass", summary: "Read the change, found nothing.", findings: [] })).toMatchObject({ ok: true });
-        await harness.driver.handleThreadIdle({
-          threadId: critic.threadId,
-          lastAssistantText: passText(critic.modelRole + " confirms the smoke evidence"),
-        });
-      }
+      expect(threadByStageKey(state.stageThreads, "stage0_verify:r1").verdict).toBe("pass");
+      const critics = state.stageThreads.filter(record => record.stage === "review_fanout");
+      expect(critics.map(critic => critic.stageKey)).toEqual(["review_fanout:r1:code-critic"]);
+      expect(harness.driver.submitStageResult(critics[0]!.threadId, { status: "pass", summary: "Read the change, found nothing.", findings: [] }))
+        .toMatchObject({ ok: true });
+      await harness.driver.handleThreadIdle({
+        threadId: critics[0]!.threadId,
+        lastAssistantText: passText("the smoke evidence is confirmed"),
+      });
 
       state = statusFor(harness, runId);
-      expect(state.pipeline.stage).toBe("done");
-      expect(state.pipeline.status).toBe("completed");
+      expect(state.pipeline).toMatchObject({ stage: "done", status: "completed" });
     } finally {
       harness.close();
     }
   });
 
-  it("stops with no_progress after two consecutive closing rounds without shrinking or changing open items", () => {
+  it("stops a stored closing round at its judge instead of starting another one", () => {
     const openItems = ["rerun the invented integration check and record its output"];
     const pipeline = makePipeline({
       closingRound: 2,
@@ -443,7 +424,7 @@ describe("v1.9.0 closing rounds", () => {
     });
     const notice = actions.find(action => action.type === "notify_parent");
     expect(notice).toMatchObject({
-      title: "Autonomous closing rounds stopped without progress",
+      title: "Repairs stopped with open items",
     });
   });
 
@@ -469,9 +450,8 @@ describe("v1.9.0 closing rounds", () => {
         'HANDOFF_BLOCKERS: ["login form validation drops the password field in src/auth.ts:42", "secret scan helper leaks a debug log line in src/scan.ts:12"]',
       ].join("\n"),
     });
-    expect(markActions(actions).some(action => action.status === "awaiting_human")).toBe(false);
-    expect(markActions(actions)[0]).toMatchObject({ stage: "fixer", closingRound: 1 });
-    expect(spawnActions(actions)[0]?.threads[0]?.stageKey).toBe("fixer:c1");
+    expect(markActions(actions)[0]).toMatchObject({ status: "awaiting_human", humanStopReason: "no_progress", ownerNeed: null });
+    expect(spawnActions(actions)).toHaveLength(0);
   });
 
   it("infers an owner stop without explicit markers when a blocker demands owner-only access", () => {
@@ -532,7 +512,7 @@ describe("v1.9.0 closing rounds", () => {
     }
   });
 
-  it("persists closing fields through executeMarkStatus and a repository reload", async () => {
+  it("persists the stop of a stored judge through executeMarkStatus and a repository reload", async () => {
     const harness = createClosingHarness();
     try {
       const runId = "run-invented-closing-reload";
@@ -546,15 +526,13 @@ describe("v1.9.0 closing rounds", () => {
           blockers: ["record the invented dry-run receipt"],
         }),
       });
-      const beforeReload = statusFor(harness, runId).pipeline;
-      expect(beforeReload.closingRound).toBe(1);
 
       const reloadedRepo = createHandoffSqliteRepo(harness.bb, { nowFn: () => TEST_NOW_MS });
-      const reloaded = reloadedRepo.getPipelineByRunId(runId);
-      expect(reloaded).toMatchObject({
-        closingRound: 1,
-        closingHistory: [{ round: 1, openItems: ["F1 record the invented dry-run receipt"] }],
-        humanStopReason: null,
+      expect(reloadedRepo.getPipelineByRunId(runId)).toMatchObject({
+        status: "awaiting_human",
+        closingRound: 0,
+        closingHistory: [],
+        humanStopReason: "no_progress",
         ownerNeed: null,
       });
     } finally {
@@ -681,7 +659,7 @@ describe("v1.9.0 closing rounds", () => {
     expect(waveSpawn?.threads.map(thread => thread.nodeId)).toEqual(["dependent"]);
   });
 
-  it("returns to unfinished dependent waves through the driver after the closing fixer passes", async () => {
+  it("returns to unfinished dependent waves through the driver after the repair of a blocked pilot passes", async () => {
     const harness = createClosingHarness();
     try {
       const runId = "run-invented-wave-origin-driver";
@@ -746,10 +724,9 @@ describe("v1.9.0 closing rounds", () => {
         ].join("\n"),
       });
       let state = statusFor(harness, runId);
-      expect(state.pipeline).toMatchObject({ stage: "fixer", closingRound: 1, status: "running" });
-      expect(state.pipeline.closingHistory?.[0]).toMatchObject({ originStage: "wave_exec", originNodeId: "pilot" });
-      const fixer = state.stageThreads.find(record => record.stageKey === "fixer:c1");
-      expect(fixer?.status).toBe("running");
+      expect(state.pipeline).toMatchObject({ stage: "fixer", fixRound: 1, closingRound: 0, closingHistory: [], status: "running" });
+      const fixer = state.stageThreads.find(record => record.stageKey === "fixer:r1");
+      expect(fixer).toMatchObject({ status: "running", nodeId: "pilot" });
 
       await harness.driver.handleThreadIdle({
         threadId: fixer!.threadId,
@@ -892,21 +869,17 @@ describe("v1.9.0 closing rounds", () => {
 
     const actions = planNextHandoffTransition(pipeline, [worker, fixer], { type: "manual.resume" });
     expect(actions.some(action => action.type === "run_host_stage0")).toBe(false);
-    expect(markActions(actions)[0]).toMatchObject({ stage: "fixer", closingRound: 2 });
-    expect(markActions(actions)[0]?.closingHistory?.find(entry => entry.round === 2)).toMatchObject({
-      originStage: "wave_exec",
-      originNodeId: "pilot",
-    });
+    expect(markActions(actions)[0]).toMatchObject({ stage: "wave_exec", status: "awaiting_human", humanStopReason: "no_progress" });
     expect(markActions(actions).some(action => action.status === "completed")).toBe(false);
-    expect(spawnActions(actions).some(action => action.threads.some(thread => thread.stageKey === "fixer:c2"))).toBe(true);
+    expect(spawnActions(actions)).toHaveLength(0);
   });
 
-  it("stops wave recovery at the shared four-closing-round cap instead of spawning c5", () => {
+  it("counts stored closing rounds of a card as its repairs and starts no further one", () => {
     const openItems = ["repair the repeatedly blocked invented pilot"];
     const pipeline = makePipeline({
       stage: "wave_exec",
       closingRound: 4,
-      closingHistory: [1, 2, 3, 4].map(round => ({ round, openItems })),
+      closingHistory: [1, 2, 3, 4].map(round => ({ round, openItems, originStage: "wave_exec" as const, originNodeId: "pilot" })),
       waveTasks: [{
         nodeId: "pilot",
         title: "Invented pilot",
@@ -940,8 +913,10 @@ describe("v1.9.0 closing rounds", () => {
     });
   });
 
-  it("keeps closing rounds moving when items shrink even if the judge prematurely marks no_progress", () => {
+  it("leaves a stored closing round through one ordinary repair when the owner continues", () => {
     const pipeline = makePipeline({
+      stage: "merge_judge",
+      status: "awaiting_human",
       closingRound: 2,
       closingHistory: [
         { round: 1, openItems: ["invented item one", "invented item two", "invented item three"] },
@@ -949,28 +924,11 @@ describe("v1.9.0 closing rounds", () => {
       ],
       humanStopReason: "no_progress",
     });
-    const stage0 = makeStageThread({
-      stage: "stage0_verify",
-      stageKey: "stage0_verify:c2",
-      threadId: "thr-stage0-c2-shrink",
-      role: "host",
-      modelRole: "stage0-zero-llm",
-      verdict: "pass",
-      mergeLane: null,
-      blockers: [],
-    });
-    const judge = makeStageThread({
-      stage: "merge_judge",
-      stageKey: "merge_judge:c2",
-      threadId: "thr-judge-c2-shrink",
-      blockers: ["invented item one"],
-      summary: "two invented items are closed; one remains",
-    });
 
-    const actions = planNextHandoffTransition(pipeline, [stage0, judge], { type: "manual.resume" });
-    expect(markActions(actions).some(action => action.status === "awaiting_human")).toBe(false);
-    expect(markActions(actions)[0]).toMatchObject({ stage: "fixer", closingRound: 3 });
-    expect(spawnActions(actions)[0]?.threads[0]?.stageKey).toBe("fixer:c3");
+    const actions = planNextHandoffTransition(pipeline, [], { type: "manual.repair", openItems: ["invented item one"] });
+    expect(markActions(actions)[0]).toMatchObject({ stage: "fixer", status: "running", closingRound: 0, fixRound: 1 });
+    expect(spawnActions(actions)).toHaveLength(1);
+    expect(spawnActions(actions)[0]?.threads.map(thread => thread.stageKey)).toEqual(["fixer:r1"]);
   });
 
   it("lets the spec architect regenerate a plan after a missing structured status instead of stopping for the owner", () => {
@@ -1030,10 +988,10 @@ describe("v1.9.0 closing rounds", () => {
 
     const actions = planNextHandoffTransition(pipeline, [stage0, ...critics, judge], { type: "manual.resume" });
     expect(markActions(actions).some(action => action.status === "completed")).toBe(false);
-    const closingMark = markActions(actions).find(action => action.closingRound === 2);
-    expect(closingMark).toBeDefined();
-    expect(closingMark?.closingHistory?.[1]?.openItems.join("\n")).toContain("Current-round Stage-0 verification has not passed");
-    expect(spawnActions(actions)[0]?.threads[0]?.stageKey).toBe("fixer:c2");
+    expect(markActions(actions)[0]).toMatchObject({ status: "awaiting_human", humanStopReason: "no_progress" });
+    expect(String(actions.find(action => action.type === "notify_parent")?.body))
+      .toContain("Current-round Stage-0 verification has not passed");
+    expect(spawnActions(actions)).toHaveLength(0);
   });
 
   it("does not complete a green judge when the current-round Stage-0 record is missing", () => {
@@ -1049,11 +1007,13 @@ describe("v1.9.0 closing rounds", () => {
 
     const actions = planNextHandoffTransition(pipeline, [judge], { type: "manual.resume" });
     expect(markActions(actions).some(action => action.status === "completed")).toBe(false);
-    expect(markActions(actions)[0]?.closingHistory?.[0]?.openItems[0]).toContain("Current-round Stage-0 verification has not passed");
-    expect(spawnActions(actions)[0]?.threads[0]?.stageKey).toBe("fixer:c1");
+    expect(markActions(actions)[0]).toMatchObject({ status: "awaiting_human", humanStopReason: "no_progress" });
+    expect(String(actions.find(action => action.type === "notify_parent")?.body))
+      .toContain("Current-round Stage-0 verification has not passed");
+    expect(spawnActions(actions)).toHaveLength(0);
   });
 
-  it("ignores a premature no_progress marker on the first yellow verdict and starts closing round c1", () => {
+  it("never starts a closing round, also when a stored judge marks no_progress itself", () => {
     const pipeline = makePipeline();
     const judge = makeStageThread({
       stage: "merge_judge",
@@ -1076,9 +1036,9 @@ describe("v1.9.0 closing rounds", () => {
         stopReason: "no_progress",
       }),
     });
-    expect(markActions(actions).some(action => action.status === "awaiting_human")).toBe(false);
-    expect(markActions(actions)[0]).toMatchObject({ stage: "fixer", closingRound: 1 });
-    expect(spawnActions(actions)[0]?.threads[0]?.stageKey).toBe("fixer:c1");
+    expect(markActions(actions)[0]).toMatchObject({ status: "awaiting_human", humanStopReason: "no_progress" });
+    expect(markActions(actions).some(action => (action.closingRound ?? 0) > 0)).toBe(false);
+    expect(spawnActions(actions)).toHaveLength(0);
   });
 
   it("honors an explicit none stop reason instead of inferring a No-Go from a green data-loss summary", () => {
@@ -1292,7 +1252,7 @@ describe("v1.9.0 closing rounds", () => {
     expect(waveSpawn?.threads.map(thread => thread.nodeId)).toEqual(["dependent"]);
   });
 
-  it("resets closingRound after pilot recovery so a failing dependent worker uses fixer:r1 and later review is full", async () => {
+  it("repairs a blocked pilot and a failing dependent task in ordinary rounds before one full review", async () => {
     const harness = createClosingHarness();
     try {
       const runId = "run-invented-pilot-closing-then-dependent-fail";
@@ -1357,10 +1317,11 @@ describe("v1.9.0 closing rounds", () => {
         ].join("\n"),
       });
       let state = statusFor(harness, runId);
-      const closingFixer = threadByStageKey(state.stageThreads, "fixer:c1");
+      const pilotFixer = threadByStageKey(state.stageThreads, "fixer:r1");
+      expect(pilotFixer.nodeId).toBe("pilot");
 
       await harness.driver.handleThreadIdle({
-        threadId: closingFixer.threadId,
+        threadId: pilotFixer.threadId,
         lastAssistantText: passText("invented pilot defect repaired"),
       });
       state = statusFor(harness, runId);
@@ -1378,9 +1339,9 @@ describe("v1.9.0 closing rounds", () => {
       });
       state = statusFor(harness, runId);
       expect(state.pipeline.stage).toBe("fixer");
-      expect(state.pipeline.fixRound).toBe(1);
+      expect(state.pipeline.fixRound).toBe(2);
       expect(state.pipeline.closingRound).toBe(0);
-      const ordinaryFixer = threadByStageKey(state.stageThreads, "fixer:r1");
+      const ordinaryFixer = threadByStageKey(state.stageThreads, "fixer:r2");
       expect(ordinaryFixer.nodeId).toBe("dependent");
 
       await harness.driver.handleThreadIdle({
@@ -1390,42 +1351,21 @@ describe("v1.9.0 closing rounds", () => {
       state = statusFor(harness, runId);
       expect(state.pipeline.stage).toBe("review_fanout");
       expect(state.pipeline.closingRound).toBe(0);
-      expect(threadByStageKey(state.stageThreads, "stage0_verify:r1").verdict).toBe("pass");
-      const critics = state.stageThreads.filter(record =>
-        record.stage === "review_fanout" && record.stageKey.startsWith("review_fanout:r1:"));
-      expect(critics.length).toBeGreaterThan(0);
-      const criticSpawns = harness.spawns.filter(spawn =>
-        critics.some(critic => critic.threadId === spawn.threadId));
-      for (const spawn of criticSpawns) {
-        expect(String(spawn.prompt)).not.toContain("Closing-round critic");
-        expect(String(spawn.prompt)).not.toContain("Closing round:");
-        expect(String(spawn.prompt)).not.toContain("Known blockers:");
-      }
-
-      for (const critic of critics) {
-        await harness.driver.handleThreadIdle({
-          threadId: critic.threadId,
-          lastAssistantText: passText(critic.modelRole + " full review clean"),
-        });
-      }
-      state = statusFor(harness, runId);
-      const judge = threadByStageKey(state.stageThreads, "merge_judge:r1");
-      const judgeSpawn = harness.spawns.find(spawn => spawn.threadId === judge.threadId);
-      expect(String(judgeSpawn?.prompt)).not.toContain("Closing-round scope:");
+      expect(threadByStageKey(state.stageThreads, "stage0_verify:r2").verdict).toBe("pass");
+      const critics = state.stageThreads.filter(record => record.stage === "review_fanout");
+      expect(critics.map(critic => critic.stageKey)).toEqual(["review_fanout:r2:code-critic"]);
+      const criticSpawn = harness.spawns.find(spawn => spawn.threadId === critics[0]!.threadId);
+      expect(String(criticSpawn?.prompt)).not.toContain("Closing-round critic");
+      expect(String(criticSpawn?.prompt)).not.toContain("Closing round:");
+      expect(String(criticSpawn?.prompt)).not.toContain("Known blockers:");
 
       await harness.driver.handleThreadIdle({
-        threadId: judge.threadId,
-        lastAssistantText: judgeText({
-          status: "blocked",
-          lane: "yellow",
-          summary: "one invented post-review item remains",
-          blockers: ["rerun the invented smoke script"],
-        }),
+        threadId: critics[0]!.threadId,
+        lastAssistantText: passText("full review clean"),
       });
       state = statusFor(harness, runId);
-      expect(state.pipeline.stage).toBe("fixer");
-      expect(state.pipeline.closingRound).toBe(2);
-      expect(threadByStageKey(state.stageThreads, "fixer:c2").status).toBe("running");
+      expect(state.pipeline).toMatchObject({ stage: "done", status: "completed", closingRound: 0 });
+      expect(state.stageThreads.some(record => record.stage === "merge_judge")).toBe(false);
     } finally {
       harness.close();
     }

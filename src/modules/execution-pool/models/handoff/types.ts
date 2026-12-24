@@ -54,6 +54,8 @@ export type HandoffPlannerEvent =
       hostConnected: boolean;
       now: number;
     }
+  /** What stayed open gets one more repair: the owner said "continue", or the delivery failed. */
+  | { type: "manual.repair"; openItems: readonly string[]; origin?: { stage: HandoffStage; nodeId?: string | null } }
   /** The checks are about to run on files whose change file is already written. */
   | { type: "stage0.started" }
   | {

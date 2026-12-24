@@ -1,7 +1,8 @@
 /** Who reviews a round, and who still has to start. */
 import type { HandoffPipelineRecord, HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
 import { baseStageKeyOf } from "@/src/contracts/stage-keys";
-import { reviewersForRoutePlan, riskTagsOfPaths } from "../route-plan";
+import { createLogger } from "@/src/shared/logger";
+import { reviewersForRoutePlan, UNIFIED_CODE_CRITIC } from "../route-plan";
 import { makeSpawnAction } from "./actions";
 import { activeClosingRound } from "./closing-rounds";
 import {
@@ -11,6 +12,8 @@ import {
   reviewStageKey,
 } from "./stage-keys";
 import { type HandoffPlannerAction, MISSING_STATUS_BLOCKER } from "./types";
+
+const log = createLogger("HandoffStateMachine");
 
 /** Whoever broke off or ended without a verdict said nothing about the code. */
 export function answerIsMissing(record: HandoffStageThreadRecord): boolean {
@@ -26,6 +29,7 @@ export function spawnReviewersAction(
   criticKinds: readonly string[],
   blockers: readonly string[],
 ): HandoffPlannerAction {
+  log.info("review", "Reviewers chosen for this round", { runId: pipeline.runId, round: pipeline.fixRound, critics: criticKinds });
   return makeSpawnAction("review_fanout", pipeline, criticKinds.map(criticKind => ({
     stageKey: reviewStageKey(criticKind, pipeline.fixRound, activeClosingRound(pipeline)),
     role: "critic" as const,
@@ -57,34 +61,40 @@ export function reviewersOfCurrentRound(
     baseStageKeyOf(record.stageKey) === reviewStageKey(record.modelRole, pipeline.fixRound, pipeline.closingRound ?? 0));
 }
 
+/**
+ * The stored change file when a reviewer has answered on it in an earlier round, else null. Only such files may be
+ * left out of the next patch: what nobody has read has to be shown again.
+ */
+export function reviewedChangeBefore(
+  pipeline: Pick<HandoffPipelineRecord, "reviewChange">,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  round: string,
+): HandoffPipelineRecord["reviewChange"] {
+  const change = pipeline.reviewChange ?? null;
+  if (change === null || change.round === round) return null;
+  const wasRead = stageThreads.some(record => record.stage === "review_fanout" && record.status === "completed" &&
+    !answerIsMissing(record) && record.stageKey.startsWith("review_fanout:" + change.round + ":"));
+  return wasRead ? change : null;
+}
+
 /** Kinds that still have to start: nobody is at work on them and nobody has answered. */
 export function reviewersToStart(pipeline: HandoffPipelineRecord, stageThreads: readonly HandoffStageThreadRecord[]): string[] {
   const present = reviewersOfCurrentRound(pipeline, stageThreads).filter(record => !answerIsMissing(record));
   return effectiveReviewCriticKinds(pipeline, stageThreads).filter(kind => !present.some(record => record.modelRole === kind));
 }
 
-/** Reviewers of the current round. The real change may add some to the route plan; who once reviewed the run stays. */
+/** Reviewers of the current round: one critic, or whoever an earlier version had start on this run. */
 export function effectiveReviewCriticKinds(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[] = [],
 ): string[] {
-  const workType = effectivePipelineWorkType(pipeline);
+  const reviewed = stageThreads.filter(record => record.stage === "review_fanout").map(record => record.modelRole);
   if (pipeline.routePlan !== null && pipeline.routePlan !== undefined) {
-    return reviewersForRoutePlan(
-      pipeline.routePlan, pipeline.reviewChange,
-      stageThreads.filter(record => record.stage === "review_fanout").map(record => record.modelRole),
-    );
+    return reviewersForRoutePlan(pipeline.routePlan, pipeline.reviewChange, reviewed);
   }
-  // Two-Way Door Quick-Loop (ADR-006): low-risk small reversible fixes run a single focused critic
-  // instead of a multi-critic fan-out while preserving Stage-0 and Merge Judge safety checks.
-  if (pipeline.quickLoopEligible === true && pipeline.routeKind === "fix") {
-    return workType === "frontend-design" ? ["visual-critic"] : ["code-critic"];
-  }
-  const kinds = handoffReviewCriticKindsForRoute(pipeline.routeKind, workType);
-  if (!requiresStage0Verification(pipeline) || kinds.includes("code-critic") || kinds.includes("visual-critic")) return kinds;
-  const files = [
-    ...pipeline.waveTasks.flatMap(task => task.ownsPaths),
-    ...(pipeline.reviewChange?.files ?? []).map(file => file.path), ...(pipeline.reviewChange?.otherPaths ?? []),
-  ];
-  return [...kinds, "code-critic", ...(riskTagsOfPaths(files).length > 0 ? ["security-critic"] : [])];
+  if (reviewed.length > 0) return [...new Set(reviewed)];
+  // A plan made for texts that changes code is read like code.
+  return requiresStage0Verification(pipeline)
+    ? [UNIFIED_CODE_CRITIC]
+    : handoffReviewCriticKindsForRoute(pipeline.routeKind, effectivePipelineWorkType(pipeline));
 }

@@ -16,7 +16,8 @@ const task = (nodeId: string, extra: Partial<HandoffWaveTask> = {}): HandoffWave
 async function planning() {
   const env = driverWithAgents();
   cleanups.push(env.close);
-  await env.start({ routeKind: "feature", goal: "Add two parts to src/a.ts.", parallelResearchEnabled: false });
+  // Access rules are touched: an architect plans it and its plan has a reviewer.
+  await env.start({ routeKind: "feature", goal: "Add two parts to src/auth/login.ts.", parallelResearchEnabled: false });
   expect(env.keys()).toEqual(["spec_architect"]);
   return env;
 }

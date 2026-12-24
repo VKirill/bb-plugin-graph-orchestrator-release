@@ -139,8 +139,9 @@ describe("v1.6.0 Phases 1-3: Finding Ledger, Quick-Loop, CI Classifier, Watchdog
       { type: "thread.idle", threadId: "thr_review_fanout:r0:code-critic", lastAssistantText: "" },
       { acceptedFindingIds: acceptedIds },
     );
-    expect(actions.some((a) => a.type === "mark_status" && a.stage === "merge_judge")).toBe(true);
-    expect(actions.some((a) => a.type === "spawn_threads" && a.stage === "fixer")).toBe(false);
+    // Nothing holds the run: it goes on to the checks, which it has not run yet, and no judge is asked.
+    expect(actions.some((a) => a.type === "run_host_stage0")).toBe(true);
+    expect(actions.some((a) => a.type === "spawn_threads")).toBe(false);
     db.close();
   });
 
@@ -176,8 +177,9 @@ describe("v1.6.0 Phases 1-3: Finding Ledger, Quick-Loop, CI Classifier, Watchdog
     });
     const reviewSpawn = actions.find((a) => a.type === "spawn_threads" && a.stage === "review_fanout");
     expect(reviewSpawn?.type === "spawn_threads" ? reviewSpawn.threads.map((t) => t.modelRole) : []).toEqual([
-      "visual-critic",
+      "code-critic",
     ]);
+    expect(reviewSpawn?.type === "spawn_threads" ? reviewSpawn.threads[0]?.prompt : "").toContain("This change touches the screen");
   });
 
   it("classifies CI failures and auto-retries flaky Stage-0 once before spawning a fixer", () => {

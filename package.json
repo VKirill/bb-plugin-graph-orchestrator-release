@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-graph-orchestrator",
-  "version": "1.24.0",
+  "version": "1.24.1",
   "type": "module",
   "description": "BB plugin: agree with one agent on a task or a whole product, and it is planned, built, checked by another model and delivered.",
   "keywords": [
@@ -61,6 +61,7 @@
     "better-sqlite3": "^12.11.1",
     "cron-parser": "^5.5.0",
     "eslint": "10.16.0",
+    "fast-check": "^5.0.1",
     "hono": "^4.11.9",
     "jsdom": "^27.4.0",
     "react": "^19.3.1",

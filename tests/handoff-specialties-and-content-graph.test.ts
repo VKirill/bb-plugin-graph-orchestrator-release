@@ -184,7 +184,8 @@ describe("specialty routing across parallel wave tasks", () => {
     });
     const frontendTask = makeTask("ui", {
       workType: "frontend-design",
-      ownsPaths: ["src/ui/screens"],
+      // A web file: the skills of a web page are named only for a change that has one.
+      ownsPaths: ["src/ui/screens/Home.tsx"],
     });
     const pipeline = makePipeline({
       waveTasks: [backendTask, frontendTask],
@@ -213,19 +214,11 @@ describe("specialty routing across parallel wave tasks", () => {
     expect(spawned[0]?.threads[0]?.prompt).toContain("src/server/api");
     expect(spawned[0]?.threads[0]?.prompt).not.toContain("approved mixed-specialty wave decomposition");
     expect(spawned[0]?.threads[0]?.prompt).toContain("Passport: mixed specialty verification context.");
-    expect(spawned[0]?.threads[1]?.prompt).toContain("src/ui/screens");
+    expect(spawned[0]?.threads[1]?.prompt).toContain("src/ui/screens/Home.tsx");
     expect(spawned[0]?.threads[1]?.prompt).toContain("Act as the frontend-worker specialist for workType frontend-design.");
     expect(spawned[0]?.threads[1]?.prompt).toContain("modern-web-guidance, ui-review");
-    expect(resolveCriticModelRolesForPipeline("feature", "backend")).toEqual([
-      "spec-critic",
-      "code-critic",
-      "security-critic",
-    ]);
-    expect(resolveCriticModelRolesForPipeline("feature", "frontend-design")).toEqual([
-      "spec-critic",
-      "code-critic",
-      "visual-critic",
-    ]);
+    expect(resolveCriticModelRolesForPipeline("feature", "backend")).toEqual(["code-critic"]);
+    expect(resolveCriticModelRolesForPipeline("feature", "frontend-design")).toEqual(["code-critic"]);
 
     const frontendPipeline = makePipeline({
       stage: "stage0_verify",
@@ -236,11 +229,9 @@ describe("specialty routing across parallel wave tasks", () => {
       type: "stage0.completed",
       ok: true,
     });
-    expect(spawnActions(fanout)[0]?.threads.map(thread => thread.modelRole)).toEqual([
-      "spec-critic",
-      "code-critic",
-      "visual-critic",
-    ]);
+    // One reviewer reads the whole change, and for a screen change it is told to check the screen.
+    expect(spawnActions(fanout)[0]?.threads.map(thread => thread.modelRole)).toEqual(["code-critic"]);
+    expect(spawnActions(fanout)[0]?.threads[0]?.prompt).toContain("This change touches the screen");
   });
 });
 
@@ -484,7 +475,7 @@ describe("deterministic AI-slop heuristic", () => {
 
 describe("2026-2027 hierarchical stage prompts", () => {
   it("uses distinct specialist instructions for spec, code, security, and visual cold review rays", () => {
-    const pipeline = makePipeline({ workType: "frontend-design" });
+    const pipeline = makePipeline({ workType: "frontend-design", waveTasks: [makeTask("ui", { workType: "frontend-design", ownsPaths: ["src/ui/home.tsx"] })] });
     const spec = buildHierarchicalStagePrompt("review_fanout", pipeline, { criticKind: "spec-critic" });
     const code = buildHierarchicalStagePrompt("review_fanout", pipeline, { criticKind: "code-critic" });
     const security = buildHierarchicalStagePrompt("review_fanout", pipeline, { criticKind: "security-critic" });
@@ -515,7 +506,7 @@ describe("2026-2027 hierarchical stage prompts", () => {
     }));
     const pipeline = makePipeline({
       workType: "frontend-design",
-      waveTasks: [makeTask("ui", { workType: "frontend-design" })],
+      waveTasks: [makeTask("ui", { workType: "frontend-design", ownsPaths: ["src/ui/home.tsx"] })],
     });
     const prompt = buildHierarchicalStagePrompt("merge_judge", pipeline, {
       task: pipeline.waveTasks[0],

@@ -1,15 +1,12 @@
 /** Who repairs, how often, and when another repair makes no sense. */
 import type {
-  HandoffClosingHistoryEntry,
   HandoffPipelineRecord,
-  HandoffStage,
   HandoffStageThreadRecord,
 } from "@/src/contracts/handoff-schemas";
-import { makeSpawnAction, mayStartAnotherAgent, notifyAction } from "./actions";
+import { createLogger } from "@/src/shared/logger";
+import { makeSpawnAction, notifyAction } from "./actions";
 import { blockersMatchSemantically, normalizeBlockerFingerprint } from "./blockers";
-import { activeClosingRound, closingRoundOpenItems, startClosingRound } from "./closing-rounds";
-import { numberClosingItems } from "./findings";
-import { repairAttemptOf, repairsSoFar, resolveFixTierBudget } from "./repair-counts";
+import { mayRepairAgain, repairAttemptOf, repairsSoFar, resolveFixTierBudget } from "./repair-counts";
 import {
   effectivePipelineWorkType,
   findStageThread,
@@ -18,6 +15,8 @@ import {
   waveWorkerRole,
 } from "./stage-keys";
 import { type HandoffPlannerAction, type HandoffSpawnThreadPlan, MAX_CLOSING_ROUNDS } from "./types";
+
+const log = createLogger("HandoffStateMachine");
 
 /** Which model makes the first, second, ... repair of the same thing. */
 export function fixerModelRole(pipeline: HandoffPipelineRecord, attempt: number): string {
@@ -67,6 +66,7 @@ export function spawnFixerActions(
 ): HandoffPlannerAction[] {
   const stageKey = singletonStageKey("fixer", round, closingRound);
   const attempt = repairAttemptOf({ ...pipeline, fixRound: round }, stageThreads, stageKey, origin?.nodeId ?? null);
+  log.info("repair", "Bounded repair starts", { runId: pipeline.runId, round, attempt, stageKey });
   return [
     {
       type: "mark_status",
@@ -84,41 +84,6 @@ export function spawnFixerActions(
       waveIndex: origin?.waveIndex ?? null,
       nodeId: origin?.nodeId ?? null,
       promptContext: { blockers, ...(error === undefined ? {} : { error }) },
-    }]),
-  ];
-}
-
-export function spawnClosingFixerActions(
-  pipeline: HandoffPipelineRecord,
-  stageThreads: readonly HandoffStageThreadRecord[],
-  openItems: readonly string[],
-  error?: string,
-  origin?: { stage: HandoffStage; nodeId?: string | null },
-  isFinding?: (item: string) => boolean,
-): HandoffPlannerAction[] {
-  const closingPipeline = startClosingRound(
-    pipeline, numberClosingItems(pipeline, stageThreads, openItems, isFinding), origin,
-  );
-  const round = activeClosingRound(closingPipeline);
-  const items = closingRoundOpenItems(closingPipeline, round);
-  return [
-    {
-      type: "mark_status",
-      stage: "fixer",
-      closingRound: round,
-      closingHistory: closingPipeline.closingHistory ?? [],
-      humanStopReason: null,
-      ownerNeed: null,
-      error: null,
-    },
-    makeSpawnAction("fixer", closingPipeline, [{
-      stageKey: singletonStageKey("fixer", closingPipeline.fixRound, round),
-      role: repairRole(pipeline),
-      modelRole: "fixer-strong",
-      title: pipeline.title + " — closing round c" + String(round) + "/" + String(MAX_CLOSING_ROUNDS),
-      waveIndex: null,
-      nodeId: null,
-      promptContext: { blockers: items, ...(error === undefined ? {} : { error }) },
     }]),
   ];
 }
@@ -172,43 +137,6 @@ export function closingItemsProgress(
   return currentItems.some((item) =>
     !previousItems.some((previous) => blockersMatchSemantically(item, previous))
   );
-}
-
-export function closingNoProgressStreak(
-  pipeline: HandoffPipelineRecord,
-  currentItems: readonly string[],
-): number {
-  const round = activeClosingRound(pipeline);
-  if (round <= 0) {
-    return 0;
-  }
-  const history = pipeline.closingHistory ?? [];
-  const entryFor = (r: number): HandoffClosingHistoryEntry | undefined =>
-    history.find((entry) => entry.round === r);
-  const currentEntry = entryFor(round);
-  let streak = closingItemsProgress(currentEntry?.openItems ?? [], currentItems) ? 0 : 1;
-  if (streak === 0) {
-    return 0;
-  }
-  for (let index = round; index > 1; index -= 1) {
-    const entry = entryFor(index);
-    const previousEntry = entryFor(index - 1);
-    if (
-      entry === undefined ||
-      previousEntry === undefined ||
-      entry.openItems.length === 0 ||
-      previousEntry.openItems.length === 0 ||
-      entry.originStage !== previousEntry.originStage ||
-      entry.originNodeId !== previousEntry.originNodeId
-    ) {
-      break;
-    }
-    if (closingItemsProgress(previousEntry.openItems, entry.openItems)) {
-      break;
-    }
-    streak += 1;
-  }
-  return streak;
 }
 
 export function planRevisionNoProgressStreak(
@@ -278,18 +206,33 @@ export function canSpawnRecoveryArchitect(
   stageThreads: readonly HandoffStageThreadRecord[],
   blockers: readonly string[],
   nodeId: string | null,
-  isLastAttempt = false,
 ): boolean {
-  if (!mayStartAnotherAgent(pipeline, stageThreads)) {
+  // Single-card and whole-change runs count recovery_architect inside totalBudget (default 2).
+  // Multi-card runs (waveTasks.length >= 2) allow one extra fresh-context recovery_architect look
+  // after a card spends its 2 card repairs and repeats the same blocker within the totalBudget * 2 cap.
+  if (!mayRepairAgain(pipeline, stageThreads, nodeId)) {
+    log.debug("repair", "[FIX] Recovery architect eligibility evaluated", {
+      runId: pipeline.runId, nodeId, fixRound: pipeline.fixRound, allowed: false, reason: "budget_exhausted",
+    });
     return false;
   }
   if (stageThreads.some((record) => record.stage === "recovery_architect")) {
+    log.debug("repair", "[FIX] Recovery architect eligibility evaluated", {
+      runId: pipeline.runId, nodeId, fixRound: pipeline.fixRound, allowed: false, reason: "already_used",
+    });
     return false;
   }
   const budget = resolveFixTierBudget(pipeline);
-  if (!isLastAttempt && budget.twoTier && budget.fixerAttempts > 0 &&
+  if (budget.twoTier && budget.fixerAttempts > 0 &&
     repairsSoFar(pipeline, stageThreads, nodeId) <= budget.coderAttempts) {
+    log.debug("repair", "[FIX] Recovery architect eligibility evaluated", {
+      runId: pipeline.runId, nodeId, fixRound: pipeline.fixRound, allowed: false, reason: "before_escalation_tier",
+    });
     return false;
   }
-  return detectRepeatedBlockerLoop(stageThreads, blockers, pipeline.fixRound);
+  const allowed = detectRepeatedBlockerLoop(stageThreads, blockers, pipeline.fixRound);
+  log.debug("repair", "[FIX] Recovery architect eligibility evaluated", {
+    runId: pipeline.runId, nodeId, fixRound: pipeline.fixRound, allowed, reason: allowed ? "repeated_blocker_loop" : "no_repeated_loop",
+  });
+  return allowed;
 }

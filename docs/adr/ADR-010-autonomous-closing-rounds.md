@@ -1,5 +1,8 @@
 # ADR-010: Autonomous Closing Rounds, Delivery Recovery, Stall Evidence & Guaranteed Parent Notices
 
+> [!NOTE]
+> **Superseded in part by [ADR-037](ADR-037-deep-overhaul-model-inversion-and-lean-loop.md).** No new run gets closing rounds or a merge judge: what stays open gets an ordinary repair round, and then the owner is asked. This replaces §3, the judge and closing rows of §4, and the closing rounds of §5 and §6. Activity-based stall detection, evidence, delivery failure classes, parent notices and infrastructure waits stay; a host that keeps reconnecting is now bounded too.
+
 - **Status:** Accepted (implemented in `v1.9.0`)
 - **Date:** 2026-12-22
 - **Empirical Evidence & Sources:**

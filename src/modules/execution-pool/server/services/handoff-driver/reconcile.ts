@@ -68,6 +68,7 @@ export function createReconcile(run: DriverParts): ReconcilePart {
         await run.handleThreadIdle({
           threadId, stageKey,
           lastAssistantText: snap.output,
+          ...(snap.tokenUsage === undefined ? {} : { tokenUsage: snap.tokenUsage }),
         });
         return true;
       }

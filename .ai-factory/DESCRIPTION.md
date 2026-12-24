@@ -7,7 +7,7 @@ A BB plugin that takes an owner's request to delivered code: plan, coders in the
 ## Tech Stack
 
 - **Platform:** BB plugin SDK (`server.ts`, `host.ts`, `app.tsx`), Node.js. Stock BB 0.52.0 must keep working; extras of the `VKirill/bb` build are detected and optional
-- **Language and checks:** TypeScript strict, Zod, ESLint, Vitest. Versions are in `package.json`
+- **Language and checks:** TypeScript strict, Zod, ESLint, Vitest, `fast-check`. Versions are in `package.json`
 - **Storage:** SQLite through BB on the hub; Markdown under `.orchestrator/` in the projects
 - **Screens:** React with BB components, in Russian, by `../docs/DESIGN.md`
 
@@ -28,3 +28,9 @@ A BB plugin that takes an owner's request to delivered code: plan, coders in the
 - `reference/` is a read-only archive: never import, build, lint or test it.
 
 Until v1.17.0 the plugin also held an earlier pipeline that was driven by hand. See ADR-024.
+
+## Architecture
+
+See `.ai-factory/ARCHITECTURE.md` for detailed architecture guidelines, module boundaries, dependency rules, and migration instructions.
+
+Pattern: Structured Modules (Technical Layers)

@@ -15,6 +15,14 @@ import {
   riskTagsOfPaths,
   TINY_ROUTE_MAX_CODE_FILES,
 } from "./route-plan";
+import { CARD_MAX_FILES } from "./task-cards";
+
+/** Source files of two neighbouring modules that one coder still holds in one go. */
+const COHESIVE_MAX_CODE_FILES = 8;
+
+function isCohesiveSlice(codeFileCount: number, moduleCount: number): boolean {
+  return moduleCount <= 1 ? codeFileCount <= CARD_MAX_FILES : moduleCount === 2 && codeFileCount <= COHESIVE_MAX_CODE_FILES;
+}
 
 export interface HandoffAutoTriageInput {
   requestedRouteKind: HandoffRouteKind;
@@ -24,6 +32,8 @@ export interface HandoffAutoTriageInput {
   waveTasks?: readonly HandoffWaveTask[];
   /** The tasks are finished cards: the caller already knows the files and the split, so nothing is planned. */
   fromCards?: boolean;
+  /** The check of a whole big plan: one agent proves and repairs the product, nothing is planned. */
+  ofWholeProduct?: boolean;
   slopFreeZones?: readonly string[];
   parallelResearchEnabled?: boolean;
   defaultParallelResearchEnabled?: boolean;
@@ -153,6 +163,7 @@ export function evaluateHandoffAutoTriage(input: HandoffAutoTriageInput): Handof
     }
   }
   const fromCards = input.fromCards === true;
+  const ofWholeProduct = input.ofWholeProduct === true;
   // Cards name every file they change; other files in the request are only background then.
   const namedInText = fromCards ? [] : extractPathsFromText(combinedText);
   const touchedFiles = [...new Set([...declaredPaths, ...namedInText])];
@@ -224,7 +235,7 @@ export function evaluateHandoffAutoTriage(input: HandoffAutoTriageInput): Handof
     reasons.push(`Auto-classified workType ${before} -> ${effectiveWorkType} because the files to change include source code.`);
   }
 
-  if (effectiveRouteKind === "fix") {
+  if (effectiveRouteKind === "fix" && !ofWholeProduct) {
     const planned = waveTasks.length > 0;
     const needsPlan: string[] = [];
     if (rootCauseUncertain) {
@@ -233,14 +244,11 @@ export function evaluateHandoffAutoTriage(input: HandoffAutoTriageInput): Handof
     if (hasUiRedesignSignal && !fromCards) {
       needsPlan.push("a screen redesign needs a plan and a visual review");
     }
-    if (!planned && codeFiles.length > TINY_ROUTE_MAX_CODE_FILES) {
-      needsPlan.push(`names ${String(codeFiles.length)} source files (more than ${String(TINY_ROUTE_MAX_CODE_FILES)})`);
-    }
     if (!planned && input.goal.length > CARD_MAX_CHARS) {
       needsPlan.push(`the request is longer than one task (${String(input.goal.length)} of ${String(CARD_MAX_CHARS)} characters) and has to be split`);
     }
-    if (!planned && codeModuleCount >= 3) {
-      needsPlan.push(`spans ${String(codeModuleCount)} modules`);
+    if (!planned && !isCohesiveSlice(codeFiles.length, codeModuleCount)) {
+      needsPlan.push(`names ${String(codeFiles.length)} source files in ${String(codeModuleCount)} modules, more than one cohesive slice`);
     }
     if (needsPlan.length > 0) {
       effectiveRouteKind = "feature";
@@ -254,7 +262,7 @@ export function evaluateHandoffAutoTriage(input: HandoffAutoTriageInput): Handof
     routeSize = "unclear";
   } else if (effectiveRouteKind === "feature" && codeFiles.length === 0) {
     routeSize = "unclear";
-    if (isCodeRoute) reasons.push("The request names no source file, so one research pass finds the places first.");
+    if (isCodeRoute && !ofWholeProduct) reasons.push("The request names no source file, so one research pass finds the places first.");
   } else if (codeFiles.length > NORMAL_ROUTE_MAX_CODE_FILES || multiPartGoal) {
     routeSize = "large";
   } else if (effectiveRouteKind === "feature" || codeFiles.length > TINY_ROUTE_MAX_CODE_FILES) {
@@ -268,12 +276,21 @@ export function evaluateHandoffAutoTriage(input: HandoffAutoTriageInput): Handof
   const riskTier: "low" | "medium" | "high" =
     highRiskHits.length > 0 ? "high" : riskOnlyInText || routeSize !== "tiny" || codeModuleCount >= 2 ? "medium" : "low";
   if (isCodeRoute && highRiskHits.length > 0) {
-    reasons.push("A security reviewer joins: the change touches " + highRiskHits.slice(0, 3).join(", ") + ".");
+    reasons.push("The reviewer runs security checks too: the change touches " + highRiskHits.slice(0, 3).join(", ") + ".");
   }
+
+  const directToCoder = effectiveRouteKind === "feature" && (ofWholeProduct || (
+    !fromCards && waveTasks.length === 0 && !rootCauseUncertain && !hasUiRedesignSignal && highRiskHits.length === 0 &&
+    (effectiveWorkType === "backend" || effectiveWorkType === "frontend-design") &&
+    codeFiles.length > 0 && isCohesiveSlice(codeFiles.length, codeModuleCount) &&
+    input.goal.length <= CARD_MAX_CHARS && input.parallelResearchEnabled !== true
+  ));
+  // The whole product names no file of its own, and nothing of it is unknown: it is all in the code.
+  if (ofWholeProduct) routeSize = "large";
 
   // One research pass answers "where" and "why". Three passes only on request, or when research is the task.
   let effectiveParallelResearch: boolean;
-  if (fromCards) {
+  if (fromCards || directToCoder) {
     effectiveParallelResearch = false;
   } else if (input.parallelResearchEnabled !== undefined) {
     effectiveParallelResearch = input.parallelResearchEnabled;
@@ -288,6 +305,9 @@ export function evaluateHandoffAutoTriage(input: HandoffAutoTriageInput): Handof
   if (reasons.length === 0) {
     reasons.push(`Kept ${effectiveRouteKind}/${effectiveWorkType} (size=${routeSize}, risk=${riskTier}).`);
   }
+  if (directToCoder) {
+    reasons.push("No research, architect or plan review: one coder takes the " + (ofWholeProduct ? "whole product." : "cohesive request."));
+  }
 
   return {
     requestedRouteKind: input.requestedRouteKind,
@@ -300,6 +320,7 @@ export function evaluateHandoffAutoTriage(input: HandoffAutoTriageInput): Handof
     sizeTier,
     riskTier,
     designNeeded,
+    ...(directToCoder ? { directToCoder } : {}),
     // Delivery without any reviewer stays limited to one named source file.
     quickLoopEligible:
       effectiveRouteKind === "fix" && riskTier === "low" && routeSize === "tiny" &&

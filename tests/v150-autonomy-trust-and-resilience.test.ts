@@ -136,11 +136,12 @@ describe("v1.5.0 autonomy, trust, review filtering, transient retries, and Opus 
       lastAssistantText: "HANDOFF_STATUS: pass\nHANDOFF_SUMMARY: Clean\nHANDOFF_BLOCKERS: []",
     });
 
-    expect(actions.some((a) => a.type === "mark_status" && a.stage === "merge_judge")).toBe(true);
-    expect(actions.some((a) => a.type === "spawn_threads" && a.stage === "fixer")).toBe(false);
+    // Nothing holds the run: it goes on to the checks, which it has not run yet, and no judge is asked.
+    expect(actions.some((a) => a.type === "run_host_stage0")).toBe(true);
+    expect(actions.some((a) => a.type === "spawn_threads")).toBe(false);
   });
 
-  it("starts a closing round instead of green auto-advance when same-round review critics still report unresolved blockers", () => {
+  it("stops for the owner instead of green auto-advance when same-round review critics still report unresolved blockers", () => {
     const pipeline = makePipeline({ stage: "merge_judge", fixRound: 0, allowGreenAutoAdvance: true });
     const stageThreads = [
       makeStageThread({
@@ -177,10 +178,9 @@ describe("v1.5.0 autonomy, trust, review filtering, transient retries, and Opus 
     });
 
     expect(actions.some((a) => a.type === "mark_status" && a.status === "completed")).toBe(false);
-    expect(actions.some((a) => a.type === "mark_status" && a.status === "awaiting_human")).toBe(false);
-    expect(actions.some((a) => a.type === "mark_status" && a.stage === "fixer" && a.closingRound === 1)).toBe(true);
-    const spawn = actions.find((a) => a.type === "spawn_threads");
-    expect(spawn?.type === "spawn_threads" ? spawn.threads[0]?.stageKey : null).toBe("fixer:c1");
+    expect(actions.some((a) => a.type === "mark_status" && a.status === "awaiting_human" && a.humanStopReason === "no_progress")).toBe(true);
+    expect(actions.find((a) => a.type === "notify_parent")).toMatchObject({ body: expect.stringContaining("Auth bypass in src/auth.ts:42") as string });
+    expect(actions.some((a) => a.type === "spawn_threads")).toBe(false);
   });
 
   it("retries transient 429 failures on spec_architect and wave_exec instead of failing the whole pipeline", () => {
@@ -325,7 +325,7 @@ describe("v1.5.0 autonomy, trust, review filtering, transient retries, and Opus 
     expect(prompt).toContain("Stage-0 r2 green");
   });
 
-  it("gives even a 1-file JWT/auth fix a security reviewer without a longer route and includes Opus 5.6 in inversion critics", () => {
+  it("has even a 1-file JWT/auth fix read for security without a longer route", () => {
     const decision = evaluateHandoffAutoTriage({
       requestedRouteKind: "fix",
       requestedWorkType: "backend",
@@ -347,7 +347,11 @@ describe("v1.5.0 autonomy, trust, review filtering, transient retries, and Opus 
     expect(buildRoutePlan({
       routeKind: decision.effectiveRouteKind, workType: decision.effectiveWorkType, size: decision.routeSize!,
       knownPaths: decision.knownPaths ?? [], riskTags: decision.signals.highRiskHits, riskZones: [], researchRays: [],
-    })?.reviewers).toEqual(["code-critic", "security-critic"]);
+    })?.reviewers).toEqual(["code-critic"]);
+    const jwt = makePipeline({ stage: "review_fanout", routeKind: "fix", workType: "backend", riskTier: decision.riskTier, waveTasks: [
+      { nodeId: "jwt-fix", title: "Fix JWT check", prompt: "Validate audience in src/auth/jwt.ts.", waveIndex: 0, ownsPaths: ["src/auth/jwt.ts"], dependsOn: [] },
+    ] });
+    expect(buildHierarchicalStagePrompt("review_fanout", jwt, { criticKind: "code-critic" })).toContain("auth bypass, path traversal");
 
   });
 

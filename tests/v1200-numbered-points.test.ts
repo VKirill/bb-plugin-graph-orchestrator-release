@@ -4,8 +4,8 @@ import {
 } from "@/src/contracts/handoff-schemas";
 import { MOST_POINTS_OF_A_TASK, MOST_TASKS } from "@/src/contracts/limits";
 import { type PointAnswer, type StageResult, type StageResultInput, stageResultInputSchema } from "@/src/contracts/stage-result-schemas";
-import { buildStagePrompt, numberedPoints, numbersOfPoints, pointsNotShown, unansweredPoints } from "@/src/modules/execution-pool";
-import { driverWithAgents, RECEIPT } from "./fixtures/driver";
+import { buildStagePrompt, numberedPoints, numbersOfPoints, pointsNotShown, stageResultProblems, unansweredPoints } from "@/src/modules/execution-pool";
+import { driverWithAgents, GOAL_THAT_NEEDS_A_PLAN, RECEIPT } from "./fixtures/driver";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -69,11 +69,10 @@ describe("the reviewer who answers for the goal", () => {
     expect(env.prompt("review_fanout:r0:code-critic")).toContain("in the field points, with its proof");
     expect(review({}).message).toContain("no answer for K1.1, K1.2");
     const oneMissing = { points: say({ "K1.1": "met", "K1.2": "missing" }) };
+    // What no finding names becomes a finding by itself; a remark that holds nothing does not stand for it.
     for (const findings of [[], [finding("src/K1.ts:3 shows nothing")], [finding("K1.20 is not there")], [finding("K1.2 is not there", "rare_case")]]) {
-      expect(review({ ...oneMissing, status: "fail", findings: [...findings, finding("src/K1.ts:9 is slow", "rare_case")] }).message)
-        .toContain("K1.2 is missing, but no finding names it");
+      expect(review({ ...oneMissing, status: "fail", findings: [...findings, finding("src/K1.ts:9 is slow", "rare_case")] })).toMatchObject({ ok: true });
     }
-    expect(review({ ...oneMissing, status: "fail", findings: [finding("K1.2: the page does not show the sum")] })).toMatchObject({ ok: true });
     // A review that found only rare cases counts as a pass, so it owes the answers too.
     expect(review({ status: "fail", findings: [finding("src/K1.ts:9 is slow", "rare_case")] })).toMatchObject({ ok: false });
     // One that refuses the change is taken without them: the run is repaired and read again.
@@ -81,12 +80,20 @@ describe("the reviewer who answers for the goal", () => {
     expect(review({ points: say({ "K1.1": "met", "K1.2": "not_shown" }) })).toMatchObject({ ok: true });
   });
 
-  it("is only one of several reviewers", async () => {
-    const { env, review } = await reviewed("spec-critic", { cards: [card("K1", 1), card("K2", 1)] });
-    expect(env.keys().filter((key) => key.startsWith("review_fanout"))).toEqual(["review_fanout:r0:spec-critic", "review_fanout:r0:code-critic"]);
-    expect(review({}).message).toContain("no answer for K1.1, K2.1");
-    expect(env.submit("review_fanout:r0:code-critic", { findings: [] })).toMatchObject({ ok: true });
-    expect(env.prompt("review_fanout:r0:code-critic")).not.toContain("in the field points");
+  it("is only one of several reviewers in a run that an earlier version started", async () => {
+    const { env } = await reviewed("code-critic", { cards: [card("K1", 1), card("K2", 1)] });
+    const mine = env.threads().find(({ stage }) => stage === "review_fanout")!;
+    const spec = { ...mine, modelRole: "spec-critic", stageKey: "review_fanout:r0:spec-critic", threadId: "thr-spec" };
+    const several = [...env.threads(), spec];
+    const asks = (criticKind: string) =>
+      buildStagePrompt("review_fanout", env.pipeline(), { criticKind, upstreamStageThreads: several }).includes("in the field points");
+    expect([asks("spec-critic"), asks("code-critic")]).toEqual([true, false]);
+    const problems = (record: HandoffStageThreadRecord) => stageResultProblems(
+      "review_fanout", stageResultInputSchema.parse({ status: "pass", summary: "Read.", findings: [] }), env.pipeline(), 0, new Set(),
+      { record, stageThreads: several },
+    ).join();
+    expect(problems(spec)).toContain("no answer for K1.1, K2.1");
+    expect(problems(mine)).toBe("");
   });
 
   it("owes none in a closing round, or once a task has left with its points", async () => {
@@ -120,14 +127,12 @@ describe("a point nobody could show", () => {
 });
 
 describe("the points in the message of the delivery", () => {
-  it("are those of the reviewer who answers for the goal, whatever another one filled in", async () => {
+  it("are those of the one reviewer of the run", async () => {
     const env = await run({ routeKind: "feature", cards: [card("K1", 1), card("K2", 1)] });
     for (const id of ["K1", "K2"]) await env.handIn("wave_exec:w0:" + id);
-    const heading = (kind: string) => env.prompt("review_fanout:r0:" + kind).includes("Points that must be true (each one needs an answer):");
-    expect([heading("spec-critic"), heading("code-critic")]).toEqual([true, false]);
-    expect(env.prompt("review_fanout:r0:code-critic")).toContain("Points that must be true:\n- K1.1");
-    await env.handIn("review_fanout:r0:spec-critic", { findings: [], points: [...say({ "K1.1": "not_shown" }, "needs a real payment"), ...say({ "K2.1": "met" })] });
-    await env.handIn("review_fanout:r0:code-critic", { findings: [], points: say({ "K2.1": "not_shown" }, "not my part") });
+    expect(env.keys().filter((key) => key.startsWith("review_fanout"))).toEqual(["review_fanout:r0:code-critic"]);
+    expect(env.prompt("review_fanout:r0:code-critic")).toContain("Points that must be true (each one needs an answer):\n- K1.1");
+    await env.handIn("review_fanout:r0:code-critic", { findings: [], points: [...say({ "K1.1": "not_shown" }, "needs a real payment"), ...say({ "K2.1": "met" })] });
     expect(env.notices.at(-1)!.body).toContain("K1.1 not shown: needs a real payment");
     expect(env.notices.at(-1)!.body).not.toContain("K2.1");
   });
@@ -219,7 +224,7 @@ describe("a small request without cards", () => {
   });
 
   it("gives them to the architect when it needs a plan", async () => {
-    const env = await run({ routeKind: "feature", parallelResearchEnabled: false, doneWhen });
+    const env = await run({ routeKind: "feature", goal: GOAL_THAT_NEEDS_A_PLAN, parallelResearchEnabled: false, doneWhen });
     expect(env.pipeline().waveTasks).toEqual([]);
     expect(env.prompt("spec_architect")).toContain("Done when:\n1. The sum is right [check: npx vitest run tests/sum.test.ts]\n2. The page shows it");
   });

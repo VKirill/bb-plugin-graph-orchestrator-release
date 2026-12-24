@@ -162,7 +162,7 @@ describe("v1.9.0 loop breakers: wave origin survives recovery and budget exhaust
     expect(spawnedThreads(actions).map((thread) => thread.nodeId)).toEqual(["child"]);
   });
 
-  it("hands a wave node whose regular fixer budget is spent to a closing round with its origin, then resumes waves", () => {
+  it("hands a wave node whose regular fixer budget is spent to the owner, and continue repairs it before the waves go on", () => {
     const pipeline = makePipeline({ stage: "fixer", fixRound: 2, maxFixRounds: 2 });
     const fixer2 = makeStageThread({
       stage: "fixer", stageKey: "fixer:r2", threadId: "thr-fixer-r2", nodeId: "pilot", waveIndex: 0,
@@ -173,21 +173,23 @@ describe("v1.9.0 loop breakers: wave origin survives recovery and budget exhaust
     };
 
     const actions = planNextHandoffTransition(pipeline, [pilotWorker(), fixer1, fixer2], RESUME);
-    expect(spawnedThreads(actions).some((thread) => thread.stageKey.startsWith("merge_judge"))).toBe(false);
-    const mark = markActions(actions)[0];
-    expect(mark).toMatchObject({ stage: "fixer", closingRound: 1 });
-    expect(mark?.closingHistory?.[0]).toMatchObject({ round: 1, originStage: "wave_exec", originNodeId: "pilot" });
+    expect(spawnedThreads(actions)).toHaveLength(0);
+    expect(markActions(actions)[0]).toMatchObject({ stage: "wave_exec", status: "awaiting_human", humanStopReason: "no_progress" });
 
-    const closingPipeline = makePipeline({
-      stage: "fixer",
-      fixRound: 2,
-      closingRound: 1,
-      closingHistory: mark?.closingHistory ?? [],
+    const stopped = makePipeline({ stage: "wave_exec", status: "awaiting_human", fixRound: 2, humanStopReason: "no_progress" });
+    const continued = planNextHandoffTransition(stopped, [pilotWorker(), fixer1, fixer2], {
+      type: "manual.repair", openItems: fixer2.blockers, origin: { stage: "wave_exec", nodeId: "pilot" },
     });
-    const closingFixer = makeStageThread({
-      stage: "fixer", stageKey: "fixer:c1", threadId: "thr-fixer-c1", verdict: "pass", blockers: [], createdAt: 1400,
+    expect(markActions(continued)[0]).toMatchObject({ stage: "fixer", status: "running", fixRound: 3, closingRound: 0 });
+    expect(spawnedThreads(continued)).toEqual([{ stageKey: "fixer:r3", nodeId: "pilot" }]);
+
+    const repaired = makeStageThread({
+      stage: "fixer", stageKey: "fixer:r3", threadId: "thr-fixer-r3", nodeId: "pilot", waveIndex: 0,
+      verdict: "pass", blockers: [], createdAt: 1400,
     });
-    const resumed = planNextHandoffTransition(closingPipeline, [pilotWorker(), fixer1, fixer2, closingFixer], RESUME);
+    const resumed = planNextHandoffTransition(
+      makePipeline({ stage: "fixer", fixRound: 3 }), [pilotWorker(), fixer1, fixer2, repaired], RESUME,
+    );
     expect(resumed.some((action) => action.type === "run_host_stage0")).toBe(false);
     expect(spawnedThreads(resumed).map((thread) => thread.nodeId)).toEqual(["child"]);
   });
@@ -220,21 +222,18 @@ describe("v1.9.0 loop breakers: closing fixer evidence for wave nodes", () => {
     expect(markActions(actions)[0]?.ownerNeed).toContain("CAPTCHA");
   });
 
-  it("uses the closing fixer's new item as the next round's open item, not the worker's stale blocker", () => {
+  it("tells the owner the closing fixer's new item, not the worker's stale blocker, and starts no further round", () => {
     const fresh = "src/invented-pilot.ts:58 new regression in the invented trailing-record branch";
     const fixer = makeStageThread({
       stage: "fixer", stageKey: "fixer:c1", threadId: "thr-fixer-c1-new", verdict: "fail", blockers: [fresh],
     });
-    const actions = planNextHandoffTransition(closingPipeline(), [pilotWorker({ verdict: "blocked" }), fixer], RESUME);
-    const mark = markActions(actions)[0];
-    expect(mark).toMatchObject({ stage: "fixer", closingRound: 2 });
-    expect(mark?.closingHistory?.find((entry) => entry.round === 2)).toEqual({
-      round: 2,
-      openItems: ["C2 " + fresh],
-      originStage: "wave_exec",
-      originNodeId: "pilot",
-    });
-    expect(spawnedThreads(actions).map((thread) => thread.stageKey)).toEqual(["fixer:c2"]);
+    const worker = pilotWorker({ verdict: "blocked" });
+    const actions = planNextHandoffTransition(closingPipeline(), [worker, fixer], RESUME);
+    expect(spawnedThreads(actions)).toHaveLength(0);
+    expect(markActions(actions)[0]).toMatchObject({ stage: "wave_exec", status: "awaiting_human", humanStopReason: "no_progress" });
+    const body = String(actions.find((action) => action.type === "notify_parent")?.body);
+    expect(body).toContain(fresh);
+    expect(body).not.toContain(worker.blockers[0]);
   });
 });
 
@@ -246,7 +245,7 @@ describe("v1.9.0 loop breakers: the closing cap counts every round in the ledger
     originNodeId: nodeId,
   }));
 
-  it("does not spawn fixer:c5 for a fifth blocked node after closingRound was reset", () => {
+  it("gives a fifth blocked node an ordinary repair, never fixer:c5, after closingRound was reset", () => {
     const pipeline = makePipeline({ closingRound: 0, closingHistory: ledger });
     expect(closingRoundsUsed(pipeline)).toBe(4);
     const actions = planNextHandoffTransition(
@@ -254,11 +253,11 @@ describe("v1.9.0 loop breakers: the closing cap counts every round in the ledger
       [pilotWorker({ verdict: "blocked", blockers: ["invented pilot still blocked on a fifth item"] })],
       RESUME,
     );
-    expect(spawnedThreads(actions)).toHaveLength(0);
-    expect(markActions(actions)[0]).toMatchObject({ status: "awaiting_human", humanStopReason: "no_progress" });
+    expect(spawnedThreads(actions)).toEqual([{ stageKey: "fixer:r1", nodeId: "pilot" }]);
+    expect(markActions(actions).some((action) => (action.closingRound ?? 0) > 0)).toBe(false);
   });
 
-  it("applies the same ledger cap to merge-judge closing rounds and delivery recovery", () => {
+  it("starts no round for a stored merge judge and applies the ledger cap to delivery recovery", () => {
     const pipeline = makePipeline({ stage: "merge_judge", closingRound: 0, closingHistory: ledger });
     const stage0 = makeStageThread({
       stage: "stage0_verify", stageKey: "stage0_verify:r0", threadId: "thr-stage0", role: "host", verdict: "pass",
@@ -389,7 +388,8 @@ describe("v1.9.0 loop breakers: merge-judge prompt stays bounded", () => {
     }
     expect(evidence).toContain("STAGE0 check=test cmd=npm test exit=0");
     expect(evidence).toMatch(/Evidence omissions: .*blocker\(s\) beyond the first 8/);
-    expect(prompt).toContain("HANDOFF_LANE: green|yellow|red");
+    // With the result tool attached the judge is told the lane as a field of the form.
+    expect(prompt).toContain("lane green, yellow or red");
     expect(prompt.trimEnd().endsWith("</stage_mission>")).toBe(true);
   });
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { handoffPipelineRecordSchema, type HandoffStage } from "@/src/contracts/handoff-schemas";
 import { ROLE_POLICY_PROFILES, type OrchestratorRole } from "@/src/modules/core-bridge";
-import { buildHierarchicalStagePrompt } from "@/src/modules/execution-pool";
+import { buildHierarchicalStagePrompt, NO_DESKTOP_RULE, withDesktopRule } from "@/src/modules/execution-pool";
 
 const pipeline = handoffPipelineRecordSchema.parse({
   pipelineId: "hp-1101", runId: "run-1101", projectId: "proj-invented", environmentId: "env-copy",
@@ -44,10 +44,20 @@ describe("a stage that only reads", () => {
 
 describe("every stage", () => {
   it.each([...READING_STAGES, ["wave_exec", "code-worker"], ["fixer", "code-worker"]] as [HandoffStage, OrchestratorRole, string?][])(
-    "%s as %s (%s) stays away from the owner's desktop",
+    "%s as %s (%s) stays away from the owner's desktop where the provider can reach it",
     (stage, role, criticKind) => {
-      const prompt = buildHierarchicalStagePrompt(stage, pipeline, { role, ...(criticKind === undefined ? {} : { criticKind }) });
-      expect(prompt).toContain("Never operate desktop apps, windows or the screen");
+      const build = (providerId: string) =>
+        buildHierarchicalStagePrompt(stage, pipeline, { role, providerId, ...(criticKind === undefined ? {} : { criticKind }) });
+      expect(build("codex")).toContain("Never operate desktop apps, windows or the screen");
+      expect(build("claude-code")).not.toContain("Never operate desktop apps, windows or the screen");
     },
   );
+
+  it("gets the rule added once the provider it starts on is known", () => {
+    const written = buildHierarchicalStagePrompt("wave_exec", pipeline, { role: "code-worker" });
+    const forCodex = withDesktopRule(written, "codex");
+    expect(forCodex.split(NO_DESKTOP_RULE)).toHaveLength(2);
+    expect(withDesktopRule(forCodex, "codex")).toBe(forCodex);
+    expect(withDesktopRule(written, "claude-code")).toBe(written);
+  });
 });

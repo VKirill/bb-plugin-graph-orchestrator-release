@@ -1,4 +1,5 @@
 import type { InspectCarefulPathsHostInput, InspectCarefulPathsHostOutput } from "@/src/contracts/careful-places-schemas";
+import { OWN_CHECKS_FILE } from "@/src/contracts/project-checks-schemas";
 import { ARCHITECTURE_RULES_FILE, type ArchitectureDecision, type CheckArchitectureHostInput, type CheckArchitectureHostOutput } from "@/src/contracts/architecture-schemas";
 import { randomUUID } from "node:crypto";
 import type { z } from "zod";
@@ -116,6 +117,11 @@ async function untilPagesAreWritten<T>(attempt: () => Promise<T>): Promise<T> {
       }
     }
   }
+}
+
+/** A folder with no code yet has nothing a check could look at. */
+function holdsCode(inspection: InspectRepoGroundingHostOutput): boolean {
+  return inspection.hasSourceFiles && (inspection.detectedStacks.length > 0 || resolveProjectMode(inspection) === "brownfield");
 }
 
 /** Names for each page the text it was made from, so that the host does not replace a newer one. */
@@ -509,6 +515,10 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     if (!target.found) throw new Error("Cannot change the steps of the setup. " + target.problem);
     const section = sectionOf(named.projectId, target);
     if (section.folder === null) throw new Error("Cannot change the steps of the setup: the machine does not say which section this folder belongs to.");
+    if (step === "checks" && isAside && holdsCode(target.inspection)) {
+      throw new Error("Cannot put the checks aside: this project holds code, and a run can only be relied on when a program checks every change. " +
+        "Name a command in " + OWN_CHECKS_FILE + " or add a script for it to the project.");
+    }
     const others = (await setupAsideOf(section)).filter((id) => id !== step);
     const setupAside = isAside ? [...others, step] : others;
     await coreBridgeService.kvSet(asideKey(section), setupAside);
@@ -691,7 +701,10 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     const noGosNotInRequest = othersOnPage.filter((noGo) => !offTheCard.has(comparableWords(noGo)));
     const isPageAsAsked = notOnPage.length === 0 && noGosNotInRequest.length === 0;
     const forOwner: ForOwner | undefined = isPageAsAsked && parsed.forOwner !== undefined ? { ...parsed.forOwner, noGos: noGos ?? [] } : undefined;
-    const slip = secretIn([parsed.primaryGoal, ...(parsed.noGos ?? []).flatMap(({ text, forAgents }) => [text, forAgents]), ...Object.values(parsed.forOwner ?? {})]);
+    const slip = secretIn([
+      parsed.primaryGoal, ...(parsed.noGos ?? []).flatMap(({ text, forAgents }) => [text, forAgents]), ...Object.values(parsed.forOwner ?? {}),
+      ...(parsed.checks?.checks ?? []).map(({ command }) => command.join(" ")),
+    ]);
     if (slip !== null) throw new Error("Nothing was written: this text holds a password or a key. Name it instead of writing it: " + slip);
     const places = inspection.aiFactoryConfig?.paths ?? USUAL_PLACES;
     const notesForCard = {
@@ -720,7 +733,22 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
       ...artifacts.files.filter((file) => !kept.has(file.relPath)), ...rulesFile,
       ...(parsed.architecture === undefined ? [] : [{ relPath: ARCHITECTURE_RULES_FILE, content: JSON.stringify(parsed.architecture.rules, null, 2) + "\n" }]),
       ...(forOwner === undefined ? [] : [{ relPath: FOR_OWNER_FILE, content: JSON.stringify(forOwner, null, 2) + "\n" }]),
+      ...(parsed.checks === undefined ? [] : [{ relPath: OWN_CHECKS_FILE, content: JSON.stringify(parsed.checks, null, 2) + "\n" }]),
     ];
+    // Declared checks count as they are written. Without any, the project has to have its own before it counts as set up.
+    if (!parsed.preview && (parsed.checks?.checks.length ?? 0) === 0 && holdsCode(inspection)) {
+      const readiness = await readinessAt(target.workspaceRoot, hostId, signal);
+      // Nobody could look: that says nothing about the project.
+      if (readiness !== null && readiness.checks.length === 0) {
+        logger.warn("onboard", "[PmRoomService.onboard] Not connected: the project has no check that can run", {
+          projectId: parsed.projectId, notCheckedCount: readiness.notChecked.length,
+        });
+        throw new Error("Nothing was written: this project holds code and no automatic check of it can run" +
+          (readiness.notChecked.length === 0 ? "" : " (" + readiness.notChecked.join("; ") + ")") +
+          ". Call again with `checks` naming commands that run on this machine, they are written to " + OWN_CHECKS_FILE +
+          ", or add a test, lint or type check script to the project first.");
+      }
+    }
     // A look at what would happen needs the same answer without the writing.
     const writeResult = parsed.preview
       ? { ok: true, reasonCode: null, canonicalWorkspaceRoot: null, writtenFiles: [
@@ -734,6 +762,11 @@ export function createPmRoomService(options: PmRoomServiceOptions): PmRoomServic
     }
     const canonicalWorkspaceRoot = writeResult.canonicalWorkspaceRoot ?? inspection.canonicalWorkspaceRoot;
     if (!parsed.preview) {
+      if (parsed.checks !== undefined) {
+        logger.info("onboard", "[PmRoomService.onboard] Checks written to " + OWN_CHECKS_FILE, {
+          projectId: parsed.projectId, checks: parsed.checks.checks.map(({ name, folder }) => ({ name, folder })),
+        });
+      }
       await careful.keep();
       if (forOwner !== undefined && section.folder !== null) projectCardService.agreeAtSetup({ keptAt: [section], notes: notesForCard }, noGos ?? []);
       try {

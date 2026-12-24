@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { handoffPipelineRecordSchema, type HandoffPipelineRecord } from "@/src/contracts/handoff-schemas";
 import type { ProjectSettings } from "@/src/contracts/pm-schemas";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
-import { buildRoutePlan, effectiveReviewCriticKinds, riskTagsOfPaths } from "@/src/modules/execution-pool";
+import { buildHierarchicalStagePrompt, buildRoutePlan, effectiveReviewCriticKinds, riskTagsOfPaths } from "@/src/modules/execution-pool";
 import { createExecutionHostClientRepo } from "@/src/modules/execution-pool/server";
 import { inspectCarefulPathsOnHost } from "@/src/modules/execution-pool/server/host";
 import { ownCarefulPaths, setupProgressOf } from "@/src/modules/pm-room";
@@ -19,6 +20,12 @@ import { copyReady } from "./support/ready-copy";
 import { cardInMemory } from "./support/project-card";
 
 const COMMON = DEFAULT_ORCHESTRATOR_SETTINGS.slopFreeZones;
+
+/** One reviewer reads every code run; on a costly place its instructions also tell it to look for attacks. */
+function readsForSecurity(pipeline: HandoffPipelineRecord): boolean {
+  return effectiveReviewCriticKinds(pipeline).join() === "code-critic" &&
+    buildHierarchicalStagePrompt("review_fanout", pipeline, { criticKind: "code-critic" }).includes("auth bypass, path traversal");
+}
 
 describe("the places a project has beyond the others", () => {
   it.each<[string, Partial<ProjectSettings>, string[]]>([
@@ -72,11 +79,18 @@ describe("a setup that names where a mistake costs most", () => {
     expect(zones).toEqual([...COMMON, "src/money/**"]);
     expect((await settingsService.getSettings(sectionAt("/work/other"))).slopFreeZones).toEqual(COMMON);
     expect((await passport()).carefulPaths).toEqual(["src/money/**"]);
-    const reviewers = (file: string) => buildRoutePlan({
-      routeKind: "fix", workType: "backend", size: "tiny", knownPaths: [file], riskTags: riskTagsOfPaths([file], zones), riskZones: zones, researchRays: [],
-    })!.reviewers;
-    expect(reviewers("src/money/prices.ts")).toContain("security-critic");
-    expect(reviewers("src/moneybox.ts")).not.toContain("security-critic");
+    const isChecked = (file: string) => readsForSecurity(handoffPipelineRecordSchema.parse({
+      pipelineId: "hp-places", runId: "run-places", projectId: "P", environmentId: null, workspaceRoot: null, hostId: null, parentThreadId: null,
+      routeKind: "fix", workType: "backend", title: "Prices", goal: "Change the prices.", qualityLoopMode: "blockers-only", maxFixRounds: 2,
+      autoEscalateFailures: 2, maxParallelWorkers: 1, pilotFirstRequired: false, allowGreenAutoAdvance: true, stage: "review_fanout",
+      status: "running", fixRound: 0, currentWaveIndex: 0, error: null, createdAt: 1, updatedAt: 1, completedAt: null,
+      waveTasks: [{ nodeId: "a", title: "A", prompt: "Do it.", waveIndex: 0, ownsPaths: [file], dependsOn: [] }],
+      routePlan: buildRoutePlan({
+        routeKind: "fix", workType: "backend", size: "tiny", knownPaths: [file], riskTags: riskTagsOfPaths([file], zones), riskZones: zones, researchRays: [],
+      }),
+    }));
+    expect(isChecked("src/money/prices.ts")).toBe(true);
+    expect(isChecked("src/moneybox.ts")).toBe(false);
   });
 
   it.each([true, false])("refuses a path that covers nothing and writes nothing (preview: %s)", async (preview) => {
@@ -129,14 +143,14 @@ describe("who reads a change of a costly place", () => {
     const env = driverWithAgents({ getSettings: () => ({ slopFreeZones: zones }) });
     try {
       expect(await env.start({ routeKind, workType, goal: "Change the prices.", waveTasks: [{ nodeId: "a", title: "A", prompt: "Do it.", waveIndex: 0, ownsPaths: [file], dependsOn: [], isPilot: true }] })).toMatchObject({ ok: true });
-      return effectiveReviewCriticKinds(env.pipeline());
+      return { kinds: effectiveReviewCriticKinds(env.pipeline()), security: readsForSecurity(env.pipeline()) };
     } finally {
       env.close();
     }
   };
-  it.each(["feature", "fix", "docs"] as const)("the security reviewer reads program files and pages, also when the work was asked for as a text: %s", async (routeKind) => {
+  it.each(["feature", "fix", "docs"] as const)("program files and pages are read for attacks too, also when the work was asked for as a text: %s", async (routeKind) => {
     for (const workType of ["content-post", "marketing-ads", "research-docs"] as const) for (const file of ["site/prices.html", "site/prices.ts"]) {
-      expect([workType, file, (await readersOf(routeKind, workType, file)).includes("security-critic")]).toEqual([workType, file, true]);
+      expect([workType, file, (await readersOf(routeKind, workType, file)).security]).toEqual([workType, file, true]);
     }
   });
   describe("that only the goal of a marketing text names", () => {
@@ -146,7 +160,7 @@ describe("who reads a change of a costly place", () => {
       const answer = await env.start({ routeKind: "docs", workType: "marketing-ads", goal, ...more });
       const run = env.repo.getPipelineByRunId("run-invented");
       env.close();
-      return { answer, route: run === null ? null : [run.routeKind, run.workType, effectiveReviewCriticKinds(run).includes("security-critic")] };
+      return { answer, route: run === null ? null : [run.routeKind, run.workType, readsForSecurity(run)] };
     };
     const card = (places: object) => ({ cards: [{ id: "K1", result: "New text", doneWhen: [{ text: "It is there" }], ...places }] });
 
@@ -171,8 +185,8 @@ describe("who reads a change of a costly place", () => {
   });
 
   it("a writer keeps a page nobody has marked, and a text has readers for texts", async () => {
-    expect(await readersOf("docs", "content-post", "site/about.html", ["site/prices.html"])).toEqual(["spec-critic"]);
-    expect(await readersOf("docs", "content-post", "terms/refunds.md")).toEqual(["spec-critic"]);
+    expect((await readersOf("docs", "content-post", "site/about.html", ["site/prices.html"])).kinds).toEqual(["spec-critic"]);
+    expect((await readersOf("docs", "content-post", "terms/refunds.md")).kinds).toEqual(["spec-critic"]);
   });
 });
 

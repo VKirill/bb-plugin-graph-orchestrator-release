@@ -1,5 +1,8 @@
 # ADR-012: Task Cards, a Route Chosen by Files & Findings That Keep Their Number
 
+> [!NOTE]
+> **Superseded in part by [ADR-037](ADR-037-deep-overhaul-model-inversion-and-lean-loop.md).** A card holds up to 20 files, a cohesive request goes straight to one coder, the plan is reviewed only when a wrong one costs much, and one reviewer reads every run: neither risk nor size adds another. No judge reads for a silent reviewer. This replaces the size table of §1, the 5-file limit of §2 and the judge of §5.
+
 - **Status:** Accepted
 - **Date:** 2026-12-22
 - **Release:** v1.11.0

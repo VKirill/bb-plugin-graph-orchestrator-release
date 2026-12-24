@@ -913,15 +913,28 @@ async function newSettingsOf(repoRoot: string, baseCommit: string, tree: string,
   return names.filter((name) => !there.has(name));
 }
 
+/** The earlier files a patch can start from, or null: then the patch shows the whole run. */
+async function comparableTree(repoRoot: string, wanted: string | undefined, tree: string, options: RunWorkspaceHostOptions): Promise<string | null> {
+  if (wanted === undefined || wanted === tree) return null;
+  // Only a full id: anything else could be read by git as an option or a range.
+  if (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(wanted)) {
+    const found = await runGit(repoRoot, ["cat-file", "-e", wanted + "^{tree}"], { signal: options.signal });
+    if (found.code === 0) return wanted;
+  }
+  options.logger?.warn("writeReviewChange", "The files reviewed before cannot be compared; the patch shows the whole run", { previousTree: wanted });
+  return null;
+}
+
 /**
  * Writes everything the run changed since `baseCommit` into one patch file in the working copy:
  * committed, uncommitted and new files. Reviewers read it instead of rebuilding the change with git.
+ * With `previousTree` the patch shows only what changed since those files.
  */
 export async function writeReviewChangeOnHost(
   input: WriteReviewChangeHostInput,
   options: RunWorkspaceHostOptions = {},
 ): Promise<WriteReviewChangeHostOutput> {
-  const { workspacePath, round, ...parsed } = writeReviewChangeHostInputSchema.parse(input);
+  const { workspacePath, round, previousTree, ...parsed } = writeReviewChangeHostInputSchema.parse(input);
   const call = { signal: options.signal };
   try {
     const repoRoot = await topFolderOf(workspacePath, call);
@@ -936,26 +949,42 @@ export async function writeReviewChangeOnHost(
     const files = parseNumstat(numstat);
     const listed = new Set(files.slice(0, REVIEW_FILES_LIMIT).map((file) => file.path));
     const otherPaths = splitNul(names).filter((name) => !listed.has(name));
-    for (const file of files) {
+    const from = await comparableTree(repoRoot, previousTree, tree, options);
+    // What the patch is made of. The counts and names of the answer always cover the whole run.
+    const shown = from === null ? files : parseNumstat(await git(repoRoot, [...diff, "--numstat", "-z", from, tree], call));
+    for (const file of shown) {
       const lines = (file.added ?? 0) + (file.deleted ?? 0);
       file.omitted = file.added === null || GENERATED_FILE_RE.test(file.path) || lines > MAX_PATCH_LINES_PER_FILE;
     }
     const patchOf = async (): Promise<string> => {
-      if (files.every((file) => file.omitted)) return "";
-      const leaveOut = files.filter((file) => file.omitted).map((file) => ":(top,exclude,literal)" + file.path);
-      return git(repoRoot, [...diff, baseCommit, tree, "--", ":(top)", ...leaveOut], call);
+      if (shown.every((file) => file.omitted)) return "";
+      const leaveOut = shown.filter((file) => file.omitted).map((file) => ":(top,exclude,literal)" + file.path);
+      return git(repoRoot, [...diff, from ?? baseCommit, tree, "--", ":(top)", ...leaveOut], call);
     };
     let patch = await patchOf();
     // The largest files go first, so a reviewer keeps as many whole files as fit.
-    for (const file of [...files].sort((a, b) => (b.added ?? 0) + (b.deleted ?? 0) - (a.added ?? 0) - (a.deleted ?? 0))) {
+    for (const file of [...shown].sort((a, b) => (b.added ?? 0) + (b.deleted ?? 0) - (a.added ?? 0) - (a.deleted ?? 0))) {
       if (Buffer.byteLength(patch) <= MAX_PATCH_BYTES) break;
       if (file.omitted) continue;
       file.omitted = true;
       patch = await patchOf();
     }
-    const omitted = files.filter((file) => file.omitted);
+    const omitted = shown.filter((file) => file.omitted);
+    const inPatch = new Set(shown.map((file) => file.path));
+    if (from !== null) {
+      const notShown = new Set(omitted.map((file) => file.path));
+      for (const file of files) file.omitted = notShown.has(file.path);
+      options.logger?.info("writeReviewChange", "Incremental patch since the files reviewed before", {
+        round, previousTree: from, tree, changedSince: shown.length, changedByRun: files.length,
+      });
+    }
     const header = [
       "Everything the run changed since " + baseCommit.slice(0, 12) + ": " + String(files.length) + " files.",
+      ...(from === null ? [] : [
+        "This patch shows only the " + String(shown.length) + " files changed since the last review (tree " + from.slice(0, 12) +
+          "). Open the other files of the run in the workspace if they matter:",
+        ...files.filter((file) => !inPatch.has(file.path)).slice(0, REVIEW_FILES_LIMIT).map((file) => "  " + file.path),
+      ]),
       ...(omitted.length === 0 ? [] : [
         "Lines not shown (generated, binary or too large), open these files in the workspace if they matter:",
         ...omitted.map((file) => "  " + file.path +
@@ -986,6 +1015,7 @@ export async function writeReviewChangeOnHost(
         otherPaths: otherPaths.slice(0, OTHER_PATHS_LIMIT),
         otherPathCount: otherPaths.length,
         ...(newSettings.length === 0 ? {} : { newSettings }),
+        ...(from === null ? {} : { incrementalFromTree: from }),
       },
     };
   } catch (error) {

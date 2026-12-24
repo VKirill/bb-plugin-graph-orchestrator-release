@@ -6,6 +6,7 @@ import type {
   HandoffStageThreadRecord,
 } from "@/src/contracts/handoff-schemas";
 import { baseStageKeyOf, isSameStageWork, retryNumberOf } from "@/src/contracts/stage-keys";
+import { createLogger } from "@/src/shared/logger";
 import { actionsForOrdinaryThreadEnd } from "../handoff-state-machine";
 import { agentsLeft, humanStopActions, makeSpawnAction, mayStartAnotherAgent, recordFailureReason } from "./actions";
 import { activeClosingRound, closingRoundOpenItems } from "./closing-rounds";
@@ -22,6 +23,8 @@ import {
 import { uniqueStrings } from "./verdict-text";
 import { effectiveWaveTasks } from "./wave-graph";
 import { latestWaveRecordsByNode } from "./wave-stage";
+
+const log = createLogger("HandoffStateMachine");
 
 const TRANSIENT_EXECUTION_ERROR_RE =
   /\b(?:429|502|503|504)\b|rate[- ]?limit|too many requests|overloaded|timed?\s*out|econnreset|etimedout|socket hang up|service unavailable|capacity/i;
@@ -283,6 +286,7 @@ export function progressInfrastructureWaitCheck(
   pipeline: HandoffPipelineRecord,
   stageThreads: readonly HandoffStageThreadRecord[],
   event: Extract<HandoffPlannerEvent, { type: "infrastructure.wait_check" }>,
+  runtimeContext: HandoffTransitionRuntimeContext = {},
 ): HandoffPlannerAction[] {
   const waits = infrastructureWaitsByKey(pipeline);
   const entries = Object.entries(waits).sort((left, right) =>
@@ -303,6 +307,9 @@ export function progressInfrastructureWaitCheck(
 
   const remainingWaits = { ...waits };
   const restartActions: HandoffPlannerAction[] = [];
+  const counts = infrastructureCountsByKey(pipeline);
+  const givenUp: HandoffStageThreadRecord[] = [];
+  let counted = false;
   for (const [logicalStageKey, wait] of entries) {
     // Up to v1.17.0 the wait of a card called "retry1" was stored without its name.
     const record = findStageThread(stageThreads, logicalStageKey) ??
@@ -310,6 +317,21 @@ export function progressInfrastructureWaitCheck(
         stageKey.startsWith(logicalStageKey + ":") && /^retry\d+$/.test(stageKey.slice(logicalStageKey.length + 1))).at(-1) ?? null;
     if (record === null || record.stage !== wait.stage || record.status === "running") {
       continue;
+    }
+    // A host that drops, comes back and drops again must not get a new agent every time. Checks by program cost no
+    // agent, and their wait keeps its first start, so the 24 hours bound them.
+    if (record.role !== "host") {
+      const nextCount = (counts[logicalStageKey] ?? 0) + 1;
+      counts[logicalStageKey] = nextCount;
+      counted = true;
+      log.debug("infrastructure", "Host is back after an interrupted agent", {
+        runId: pipeline.runId, stageKey: logicalStageKey, interruptions: nextCount, most: MAX_INFRASTRUCTURE_INTERRUPTIONS_PER_STAGE_KEY,
+      });
+      if (nextCount > MAX_INFRASTRUCTURE_INTERRUPTIONS_PER_STAGE_KEY) {
+        delete remainingWaits[logicalStageKey];
+        givenUp.push(record);
+        continue;
+      }
     }
     const replacement = spawnInfrastructureReplacementActions(
       pipeline,
@@ -324,17 +346,30 @@ export function progressInfrastructureWaitCheck(
     delete remainingWaits[logicalStageKey];
     restartActions.push(...replacement);
   }
-  if (restartActions.length === 0) {
+  if (restartActions.length === 0 && givenUp.length === 0) {
     return [];
   }
-  return [
-    {
-      type: "mark_status",
-      infrastructureWaits: remainingWaits,
-      error: null,
-    },
-    ...restartActions,
-  ];
+  const stored: HandoffPlannerAction = {
+    type: "mark_status",
+    infrastructureWaits: remainingWaits,
+    ...(counted ? { infrastructureInterruptionCounts: counts } : {}),
+    error: null,
+  };
+  const lost = givenUp[0];
+  // While another agent of this stage starts or waits, the group is not finished; it takes the run on.
+  if (lost === undefined || restartActions.length > 0 ||
+    Object.values(remainingWaits).some(wait => wait.stage === pipeline.stage)) {
+    return [stored, ...restartActions];
+  }
+  log.info("infrastructure", "Host was lost too often for this stage; no further replacement", {
+    runId: pipeline.runId, stageKey: baseStageKeyOf(lost.stageKey),
+  });
+  return [stored, ...actionsForOrdinaryThreadEnd(
+    { ...pipeline, infrastructureWaits: remainingWaits, infrastructureInterruptionCounts: counts },
+    stageThreads,
+    { type: "thread.failed", threadId: lost.threadId, error: lost.error },
+    runtimeContext,
+  )];
 }
 
 export function infrastructureInterruptionActions(
@@ -372,6 +407,9 @@ export function infrastructureInterruptionActions(
   const nextCount = (counts[logicalStageKey] ?? 0) + 1;
   counts[logicalStageKey] = nextCount;
   delete waits[logicalStageKey];
+  log.debug("infrastructure", "Agent interrupted while the host stays connected", {
+    runId: pipeline.runId, stageKey: logicalStageKey, interruptions: nextCount, most: MAX_INFRASTRUCTURE_INTERRUPTIONS_PER_STAGE_KEY,
+  });
   const replacement = nextCount <= MAX_INFRASTRUCTURE_INTERRUPTIONS_PER_STAGE_KEY
     ? spawnInfrastructureReplacementActions(pipeline, overlaidThreads, record, event.kind, event.error)
     : [];

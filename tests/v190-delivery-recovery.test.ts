@@ -319,7 +319,7 @@ describe("v1.9.0 delivery recovery classifier", () => {
 });
 
 describe("v1.9.0 delivery recovery driver integration", () => {
-  it("turns a merge conflict into a closing round instead of awaiting_human", async () => {
+  it("turns a merge conflict into an ordinary repair instead of awaiting_human", async () => {
     const conflict = "Merge conflict merging feat/invented into main; merge aborted safely.";
     const harness = createDeliveryHarness([
       deliveryReceipt({
@@ -332,12 +332,13 @@ describe("v1.9.0 delivery recovery driver integration", () => {
       const pipeline = await completeJudge(harness, "run_invented_merge_conflict");
       expect(pipeline.status).toBe("running");
       expect(pipeline.stage).toBe("fixer");
-      expect(pipeline.closingRound).toBe(1);
-      expect(pipeline.closingHistory?.[0]?.openItems[0]).toContain("Merge conflict merging");
+      expect(pipeline.fixRound).toBe(1);
+      expect(pipeline.closingRound).toBe(0);
+      expect(pipeline.closingHistory).toEqual([]);
       expect(harness.spawns).toHaveLength(1);
       expect(String(harness.spawns[0]?.prompt)).toContain("Merge conflict merging");
       expect(harness.settledCalls).toHaveLength(0);
-      expect(String(harness.notices.at(-1)?.title)).toContain("closing round started");
+      expect(String(harness.notices.at(-1)?.title)).toBe("Git delivery failed; repair started");
     } finally {
       harness.close();
     }

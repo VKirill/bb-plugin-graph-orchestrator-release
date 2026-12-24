@@ -117,7 +117,7 @@ describe("v1.2.0 deterministic server-side auto-triage & tighten-only escalation
     expect(decision.upgraded).toBe(false);
   });
 
-  it("keeps a two-file fix with a known cause short and adds a security reviewer for the billing file", () => {
+  it("keeps a two-file fix with a known cause short and flags security checks for the billing file", () => {
     const decision = evaluateHandoffAutoTriage({
       requestedRouteKind: "fix",
       requestedWorkType: "backend",
@@ -130,7 +130,7 @@ describe("v1.2.0 deterministic server-side auto-triage & tighten-only escalation
     expect(decision.upgraded).toBe(false);
     expect(decision.signals.touchedModuleCount).toBe(2);
     expect(decision.riskTier).toBe("high");
-    expect(decision.reasons.join(" ")).toContain("security reviewer");
+    expect(decision.reasons.join(" ")).toContain("security checks");
   });
 
   it("auto-escalates Russian unknown-root-cause bug report from fix to feature + 3-ray research", () => {

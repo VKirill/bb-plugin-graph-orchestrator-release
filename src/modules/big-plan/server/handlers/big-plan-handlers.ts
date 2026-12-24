@@ -28,7 +28,8 @@ export function registerBigPlanTools(bb: Pick<BbPluginApi, "agents">, service: B
     name: "graph_orchestrator_plan_start",
     description:
       "Carry out a big plan from beginning to end without the owner: a whole product, or anything one run cannot deliver. Use it once the owner has agreed to the list of parts. " +
-      "Its build parts run one after another, each on what the earlier ones have built; the parts around the code come to you in this chat, one at a time; the check of the whole product is added at the end. " +
+      "Build parts that need nothing from each other run side by side, up to three at once: a part that uses what another one builds names it in dependsOn, and parts that write the same files name them in ownsPaths. " +
+      "The parts around the code come to you in this chat, one at a time; the check of the whole product is added at the end. " +
       "Everything that is needed from the owner is a part of the kind owner, and only the parts that need it depend on it. " +
       "Copy previewDirective into your reply on a line of its own. ok:false means that nothing was started; message says what to correct.",
     parameters: bigPlanStartInputSchema,

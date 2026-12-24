@@ -2,11 +2,12 @@
 import type { HandoffPipelineRecord, HandoffStageThreadRecord, HandoffWaveTask } from "@/src/contracts/handoff-schemas";
 import { baseStageKeyOf, cardRepairKey, cardsOfRepair } from "@/src/contracts/stage-keys";
 import { WHOLE_CHANGE } from "@/src/contracts/stage-result-schemas";
-import { splitFindingLabel, stripFindingLabel } from "../autonomy-and-feedback";
+import { createLogger } from "@/src/shared/logger";
+import { splitFindingLabel } from "../autonomy-and-feedback";
 import { joinRelated } from "../join-related";
 import { handoffOwnsPathsOverlap, ownedPathRoot } from "../route-plan";
 import { agentsLeft, makeSpawnAction, recordFailureReason } from "./actions";
-import { collectReviewEvidence, numberedBlockersOfRound } from "./findings";
+import { collectReviewEvidence, findingKey, numberedBlockersOfRound } from "./findings";
 import { spawnBoundedRetries } from "./infrastructure";
 import { runStage0Actions } from "./judge-start";
 import { ownerOnlyStopActions } from "./owner-stops";
@@ -14,6 +15,8 @@ import { mayRepairCards, repairAttemptOf } from "./repair-counts";
 import { fixerModelRole } from "./repairs";
 import type { HandoffPlannerAction, HandoffPromptContext, HandoffReviewForm } from "./types";
 import { uniqueStrings } from "./verdict-text";
+
+const log = createLogger("HandoffStateMachine");
 
 type Reviews = ReadonlyMap<string, HandoffReviewForm> | undefined;
 
@@ -39,9 +42,9 @@ export function openCardGroups(
   const taskOf = new Map(pipeline.waveTasks.map(task => [task.nodeId, task]));
   const groups: CardGroup[] = [];
   for (const finding of numberedBlockersOfRound(pipeline, stageThreads, round, acceptedFindingIds)) {
-    const text = stripFindingLabel(splitFindingLabel(finding).text);
+    const key = findingKey(splitFindingLabel(finding).text);
     const nodeIds = uniqueStrings(records.flatMap(record => record.blockers
-      .filter(item => stripFindingLabel(item.trim()) === text)
+      .filter(item => findingKey(item) === key)
       .flatMap(item => [...(reviews?.get(record.threadId)?.tasksByFinding.get(item) ?? [WHOLE_CHANGE])])));
     if (nodeIds.length === 0 || nodeIds.some(id => {
       const task = taskOf.get(id);
@@ -102,6 +105,7 @@ export function repairByCardActions(
     .filter(({ nodeIds }) => mayRepairCards(pipeline, stageThreads, nodeIds, most));
   if (due.length === 0) return null;
   const round = pipeline.fixRound + 1;
+  log.info("repair", "Bounded repair by card starts", { runId: pipeline.runId, round, groups: due.length });
   return [
     { type: "mark_status", stage: "fixer", fixRound: round, error: null },
     startCardRepairs(pipeline, stageThreads, round, due.slice(0, Math.min(pipeline.maxParallelWorkers, agentsLeft(pipeline, stageThreads)))),

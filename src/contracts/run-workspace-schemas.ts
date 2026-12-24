@@ -140,6 +140,8 @@ export const reviewChangeSchema = z.strictObject({
   otherPathCount: z.number().int().nonnegative().optional(),
   /** Names of environment variables the change reads and the start does not know. Never a value. */
   newSettings: z.array(z.string().min(1).max(200)).max(40).optional(),
+  /** The patch holds only what changed since these files; the counts and names above still cover the whole run. */
+  incrementalFromTree: commitSchema.optional(),
 });
 export type ReviewChange = z.input<typeof reviewChangeSchema>;
 
@@ -161,6 +163,8 @@ export const writeReviewChangeHostInputSchema = z.strictObject({
   /** Full or abbreviated; the answer names the full one. */
   baseCommit: z.string().regex(/^[0-9a-f]{7,64}$/i),
   round: z.string().regex(/^[a-z0-9][a-z0-9-]{0,60}$/),
+  /** The files reviewed last: the patch then shows only what changed since. Ignored when git cannot compare with it. */
+  previousTree: z.string().min(1).optional(),
 });
 export type WriteReviewChangeHostInput = z.infer<typeof writeReviewChangeHostInputSchema>;
 

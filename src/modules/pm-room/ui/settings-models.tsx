@@ -5,7 +5,7 @@ import type { ExperimentalProviderModelPickerValue } from "@get-bb/plugin-sdk/ap
 import type { OrchestratorSettings, RoleModelBinding } from "@/src/contracts/pm-schemas";
 import type { rpcContract } from "@/src/contracts/rpc";
 import { codeCanBeReadByAnother } from "@/src/shared/model-maker";
-import { MODEL_ROLES, type ModelRole, ROLE_GROUPS, type RoleGroup } from "../models/model-choice";
+import { effortsWanted, MODEL_ROLES, type ModelRole, ROLE_GROUPS, type RoleGroup } from "../models/model-choice";
 import { resolveModelDisplay } from "./model-display";
 import { useOptionalProviders } from "./optional-bb";
 import { Fold, PanelGroup } from "./panel-parts";
@@ -37,7 +37,9 @@ function ModelRow({ name, says, roles, chosen, inUse, isOwn, disabled, onChange 
   onChange(binding: RoleModelBinding | null): void;
 }): React.JSX.Element {
   const { providers, status } = useOptionalProviders();
-  const working = roles.map((role) => (inUse ?? chosen)[role] ?? null);
+  // The stronger repair that nobody chose is another company's on purpose, so it does not make a group mixed.
+  const isLeftOut = roles.length > 1 && (chosen["fixer-strong"] ?? null) === null;
+  const working = roles.filter((role) => !isLeftOut || role !== "fixer-strong").map((role) => (inUse ?? chosen)[role] ?? null);
   const first = working[0] ?? null;
   const isOne = working.every((binding) => sameModel(binding, first));
   const isChosen = roles.some((role) => (chosen[role] ?? null) !== null);
@@ -63,7 +65,7 @@ function ModelRow({ name, says, roles, chosen, inUse, isOwn, disabled, onChange 
         {status !== "ready" || providerId === undefined ? <p className="go-sidebar-muted">BB пока не дал список моделей.</p> : (
           <ProviderModelPicker
             align="start" disabled={disabled} className="go-sidebar-model-picker" onChange={look}
-            value={{ providerId, model: start?.model ?? "", reasoningLevel: start?.reasoningLevel ?? "high", ...(start?.serviceTier === undefined ? {} : { serviceTier: start.serviceTier }) }}
+            value={{ providerId, model: start?.model ?? "", reasoningLevel: start?.reasoningLevel ?? effortsWanted(roles[0]!)[0]!, ...(start?.serviceTier === undefined ? {} : { serviceTier: start.serviceTier }) }}
           />
         )}
         <div className="go-sidebar-actions-row">

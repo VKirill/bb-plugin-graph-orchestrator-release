@@ -174,7 +174,7 @@ describe("v1.7.0 three-tier routing, coder diet, code-intelligence prompts, and 
     expect(uiFeaturePrompt).toContain("do NOT run git push");
 
     expect(architectPrompt).toContain("one task is one result that one coder finishes and one reviewer checks in one go");
-    expect(architectPrompt).toContain("at most 5 files in ownsPaths");
+    expect(architectPrompt).toContain("at most 20 files in ownsPaths");
 
     const fixVisualCritic = buildHierarchicalStagePrompt("review_fanout", smallUiFix, {
       criticKind: "visual-critic",
@@ -199,8 +199,9 @@ describe("v1.7.0 three-tier routing, coder diet, code-intelligence prompts, and 
     const criticPrompt = buildHierarchicalStagePrompt("review_fanout", pipeline, {
       criticKind: "code-critic",
     });
-    expect(criticPrompt).toContain("gitnexus (detect_changes, impact, context)");
-    expect(criticPrompt).toContain("repowise (get_change_risk, get_symbol)");
+    // Code maps show another copy of the project, so a reviewer reads the run's own one.
+    expect(criticPrompt).toContain("Read the run's own working copy");
+    expect(criticPrompt).toContain("Do not use code-map MCP tools such as gitnexus or repowise");
   });
 
   it("delivers earned 5+ streak low-risk quick-loop directly after Stage-0 without review or merge judge", async () => {

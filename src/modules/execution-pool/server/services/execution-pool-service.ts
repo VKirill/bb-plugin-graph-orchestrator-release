@@ -7,6 +7,8 @@ import {
 import type { SectionOrProject } from "@/src/contracts/section-schemas";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import type { RoleModel } from "@/src/shared/model-maker";
+import { withDesktopRule } from "../../models/stage-instructions";
+import { boundedPrompt } from "./handoff-driver/shared";
 
 export interface ExecutionPoolServiceDeps {
   coreBridgeService: Pick<CoreBridgeService, "spawnRoleThread" | "publishRealtime">;
@@ -47,7 +49,8 @@ export function createExecutionPoolService(deps: ExecutionPoolServiceDeps): Exec
       role: parsed.role,
       threadKey: parsed.threadKey,
       title: parsed.title,
-      prompt: parsed.prompt,
+      // Only here is the provider known: the text was written before a model was chosen.
+      prompt: parsed.stage === undefined ? parsed.prompt : boundedPrompt(withDesktopRule(parsed.prompt, providerId)),
       ...(providerId !== undefined ? { providerId } : {}),
       ...(model !== undefined ? { model } : {}),
       ...(reasoningLevel !== undefined ? { reasoningLevel } : {}),

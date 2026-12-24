@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { handoffWaveTaskSchema } from "@/src/contracts/handoff-schemas";
 import { buildStagePrompt, renderRunPassport } from "@/src/modules/execution-pool";
 import { createHandoffSqliteRepo } from "@/src/modules/execution-pool/server";
-import { driverWithAgents, RUN_ID } from "./fixtures/driver";
+import { driverWithAgents, RUN_ID, GOAL_THAT_NEEDS_A_PLAN } from "./fixtures/driver";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -35,11 +35,11 @@ describe("an answer in words", () => {
     expect(await env.press("continue", ANSWER)).toMatchObject({ ok: true, reasonCode: "continued" });
     expect(env.pipeline().ownerAnswers).toEqual([{ question: QUESTION, answer: ANSWER, stage: "wave_exec", answeredAt: expect.any(Number) }]);
     const next = env.prompt(env.keys().at(-1)!);
-    expect(env.keys().at(-1)).toBe("fixer:c1");
+    expect(env.keys().at(-1)).toBe("fixer:r1");
     expect(next).toContain(HEADING);
     expect(next).toContain("- Asked: " + QUESTION + "\n  Answer: " + ANSWER);
 
-    await env.handIn("fixer:c1", { prevention: { stage: "structure", how: "The price has one source." } });
+    await env.handIn("fixer:r1", { prevention: { stage: "structure", how: "The price has one source." } });
     expect(env.prompt("wave_exec:w1:K2")).toContain(ANSWER);
     const passport = renderRunPassport({ pipeline: env.pipeline(), stageThreads: env.threads(), forms: new Map(), nowMs: 1 });
     expect(passport).toContain("## Answered by the owner\n\n- " + QUESTION + " — " + ANSWER);
@@ -48,7 +48,7 @@ describe("an answer in words", () => {
   it("is told to the agent that is asked again at the same stage", async () => {
     const env = driverWithAgents();
     cleanups.push(env.close);
-    await env.start({ routeKind: "feature", parallelResearchEnabled: false });
+    await env.start({ routeKind: "feature", goal: GOAL_THAT_NEEDS_A_PLAN, parallelResearchEnabled: false });
     await env.handIn("spec_architect", asks);
     expect(await env.driver.pauseOrResume({ runId: RUN_ID, action: "advance", answer: ANSWER })).toMatchObject({ ok: true });
     expect(env.keys().at(-1)).toBe("spec_architect:r1");
@@ -59,7 +59,7 @@ describe("an answer in words", () => {
     const env = await stoppedByCoder();
     expect(await env.press("continue")).toMatchObject({ ok: true });
     expect(env.pipeline().ownerAnswers).toEqual([]);
-    expect(env.prompt("fixer:c1")).not.toContain(HEADING);
+    expect(env.prompt("fixer:r1")).not.toContain(HEADING);
   });
 
   it("is not kept when the run did not go on, and the same buttons still fit", async () => {
@@ -85,7 +85,7 @@ describe("an answer in words", () => {
     const env = await stoppedByCoder();
     await env.press("continue", "Да. Логин ivan, пароль: InventedMarker, проверь сам.");
     const passport = renderRunPassport({ pipeline: env.pipeline(), stageThreads: env.threads(), forms: new Map(), nowMs: 1 });
-    for (const text of [JSON.stringify(env.pipeline()), env.prompt("fixer:c1"), passport]) expect(text).not.toContain("InventedMarker");
+    for (const text of [JSON.stringify(env.pipeline()), env.prompt("fixer:r1"), passport]) expect(text).not.toContain("InventedMarker");
     expect(passport).toContain("проверь сам");
   });
 
@@ -102,7 +102,7 @@ describe("an answer in words", () => {
 
       expect(await env.press("continue", next)).toMatchObject({ ok: true });
       expect(env.pipeline().ownerAnswers!.map(({ answer }) => answer)).toEqual(next === undefined ? [] : [next]);
-      expect(env.prompt("fixer:c1")).not.toContain(ANSWER);
+      expect(env.prompt("fixer:r1")).not.toContain(ANSWER);
     }
   });
 

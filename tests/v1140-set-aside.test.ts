@@ -110,7 +110,16 @@ function plan(
     checks: actions.filter(action => action.type === "run_host_stage0").length,
     notices: actions.flatMap(action => (action.type === "notify_parent" ? [action.title + ": " + action.body] : [])),
     threads: actions.flatMap(action => (action.type === "spawn_threads" ? action.threads : [])),
+    stop: actions.flatMap(action => (action.type === "mark_status" && action.status === "awaiting_human" ? [action] : []))[0],
   };
+}
+
+/** No further repair is started and no task leaves: the owner hears what is open. */
+function expectStopForOwner(next: ReturnType<typeof plan>): void {
+  expect(next.stop).toMatchObject({ humanStopReason: "no_progress" });
+  expect(next.aside).toBeUndefined();
+  expect(next.threads).toEqual([]);
+  expect(next.checks).toBe(0);
 }
 
 describe("which tasks can leave a plan", () => {
@@ -137,28 +146,24 @@ describe("which tasks can leave a plan", () => {
   });
 });
 
-describe("a task with open findings after two repairs", () => {
-  it("leaves, and the others are checked and reviewed without it", () => {
+describe("a task with open findings after its repairs", () => {
+  it("stays in the plan, and the run stops for the owner", () => {
     const { code, records } = reviewed();
     const next = plan(run(), records, { [code.threadId]: ["K3"] });
-    expect(next.aside).toMatchObject({ stage: "stage0_verify", closingRound: 1 });
-    expect(next.aside?.waveTasks?.map(({ nodeId }) => nodeId)).toEqual(["K1", "K2"]);
-    expect(next.aside?.setAside).toMatchObject([
-      { stuck: ["K3"], branchName: null, findings: [expect.stringContaining("src/K3.ts:4 loses the last line")] },
-    ]);
-    expect(next.checks).toBe(1);
-    expect(next.threads).toEqual([]);
-    expect(next.notices).toEqual([expect.stringContaining("The run goes on without K3")]);
-    // The reviewers of that round look at how the rest does alone.
+    expectStopForOwner(next);
+    expect(next.notices).toEqual([expect.stringContaining("src/K3.ts:4 loses the last line")]);
+  });
+
+  it("that an earlier version set aside is still named to whoever reviews the rest", () => {
+    const left: HandoffSetAside = { tasks: [task("K3")], stuck: ["K3"], findings: ["src/K3.ts:4 loses the last line"], branchName: "feat/run-open-K3", files: [] };
     const after = plan(
-      run({ stage: "stage0_verify", waveTasks: next.aside!.waveTasks, setAside: next.aside!.setAside, closingRound: 1,
-        closingHistory: next.aside!.closingHistory }),
-      records, {}, { type: "stage0.completed", ok: true, summary: "ok" },
+      run({ stage: "stage0_verify", waveTasks: [task("K1"), task("K2")], setAside: [left], closingRound: 1,
+        closingHistory: [{ round: 1, openItems: ["item"], originStage: "review_fanout" }] }),
+      reviewed().records, {}, { type: "stage0.completed", ok: true, summary: "ok" },
     );
     expect(after.threads.map(({ modelRole }) => modelRole)).toEqual(["spec-critic", "code-critic"]);
     for (const { prompt } of after.threads) {
       expect(prompt).toContain("Left this run with open findings: K3 (Result K3)");
-      expect(prompt).toContain("Check that the rest of the change works without them");
     }
   });
 
@@ -185,7 +190,7 @@ describe("a task with open findings after two repairs", () => {
   });
 });
 
-describe("what is counted before a task leaves after a review", () => {
+describe("what is counted before the repairs of a review are used up", () => {
   const finding = ["src/K3.ts:4 loses the last line"];
   const closingFixer = (round: number) => record("fixer", "fixer:c" + String(round), { modelRole: "fixer-strong" });
   const closingReview = (round: number, kind: string, blockers: string[] = []) => record(
@@ -199,35 +204,30 @@ describe("what is counted before a task leaves after a review", () => {
     expect(once.aside).toBeUndefined();
     expect(once.threads.map(({ stageKey }) => stageKey)).toEqual(["fixer:r3:card:K3"]);
 
+    // A run that an earlier version left in a closing round gets no further one.
     const second = closingReview(1, "code-critic", finding);
-    const twice = plan(
+    expectStopForOwner(plan(
       run({ closingRound: 1, closingHistory: [{ round: 1, openItems: finding }] }),
       [...records, closingFixer(1), closingReview(1, "spec-critic"), second], { [second.threadId]: ["K3"] },
-    );
-    expect(twice.aside).toMatchObject({ closingRound: 2, setAside: [{ stuck: ["K3"] }] });
+    ));
   });
 
-  it("starts anew once a task left, and a second one can leave too", () => {
+  it("lets no second task leave a run that an earlier version had already split", () => {
     const { records } = reviewed();
     const left: HandoffSetAside = { tasks: [task("K3")], stuck: ["K3"], findings: finding, branchName: "feat/run-open-K3", files: [] };
-    const ended = (round: number) => {
-      const code = closingReview(round, "code-critic", ["src/K2.ts:1 still calls K3"]);
-      const rounds = Array.from({ length: round }, (_, index) => index + 1);
-      return plan(
-        run({
-          waveTasks: [task("K1"), task("K2")], setAside: [left], closingRound: round,
-          closingHistory: rounds.map(number => ({ round: number, openItems: ["item"], ...(number === 1 && { originStage: "review_fanout" as const }) })),
-        }),
-        [...records, ...rounds.slice(1).map(closingFixer), closingReview(round, "spec-critic"), code], { [code.threadId]: ["K2"] },
-      );
-    };
-    expect(ended(1).aside).toBeUndefined();
-    expect(ended(2).aside).toBeUndefined();
-    expect(ended(3).aside?.setAside?.map(({ stuck }) => stuck)).toEqual([["K3"], ["K2"]]);
-    expect(ended(3).aside?.setAside?.[1]?.findings).toEqual(["src/K2.ts:1 still calls K3"]);
+    const code = closingReview(3, "code-critic", ["src/K2.ts:1 still calls K3"]);
+    const next = plan(
+      run({
+        waveTasks: [task("K1"), task("K2")], setAside: [left], closingRound: 3,
+        closingHistory: [1, 2, 3].map(number => ({ round: number, openItems: ["item"], ...(number === 1 && { originStage: "review_fanout" as const }) })),
+      }),
+      [...records, closingFixer(2), closingFixer(3), closingReview(3, "spec-critic"), code], { [code.threadId]: ["K2"] },
+    );
+    expectStopForOwner(next);
+    expect(next.notices).toEqual([expect.stringContaining("src/K2.ts:1 still calls K3")]);
   });
 
-  it("is not blocked by a reviewer whose findings the owner accepted", () => {
+  it("leaves what the owner accepted out of what stays open", () => {
     const accepted = "src/K1.ts:1 has no comment";
     const code = review(2, "code-critic", finding);
     const { records } = reviewed();
@@ -236,7 +236,9 @@ describe("what is counted before a task leaves after a review", () => {
       run(), all, { type: "manual.resume" },
       { reviews: reviewsNaming(all, { [code.threadId]: ["K3"] }), acceptedFindingIds: new Set([computeFindingId(accepted)]) },
     );
-    expect(actions.some(action => action.type === "mark_status" && action.setAside?.[0]?.stuck[0] === "K3")).toBe(true);
+    const notice = String(actions.find(action => action.type === "notify_parent")?.body);
+    expect(notice).toContain("src/K3.ts:4 loses the last line");
+    expect(notice).not.toContain(accepted);
   });
 
   it("never lets the rest be delivered unread", () => {
@@ -277,28 +279,26 @@ describe("a task that no coder could finish", () => {
   });
   const tasks = [task("K1"), task("K2"), task("K3", { waveIndex: 1, dependsOn: ["K1"] }), task("K4", { waveIndex: 1, dependsOn: ["K2"] })];
 
-  it("gets one fresh attempt first, because others may need it", () => {
-    const next = plan(run({ stage: "fixer", waveTasks: tasks }), stuck);
+  it("gets the fresh attempt only as one of the repairs the run has", () => {
+    const next = plan(run({ stage: "fixer", waveTasks: tasks, fixerEscalationAttempts: 2 }), stuck);
     expect(next.aside).toBeUndefined();
     expect(next.threads.map(({ stageKey }) => stageKey)).toEqual(["recovery_architect:r3"]);
+    expectStopForOwner(plan(run({ stage: "fixer", waveTasks: tasks }), stuck));
   });
 
-  it("lets the next coder start without it and is not asked about again", () => {
-    const next = plan(run({ stage: "recovery_architect", fixRound: 3, waveTasks: tasks }), [...stuck, recovery]);
-    expect(next.aside?.waveTasks?.map(({ nodeId }) => nodeId)).toEqual(["K1", "K3"]);
-    expect(next.aside?.setAside?.[0]?.tasks.map(({ nodeId }) => nodeId)).toEqual(["K2", "K4"]);
-    expect(next.threads.map(({ nodeId }) => nodeId)).toEqual(["K3"]);
-    expect(next.threads[0]!.prompt).toContain("Left this run with open findings: K2 (Result K2), K4 (Result K4)");
-    // Later the failed work must not hold the run again.
-    const later = run({
-      stage: "wave_exec", fixRound: 3, currentWaveIndex: 1, waveTasks: next.aside!.waveTasks, setAside: next.aside!.setAside,
-    });
-    const done = plan(later, [...stuck, recovery, record("wave_exec", "wave_exec:w1:K3", { nodeId: "K3", waveIndex: 1 })]);
-    expect(done.checks).toBe(1);
-    expect(done.threads).toEqual([]);
+  it("stops the run, and the owner can let the tasks that do not need it go on", () => {
+    const state = { fixRound: 3, waveTasks: tasks };
+    const next = plan(run({ stage: "recovery_architect", ...state }), [...stuck, recovery]);
+    expectStopForOwner(next);
+    expect(next.stop).toMatchObject({ stage: "wave_exec" });
+    const goesOn = plan(
+      run({ ...state, stage: "wave_exec", status: "awaiting_human", humanStopReason: "no_progress" }), [...stuck, recovery], {},
+      { type: "manual.advance" },
+    );
+    expect(goesOn.threads.map(({ nodeId }) => nodeId)).toEqual(["K3"]);
   });
 
-  it("leaves from the last wave, and the checks of the finished waves follow", () => {
+  it("holds the checks back when it is in the last wave", () => {
     const waves = [task("K1"), task("K2", { waveIndex: 1 }), task("K3", { waveIndex: 2 })];
     const failed = (round: number, text: string) => fixer(round, { nodeId: "K3", waveIndex: 2, verdict: "fail", blockers: [text] });
     const records = [
@@ -306,36 +306,27 @@ describe("a task that no coder could finish", () => {
       record("wave_exec", "wave_exec:w2:K3", { nodeId: "K3", waveIndex: 2, verdict: "fail", blockers: ["one"] }), failed(1, "two"), failed(2, "three"),
     ];
     const next = plan(run({ stage: "fixer", currentWaveIndex: 2, waveTasks: waves }), records);
-    expect(next.aside).toMatchObject({ currentWaveIndex: 1, setAside: [{ stuck: ["K3"] }] });
-    expect(next.checks).toBe(1);
-    expect(next.threads).toEqual([]);
-    // Trying again later starts nothing for the task that left.
-    const again = plan(
-      run({ stage: "failed", status: "failed", currentWaveIndex: 1, waveTasks: next.aside!.waveTasks, setAside: next.aside!.setAside }),
-      records, {}, { type: "manual.retry" },
-    );
-    expect(again.checks).toBe(1);
-    expect(again.threads).toEqual([]);
+    expectStopForOwner(next);
+    expect(next.stop).toMatchObject({ stage: "wave_exec" });
   });
 
-  it("leaves after two repairs, also when more were allowed", () => {
+  it("is repaired up to what the run allows, with the fresh attempt for a problem that repeats", () => {
     const records = [
       coder("K1"), coder("K2", { verdict: "fail", blockers: ["one"] }),
       fixer(1, { nodeId: "K2", waveIndex: 0, verdict: "fail", blockers: ["two"] }),
       fixer(2, { nodeId: "K2", waveIndex: 0, verdict: "fail", blockers: ["three"] }),
     ];
     const next = plan(run({ stage: "fixer", waveTasks: [task("K1"), task("K2")], coderFixAttempts: 2, fixerEscalationAttempts: 2 }), records);
-    expect(next.aside?.setAside?.[0]?.stuck).toEqual(["K2"]);
+    expect(next.aside).toBeUndefined();
+    expect(next.threads.map(({ stageKey, nodeId }) => [stageKey, nodeId])).toEqual([["fixer:r3", "K2"]]);
     // The same problem twice still gets the fresh attempt first, however many tries the coder had.
-    const repeated = plan(run({ stage: "fixer", waveTasks: tasks, coderFixAttempts: 2 }), stuck);
+    const repeated = plan(run({ stage: "fixer", waveTasks: tasks, fixerEscalationAttempts: 2 }), stuck);
     expect(repeated.aside).toBeUndefined();
     expect(repeated.threads.map(({ stageKey }) => stageKey)).toEqual(["recovery_architect:r3"]);
   });
 
-  it("is repaired further when it is the whole plan", () => {
-    const next = plan(run({ stage: "recovery_architect", fixRound: 3, waveTasks: [task("K2")] }), [...stuck.slice(1), recovery]);
-    expect(next.aside).toBeUndefined();
-    expect(next.threads.map(({ stageKey }) => stageKey)).toEqual([expect.stringContaining("fixer")]);
+  it("goes to the owner when it is the whole plan", () => {
+    expectStopForOwner(plan(run({ stage: "recovery_architect", fixRound: 3, waveTasks: [task("K2")] }), [...stuck.slice(1), recovery]));
   });
 });
 
@@ -566,11 +557,13 @@ describe("the driver", () => {
     } as unknown as BbPluginApi, { nowFn: () => now });
     repo.migrate();
     const order: string[] = [];
+    const prompts: string[] = [];
     const driver = createHandoffDriverService({
       handoffRepo: repo,
       executionPoolService: {
-        spawnRoleThread: async ({ role, modelRole }) => {
+        spawnRoleThread: async ({ role, modelRole, prompt }) => {
           order.push("start " + String(modelRole));
+          prompts.push(prompt);
           return { ok: true, role, threadId: "thr-new-" + String(order.length), reused: false, policyEnforcement: "stock-advisory", via: "stock-sqlite-key" };
         },
       },
@@ -614,8 +607,20 @@ describe("the driver", () => {
     for (const key of ["fixer:r1", "fixer:r2"]) add("fixer", key);
     add("review_fanout", "review_fanout:r2:spec-critic");
     const reviewer = add("review_fanout", "review_fanout:r2:code-critic", { running: true });
+    /** What an earlier version left behind: a task is out of the plan and its files are still in the copy. */
+    const leftByEarlierVersion = () => {
+      repo.completeStageThread({ threadId: reviewer, status: "completed", verdict: "pass", summary: "done", blockers: [], error: null });
+      repo.updatePipelineState({
+        pipelineId, stage: "stage0_verify", fixRound: 3, waveTasks: [task("K1"), task("K2")],
+        setAside: [{ tasks: [task("K3")], stuck: ["K3"], findings: ["src/K3.ts:4 loses the last line"], branchName: null, files: [] }],
+      });
+    };
+    /** The items the one repair that was started is told to close. */
+    const toRepair = () => /Known blockers:\n((?:- .*\n?)+)/.exec(prompts.at(-1) ?? "")?.[1] ?? "";
+    const repairs = () => repo.listStageThreads(pipelineId).filter(({ threadId }) => threadId.startsWith("thr-new-"))
+      .map(({ stageKey, nodeId }) => [stageKey, nodeId]);
     return {
-      order, driver, add, change: (state: object) => repo.updatePipelineState({ pipelineId, ...state }),
+      leftByEarlierVersion, toRepair, repairs, order, driver, add, change: (state: object) => repo.updatePipelineState({ pipelineId, ...state }),
       pipeline: () => repo.getPipelineById(pipelineId)!, advance: (ms: number) => { now += ms; },
       async finishReview() {
         const answer = driver.submitStageResult(reviewer, {
@@ -628,18 +633,22 @@ describe("the driver", () => {
     };
   }
 
-  it("takes the files out before anything is checked and stores where the work is", async () => {
+  it("takes no task out of a run whose findings stay open", async () => {
     const run = harness(() => ({ branchName: "feat/run-open-K3", files: ["src/K3.ts"] }));
     await run.finishReview();
+    expect(run.order.filter(step => step.startsWith("take out") || step.startsWith("start") || step === "check")).toEqual([]);
+    expect(run.pipeline()).toMatchObject({ status: "awaiting_human", humanStopReason: "no_progress", setAside: [] });
+    expect(run.pipeline().waveTasks.map(({ nodeId }) => nodeId)).toEqual(["K1", "K2", "K3"]);
+  });
+
+  it("takes the files of a task an earlier version set aside out before anything is checked", async () => {
+    const run = harness(() => ({ branchName: "feat/run-open-K3", files: ["src/K3.ts"] }));
+    run.leftByEarlierVersion();
+    await run.driver.reconcileRunningPipelines();
     expect(run.order.indexOf("take out K3")).toBeGreaterThanOrEqual(0);
     expect(run.order.indexOf("take out K3")).toBeLessThan(run.order.indexOf("check"));
-    expect(run.order.filter(step => step.startsWith("start"))).toEqual(["start spec-critic", "start code-critic"]);
     expect(run.order.filter(step => step.startsWith("take out"))).toHaveLength(1);
-    expect(run.order).toContain("tell The run goes on without K3");
-    expect(run.pipeline()).toMatchObject({
-      stage: "review_fanout", status: "running", setAside: [{ stuck: ["K3"], branchName: "feat/run-open-K3", files: ["src/K3.ts"] }],
-    });
-    expect(run.pipeline().waveTasks.map(({ nodeId }) => nodeId)).toEqual(["K1", "K2"]);
+    expect(run.pipeline()).toMatchObject({ setAside: [{ stuck: ["K3"], branchName: "feat/run-open-K3", files: ["src/K3.ts"] }] });
   });
 
   it("checks nothing while the machine cannot take them out, and goes on by itself later", async () => {
@@ -648,15 +657,15 @@ describe("the driver", () => {
       if (!works) throw new Error("machine went away");
       return { branchName: "feat/run-open-K3", files: [] };
     });
-    await run.finishReview();
+    run.leftByEarlierVersion();
+    await run.driver.reconcileRunningPipelines();
     expect(run.order).not.toContain("check");
-    expect(run.order.some(step => step.startsWith("start"))).toBe(false);
     expect(run.pipeline()).toMatchObject({ status: "running", stage: "stage0_verify", setAside: [{ branchName: null }] });
     works = true;
     run.advance(20 * 60_000);
     await run.driver.reconcileRunningPipelines();
     expect(run.order).toContain("check");
-    expect(run.pipeline()).toMatchObject({ stage: "review_fanout", setAside: [{ branchName: "feat/run-open-K3" }] });
+    expect(run.pipeline()).toMatchObject({ setAside: [{ branchName: "feat/run-open-K3" }] });
   });
 
   it("goes on with the task that asked the owner, not with one that left", async () => {
@@ -669,10 +678,9 @@ describe("the driver", () => {
       closingHistory: [{ round: 1, openItems: ["the export is unavailable"], originStage: "wave_exec", originNodeId: "K3" }],
     });
     expect(await run.driver.continuePipeline({ runId: run.pipeline().runId })).toMatchObject({ ok: true });
-    const round = run.pipeline().closingHistory!.at(-1)!;
-    expect(round).toMatchObject({ round: 2, originStage: "wave_exec", originNodeId: "K1" });
-    expect(round.openItems.join("\n")).toContain("which colour?");
-    expect(round.openItems.join("\n")).not.toContain("export");
+    expect(run.repairs()).toEqual([["fixer:r4", "K1"]]);
+    expect(run.toRepair()).toContain("which colour?");
+    expect(run.toRepair()).not.toContain("export");
   });
 
   it("goes on with the one who asked, although another task failed later", async () => {
@@ -681,9 +689,9 @@ describe("the driver", () => {
     run.add("wave_exec", "wave_exec:w0:K2:retry1", { nodeId: "K2", blockers: ["the export failed again"] });
     run.change({ status: "awaiting_human", stage: "wave_exec", humanStopReason: "owner_input", ownerNeed: "Blue or green?", fixRound: 0 });
     await run.driver.continuePipeline({ runId: run.pipeline().runId });
-    const round = run.pipeline().closingHistory!.at(-1)!;
-    expect(round).toMatchObject({ round: 1, originStage: "wave_exec", originNodeId: "K1" });
-    expect(round.openItems.join("\n")).not.toContain("export");
+    expect(run.repairs()).toEqual([["fixer:r1", "K1"]]);
+    expect(run.toRepair()).toContain("Blue or green?");
+    expect(run.toRepair()).not.toContain("export");
   });
 
   it("gives the next repair the latest report on the task, and nothing of repairs that are over", async () => {
@@ -696,10 +704,10 @@ describe("the driver", () => {
       closingHistory: [{ round: 1, openItems: ["C1 K2 fails"], originStage: "wave_exec", originNodeId: "K2" }],
     });
     await run.driver.continuePipeline({ runId: run.pipeline().runId });
-    const round = run.pipeline().closingHistory!.at(-1)!;
-    expect(round).toMatchObject({ round: 2, originStage: "wave_exec", originNodeId: "K2" });
-    expect(round.openItems.join("\n")).toContain("the parser drops a line");
-    expect(round.openItems.join("\n")).not.toContain("old repair");
+    expect(run.repairs()).toEqual([["fixer:r5", "K2"]]);
+    expect(run.toRepair()).toContain("the parser drops a line");
+    expect(run.toRepair()).not.toContain("old repair");
+    expect(run.pipeline()).toMatchObject({ stage: "fixer", closingRound: 0 });
   });
 
   it("does not bring back the work of a task that left once the reviews are clean", async () => {
@@ -712,6 +720,8 @@ describe("the driver", () => {
       closingHistory: [{ round: 1, openItems: ["C1 K3 fails"], originStage: "wave_exec", originNodeId: "K3" }],
     });
     await run.driver.continuePipeline({ runId: run.pipeline().runId });
-    expect(run.pipeline().closingHistory!.at(-1)!.openItems.join("\n")).not.toContain("K3");
+    expect(run.repairs()).toEqual([["fixer:r3", null]]);
+    expect(run.toRepair()).not.toBe("");
+    expect(run.toRepair()).not.toContain("K3");
   });
 });

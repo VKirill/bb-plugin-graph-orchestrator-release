@@ -97,9 +97,8 @@ describe("a repair that may go out without a reviewer", () => {
     } else await env.handIn(CODER, { points, prevention, ...form });
     expect(env.threads().find(({ stage }) => stage === "stage0_verify")!.summary).toContain("STAGE0 not-checked=fault-main reason=" + reason);
     expect(env.keys().at(-1)).toBe(REVIEWER);
+    expect(env.prompt(REVIEWER)).toContain("That alone is no blocker");
     await env.handIn(REVIEWER, { findings: [] });
-    expect(env.prompt("merge_judge:r0")).toContain("That alone is no blocker");
-    await env.handIn("merge_judge:r0", { lane: "green" });
     expect(env.pipeline().status).toBe("completed");
     expect(streak(env)).toBe(6);
   });
@@ -107,7 +106,8 @@ describe("a repair that may go out without a reviewer", () => {
 
 describe("a fault that needs a plan", () => {
   it("has a task that repairs it, although the run became a feature", async () => {
-    const env = await repair({ goal: "The sum in src/sum.ts is wrong, not sure why. Repair it." });
+    // Money is touched, so the plan has a reviewer.
+    const env = await repair({ goal: "The sum in src/billing/sum.ts is wrong, not sure why. Repair it." });
     expect(env.pipeline()).toMatchObject({ routeKind: "feature", routePlan: { repair: true } });
     await env.handIn("research_fanout:research-arch");
     const task = { nodeId: "K1", title: "K1", prompt: "Repair the sum", waveIndex: 0, ownsPaths: ["src/sum.ts"], dependsOn: [], doneWhen: ["The sum is right"] };
@@ -129,11 +129,10 @@ describe("a plan that repairs nothing although a fault was reported", () => {
     await env.handIn("research_fanout:research-arch");
     for (const repairs of [true, undefined]) expect(env.submit("spec_architect", { waveTasks: plan(repairs) }).message).toContain("no task that changes code repairs it");
     await env.handIn("spec_architect", { waveTasks: plan(undefined) });
-    await env.handIn("plan_critic");
     for (const id of ["K1", "K2"]) await env.handIn("wave_exec:w0:" + id);
     expect(env.threads().find(({ stage }) => stage === "stage0_verify")!.summary).toContain("not-checked=fault-run reason=The request reports a fault, but no task of the plan repairs one");
     for (const key of env.keys().filter((name) => name.startsWith("review_fanout"))) await env.handIn(key, { findings: [] });
-    expect(env.keys().at(-1)).toBe("merge_judge:r0");
+    expect(env.pipeline().status).toBe("completed");
   });
 });
 

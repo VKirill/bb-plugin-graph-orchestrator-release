@@ -1,6 +1,7 @@
 import { handoffStageSchema, type HandoffPipelineRecord, type HandoffStage, type HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
 import {
   STAGE_RESULT_TOOL_NAME,
+  STAGE_TEXT_LIMITS,
   WHOLE_CHANGE,
   stageResultInputSchema,
   type FindingEffect,
@@ -10,8 +11,11 @@ import {
 import { STAGES_THAT_CHANGE_FILES } from "@/src/contracts/stage-keys";
 import { z } from "zod";
 import { namesPoint, pointLines, pointsAskedOf, unansweredPoints } from "./done-points";
-import { owesReproduction, reproductionLines, reproductionProblems } from "./reproduction";
-import { CHOOSING_STAGES, REPAIRING_STAGES } from "./stage-instructions";
+import { effectiveWaveTasks } from "./handoff/wave-graph";
+import { owesPrevention, owesReproduction, reproductionLines, reproductionProblems } from "./reproduction";
+import { CHOOSING_STAGES } from "./stage-instructions";
+import { numbersOfPoints } from "./task-cards";
+import { cutAtSentence } from "./text-cut";
 import { brokenPlanProblems, planProblems, tasksLostWithoutAWord, type StructuredHandoffVerdict } from "./handoff-state-machine";
 
 /** After this many refusals a plan that is only too large goes through: a slow run is better than none. */
@@ -45,6 +49,66 @@ function findingsOf(result: StageResult, holding: boolean): ReviewFinding[] {
   return (result.findings ?? []).filter(finding => !wasAcceptedEarlier(finding) && holdsTheRun(finding.effect) === holding);
 }
 
+type Fields = Record<string, unknown>;
+
+const isFields = (value: unknown): value is Fields => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * A form as it was handed in, with every too long text cut to its limit, so that a finished turn is not refused for
+ * its length. Everything else is left for the schema to judge. Names the fields it cut, for the log.
+ */
+export function normalizeStageResultInput(raw: unknown): { form: unknown; truncatedFields: string[] } {
+  const truncatedFields: string[] = [];
+  const cut = (value: unknown, limits: Readonly<Record<string, number>>, path: string): unknown => {
+    if (!isFields(value)) return value;
+    const fields: Fields = { ...value };
+    for (const [name, limit] of Object.entries(limits)) {
+      const text = fields[name];
+      if (typeof text !== "string" || text.trim().length <= limit) continue;
+      fields[name] = cutAtSentence(text.trim(), limit);
+      truncatedFields.push(path + name);
+    }
+    return fields;
+  };
+  const { summary, ownerNeed, why, problem, scenario, proof, reproduction, how, whyNotEarlier } = STAGE_TEXT_LIMITS;
+  const form = cut(raw, { summary, ownerNeed, why }, "");
+  if (!isFields(form)) return { form, truncatedFields };
+  const entries = (name: string, limits: Readonly<Record<string, number>>): void => {
+    const list = form[name];
+    if (Array.isArray(list)) form[name] = list.map((entry, index) => cut(entry, limits, name + "." + String(index) + "."));
+  };
+  entries("findings", { problem, scenario });
+  entries("points", { proof });
+  if (form["reproduction"] !== undefined) {
+    form["reproduction"] = cut(form["reproduction"], { check: reproduction, before: reproduction, after: reproduction, instead: reproduction }, "reproduction.");
+  }
+  if (form["prevention"] !== undefined) form["prevention"] = cut(form["prevention"], { how, whyNotEarlier }, "prevention.");
+  return { form, truncatedFields };
+}
+
+/**
+ * A reviewer who answers a point with missing has said what is wrong. The finding that somebody repairs is made from
+ * that answer when none names the number, instead of asking the reviewer to say it twice. A form with blockers and no
+ * findings is from before findings existed, or a coder's: it stays as it is.
+ */
+export function withSynthesizedMissingPointFindings(stage: HandoffStage, result: StageResult, pipeline?: HandoffPipelineRecord): StageResult {
+  if (stage !== "review_fanout" || (result.findings === undefined && result.blockers.length > 0)) return result;
+  const tasks = pipeline === undefined ? null : effectiveWaveTasks(pipeline);
+  const numbers = tasks === null ? null : new Set(tasks.flatMap(numbersOfPoints));
+  const holding = (result.findings ?? []).filter(finding => holdsTheRun(finding.effect) || wasAcceptedEarlier(finding));
+  const unnamed = (result.points ?? []).filter(({ number, answer }) =>
+    answer === "missing" && numbers?.has(number) !== false && !holding.some(({ problem }) => namesPoint(problem, number)));
+  if (unnamed.length === 0) return result;
+  const added = unnamed.map(({ number, proof }): ReviewFinding => ({
+    problem: cutAtSentence(number + " is missing: " + proof, STAGE_TEXT_LIMITS.problem),
+    scenario: "Somebody uses the change and does not get what point " + number + " promises.",
+    effect: "goal_point_missing",
+    // A point is numbered after its task.
+    ...(tasks !== null && tasks.length <= 1 ? {} : { task: number.replace(/\.\d+$/, "") }),
+  }));
+  return { ...result, findings: [...(result.findings ?? []), ...added] };
+}
+
 /** What a reviewer wrote down that holds nothing. The fixer may take it along, the passport of the run keeps it. */
 export function notedFindings(result: StageResult): string[] {
   return [...new Set(findingsOf(result, false).map(({ number: _number, ...finding }) => textOfFinding(finding)))];
@@ -56,7 +120,9 @@ export function numbersOfNoted(result: StageResult): string[] {
 }
 
 /** The tasks of every finding that holds the run, by the text under which the finding is stored. */
-export function tasksByFinding(result: StageResult): Map<string, string[]> {
+export function tasksByFinding(handedIn: StageResult): Map<string, string[]> {
+  // Only a review is stored with a missing point and neither findings nor blockers.
+  const result = withSynthesizedMissingPointFindings("review_fanout", handedIn);
   // Forms from before v1.15 name the tasks once for all their blockers.
   if (result.findings === undefined && (result.openTasks ?? []).length > 0) {
     return new Map(result.blockers.map(blocker => [blocker, [...result.openTasks!]]));
@@ -86,7 +152,7 @@ export function stageResultParameters(stage: HandoffStage): Record<string, unkno
     ...(CHOOSING_STAGES.has(stage) ? { why } : {}),
     // One form for coding and repairing: a coder repairs in the same chat, and BB shows a chat the form it began with.
     ...(STAGES_THAT_CHANGE_FILES.has(stage) ? {
-      points, reproduction, prevention: prevention.describe("Only when you repair something: the root cause, and how this type of mistake is kept from coming back"),
+      points, reproduction, prevention: prevention.describe("Only when you repair something: the root cause, and how this type of mistake is kept from coming back. Required when your instructions say so"),
     } : {}),
     ...(isReview ? { decisionRecord } : {}),
   });
@@ -153,18 +219,14 @@ export interface FormOrigin {
   stageThreads: readonly HandoffStageThreadRecord[];
 }
 
-/** Every point needs an answer before a pass counts, and what a reviewer misses needs a finding that somebody repairs. */
+/** Every point needs an answer before a pass counts, and a coder passes only with none of its own missing. */
 function pointProblems(stage: HandoffStage, result: StageResult, pipeline: HandoffPipelineRecord, { record, stageThreads }: FormOrigin): string[] {
   const asked = pointsAskedOf(pipeline, record, stageThreads);
   if (asked.length === 0) return [];
   const answers = result.points ?? [];
   const missing = answers.filter(({ answer }) => answer === "missing").map(({ number }) => number);
   const problems = answerOf(stage, result).status === "pass" || result.status === "pass" ? unansweredPoints(asked, answers) : [];
-  if (stage === "review_fanout") {
-    const holding = (result.findings ?? []).filter(finding => holdsTheRun(finding.effect) || wasAcceptedEarlier(finding));
-    problems.push(...missing.filter(number => !holding.some(({ problem }) => namesPoint(problem, number))).map(number =>
-      `points says that ${number} is missing, but no finding names it: hand one in with the effect goal_point_missing and ${number} in problem`));
-  } else if (result.status === "pass" && missing.length > 0) {
+  if (stage !== "review_fanout" && result.status === "pass" && missing.length > 0) {
     problems.push(`status is pass, but points says that ${missing.join(", ")} is missing: finish it, or choose fail`);
   }
   return problems;
@@ -173,13 +235,18 @@ function pointProblems(stage: HandoffStage, result: StageResult, pipeline: Hando
 /** What contradicts itself in a form. The agent still works, so it can put it right at once. */
 export function stageResultProblems(
   stage: HandoffStage,
-  result: StageResult,
+  handedIn: StageResult,
   pipeline: HandoffPipelineRecord,
   refusals: number,
   acceptedNumbers: ReadonlySet<string> = new Set(),
   origin?: FormOrigin,
 ): string[] {
   const problems: string[] = [];
+  // A chat that began with an older form is asked for nothing it cannot see.
+  const newForm = origin !== undefined && (origin.record.formVersion ?? 0) >= 1 ? origin : undefined;
+  const result = newForm !== undefined && pointsAskedOf(pipeline, newForm.record, newForm.stageThreads).length > 0
+    ? withSynthesizedMissingPointFindings(stage, handedIn, pipeline)
+    : handedIn;
   const stopsForOwner = stopsForTheOwner(result);
   if (stage === "review_fanout" && result.findings !== undefined) {
     problems.push(...findingProblems(result.findings, result, pipeline, acceptedNumbers));
@@ -195,11 +262,10 @@ export function stageResultProblems(
   if (stopsForOwner && result.status === "pass") {
     problems.push(`stopReason is ${result.stopReason ?? ""}, but status is pass: a run that waits for the owner is blocked`);
   }
-  // A chat that began with an older form is asked for nothing it cannot see.
-  const newForm = origin !== undefined && (origin.record.formVersion ?? 0) >= 1 ? origin : undefined;
   const repairsTask = newForm !== undefined && owesReproduction(pipeline, newForm.record);
   if (repairsTask && result.status === "pass") problems.push(...reproductionProblems(result.reproduction));
-  if ((REPAIRING_STAGES.has(stage) || repairsTask) && result.status === "pass") {
+  // Only a repair of a reported fault owes it. A repair round after a review may hand it in and is never refused over it.
+  if ((repairsTask || (stage !== "wave_exec" && owesPrevention(pipeline, stage, origin?.record.nodeId))) && result.status === "pass") {
     if (result.prevention === undefined) {
       problems.push("prevention is missing: name the earliest stage that keeps this type of mistake from coming back (structure, check or rule) and how it does");
     } else if (result.prevention.stage !== "structure" && (result.prevention.whyNotEarlier ?? "") === "") {
@@ -241,7 +307,8 @@ function answerOf(stage: HandoffStage, result: StageResult): Pick<StructuredHand
   return { status: holding.length > 0 ? "fail" : "pass", blockers: holding };
 }
 
-export function verdictOfStageResult(stage: HandoffStage, result: StageResult): StructuredHandoffVerdict {
+export function verdictOfStageResult(stage: HandoffStage, handedIn: StageResult): StructuredHandoffVerdict {
+  const result = withSynthesizedMissingPointFindings(stage, handedIn);
   return {
     ...answerOf(stage, result),
     summary: [result.summary, ...reproductionLines(result.reproduction), ...pointLines(result.points)].join("\n"),

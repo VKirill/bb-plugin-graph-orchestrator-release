@@ -9,8 +9,10 @@ import {
   formatNotCheckedLine,
   type HandoffPlannerAction,
   reviewersOfCurrentRound,
+  reviewRoundOf,
   stableHandoffThreadKey,
 } from "@/src/modules/execution-pool";
+import { reviewedChangeBefore } from "../../../models/handoff/reviewers";
 import type { HandoffDriverServiceDeps, HandoffStage0CheckInput, HandoffStage0CheckResult } from "./contract";
 import type { DriverParts } from "./parts";
 import { normalizeError, STAGE0_INFRASTRUCTURE_WAIT_PREFIX } from "./shared";
@@ -72,9 +74,16 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
     }
     handoffRepo.setReviewChange(pipelineId, change);
     const pipeline = handoffRepo.getPipelineById(pipelineId) ?? before;
+    let started = 0;
     for (const action of await run.planActionsForPipeline(pipeline, { type: "stage0.started" })) {
-      if (action.type === "spawn_threads") await run.executeSpawnThreads(pipeline, action);
+      if (action.type !== "spawn_threads") continue;
+      await run.executeSpawnThreads(pipeline, action);
+      started += action.threads.length;
     }
+    logger.info("startReviewersEarly", "Reviewers beside the checks", {
+      pipelineId, runId: pipeline.runId, round: change.round, started,
+      incrementalFromTree: change.incrementalFromTree ?? null,
+    });
   }
 
   /** Runs the checks and starts the reviewers beside them, where the files can be compared and put back. */
@@ -184,10 +193,20 @@ function annotateStage0Blockers(blockers: readonly string[]): string[] {
       activeSyntheticHostThreadIds.add(hostThreadId);
       let filesAreOut = false;
       try {
-        await run.takeOutSetAside(pipeline.pipelineId);
+        // Only a run of an earlier version has tasks whose files still have to leave its copy.
+        if (((handoffRepo.getPipelineById(pipeline.pipelineId) ?? pipeline).setAside ?? []).length > 0) {
+          await run.takeOutSetAside(pipeline.pipelineId);
+        }
         filesAreOut = true;
+        // The checks write the next change file from the files reviewed last. A copy: the caller's record stays as it is.
+        const reviewChange = reviewedChangeBefore(
+          pipeline, handoffRepo.listStageThreads(pipeline.pipelineId), reviewRoundOf(action.stageKey),
+        );
+        logger.debug("executeRunHostStage0", "Files the next patch starts from", {
+          pipelineId: pipeline.pipelineId, stageKey: action.stageKey, previousRound: reviewChange?.round ?? null,
+        });
         result = await runChecksBesideReviewers(pipeline, {
-          pipeline,
+          pipeline: { ...pipeline, reviewChange },
           stageKey: action.stageKey,
           waveIndex: action.waveIndex,
           round: action.round,

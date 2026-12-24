@@ -9,6 +9,7 @@ import {
   classifyRepoPath,
   evaluateHandoffAutoTriage,
   extractStructuredHandoffVerdict,
+  numberClosingItems,
   planNextHandoffTransition,
   riskTagsOfPaths,
   textBeforeHandoffStatus,
@@ -55,11 +56,10 @@ const checks = (round: string, blockers: string[] = []) => record("stage0_verify
 const threadsOf = (actions: HandoffPlannerAction[]) => actions.flatMap((action) => (action.type === "spawn_threads" ? action.threads : []));
 function plan(pipeline: HandoffPipelineRecord, records: HandoffStageThreadRecord[], event: HandoffPlannerEvent = { type: "manual.resume" }) {
   const actions = planNextHandoffTransition(pipeline, records, event, {});
-  return { actions, threads: threadsOf(actions), prompt: threadsOf(actions)[0]?.prompt ?? "" };
+  return { actions, threads: threadsOf(actions) };
 }
 const answer = (pipeline: HandoffPipelineRecord, records: HandoffStageThreadRecord[], open: HandoffStageThreadRecord, text: string) =>
   plan(pipeline, [...records, { ...open, status: "running", verdict: null }], { type: "thread.idle", threadId: open.threadId, lastAssistantText: text });
-const blockersIn = (prompt: string) => (/Known blockers:\n((?:- .*\n)+)/.exec(prompt)?.[1] ?? "").trim().split("\n");
 const footer = (status: string, summary: string, blockers: string, lane?: string) =>
   [status, summary, blockers, ...(lane === undefined ? [] : [lane])].join("\n");
 
@@ -85,7 +85,10 @@ describe("an empty list of findings", () => {
     const pipeline = run({ riskTier: "high" }, ["code-critic"]);
     const reviewer = record("review_fanout", "review_fanout:r0:code-critic", { modelRole: "code-critic" });
     const bold = footer("**HANDOFF_STATUS:** pass", "**HANDOFF_SUMMARY:** no defects", "**HANDOFF_BLOCKERS:** []");
-    expect(answer(pipeline, [checks("r0")], reviewer, bold).threads.map((thread) => thread.modelRole)).toEqual(["merge-judge"]);
+    const passed = answer(pipeline, [checks("r0")], reviewer, bold);
+    expect(passed.threads).toEqual([]);
+    expect(passed.actions.find((action) => action.type === "mark_status")).toMatchObject({ status: "completed" });
+    // A run that an earlier version left at its judge ends through it.
     const judge = record("merge_judge", "merge_judge:r0", { modelRole: "merge-judge" });
     const green = answer(run({ stage: "merge_judge" }, ["code-critic"]), [checks("r0"), review("r0", "code-critic")], judge, bold + "\n**HANDOFF_LANE:** green");
     expect(green.actions.find((action) => action.type === "mark_status")).toMatchObject({ status: "completed" });
@@ -122,32 +125,35 @@ describe("the text before the required lines", () => {
 describe("one open item in closing rounds", () => {
   it("has one number, however many describe it", () => {
     const records = [checks("r4"), review("r4", "code-critic", ["src/a.ts:3 crashes on empty input"])];
-    const judge = record("merge_judge", "merge_judge:r4", { modelRole: "merge-judge" });
+    const judge = record("merge_judge", "merge_judge:r4", {
+      modelRole: "merge-judge", verdict: "fail", blockers: ["F1 empty input still throws in src/a.ts:3"],
+    });
     const pipeline = run({ fixRound: 4, stage: "merge_judge" }, ["code-critic"]);
-    const words = footer("HANDOFF_STATUS: fail", "HANDOFF_SUMMARY: open", 'HANDOFF_BLOCKERS: ["F1 empty input still throws in src/a.ts:3"]', "HANDOFF_LANE: red");
-    const items = blockersIn(answer(pipeline, records, judge, words).prompt);
-    expect(items).toEqual(["- F1 empty input still throws in src/a.ts:3 | still open: src/a.ts:3 crashes on empty input"]);
+    const items = numberClosingItems(pipeline, [...records, judge], [...judge.blockers, "src/a.ts:3 crashes on empty input"], () => true);
+    expect(items).toEqual(["F1 empty input still throws in src/a.ts:3 | still open: src/a.ts:3 crashes on empty input"]);
 
-    const closing = run({ fixRound: 4, stage: "merge_judge", closingRound: 1, closingHistory: [{ round: 1, openItems: [items[0]!.slice(2)] }] });
-    const second = answer(closing, [
-      ...records, checks("c1"), review("c1", "spec-critic", ["F1 a.ts:3 still throws"]), review("c1", "code-critic", ["F1 null is not handled", "src/b.ts:1 a new leak"]),
-    ], record("merge_judge", "merge_judge:c1", { modelRole: "merge-judge" }), words.replace("empty input still throws in", "the repair misses the empty input at"));
-    expect(blockersIn(second.prompt)).toEqual([
-      "- F1 the repair misses the empty input at src/a.ts:3 | still open: a.ts:3 still throws | still open: null is not handled", "- F2 src/b.ts:1 a new leak",
+    const closing = run({ fixRound: 4, stage: "merge_judge", closingRound: 1, closingHistory: [{ round: 1, openItems: items }] });
+    const later = [
+      ...records, judge, checks("c1"), review("c1", "spec-critic", ["F1 a.ts:3 still throws"]),
+      review("c1", "code-critic", ["F1 null is not handled", "src/b.ts:1 a new leak"]),
+    ];
+    expect(numberClosingItems(closing, later, [
+      "F1 the repair misses the empty input at src/a.ts:3", "F1 a.ts:3 still throws", "F1 null is not handled", "src/b.ts:1 a new leak",
+    ], () => true)).toEqual([
+      "F1 the repair misses the empty input at src/a.ts:3 | still open: a.ts:3 still throws | still open: null is not handled", "F2 src/b.ts:1 a new leak",
     ]);
   });
 
-  it("has the same number for the reviewers and the judge when a check fails", () => {
+  it("is told to the owner when a check still fails, and no further agent starts", () => {
     const pipeline = run({
       closingRound: 2, stage: "stage0_verify",
       closingHistory: [{ round: 1, openItems: ["C1 typecheck fails", "C2 lint fails", "C3 build fails"] }, { round: 2, openItems: ["C1 typecheck fails"] }],
     }, ["code-critic"]);
-    const failed = checks("c2", ["test: a.test.ts fails"]);
-    const reviewers = plan(pipeline, [failed]);
-    expect(blockersIn(reviewers.prompt)).toEqual(["- C1 typecheck fails", "- C4 test: a.test.ts fails"]);
-    const judge = plan({ ...pipeline, stage: "review_fanout" }, [failed, review("c2", "code-critic", ["C4 a.test.ts:4 still fails"])]);
-    expect(judge.threads[0]!.modelRole).toBe("merge-judge");
-    expect(blockersIn(judge.prompt)).toEqual(["- C1 typecheck fails", "- C4 test: a.test.ts fails | still open: a.test.ts:4 still fails"]);
+    const { actions, threads } = plan(pipeline, [checks("c2", ["test: a.test.ts fails"])]);
+    expect(threads).toEqual([]);
+    expect(actions).toContainEqual(expect.objectContaining({ type: "mark_status", status: "awaiting_human", humanStopReason: "no_progress" }));
+    const told = actions.flatMap((action) => (action.type === "notify_parent" ? [action.body] : [])).join();
+    expect(told).toContain("- C1 typecheck fails\n- test: a.test.ts fails");
   });
 });
 
@@ -192,13 +198,16 @@ describe("files and their risk", () => {
     expect(docs("marketing-ads", "ads/page.html")).toBe("docs/marketing-ads");
   });
 
-  it("bring a security reviewer when only the plan names a sensitive file", () => {
-    const reviewersFor = (path: string) => plan(
+  it("have the reviewer look for attacks when only the plan names a sensitive file", () => {
+    const readersOf = (path: string) => plan(
       run({ workType: "marketing-ads", routePlan: null, stage: "stage0_verify", waveTasks: [task("K1", { ownsPaths: [path] })] }),
       [record("wave_exec", "wave_exec:w0:K1", { nodeId: "K1", waveIndex: 0 }), checks("r0")],
-    ).threads.map((thread) => thread.modelRole);
-    expect(reviewersFor("src/auth.ts")).toEqual(["spec-critic", "content-editor", "code-critic", "security-critic"]);
-    expect(reviewersFor("src/list.ts")).toEqual(["spec-critic", "content-editor", "code-critic"]);
+    ).threads;
+    for (const [path, isRisky] of [["src/auth.ts", true], ["src/list.ts", false]] as const) {
+      const readers = readersOf(path);
+      expect(readers.map((thread) => thread.modelRole)).toEqual(["code-critic"]);
+      expect(readers[0]!.prompt.includes("auth bypass, path traversal")).toBe(isRisky);
+    }
   });
 
   it("may not hide behind a second spelling in a plan", () => {

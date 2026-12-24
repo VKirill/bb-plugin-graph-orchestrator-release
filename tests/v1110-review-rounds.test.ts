@@ -9,6 +9,7 @@ import {
   boundedPrompt,
 } from "@/src/modules/execution-pool/server";
 import {
+  CARD_MAX_FILES,
   computeFindingId,
   numberFindings,
   planNextHandoffTransition,
@@ -76,6 +77,9 @@ function plan(pipeline: HandoffPipelineRecord, records: HandoffStageThreadRecord
   return { actions, threads, statuses, roles: threads.map((thread) => thread.modelRole) };
 }
 
+const bodyOf = ({ actions }: { actions: HandoffPlannerAction[] }): string =>
+  String(actions.find((action) => action.type === "notify_parent")?.body);
+
 /** The judge ends its work with a green verdict. */
 function judgedGreen(pipeline: HandoffPipelineRecord, records: HandoffStageThreadRecord[]) {
   const judge = record("merge_judge", "merge_judge:r0", { modelRole: "merge-judge", status: "running", verdict: null });
@@ -86,23 +90,26 @@ function judgedGreen(pipeline: HandoffPipelineRecord, records: HandoffStageThrea
 }
 
 describe("a reviewer that stays silent", () => {
-  it("is replaced by the judge, whose green verdict finishes the run", () => {
+  it("sends the run to the owner, and a judge an earlier version started still finishes it", () => {
     const key = "stage0_verify:r0";
     const both = [checks(key), review("r0", "spec-critic"), ...silent("r0", "code-critic")];
-    expect(plan(run(["spec-critic", "code-critic"]), both).roles).toEqual(["merge-judge"]);
+    const given = plan(run(["spec-critic", "code-critic"]), both);
+    expect(given).toMatchObject({ roles: [], statuses: ["awaiting_human"] });
+    expect(bodyOf(given)).toContain("code-critic gave no verdict");
     const judged = judgedGreen(run(["spec-critic", "code-critic"]), both);
     expect(judged).toMatchObject({ roles: [], statuses: ["completed"] });
     // The same when it broke off instead.
     const broken = [checks(key), review("r0", "spec-critic"), review("r0", "code-critic", [], { status: "failed", verdict: null, error: "lost" })];
+    expect(plan(run(["spec-critic", "code-critic"]), broken)).toMatchObject({ roles: [], statuses: ["awaiting_human"] });
     expect(judgedGreen(run(["spec-critic", "code-critic"]), broken).statuses).toEqual(["completed"]);
   });
 
   it("does not fail the run when it was the only one", () => {
     const only = [checks("stage0_verify:r0"), ...silent("r0", "code-critic")];
     const given = plan(run(["code-critic"]), only);
-    expect(given).toMatchObject({ roles: ["merge-judge"], statuses: [] });
-    expect(given.threads[0]!.prompt).toContain("code-critic review unavailable");
-    // A judge that is started anew knows it as well.
+    expect(given).toMatchObject({ roles: [], statuses: ["awaiting_human"] });
+    expect(bodyOf(given)).toContain("code-critic gave no verdict");
+    // A judge that an earlier version left here is started anew and knows it as well.
     const lost = record("merge_judge", "merge_judge:r0", { modelRole: "merge-judge", status: "running", verdict: null });
     const again = plan(run(["code-critic"], { stage: "merge_judge" }), [...only, lost],
       { type: "thread.failed", threadId: lost.threadId, error: "connection lost" });
@@ -112,10 +119,13 @@ describe("a reviewer that stays silent", () => {
 
   it("still leaves the findings of the others open", () => {
     const found = [checks("stage0_verify:r0"), review("r0", "spec-critic", ["K1.1 is missing"]), ...silent("r0", "code-critic")];
-    const judged = judgedGreen(run(["spec-critic", "code-critic"]), found);
-    expect(judged).toMatchObject({ statuses: [], roles: ["fixer-strong"] });
-    const blockers = /Known blockers:\n((?:- .*\n)+)/.exec(judged.threads[0]!.prompt)?.[1];
+    const repaired = plan(run(["spec-critic", "code-critic"]), found);
+    // The first repair of a run with two tiers is the coder tier.
+    expect(repaired).toMatchObject({ statuses: [], roles: ["code-worker"] });
+    const blockers = /Known blockers:\n((?:- .*\n)+)/.exec(repaired.threads[0]!.prompt)?.[1];
     expect(blockers).toBe("- F1 K1.1 is missing\n");
+    // A stored judge cannot wave it through either.
+    expect(judgedGreen(run(["spec-critic", "code-critic"]), found)).toMatchObject({ statuses: ["awaiting_human"], roles: [] });
   });
 });
 
@@ -159,7 +169,7 @@ describe("a reviewer with findings", () => {
 
   it("comes back even when the repair made the change small again", () => {
     const first = [review("r0", "spec-critic", ["K1.1 is missing"]), review("r0", "code-critic", ["src/a.ts:4 crashes"])];
-    expect(plan(run(["code-critic"], { stage: "stage0_verify", reviewChange: grown }), [], checksPassed).roles).toEqual(["spec-critic", "code-critic"]);
+    expect(plan(run(["code-critic"], { stage: "stage0_verify", reviewChange: grown }), [], checksPassed).roles).toEqual(["code-critic"]);
     const next = plan(run(["code-critic"], { stage: "stage0_verify", fixRound: 1, reviewChange: change(["src/a.ts"]) }), first, checksPassed);
     expect(next.roles).toEqual(["spec-critic", "code-critic"]);
     expect(next.threads[0]!.prompt).toContain("- F1 K1.1 is missing");
@@ -217,7 +227,7 @@ describe("an agent that replaces a lost one knows the same", () => {
 });
 
 describe("a plan that a program sends back", () => {
-  const large = task("one", { prompt: "UNIQUE-PROMPT-ONE", ownsPaths: Array.from({ length: 7 }, (_, index) => "src/one" + String(index) + ".ts") });
+  const large = task("one", { prompt: "UNIQUE-PROMPT-ONE", ownsPaths: Array.from({ length: CARD_MAX_FILES + 1 }, (_, index) => "src/one" + String(index) + ".ts") });
   const good = task("two", { prompt: "UNIQUE-PROMPT-TWO" });
   const architect = (key: string, extra: Partial<HandoffStageThreadRecord>) => record("spec_architect", key, { modelRole: "spec-architect", ...extra });
   const planning = (extra = {}) => run(["code-critic"], { stage: "spec_architect", waveTasks: [], ...extra });
@@ -226,7 +236,7 @@ describe("a plan that a program sends back", () => {
     const { actions, threads } = plan(planning(), [architect("spec_architect", { waveTasks: [large, good] })]);
     expect(actions).toContainEqual(expect.objectContaining({ type: "mark_status", waveTasks: [large, good] }));
     expect(threads[0]!.stageKey).toBe("spec_architect:r1");
-    for (const text of ["one owns 7 files", "UNIQUE-PROMPT-ONE", "UNIQUE-PROMPT-TWO", "doneWhen: two.1 It works"]) {
+    for (const text of ["one owns 21 files", "UNIQUE-PROMPT-ONE", "UNIQUE-PROMPT-TWO", "doneWhen: two.1 It works"]) {
       expect(threads[0]!.prompt).toContain(text);
     }
     expect(threads[0]!.prompt).not.toContain("previous plan_critic blockers");
@@ -236,7 +246,7 @@ describe("a plan that a program sends back", () => {
     const empty = architect("spec_architect", { verdict: "blocked", blockers: [NO_VERDICT] });
     for (const [tasks, reason] of [
       [[task("one", { dependsOn: ["ghost"] })], "unknown dependency ghost"],
-      [[large], "one owns 7 files"],
+      [[large], "one owns 21 files"],
       [[task("one", { dependsOn: ["two"] }), task("two", { waveIndex: 1 })], "one in wave 0 depends on two, which runs only in wave 1"],
     ] as const) {
       const sent = plan(planning(), [empty, architect("spec_architect:r1", { waveTasks: [...tasks] })]);

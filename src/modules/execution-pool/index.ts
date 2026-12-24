@@ -1,7 +1,7 @@
 export * from "./models/worker-env";
 export * from "./models/handoff-state-machine";
 export * from "./models/handoff-prompts";
-export { CHOOSING_STAGES, SHIFT_LEFT_RULE } from "./models/stage-instructions";
+export { CHOOSING_STAGES, NO_DESKTOP_RULE, SHIFT_LEFT_RULE, withDesktopRule } from "./models/stage-instructions";
 export * from "./models/work-types";
 export * from "./models/git-delivery";
 export * from "./models/base-branch";

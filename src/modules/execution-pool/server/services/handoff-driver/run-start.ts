@@ -21,6 +21,7 @@ import {
   RESEARCH_FANOUT_RAYS,
   riskTierOfRun,
   WHOLE_REQUEST,
+  WHOLE_REQUEST_POINT,
 } from "@/src/modules/execution-pool";
 import { redactForProject } from "@/src/shared/redaction";
 import { sectionFrom } from "@/src/shared/sections";
@@ -208,6 +209,7 @@ export function createRunStart(run: DriverParts): RunStartPart {
       goal: wholeGoal,
       waveTasks: givenTasks,
       fromCards,
+      ofWholeProduct: ofPlan?.isWhole === true,
       slopFreeZones: settings.slopFreeZones,
       ...(parsed.parallelResearchEnabled !== undefined
         ? { parallelResearchEnabled: parsed.parallelResearchEnabled }
@@ -229,13 +231,29 @@ export function createRunStart(run: DriverParts): RunStartPart {
     const effectiveRouteKind = triage.effectiveRouteKind;
     const effectiveWorkType = triage.effectiveWorkType;
     const resolvedParallelResearch = triage.effectiveParallelResearch;
-    const firstStage = fromCards ? "wave_exec" as const
+    const isDirect = triage.directToCoder === true;
+    const firstStage = fromCards || isDirect ? "wave_exec" as const
       : initialHandoffStageForRoute(effectiveRouteKind, effectiveWorkType, resolvedParallelResearch === true);
     // One agent takes the request as it is, so its points are those of its only task. An architect divides them among several.
-    const isOneTask = points.length > 0 && givenTasks.length === 0 && firstStage === "wave_exec" && (effectiveRouteKind === "fix" || effectiveRouteKind === "docs");
+    // A feature without an architect has no plan unless the request is stored as its only task.
+    const isOneTask = isDirect || (points.length > 0 && givenTasks.length === 0 && firstStage === "wave_exec" && (effectiveRouteKind === "fix" || effectiveRouteKind === "docs"));
     const startTasks = !isOneTask ? givenTasks : [{
-      nodeId: WHOLE_REQUEST, title: parsed.title, prompt: "The goal is the whole task.", waveIndex: 0, ownsPaths: [], dependsOn: [], isPilot: true, doneWhen: points,
+      nodeId: WHOLE_REQUEST, title: parsed.title, prompt: "The goal is the whole task.", waveIndex: 0, ownsPaths: [], dependsOn: [], isPilot: true, doneWhen: points.length > 0 ? points : [WHOLE_REQUEST_POINT],
     }];
+    const skippedStages = effectiveRouteKind !== "feature" || firstStage !== "wave_exec" ? [] : ["research_fanout", "spec_architect", "plan_critic"];
+    logger.info("startPipeline", "[AutoTriage.classify] The route of the run is chosen", {
+      runId: parsed.runId,
+      mode: fromCards ? "cards" : isDirect ? "direct" : firstStage,
+      firstStage,
+      skippedStages,
+      routeKind: effectiveRouteKind,
+      routeSize: triage.routeSize ?? null,
+      riskTier: triage.riskTier,
+      ofWholeProduct: request.ofWholeProduct,
+    });
+    logger.debug("startPipeline", "[AutoTriage.classify] What the route was chosen by", {
+      runId: parsed.runId, reasons: triage.reasons, signals: triage.signals,
+    });
     if (triage.upgraded) {
       logger.info("startPipeline", "Auto-triage escalated pipeline route before start", {
         runId: parsed.runId,
@@ -314,6 +332,7 @@ export function createRunStart(run: DriverParts): RunStartPart {
           ? []
           : parsed.parallelResearchEnabled === true ? RESEARCH_FANOUT_RAYS : [DEFAULT_RESEARCH_RAY],
         fromCards,
+        direct: isDirect,
         repair: parsed.routeKind === "fix",
       }),
       quickLoopEligible: (() => {

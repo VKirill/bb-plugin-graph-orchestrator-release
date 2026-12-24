@@ -6,6 +6,7 @@ import type { ProjectCard } from "@/src/contracts/project-card-schemas";
 import { comparableWords } from "@/src/shared/comparable-words";
 import { ONLY_WITH_YES, wordingsOfRule } from "@/src/shared/owner-rules";
 import { shorten } from "@/src/shared/redaction";
+import { cutAtSentence } from "./text-cut";
 
 export const PROJECT_CONTEXT_CHAR_LIMIT = 2400;
 /** Room of their own beside the limit: long rules must not push out what the project is for and what it never does. */
@@ -93,6 +94,25 @@ export function composeProjectContext(input: ProjectContextInput, limit: number 
   const aim = input.aim?.trim() ?? "";
   const context = [...parts, ...(aim === "" ? [] : [aim]), ...others, ...(leftOut.length === 0 ? [] : ["Not shown for lack of room: " + leftOut.join(", ") + "."])];
   return context.length === 0 ? null : context.join("\n\n");
+}
+
+/** What a stage that does not plan gets of the project context. */
+export const COMPACT_PROJECT_CONTEXT_CHARS = 800;
+const COMPACT_NOTE = "(Shortened. The project's own rule files hold the rest.)";
+
+/**
+ * The beginning of the project context in whole lines. The No-Gos stay whole wherever they stand, also when they alone
+ * are longer than the limit: an agent must not miss what it may never do.
+ */
+export function compactProjectContext(context: string, limit: number = COMPACT_PROJECT_CONTEXT_CHARS): string {
+  if (context.length <= limit) return context;
+  const lines = context.split("\n");
+  const noGos = lines.filter((line) => line.startsWith("No-Gos:"));
+  const room = limit - COMPACT_NOTE.length - noGos.join("\n").length - 2;
+  const rest = lines.filter((line) => !line.startsWith("No-Gos:")).join("\n");
+  // A text of one long paragraph has no whole line that fits, and is cut at a sentence instead.
+  const conventions = room <= 0 ? "" : linesThatFit(rest, room) || cutAtSentence(rest, room);
+  return [...(conventions === "" ? [] : [conventions]), ...noGos, COMPACT_NOTE].join("\n");
 }
 
 /** The goal and as many No-Gos as fit, each whole. */

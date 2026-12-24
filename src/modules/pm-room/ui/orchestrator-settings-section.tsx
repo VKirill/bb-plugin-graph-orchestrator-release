@@ -500,7 +500,7 @@ export function OrchestratorSettingsSection(): React.JSX.Element {
               disabled={disabled}
               onChange={(event) => patchLines({ slopFreeZones: event.target.value })}
             />
-            <span className="go-muted">По одному пути или шаблону в строке. Такие правки читает ещё и проверяющий безопасность.</span>
+            <span className="go-muted">По одному пути или шаблону в строке. В таких правках проверяющий дополнительно ищет уязвимости безопасности.</span>
           </div>
         </div>
       </div>

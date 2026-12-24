@@ -293,7 +293,7 @@ describe("planNextHandoffTransition route state machines", () => {
     });
   });
 
-  it("drives fix from wave completion into host Stage-0 and then a two-ray review fanout", () => {
+  it("drives fix from wave completion into host Stage-0 and then one code critic", () => {
     const task = makeTask("bugfix");
     const pipeline = makePipeline({ routeKind: "fix", stage: "wave_exec", waveTasks: [task] });
     const worker = makeStageThread({
@@ -321,7 +321,6 @@ describe("planNextHandoffTransition route state machines", () => {
     expect(markActions(afterStage0)[0]).toMatchObject({ stage: "review_fanout" });
     expect(spawnActions(afterStage0)[0]?.threads.map(thread => thread.modelRole)).toEqual([
       "code-critic",
-      "spec-critic",
     ]);
   });
 
@@ -399,14 +398,17 @@ describe("review fanout, fixer escalation, failures, and human advance", () => {
     ];
   }
 
-  it("waits for all three feature review rays before deciding clean versus blockers", () => {
+  it("waits for every reviewer an earlier version started before deciding clean versus blockers", () => {
     const pipeline = makePipeline({ stage: "review_fanout" });
     const waiting = planNextHandoffTransition(pipeline, reviewRecords(0, "running"), { type: "manual.resume" });
     expect(waiting).toEqual([]);
 
-    const clean = planNextHandoffTransition(pipeline, reviewRecords(0, "completed"), { type: "manual.resume" });
-    expect(markActions(clean)[0]).toMatchObject({ stage: "merge_judge" });
-    expect(spawnActions(clean)[0]?.threads[0]?.modelRole).toBe("merge-judge");
+    const checks = makeStageThread({
+      stage: "stage0_verify", stageKey: "stage0_verify:r0", threadId: "thr-checks", role: "host", modelRole: "stage0-zero-llm",
+    });
+    const clean = planNextHandoffTransition(pipeline, [checks, ...reviewRecords(0, "completed")], { type: "manual.resume" });
+    expect(markActions(clean)[0]).toMatchObject({ stage: "done", status: "completed" });
+    expect(spawnActions(clean)).toHaveLength(0);
 
     const blocked = planNextHandoffTransition(
       pipeline,
@@ -421,7 +423,7 @@ describe("review fanout, fixer escalation, failures, and human advance", () => {
     expect(spawnActions(blocked)[0]?.threads[0]?.prompt).toContain("Stage: fixer round 1");
   });
 
-  it("escalates fixer to fixer-strong at the configured threshold and hard-caps at maxFixRounds", () => {
+  it("escalates fixer to fixer-strong at the configured threshold and stops for the owner at maxFixRounds", () => {
     const roundOnePipeline = makePipeline({ stage: "fixer", fixRound: 1, maxFixRounds: 3, autoEscalateFailures: 2 });
     const roundOneFixer = makeStageThread({
       stage: "fixer",
@@ -448,12 +450,12 @@ describe("review fanout, fixer escalation, failures, and human advance", () => {
     });
     const roundTwoFixer = { ...roundOneFixer, stageKey: "fixer:r2", threadId: "thr-fixer-r2" };
     const capped = planNextHandoffTransition(roundThreePipeline, [roundOneFixer, roundTwoFixer, roundThreeFixer], { type: "manual.resume" });
-    expect(markActions(capped)[0]).toMatchObject({ stage: "merge_judge" });
-    expect(spawnActions(capped)[0]?.threads[0]?.modelRole).toBe("merge-judge");
-    expect(spawnActions(capped).some(action => action.threads.some(thread => thread.modelRole.startsWith("fixer")))).toBe(false);
+    expect(markActions(capped)[0]).toMatchObject({ status: "awaiting_human", humanStopReason: "no_progress" });
+    expect(String(capped.find(action => action.type === "notify_parent")?.body)).toContain("unsafe migration remains");
+    expect(spawnActions(capped)).toHaveLength(0);
   });
 
-  it("escalates thread.failed inside bounded fixer rounds and hands cap exhaustion to the judge", () => {
+  it("escalates thread.failed inside bounded fixer rounds and hands cap exhaustion to the owner", () => {
     const fixerPipeline = makePipeline({ stage: "fixer", fixRound: 1, maxFixRounds: 3, autoEscalateFailures: 2 });
     const fixer = makeStageThread({
       stage: "fixer",
@@ -491,8 +493,8 @@ describe("review fanout, fixer escalation, failures, and human advance", () => {
       threadId: "thr-fixer-r3",
       error: "provider exploded again",
     });
-    expect(markActions(failedAtCap)[0]).toMatchObject({ stage: "merge_judge" });
-    expect(spawnActions(failedAtCap)[0]?.threads[0]?.modelRole).toBe("merge-judge");
+    expect(markActions(failedAtCap)[0]).toMatchObject({ status: "awaiting_human", humanStopReason: "no_progress" });
+    expect(spawnActions(failedAtCap)).toHaveLength(0);
 
     const workerPipeline = makePipeline({ stage: "wave_exec", waveTasks: [makeTask("worker")] });
     const worker = makeStageThread({
@@ -512,14 +514,16 @@ describe("review fanout, fixer escalation, failures, and human advance", () => {
       threadId: "thr-worker-failed",
       error: "worker crashed",
     });
-    expect(markActions(failed)[0]).toMatchObject({ stage: "fixer", closingRound: 1, error: null });
+    expect(markActions(failed)[0]).toMatchObject({ stage: "fixer", fixRound: 1, error: null });
+    expect(markActions(failed)[0]?.closingRound ?? 0).toBe(0);
     expect(spawnActions(failed)[0]?.threads[0]).toMatchObject({
-      stageKey: "fixer:c1",
-      modelRole: "fixer-strong",
+      stageKey: "fixer:r1",
+      modelRole: "fixer",
+      nodeId: "worker",
     });
   });
 
-  it("auto-advances a green merge judge and starts a closing round for yellow or red lanes", () => {
+  it("finishes on a stored green judge and stops for the owner on a yellow one", () => {
     const pipeline = makePipeline({ stage: "merge_judge" });
     const stage0 = makeStageThread({
       stage: "stage0_verify",
@@ -540,11 +544,8 @@ describe("review fanout, fixer escalation, failures, and human advance", () => {
 
     const yellow = { ...green, threadId: "thr-merge-yellow", mergeLane: "yellow" as const };
     const yellowActions = planNextHandoffTransition(pipeline, [yellow], { type: "manual.resume" });
-    expect(markActions(yellowActions)[0]).toMatchObject({ stage: "fixer", closingRound: 1, error: null });
-    expect(spawnActions(yellowActions)[0]?.threads[0]).toMatchObject({
-      stageKey: "fixer:c1",
-      modelRole: "fixer-strong",
-    });
+    expect(markActions(yellowActions)[0]).toMatchObject({ status: "awaiting_human", humanStopReason: "no_progress" });
+    expect(spawnActions(yellowActions)).toHaveLength(0);
     const awaitingPipeline = { ...pipeline, status: "awaiting_human" as const };
     const advanced = planNextHandoffTransition(awaitingPipeline, [yellow], { type: "manual.advance" });
     expect(markActions(advanced)[0]).toMatchObject({ stage: "done", status: "completed" });

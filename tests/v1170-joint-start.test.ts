@@ -78,8 +78,14 @@ interface Start {
   checksEnded: number;
 }
 
-/** A run whose only coder is at work. `checks` answer one after the other; the last one also answers every later call. */
-function setUp(checks: Check[], overrides: Partial<HandoffPipelineRecord> = {}) {
+/** Marks what an earlier version left behind: who had read the run already. A new run gets one reviewer only. */
+const EARLIER = ":earlier:";
+
+/**
+ * A run whose only coder is at work. `checks` answer one after the other; the last one also answers every later call.
+ * Unless `isNew`, the reviewers of its plan have read it before, as in a run started by an earlier version.
+ */
+function setUp(checks: Check[], overrides: Partial<HandoffPipelineRecord> = {}, isNew = false) {
   const db = new Database(":memory:");
   cleanups.push(() => db.close());
   let now = 1_700_000_000_000;
@@ -141,6 +147,14 @@ function setUp(checks: Check[], overrides: Partial<HandoffPipelineRecord> = {}) 
     pipelineId, stage: "wave_exec", stageKey: "wave_exec:w0:K1", threadId: "thr-coder", role: "code-worker", modelRole: "code-worker",
     providerId: null, model: null, waveIndex: 0, nodeId: "K1",
   });
+  for (const [index, kind] of (isNew ? [] : overrides.routePlan?.reviewers ?? KINDS).entries()) {
+    const threadId = "thr-earlier-" + String(index);
+    repo.insertStageThreadSync({
+      pipelineId, stage: "review_fanout", stageKey: "review_fanout" + EARLIER + kind, threadId, role: "critic",
+      modelRole: kind, providerId: null, model: null, waveIndex: 0, nodeId: null,
+    });
+    repo.completeStageThread({ threadId, status: "completed", verdict: "pass" });
+  }
   const handIn = async (threadId: string, form: object): Promise<void> => {
     expect(driver.submitStageResult(threadId, complete(repo, threadId, { status: "pass", summary: "Done.", ...form }))).toMatchObject({ ok: true });
     await driver.handleThreadIdle({ threadId, lastAssistantText: "Done." });
@@ -149,7 +163,7 @@ function setUp(checks: Check[], overrides: Partial<HandoffPipelineRecord> = {}) 
   return {
     starts, events, calls, repo, handIn, latest, failing, reading,
     pipeline: () => repo.getPipelineById(pipelineId)!,
-    records: () => repo.listStageThreads(pipelineId),
+    records: () => repo.listStageThreads(pipelineId).filter(({ stageKey }) => !stageKey.includes(EARLIER)),
     reviewers: () => starts.filter(({ kind }) => kind.endsWith("-critic")).map(({ kind }) => kind),
     driver: () => driver,
     coderDone: () => handIn("thr-coder", {}),
@@ -164,6 +178,14 @@ function setUp(checks: Check[], overrides: Partial<HandoffPipelineRecord> = {}) 
 const FINDING = { findings: [{ problem: "src/K1.ts:4 loses the last line", scenario: "saving a file loses text", effect: "ordinary_use" }] };
 
 describe("reviewers beside the checks", () => {
+  it("are one reader of the whole change for a new run", async () => {
+    const env = setUp([checksOn(FIRST, green(FIRST))], {}, true);
+    await env.coderDone();
+    expect(env.reviewers()).toEqual(["code-critic"]);
+    await env.pass("code-critic");
+    expect(env.pipeline().status).toBe("completed");
+  });
+
   it("read in a folder of their own, and only the run's copy is left when there is none", async () => {
     const env = setUp([checksOn(FIRST, green(FIRST))]);
     await env.coderDone();
@@ -443,13 +465,10 @@ describe("a run in the owner's folder", () => {
     const env = setUp([green(FIRST), green(OTHER)], { ...shared, routePlan: null, workType: "backend" });
     await env.coderDone();
     const kinds = env.reviewers();
-    for (const kind of kinds) await env.driver().handleThreadIdle({ threadId: env.latest(kind).threadId, lastAssistantText: "HANDOFF_STATUS: pass\nHANDOFF_BLOCKERS: none" });
-    expect(env.pipeline().stage).toBe("merge_judge");
-    for (let tries = 0; tries < 5 && env.pipeline().status === "running"; tries += 1) {
-      await env.driver().handleThreadFailed({ threadId: env.starts.at(-1)!.threadId, error: "the model stopped" });
+    // Every reviewer breaks off, again and again, so the run ends without a verdict.
+    for (let tries = 0; tries < 8 && env.pipeline().status === "running"; tries += 1) {
+      await env.driver().handleThreadFailed({ threadId: env.records().find(({ status }) => status === "running")!.threadId, error: "the model stopped" });
     }
-    expect(env.pipeline().status).toBe("failed");
-
     await env.driver().pauseOrResume({ runId: "run-joint", action: "retry" } as never);
     expect(env.pipeline()).toMatchObject({ stage: "review_fanout", status: "running", reviewChange: { tree: OTHER } });
     expect(env.reviewers()).toEqual([...kinds, ...kinds]);

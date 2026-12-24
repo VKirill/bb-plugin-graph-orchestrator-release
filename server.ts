@@ -26,7 +26,6 @@ import {
   type Stage0WorkspaceSource,
   stageToolsFor,
   verdictOnArchitecture,
-  MAX_CLOSING_ROUNDS,
 } from "@/src/modules/execution-pool";
 import {
   type ConnectedHandoffDriverDeps,
@@ -43,6 +42,7 @@ import {
   SHADOW_DECISIONS_MIGRATION_STATEMENTS,
   createExecutionHostClientRepo,
   createExecutionPoolService,
+  createFastCoderSelfCheck,
   createGitDeliveryService,
   createReleaseService,
   createRunWorkspaceService,
@@ -499,7 +499,7 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
         allowGreenAutoAdvance: settings.allowGreenAutoAdvance,
       };
     },
-    runStage0Check: async ({ pipeline, stageKey, onChangeReady }) => {
+    runStage0Check: async ({ pipeline, stageKey, round, committed, onChangeReady }) => {
       let workspaceRoot: string | null = null;
       let hostId = pipeline.hostId;
       let workspaceSource: Stage0WorkspaceSource = "pipeline-workspace-fallback";
@@ -565,16 +565,32 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
       }
 
       const ownBase = (pipeline.runWorkspace?.mode === "own" ? pipeline.runWorkspace.baseCommit : null) ?? null;
+      // From the first repair on a reviewer reads what changed since the last review. Nobody reads the patch of a commit.
+      const previousTree = committed !== true && pipeline.fixRound >= 1 ? pipeline.reviewChange?.tree : undefined;
       const writeChange = (baseCommit: string) => executionHostClientRepo.writeReviewChange(
-        { workspacePath: resolvedWorkspaceRoot, baseCommit, round: reviewRoundOf(stageKey) },
+        { workspacePath: resolvedWorkspaceRoot, baseCommit, round: reviewRoundOf(stageKey), ...(previousTree === undefined ? {} : { previousTree }) },
         { hostId: resolvedHostId, timeoutMs: 120000 },
       );
+      const lookAtArchitecture = (change: { baseCommit: string; tree: string }) => executionHostClientRepo.checkArchitecture(
+        { workspacePath: resolvedWorkspaceRoot, sourcePath: pipeline.runWorkspace?.sourcePath ?? null, baseCommit: change.baseCommit, tree: change.tree },
+        { hostId: resolvedHostId, timeoutMs: 130000 },
+      ).catch((error: unknown) => ({
+        // The other checks have their results. A look that failed is said to have failed, and a reviewer reads the change.
+        state: "unreadable" as const, problem: error instanceof Error ? error.message : String(error),
+        count: 0, countBefore: null, added: [], addedCount: 0, emptyAreas: [], uncoveredFiles: 0,
+      }));
+      // Only a part of a big plan is followed by a run of everything, so only there may a repair round test less.
+      const testsOnlyTheChange = committed !== true && round <= 1 && ownBase !== null && pipeline.runWorkspace?.delivery?.ofPlan === "part";
       const startingCode = runWorkspaceService.openStartingCode(pipeline);
       try {
+        let early: Awaited<ReturnType<typeof writeChange>>["change"] = null;
         if (onChangeReady !== undefined && ownBase !== null && pipeline.routeKind !== "research") {
-          const { change } = await writeChange(ownBase);
-          if (change !== null) onChangeReady(change);
+          early = (await writeChange(ownBase)).change;
+          if (early !== null) onChangeReady(early);
         }
+        // The files are known already, so the structure is looked at beside the checks.
+        const earlyArchitecture = early === null ? null : lookAtArchitecture(early);
+        const startedAt = nowFn();
         const result = await runStage0DeterministicChecks({
           routeKind: pipeline.routeKind,
           workspaceRoot: resolvedWorkspaceRoot,
@@ -606,14 +622,26 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
               sourcePath: pipeline.runWorkspace?.mode === "own" ? pipeline.runWorkspace.sourcePath : null,
               startCommit: startingCode.commit ?? "HEAD",
               everyFolder: pipeline.runWorkspace?.delivery?.ofPlan === "whole",
+              ...(testsOnlyTheChange ? { changedBaseCommit: ownBase } : {}),
             },
             { hostId: resolvedHostId, timeoutMs: 65000 },
           ),
           runOnStartingCode: (command) => startingCode.run(command),
+          onParallelRun: ({ waited, covered, checks }) => {
+            logger.debug("stage0Parallel", "[Stage0.parallel] Checks that took turns or ran inside another one", { pipelineId: pipeline.pipelineId, stageKey, waited, covered });
+            logger.info("stage0Parallel", "[Stage0.parallel] Project checks ran side by side", {
+              pipelineId: pipeline.pipelineId, stageKey, durationMs: nowFn() - startedAt, checks, coveredCount: covered.length,
+            });
+          },
         });
         const baseCommit = ownBase ?? result.changeBase ?? null;
         if (pipeline.routeKind === "research" || baseCommit === null || baseCommit.length < 7) return result;
-        const written = await writeChange(baseCommit).catch((error: unknown) => {
+        // The checks may have written files. Where they have not, the patch written before them is still the whole truth.
+        const untouched = early !== null && await executionHostClientRepo.restoreReviewedFiles(
+          { workspacePath: resolvedWorkspaceRoot, tree: early.tree, checkOnly: true },
+          { hostId: resolvedHostId, timeoutMs: 120000 },
+        ).then(({ ok, files }) => ok && files.length === 0, () => false);
+        const written = untouched ? { change: early, error: null } : await writeChange(baseCommit).catch((error: unknown) => {
           // The machine did not answer, so the whole check waits for it.
           if (ownBase !== null) throw error;
           return { change: null, error: null };
@@ -632,14 +660,8 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
           };
         }
         if (written.change === null) return { ...result, reviewChange: null };
-        const architecture = verdictOnArchitecture(await executionHostClientRepo.checkArchitecture(
-          { workspacePath: resolvedWorkspaceRoot, sourcePath: pipeline.runWorkspace?.sourcePath ?? null, baseCommit: written.change.baseCommit, tree: written.change.tree },
-          { hostId: resolvedHostId, timeoutMs: 130000 },
-        ).catch((error: unknown) => ({
-          // The other checks have their results. A look that failed is said to have failed, and a reviewer reads the change.
-          state: "unreadable" as const, problem: error instanceof Error ? error.message : String(error),
-          count: 0, countBefore: null, added: [], addedCount: 0, emptyAreas: [], uncoveredFiles: 0,
-        })));
+        const architecture = verdictOnArchitecture(await (
+          earlyArchitecture !== null && written.change.tree === early?.tree ? earlyArchitecture : lookAtArchitecture(written.change)));
         return {
           ...result,
           reviewChange: written.change,
@@ -655,6 +677,15 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
         await startingCode.close();
       }
     },
+    runFastCoderSelfCheck: createFastCoderSelfCheck({
+      listStageThreads: (pipelineId) => handoffSqliteRepo.listStageThreads(pipelineId),
+      openStartingCode: (pipeline) => runWorkspaceService.openStartingCode(pipeline),
+      inspectProjectChecks: (input, call) => executionHostClientRepo.inspectProjectChecks(input, call),
+      runZeroLeakWorker: (input, call) => executionHostClientRepo.runZeroLeakWorker(input, call),
+      writeReviewChange: (input, call) => executionHostClientRepo.writeReviewChange(input, call),
+      restoreReviewedFiles: (input, call) => executionHostClientRepo.restoreReviewedFiles(input, call),
+      logger,
+    }),
     resolveProjectContext: (pipeline) => projectContextService.read(pipeline),
     prepareRunWorkspace: (input) => runWorkspaceService.prepare(input),
     onRunChanged: (runId) => bigPlanService.onRunChanged(runId),
@@ -695,7 +726,6 @@ export function registerPluginServer(bb: BbPluginApi, options?: RegisterPluginSe
     startRun: (input, ofPlan) => handoffDriverService.startPipeline(input, ofPlan),
     readRun: (runId) => handoffSqliteRepo.getPipelineByRunId(runId),
     changeRun: (input) => handoffDriverService.pauseOrResume(input),
-    mostClosingRounds: MAX_CLOSING_ROUNDS,
     needsYes: ({ ownerNeed }) => ownerNeed === GREEN_APPROVAL_NEED,
     onlyDeliveryIsLeft,
     leftOutOf: (run) => leftOutOfRun(run).map(({ tasks, branchName }) =>

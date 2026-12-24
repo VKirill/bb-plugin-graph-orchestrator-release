@@ -1,34 +1,36 @@
 # Graph Orchestrator for BB (`bb-plugin-graph-orchestrator`)
 
-A BB plugin that takes an owner's request to delivered code. An architect plans, coders work in the run's own copy of the project, a program checks, independent reviewers read, and the plugin commits, pushes or merges. It serves any project on Linux, macOS and Windows, on stock BB `0.52.0` and, with more limits for agents, on the `VKirill/bb` build.
+A BB plugin that takes an owner's request to delivered code. An architect plans, coders work in the run's own copy of the project, a program checks, an independent reviewer reads, and the plugin commits, pushes or merges. It serves any project on Linux, macOS and Windows, on stock BB `0.52.0` and, with more limits for agents, on the `VKirill/bb` build.
 
 ## What happens with a request
 
 | Kind (`routeKind`) | When | Way |
 |---|---|---|
-| `fix` | The cause is known and a few source files change | coder → checks → one reviewer → judge → delivery |
-| `feature` | Everything else that changes code | research when needed → architect → critic of the plan → coders in waves → checks and reviewers → judge → delivery |
+| `fix` | The cause is known and the files are one cohesive slice: one module with up to 20 source files, or two with up to 8 | coder → checks → one reviewer → delivery |
+| `feature`, cohesive | A feature of that size with no risky file, redesign or open question | coder → checks → one reviewer → delivery |
+| `feature` | Everything else that changes code | research when needed → architect → critic of a risky or long plan → coders in waves → checks and one reviewer → delivery |
 | `docs` | Posts, copy, documentation | writer → editor → check for the style of a machine → delivery |
 | `research` | The owner wants an answer, not a change | several researchers side by side → one report; nothing is written |
 
 The program chooses by the files a request names and by the risk, and measures the real change after coding ([ADR-012](docs/adr/ADR-012-task-cards-and-route-by-files.md)).
 
-- **Something bigger than one run is a big plan.** The owner talks an app through with one agent and says yes once. Its parts are then built one after another on a branch of their own, for hours; the agent does the work around the code; the last part is the whole product against the owner's words ([ADR-032](docs/adr/ADR-032-a-big-plan-is-carried-out-in-parts.md)).
+- **Something bigger than one run is a big plan.** The owner talks an app through with one agent and says yes once. Its parts are then built on a branch of their own, for hours, up to three independent ones at once (`dependsOn` or overlapping `ownsPaths` keep two apart); the agent does the work around the code; the last part is the whole product against the owner's words ([ADR-032](docs/adr/ADR-032-a-big-plan-is-carried-out-in-parts.md), [ADR-037](docs/adr/ADR-037-deep-overhaul-model-inversion-and-lean-loop.md)).
 - **A run has its own working copy.** The owner's folder is only read, and changes that no commit holds are asked about first ([ADR-011](docs/adr/ADR-011-own-working-copy-and-reviewed-change.md)).
-- **Work comes in cards.** Cards without common files are coded, reviewed and repaired side by side, each with its own commit ([ADR-015](docs/adr/ADR-015-accepted-cards-do-not-wait.md), [ADR-019](docs/adr/ADR-019-each-card-has-its-own-repairs.md)).
-- **Checks are a program.** Build, tests, lint, a search for keys and the size of the change, compared with the state before the run.
+- **Work comes in cards** of up to 20 files. Cards without common files are coded and repaired side by side, each with its own commit ([ADR-015](docs/adr/ADR-015-accepted-cards-do-not-wait.md), [ADR-019](docs/adr/ADR-019-each-card-has-its-own-repairs.md)).
+- **Checks are a program.** Build, tests, lint, a search for keys and the size of the change, compared with the state before the run. Independent checks run side by side.
 - **The architecture is held by the program too.** Plans and new code start from the one the project strives for, and an import that newly breaks its rules goes back to the coder ([ADR-025](docs/adr/ADR-025-one-setup-and-an-architecture-to-strive-for.md)).
-- **Code is read by a model of another company** than the one that wrote it, in a folder of its own ([ADR-022](docs/adr/ADR-022-independence-is-held-by-the-program.md)).
+- **Code is read by one model of another company** than the one that wrote it, in a folder of its own, against the owner's words ([ADR-022](docs/adr/ADR-022-independence-is-held-by-the-program.md), [ADR-037](docs/adr/ADR-037-deep-overhaul-model-inversion-and-lean-loop.md)).
+- **The author repairs first,** in the chat it wrote in; what that does not solve goes to a strong model of another company. By default after these two repairs the run stops and shows what is open (on a multi-card run, a stuck card repeating the same blocker after its two repairs may get one fresh-context recovery look within the run's round cap before stopping).
 - **Agents answer in a form** the program checks ([ADR-013](docs/adr/ADR-013-stage-results-as-a-form.md)). What an open finding does decides whether it holds the run ([ADR-016](docs/adr/ADR-016-the-effect-decides.md)).
-- **A repair removes the cause** and says how the mistake is prevented from now on ([ADR-018](docs/adr/ADR-018-a-repair-removes-the-condition.md), [ADR-020](docs/adr/ADR-020-prevention-at-the-earliest-stage.md)).
+- **A repair removes the cause,** and the repair of a reported fault says how the mistake is prevented from now on ([ADR-018](docs/adr/ADR-018-a-repair-removes-the-condition.md), [ADR-020](docs/adr/ADR-020-prevention-at-the-earliest-stage.md)).
 - **The owner is asked only what an agent cannot decide,** in the chat, with the whole question and what each button does. After five clean runs small work may go on without a review.
 - **After delivery** the program looks for an hour whether the change is live, and later whether somebody undid it.
 
 ## What it knows and learns
 
-- **Project setup** is the skill `graph-project-setup`: the agent studies the project with the steps of AI Factory, asks on cards anybody can answer, recommends one architecture in plain words and writes after one consent. The owner answers by pressing on cards. Pages of people are never written over.
+- **Project setup** is the skill `graph-project-setup`: the agent studies the project with the steps of AI Factory, asks on cards anybody can answer, recommends one architecture in plain words and writes after one consent. A project with code is connected only when a check of it can run. The owner answers by pressing on cards. Pages of people are never written over.
 - **The card of a project** says what it is, where it is found and what is allowed, each rule with who said it. What an agent made up holds nobody ([ADR-034](docs/adr/ADR-034-the-card-says-who-a-rule-comes-from.md)).
-- **Settings** are common to all projects or those of one section, which is a folder on a machine ([ADR-030](docs/adr/ADR-030-a-section-stands-on-its-own.md)). Models nobody chose are picked from the providers somebody is signed in to ([ADR-033](docs/adr/ADR-033-models-nobody-chose.md)).
+- **Settings** are common to all projects or those of one section, which is a folder on a machine ([ADR-030](docs/adr/ADR-030-a-section-stands-on-its-own.md)). Models nobody chose are picked from the providers somebody is signed in to ([ADR-033](docs/adr/ADR-033-models-nobody-chose.md)): code is written and read at medium effort, a fast model is preferred for writing where a provider recommends one, and the stronger repair comes from a second company ([ADR-037](docs/adr/ADR-037-deep-overhaul-model-inversion-and-lean-loop.md)).
 - **Proposals:** for larger work the agent shows up to three variants with a time limit; the owner approves one, and the run gets exactly that.
 - **Memory** keeps project notes, episodes and dead ends across projects and gives an agent a small part of them, marked as data, without passwords.
 - **The night review** reads finished runs and offers lessons with the earliest stage that prevents the mistake ([ADR-009](docs/adr/ADR-009-night-reviewer-lessons.md)). Nothing changes without the owner.

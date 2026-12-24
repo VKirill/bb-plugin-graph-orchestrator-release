@@ -571,7 +571,7 @@ describe("v1.9.0 exhaustive thread-stage transition matrix", () => {
     expect(generatedRows).toHaveLength(546);
     const violations: string[] = [];
     // ADR-010 §4 permits no_progress only for bounded loops.
-    const boundedLoops = new Set(["spec_architect", "plan_critic", "wave_exec", "fixer",
+    const boundedLoops = new Set(["spec_architect", "plan_critic", "wave_exec", "review_fanout", "fixer",
       "recovery_architect", "merge_judge", "content_draft", "content_voice_review", "content_revise"]);
     for (const row of generatedRows) {
       const pipeline = makePipeline(row);
@@ -606,9 +606,12 @@ describe("v1.9.0 exhaustive thread-stage transition matrix", () => {
       }
 
       const ordinaryFixable = row.eventKind === "completed_fail" || row.eventKind === "blocked_ordinary";
-      const closingRoundsLeft = row.closing !== "closing_used";
-      if (ordinaryFixable && closingRoundsLeft && (failed || awaitingHuman !== undefined)) {
-        addViolation("stopped or failed an ordinary fixable item while autonomous rounds remained");
+      // No new run gets closing rounds. A run left in one, and the two stages that only come after the repairs
+      // (recovery_architect, and merge_judge of an earlier version), stop for the owner instead of repairing.
+      const repairsLeft = row.budget === "regular_left" && row.closing === "closing_unused" &&
+        row.stage !== "recovery_architect" && row.stage !== "merge_judge";
+      if (ordinaryFixable && repairsLeft && (failed || awaitingHuman !== undefined)) {
+        addViolation("stopped or failed an ordinary fixable item while repairs remained");
       }
 
       if (row.eventKind === "blocked_owner") {

@@ -64,8 +64,8 @@ export function createDelivery(run: DriverParts): DeliveryPart {
     stopReason: "cap_reached" | "no_progress",
   ): Promise<HandoffPipelineRecord> {
     const reasonText = stopReason === "cap_reached"
-      ? "Delivery recovery stopped because the four-round closing cap was reached with the failure still open: " + message
-      : "Delivery recovery stopped because the same failure remained open for two consecutive closing rounds: " + message;
+      ? "Delivery recovery stopped because the repair rounds of this run are used up and the failure is still open: " + message
+      : "Delivery recovery stopped because the same failure remained open for two consecutive repair rounds: " + message;
     const updated = await run.executeMarkStatus(pipeline, {
       type: "mark_status",
       status: "awaiting_human",
@@ -76,7 +76,7 @@ export function createDelivery(run: DriverParts): DeliveryPart {
     await run.executeNotifyParent(updated, {
       type: "notify_parent",
       level: "error",
-      title: "Autonomous closing rounds stopped without progress",
+      title: "Delivery recovery stopped with the failure open",
       body: reasonText,
     });
     return updated;
@@ -95,6 +95,10 @@ export function createDelivery(run: DriverParts): DeliveryPart {
       );
     }
     const progress = evaluateDeliveryClosingProgress(pipeline, classification.openItem, MAX_CLOSING_ROUNDS);
+    logger.info("deliveryRecovery", progress.canStart ? "A delivery failure goes to a repair" : "A delivery failure waits for the owner", {
+      pipelineId: pipeline.pipelineId, runId: pipeline.runId, kind: classification.kind, round: pipeline.fixRound,
+      stopReason: progress.stopReason, repeatedRoundCount: progress.repeatedRoundCount,
+    });
     if (!progress.canStart && progress.stopReason !== null) {
       return markDeliveryProgressStop(pipeline, message, progress.stopReason);
     }
@@ -102,7 +106,7 @@ export function createDelivery(run: DriverParts): DeliveryPart {
     await run.executeNotifyParent(updated, {
       type: "notify_parent",
       level: "warn",
-      title: "Git delivery failed; closing round started",
+      title: "Git delivery failed; repair started",
       body: classification.openItem,
     });
     return updated;
@@ -187,7 +191,7 @@ export function createDelivery(run: DriverParts): DeliveryPart {
     if (runStage0Check === undefined) return { kind: "unknown", reason: "no checks are configured" };
     const last = handoffRepo.listStageThreads(pipeline.pipelineId).filter(({ stage }) => stage === "stage0_verify").at(-1);
     const check = (): Promise<HandoffStage0CheckResult> => Promise.resolve(runStage0Check({
-      pipeline, stageKey: last?.stageKey ?? "stage0_verify:r0", waveIndex: pipeline.currentWaveIndex, round: pipeline.fixRound,
+      pipeline, stageKey: last?.stageKey ?? "stage0_verify:r0", waveIndex: pipeline.currentWaveIndex, round: pipeline.fixRound, committed: true,
     }));
     try {
       // A hook may have changed the commit and not the folder in which the checks run.

@@ -1,5 +1,8 @@
 # ADR-019: Each Card Has Its Own Repairs and Its Own Commit
 
+> [!NOTE]
+> **Superseded in part by [ADR-037](ADR-037-deep-overhaul-model-inversion-and-lean-loop.md).** Repairs and commits per card stay. A repair of several cards now goes to the warm chat of one of their authors, not to a new agent, and there is no judge. A card that has no repair left stops the run.
+
 - **Date:** 2026-12-23
 - **Release:** v1.17.0
 

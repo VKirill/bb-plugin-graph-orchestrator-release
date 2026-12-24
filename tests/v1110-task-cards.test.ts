@@ -9,6 +9,7 @@ import {
 } from "@/src/contracts/handoff-schemas";
 import {
   buildHierarchicalStagePrompt,
+  CARD_MAX_FILES,
   cardProblems,
   cardsToWaveTasks,
   evaluateHandoffAutoTriage,
@@ -78,12 +79,13 @@ describe("a task card", () => {
   });
 
   it("is sent back with advice when it is too large, and passes with a reason", () => {
-    const many = Array.from({ length: 6 }, (_, index) => "src/f" + String(index) + ".ts");
-    const big = card("K1", { files: many, doneWhen: many.map((text) => ({ text })) });
+    const many = Array.from({ length: CARD_MAX_FILES + 1 }, (_, index) => "src/f" + String(index) + ".ts");
+    const big = card("K1", { files: many, doneWhen: many.slice(0, 6).map((text) => ({ text })) });
     const problems = cardProblems([big]).join("\n");
-    expect(problems).toContain("K1 owns 6 files, the limit is 5");
+    expect(problems).toContain("K1 owns 21 files, the limit is 20");
     expect(problems).toContain('K1 has 6 "done when" points');
-    expect(cardProblems([{ ...big, sizeException: "One rename that touches six files at once" }])).toEqual([]);
+    expect(cardProblems([card("K1", { files: many.slice(0, 15) })])).toEqual([]);
+    expect(cardProblems([{ ...big, sizeException: "One rename that touches twenty-one files at once" }])).toEqual([]);
     expect(cardProblems([{ ...big, sizeException: "because" }])).not.toEqual([]);
     expect(cardProblems([card("K1", { doNot: ["x".repeat(1000), "y".repeat(1000), "z".repeat(1000)] })]).join()).toContain("the limit is 2500");
     expect(cardProblems([card("K1", { files: ["src/**"] })]).join()).toContain("instead of a pattern");
@@ -151,7 +153,7 @@ describe("a plan of the architect", () => {
 
   it("comes back once with the oversized or broken tasks named", () => {
     for (const [tasks, reason] of [
-      [[task("one", 7)], "one owns 7 files"],
+      [[task("one", 21)], "one owns 21 files"],
       [[task("one", 1, ["ghost"])], "unknown dependency ghost"],
     ] as const) {
       const threads = threadsOf(after([architect("spec_architect", [...tasks])]));
@@ -160,12 +162,12 @@ describe("a plan of the architect", () => {
     }
   });
 
-  it("goes on to its reviewer when the second plan is still large, or when the run is older", () => {
-    const large = [task("one", 7)];
+  it("goes on when the second plan is still large, and an older run keeps its plan reviewer", () => {
+    const large = [task("one", 21)];
     const second = threadsOf(after([architect("spec_architect", large), architect("spec_architect:r1", large)]));
-    expect(second.map((thread) => thread.modelRole)).toEqual(["plan-critic"]);
+    expect(second.map((thread) => thread.modelRole)).toEqual(["code-worker"]);
     expect(threadsOf(after([architect("spec_architect", large)], { routePlan: null })).map((thread) => thread.modelRole)).toEqual(["plan-critic"]);
-    expect(taskSizeProblems({ ...large[0]!, sizeException: "One rename across seven files" })).toEqual([]);
+    expect(taskSizeProblems({ ...large[0]!, sizeException: "One rename across twenty-one files" })).toEqual([]);
   });
 });
 
@@ -197,7 +199,8 @@ describe("findings between rounds", () => {
     expect(repeated.map((thread) => thread.stageKey)).toEqual(["review_fanout:r1:code-critic:retry1"]);
     expect(repeated[0]!.prompt).toContain("- F2 src/K1.ts:4 crashes on null");
     const fresh = threadsOf(planNextHandoffTransition(run({ stage: "stage0_verify" }), [], passed)).map((thread) => thread.prompt);
-    expect(fresh).toHaveLength(2);
+    // A run without a review so far gets the one reviewer, whatever an earlier version planned.
+    expect(fresh).toHaveLength(1);
     expect(fresh.join()).not.toContain("repair round");
   });
 
@@ -218,11 +221,13 @@ describe("findings between rounds", () => {
     const running = { ...spec, status: "running" as const, verdict: null };
     expect(next([running, noVerdict(key)]).map((thread) => thread.stageKey)).toEqual([key + ":retry1"]);
     expect(next([spec, noVerdict(key), record("review_fanout", key + ":retry1", { modelRole: "code-critic", status: "running", verdict: null })])).toEqual([]);
-    const given = next([spec, noVerdict(key), noVerdict(key + ":retry1"), noVerdict(key + ":retry2")]);
-    expect(given.map((thread) => thread.modelRole)).toEqual(["merge-judge"]);
-    expect(given[0]!.prompt).toContain("code-critic review unavailable: it ended without a verdict every time");
-    expect(given[0]!.prompt).toContain("do that review yourself");
-    // A defect somebody else found does not wait for the judge.
+    // Nobody reads the change in its place: the run waits for the owner and says so.
+    const given = planNextHandoffTransition(run({ stage: "review_fanout" }), [spec, noVerdict(key), noVerdict(key + ":retry1"), noVerdict(key + ":retry2")], resume);
+    expect(threadsOf(given)).toEqual([]);
+    expect(given).toContainEqual(expect.objectContaining({ type: "mark_status", status: "awaiting_human", humanStopReason: "no_progress" }));
+    expect(given.flatMap((action) => (action.type === "notify_parent" ? [action.body] : [])).join())
+      .toContain("code-critic gave no verdict, so nobody has reviewed what it was to read");
+    // A defect somebody else found is repaired first.
     const found = [review(0, "spec-critic", ["K1.1 is missing"]), noVerdict(key), noVerdict(key + ":retry1"), noVerdict(key + ":retry2")];
     const [fixer, ...others] = next(found);
     expect(others).toEqual([]);

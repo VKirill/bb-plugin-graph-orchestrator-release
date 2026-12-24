@@ -4,7 +4,7 @@ import { architectureDecisionSchema, architectureRulesSchema, checkArchitectureH
 import { z } from "zod";
 import { ownerWordsSchema, parallelWorkersSchema } from "./limits";
 import { projectModeSchema, routeKindSchema } from "./common-schemas";
-import { projectCheckKindSchema } from "./project-checks-schemas";
+import { ownChecksFileSchema, projectCheckKindSchema } from "./project-checks-schemas";
 import {
   cardChangeSchema, cardFindingsSchema, cardRefusalSchema, cardRuleDetailSchema, cardRuleKindSchema, cardRuleTextSchema, MOST_CHARS_OF_RULES, projectCardSchema,
 } from "./project-card-schemas";
@@ -759,11 +759,15 @@ export const pmOnboardProjectInputSchema = z.strictObject({
   /** Only after the owner's yes: the rules the program holds from now on, and why this architecture. */
   architecture: z.strictObject({ rules: architectureRulesSchema, decision: architectureDecisionSchema.optional() }).optional(),
   carefulPlaces: carefulPlacesSchema.optional().describe(
-    "Where a mistake costs most, as the owner chose it, with the files it means. A change there counts as risky and gets a security reviewer. " +
+    "Where a mistake costs most, as the owner chose it, with the files it means. A change there counts as risky and runs extra security checks in review. " +
       "The preview says which files each path covers; a path without a file is refused. Leave it out while the folder has no code",
   ),
   forOwner: z.strictObject(forOwnerShape).optional().describe(
     "Only after the owner's yes: goal and architecture as they read them in the summary, in their language and everyday words. The project page shows this instead of the notes for agents, and from then on noGos are rules of the owner",
+  ),
+  checks: ownChecksFileSchema.optional().describe(
+    "Only for checks no file of the project declares: written whole to .orchestrator/checks.json, so name those it already holds too. " +
+      "A project with code is not connected while nothing in it can be run to check a change. Each command only reads and is run without a shell",
   ),
   /** Writes nothing and says what would be written, which checks the project has and how many places break the rules today. */
   preview: z.boolean().default(false),

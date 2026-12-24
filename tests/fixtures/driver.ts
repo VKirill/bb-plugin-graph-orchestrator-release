@@ -11,6 +11,9 @@ import { complete } from "./forms";
 
 export const RUN_ID = "run-invented";
 
+/** Three modules, so more than one cohesive slice: a feature with this goal gets an architect. */
+export const GOAL_THAT_NEEDS_A_PLAN = "Repair the sum in src/sum.ts, api/list.ts and web/page.ts.";
+
 export const RECEIPT: GitDeliveryReceipt = {
   ok: true, skipped: false, branchName: "feat/x", baseBranch: "main", commitSha: "a".repeat(40), pushed: true, prUrl: null, prCommented: false,
   mergedToBase: false, branchDeleted: false, worktreeCleaned: true, summary: "Git delivery: pushed feat/x",

@@ -1,39 +1,11 @@
 /** The rounds after the ordinary repairs: how many were used and what they still have to close. */
-import type {
-  HandoffClosingHistoryEntry,
-  HandoffPipelineRecord,
-  HandoffStage,
-} from "@/src/contracts/handoff-schemas";
-import { uniqueStrings } from "./verdict-text";
+import { type HandoffPipelineRecord } from "@/src/contracts/handoff-schemas";
 
 function maxHistoricalClosingRound(pipeline: HandoffPipelineRecord): number {
   return (pipeline.closingHistory ?? []).reduce(
     (max, entry) => Math.max(max, entry.round),
     0,
   );
-}
-
-export function startClosingRound(
-  pipeline: HandoffPipelineRecord,
-  openItems: readonly string[],
-  origin?: { stage: HandoffStage; nodeId?: string | null },
-): HandoffPipelineRecord {
-  const nextRound = Math.max(pipeline.closingRound ?? 0, maxHistoricalClosingRound(pipeline)) + 1;
-  const normalizedItems = uniqueStrings(openItems);
-  const priorHistory = (pipeline.closingHistory ?? []).filter((entry) => entry.round !== nextRound);
-  const historyEntry: HandoffClosingHistoryEntry = {
-    round: nextRound,
-    openItems: normalizedItems,
-    ...(origin === undefined ? {} : { originStage: origin.stage }),
-    ...(origin?.nodeId !== undefined && origin.nodeId !== null ? { originNodeId: origin.nodeId } : {}),
-  };
-  return {
-    ...pipeline,
-    closingRound: nextRound,
-    closingHistory: [...priorHistory, historyEntry],
-    humanStopReason: null,
-    ownerNeed: null,
-  };
 }
 
 export function activeClosingRound(pipeline: HandoffPipelineRecord): number {

@@ -30,6 +30,7 @@ import type {
 import { ARCHITECTURE_RULES_FILE } from "@/src/contracts/architecture-schemas";
 import type { FindConnectedHostInput, FindConnectedHostOutput } from "@/src/contracts/section-schemas";
 import { FOR_OWNER_FILE, type ForOwner, forOwnerSchema, PAGES_CHANGED } from "@/src/contracts/pm-schemas";
+import { OWN_CHECKS_FILE } from "@/src/contracts/project-checks-schemas";
 import { canonicalizeWorkspacePaths } from "@/src/shared/workspace-paths";
 import { computeGitBlobSha1FromBytes } from "@/src/modules/memory-hub";
 import { readAiFactoryNotes } from "@/src/shared/ai-factory-notes";
@@ -909,7 +910,7 @@ function existingPlanningPathIsSymlinkFree(canonicalRoot: string, relPath: strin
 }
 
 function isAllowedPlanningPath(relPath: string): boolean {
-  if (relPath === ARCHITECTURE_RULES_FILE || relPath === FOR_OWNER_FILE) return true;
+  if (relPath === ARCHITECTURE_RULES_FILE || relPath === FOR_OWNER_FILE || relPath === OWN_CHECKS_FILE) return true;
   if (!PLANNING_PREFIXES.some((prefix) => relPath.startsWith(prefix))) {
     return false;
   }

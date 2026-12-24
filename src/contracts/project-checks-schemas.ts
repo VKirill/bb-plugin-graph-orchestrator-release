@@ -37,6 +37,8 @@ export const projectCheckSchema = z.strictObject({
   mayFailBefore: z.boolean(),
   /** What the start of the run declares for it: only this can be run there for comparison. Null when the change adds the check. */
   startArgv: z.array(z.string().min(1)).min(1).nullable(),
+  /** The id of a check that runs this one as a part of itself; then this one does not run a second time. */
+  coveredBy: z.string().min(1).optional(),
 });
 export type ProjectCheck = z.infer<typeof projectCheckSchema>;
 
@@ -58,6 +60,11 @@ export const inspectProjectChecksHostInputSchema = z.strictObject({
    * The commit a run started from. What it declares holds, so a run cannot weaken its own checks. Null outside of a run.
    */
   startCommit: z.string().regex(/^(?:HEAD|[0-9a-f]{7,64})$/i).nullable().default(null),
+  /**
+   * For a round that a run of everything follows: a package with a "test:changed" runs only the tests of what changed
+   * since this commit. Left out, the tests run whole.
+   */
+  changedBaseCommit: z.string().regex(/^[0-9a-f]{7,64}$/i).optional(),
 });
 export type InspectProjectChecksHostInput = z.input<typeof inspectProjectChecksHostInputSchema>;
 

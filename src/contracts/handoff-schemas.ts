@@ -121,6 +121,8 @@ export const handoffRoutePlanSchema = z.strictObject({
   repair: z.boolean().optional(),
   /** The caller sent finished task cards, so no architect and no plan reviewer ran. */
   fromCards: z.boolean().optional(),
+  /** The request is one cohesive task, so a coder takes it without research, architect and plan reviewer. */
+  direct: z.boolean().optional(),
 });
 export type HandoffRoutePlan = z.infer<typeof handoffRoutePlanSchema>;
 
@@ -193,12 +195,12 @@ export const handoffTaskCardSchema = z.strictObject({
     text: z.string().min(1).max(2000).describe("What is true at the end"),
     check: z.string().max(2000).optional().describe("Command that proves it; leave it out when a reviewer has to look"),
   })).min(1).max(MOST_POINTS_OF_A_TASK).describe("1-5 points"),
-  files: z.array(z.string().min(1).max(500)).max(MOST_FILES_OF_A_CARD).default([]).describe("Existing files to change, tests included; at most 5 together with newFiles, no patterns. The coder edits no others. Two cards may name the same file: they then run one after another without dependsOn"),
+  files: z.array(z.string().min(1).max(500)).max(MOST_FILES_OF_A_CARD).default([]).describe("Existing files to change, tests included; one cohesive slice of 1-3 modules, at most 20 together with newFiles, no patterns. The coder edits no others. Two cards may name the same file: they then run one after another without dependsOn"),
   newFiles: z.array(z.string().min(1).max(500)).max(MOST_FILES_OF_A_CARD).default([]).describe("Files this card creates"),
   readFirst: z.array(z.string().min(1).max(500)).max(MOST_PLACES_TO_READ).default([]).describe("Places to read before coding, also outside files: path:line and symbol"),
   doNot: z.array(z.string().min(1).max(1000)).max(20).default([]).describe("Limits of the request that matter for this card; its coder does not see the others"),
   dependsOn: z.array(z.string().min(1).max(40)).max(60).default([]).describe("Ids of cards whose result this one needs, not of cards that only touch the same file"),
-  sizeException: z.string().max(500).optional().describe("Only when the card cannot be split, for example one rename in 12 files: the reason"),
+  sizeException: z.string().max(500).optional().describe("Only when the card cannot be split, for example one rename in 25 files: the reason"),
   workType: handoffWorkTypeSchema.optional().describe("Only when it differs from the workType of the call"),
   live: handoffLiveSchema.optional().describe(LIVE_FIELD),
   repairs: z.boolean().optional().describe(REPAIRS_FIELD + ". Left out, a card repairs when routeKind is fix"),
@@ -402,6 +404,8 @@ export const handoffAutoTriageDecisionSchema = z.strictObject({
   riskTier: z.enum(["low", "medium", "high"]),
   designNeeded: z.boolean(),
   quickLoopEligible: z.boolean().optional(),
+  /** A feature that goes to one coder without research and architect. */
+  directToCoder: z.boolean().optional(),
   signals: handoffAutoTriageSignalsSchema,
   reasons: z.array(z.string().min(1)),
 });

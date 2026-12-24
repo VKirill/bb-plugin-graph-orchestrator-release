@@ -2,7 +2,7 @@ import { handoffWaveTaskSchema, type HandoffTaskCard, type HandoffWaveTask } fro
 import { CARD_MAX_CHARS, isPathPattern, leavesProject, normalizeRepoPath, repoPathKey } from "./route-plan";
 
 /** One card is one result that a reviewer can check in one go. */
-export const CARD_MAX_FILES = 5;
+export const CARD_MAX_FILES = 20;
 export const CARD_MAX_DONE_POINTS = 5;
 const MIN_EXCEPTION_CHARS = 20;
 

@@ -93,20 +93,27 @@ describe("the author of a card", () => {
     expect(env.starts.map(({ modelRole }) => modelRole)).toEqual(["code-critic"]);
   });
 
+  it("of several cards is whoever of them finished last", async () => {
+    const env = setUp();
+    env.repo.updatePipelineState({ pipelineId: env.pipelineId, waveTasks: [task("K1"), { ...task("K2"), ownsPaths: ["src/K1.ts"] }] });
+    await env.review("r0", ["K1", "K2"]);
+    expect(env.starts).toEqual([]);
+    expect(env.continueThread).toHaveBeenCalledOnce();
+    expect(env.continueThread.mock.calls[0]![0].threadId).toBe("thr-K2");
+    expect(env.records().find(({ stage }) => stage === "fixer")).toMatchObject({ stageKey: "fixer:r1:card:K1+K2", threadId: "thr-K2" });
+  });
+
   it("is not asked when somebody else has to look", async () => {
-    const several = setUp();
-    several.repo.updatePipelineState({ pipelineId: several.pipelineId, waveTasks: [task("K1"), { ...task("K2"), ownsPaths: ["src/K1.ts"] }] });
-    await several.review("r0", ["K1", "K2"]);
     const anotherModel = setUp({ configured: { providerId: "codex", model: "gpt-6.3-astra" } });
     await anotherModel.review("r0", ["K1"]);
     const notTaken = setUp({ taken: false });
     await notTaken.review("r0", ["K1"]);
-    for (const env of [several, anotherModel, notTaken]) {
+    for (const env of [anotherModel, notTaken]) {
       expect(env.starts.map(({ modelRole }) => modelRole)).toEqual(["code-worker"]);
       expect(env.starts[0]!.prompt).not.toContain("You wrote this earlier");
       expect(env.row("wave_exec:w0:K1")!.threadId).toBe("thr-K1");
     }
-    expect(several.continueThread).not.toHaveBeenCalled();
+    expect(anotherModel.continueThread).not.toHaveBeenCalled();
   });
 
   it("is waited for: what its chat showed before the repair is no answer, and a chat that never begins is replaced", async () => {

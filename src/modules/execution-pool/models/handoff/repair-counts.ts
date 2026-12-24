@@ -4,6 +4,9 @@ import { baseStageKeyOf, cardsOfRepair } from "@/src/contracts/stage-keys";
 import { mayStartAnotherAgent } from "./actions";
 import { findStageThread, singletonStageKey } from "./stage-keys";
 
+/** Repairs after checks or reviews that one card gets at most. */
+export const MOST_REPAIRS_OF_A_CARD = 2;
+
 export interface FixTierBudget {
   twoTier: boolean;
   coderAttempts: number;

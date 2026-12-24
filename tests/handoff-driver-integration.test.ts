@@ -431,7 +431,7 @@ describe("handoff driver SQLite, RPC, and tool integration", () => {
     }
   });
 
-  it("serializes concurrent wave completions, respects ownership collisions, waits for every review ray, and auto-advances green", async () => {
+  it("serializes concurrent wave completions, respects ownership collisions, waits for the reviewer, and auto-advances green", async () => {
     const env = createHandoffIntegrationEnv();
     try {
       const waveTasks = [
@@ -488,23 +488,13 @@ describe("handoff driver SQLite, RPC, and tool integration", () => {
         verdict: "pass",
       });
       const codeCritic = threadByStageKey(state.stageThreads, "review_fanout:r0:code-critic");
-      const specCritic = threadByStageKey(state.stageThreads, "review_fanout:r0:spec-critic");
+      expect(state.stageThreads.filter(record => record.stage === "review_fanout")).toHaveLength(1);
       expect(codeCritic.status).toBe("running");
-      expect(specCritic.status).toBe("running");
 
       await emitIdle(env, codeCritic.threadId, passText("code review is clean"));
       state = statusFor(env, "run-handoff-waves");
-      expect(state.pipeline.stage).toBe("review_fanout");
+      // A clean review finishes the run; nobody judges it a second time.
       expect(state.stageThreads.filter(record => record.stage === "merge_judge")).toHaveLength(0);
-
-      await emitIdle(env, specCritic.threadId, passText("spec review is clean"));
-      state = statusFor(env, "run-handoff-waves");
-      // Both reviewers answered in text instead of the form, so a judge looks at the whole.
-      const mergeJudge = threadByStageKey(state.stageThreads, "merge_judge:r0");
-      expect(mergeJudge.status).toBe("running");
-
-      await emitIdle(env, mergeJudge.threadId, passText("green merge verdict", ["HANDOFF_LANE: green"]));
-      state = statusFor(env, "run-handoff-waves");
       expect(state.pipeline).toMatchObject({ stage: "done", status: "completed" });
       expect(env.sentNotices.length).toBeGreaterThan(0);
       // Every open window of BB gets every event, a phone too. It names what changed; the screens ask for the rest.
@@ -520,7 +510,7 @@ describe("handoff driver SQLite, RPC, and tool integration", () => {
     }
   });
 
-  it("pauses without advancing, resumes deterministically, escalates a failed fixer once, and sends the spent budget to merge judgment", async () => {
+  it("pauses without advancing, resumes deterministically, escalates a failed fixer once, and stops for the owner when the repairs are used up", async () => {
     const env = createHandoffIntegrationEnv();
     try {
       const started = await env.handoffDriverService.startPipeline({
@@ -583,10 +573,10 @@ describe("handoff driver SQLite, RPC, and tool integration", () => {
 
       await emitFailed(env, fixerRoundTwo.threadId, "provider crashed at the hard round cap");
       state = statusFor(env, "run-handoff-pause-failure");
-      expect(state.pipeline).toMatchObject({ stage: "merge_judge", status: "running", fixRound: 2 });
+      expect(state.pipeline).toMatchObject({ stage: "fixer", status: "awaiting_human", humanStopReason: "no_progress", fixRound: 2 });
       expect(state.pipeline.error).toBeNull();
       expect(state.stageThreads.filter(record => record.stageKey === "fixer:r3")).toHaveLength(0);
-      expect(threadByStageKey(state.stageThreads, "merge_judge:r2").status).toBe("running");
+      expect(state.stageThreads.filter(record => record.stage === "merge_judge")).toHaveLength(0);
       expect(env.sentNotices.length).toBeGreaterThan(0);
     } finally {
       await disposeHandoffIntegrationEnv(env);
@@ -615,8 +605,9 @@ describe("handoff driver SQLite, RPC, and tool integration", () => {
       expect(threadByStageKey(stateAfter.stageThreads, "wave_exec:w0:main").status).toBe("archived");
       expect(stateAfter.pipeline).toMatchObject({ stage: "fixer", status: "running" });
       expect(stateAfter.pipeline.error).toBeNull();
-      expect(stateAfter.pipeline.closingRound ?? 0).toBe(1);
-      expect(threadByStageKey(stateAfter.stageThreads, "fixer:c1").status).toBe("running");
+      expect(stateAfter.pipeline).toMatchObject({ fixRound: 1 });
+      expect(stateAfter.pipeline.closingRound ?? 0).toBe(0);
+      expect(threadByStageKey(stateAfter.stageThreads, "fixer:r1").status).toBe("running");
     } finally {
       await disposeHandoffIntegrationEnv(env);
     }
@@ -681,11 +672,12 @@ describe("handoff driver SQLite, RPC, and tool integration", () => {
 
       const after = statusFor(env, "run-handoff-reconcile");
       expect(after.pipeline).toMatchObject({
-        stage: "plan_critic",
+        stage: "wave_exec",
         status: "running",
       });
       expect(threadByStageKey(after.stageThreads, "spec_architect").status).toBe("completed");
-      expect(threadByStageKey(after.stageThreads, "plan_critic").status).toBe("running");
+      // A small plan goes to the coder without a plan critic.
+      expect(threadByStageKey(after.stageThreads, "wave_exec:w0:guard-core").status).toBe("running");
     } finally {
       await disposeHandoffIntegrationEnv(env);
     }

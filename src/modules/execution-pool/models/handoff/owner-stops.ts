@@ -6,10 +6,13 @@ import type {
   HandoffStage,
   HandoffStageThreadRecord,
 } from "@/src/contracts/handoff-schemas";
+import { createLogger } from "@/src/shared/logger";
 import { cutLesson } from "../learning-loop";
 import { humanStopActions, notifyAction } from "./actions";
 import type { HandoffPlannerAction } from "./types";
 import { uniqueStrings } from "./verdict-text";
+
+const log = createLogger("HandoffStateMachine");
 
 const OWNER_INPUT_BLOCKER_RE =
   /\b(?:captcha|login\s+(?:required|needed|wall|credentials?)|(?:requires?|needs?|needed|missing|without|supply|provide|enter)\s+(?:a\s+|an\s+|the\s+|valid\s+|live\s+|real\s+)*(?:login|log\s*in|sign\s*in|credentials?|password|secret|api\s+key|access\s+(?:token|key|permission)|oauth|2fa|otp)|permission\s+denied|paid\s+spend|spend\s+(?:cap|approval)|owner\s+(?:must|needs?\s+to|approval|decision|input)|human\s+(?:decision|input|approval)|product\s+decision|explicit\s+owner\s+approval)\b/i;
@@ -70,6 +73,23 @@ export function openItemsForTheOwner(items: readonly string[]): string {
   return items.length === 0 ? ""
     : "\nStill open:\n" + items.map((item) => "- " + cutLesson(item.replace(/\s+/g, " "), OPEN_ITEM_CHARS)).join("\n") +
       "\nFinishing the run takes these as they are, and later runs leave them alone. Continuing it has them repaired.";
+}
+
+/**
+ * No further agent is started: the repairs are used up, or what is left is nothing an agent repairs. The owner sees what
+ * is open and decides.
+ */
+export function repairsStoppedActions(
+  pipeline: HandoffPipelineRecord,
+  openItems: readonly string[],
+  why: string,
+  title = "Repairs stopped with open items",
+): HandoffPlannerAction[] {
+  log.info("repair", "No further repair is started; the run waits for the owner", {
+    runId: pipeline.runId, stage: pipeline.stage, round: pipeline.fixRound, openItems: openItems.length,
+  });
+  // Remaining human stop: the bounded repairs are spent.
+  return humanStopActions(pipeline, "no_progress", null, title, why + openItemsForTheOwner(uniqueStrings(openItems)));
 }
 
 /**

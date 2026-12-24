@@ -108,9 +108,12 @@ describe("the owner lets a wave go on", () => {
   it("and what builds on the stopped task waits for its repair", () => {
     const tasks = [task("A"), task("B", 1, ["A"])];
     const actions = goOn(tasks, [coder("A", 0, ANSWERED)]);
-    expect(keys(actions)).toEqual(["fixer:c1"]);
+    expect(keys(actions)).toEqual(["fixer:r1"]);
     // Whoever repairs is told what the owner was asked.
     expect(agents(actions)[0]!.prompt).toContain("Blue or green?");
+    const ordinary = record("fixer", "fixer:r1", { role: "code-worker", nodeId: "A", waveIndex: 0 });
+    expect(keys(plan(run("fixer", { fixRound: 1, waveTasks: tasks }), [coder("A", 0, ANSWERED), ordinary], { type: "manual.resume" }))).toEqual(["wave_exec:w1:B"]);
+    // A run that an earlier version left in a closing round goes on the same way once that repair passed.
     const repaired = record("fixer", "fixer:c1", { role: "code-worker" });
     const closing = run("fixer", { waveTasks: tasks, closingRound: 1, closingHistory: [{ round: 1, openItems: ["C1 the color is open"], originStage: "wave_exec", originNodeId: "A" }] });
     expect(keys(plan(closing, [coder("A", 0, ANSWERED), repaired], { type: "manual.resume" }))).toEqual(["wave_exec:w1:B"]);
@@ -122,13 +125,14 @@ describe("the owner lets a wave go on", () => {
     const waiting = { ...stopped(tasks), closingRound: 1, closingHistory };
     const repair = record("fixer", "fixer:c1", { role: "code-worker", verdict: "blocked", blockers: ["the format is open"], ownerStop: { reason: "none", need: "XML or CSV?" } });
     const actions = plan(waiting, [coder("A", 0, end), repair], { type: "manual.advance" });
-    expect(keys(actions)).toEqual(["fixer:c2"]);
+    expect(keys(actions)).toEqual(["fixer:r1"]);
+    expect(agents(actions)[0]!.nodeId).toBe("A");
     expect(agents(actions)[0]!.prompt).toContain("XML or CSV?");
   });
 
   it("and what does not need it starts at once, unless both write the same file", () => {
     expect(keys(goOn([task("A"), task("B")], [coder("A", 0, ANSWERED)]))).toEqual(["wave_exec:w0:B"]);
-    expect(keys(goOn([task("A"), task("B", 0, [], { ownsPaths: ["src/A.ts"] })], [coder("A", 0, ANSWERED)]))).toEqual(["fixer:c1"]);
+    expect(keys(goOn([task("A"), task("B", 0, [], { ownsPaths: ["src/A.ts"] })], [coder("A", 0, ANSWERED)]))).toEqual(["fixer:r1"]);
     expect(keys(goOn([task("A"), task("B")], [coder("A", 0, ANSWERED), coder("B", 0, AT_WORK)]))).toEqual([]);
   });
 

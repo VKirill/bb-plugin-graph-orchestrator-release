@@ -1,18 +1,25 @@
-/** What "go on" means at every stage a run can stop at. */
+/** What "go on" and "continue" mean at every stage a run can stop at. */
 import type { HandoffPipelineRecord, HandoffStage, HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
 import { OWNER_NEED_MAX_CHARS } from "@/src/contracts/handoff-schemas";
 import { REPEATED_AFTER_A_STOP, STAGES_THAT_CHANGE_FILES, textHasOnlyRemarksLeft } from "@/src/contracts/stage-keys";
-import { completePipelineActions } from "./actions";
+import { finishedTaskIds } from "@/src/contracts/task-progress";
+import { createLogger } from "@/src/shared/logger";
+import { completePipelineActions, spawnSingletonActions } from "./actions";
 import { reviseForLastRemarksActions, runContentAiDetectActions } from "./content-stages";
 import { spawnBoundedRetries } from "./infrastructure";
 import { runStage0Actions } from "./judge-start";
 import { collectReviewEvidence } from "./findings";
 import { anotherQuestionActions } from "./owner-stops";
+import { spawnFixerActions } from "./repairs";
 import { progressReviewFanout, reviewsWithOpenQuestions } from "./review-stage";
 import { answerIsMissing, reviewersOfCurrentRound, reviewersToStart } from "./reviewers";
-import { findStageThread, requiresStage0Verification, singletonStageKey } from "./stage-keys";
-import type { HandoffPlannerAction, HandoffTransitionRuntimeContext } from "./types";
+import { findStageThread, latestPlanRevisionRound, requiresStage0Verification, singletonStageKey } from "./stage-keys";
+import type { HandoffPlannerAction, HandoffPlannerEvent, HandoffTransitionRuntimeContext } from "./types";
 import { uniqueStrings } from "./verdict-text";
+import { effectiveWaveTasks } from "./wave-graph";
+import { progressWaveExecution } from "./wave-stage";
+
+const log = createLogger("HandoffStateMachine");
 
 const WRITES: ReadonlySet<HandoffStage> = new Set([...STAGES_THAT_CHANGE_FILES, "content_draft", "content_revise"]);
 const LOOKS: ReadonlySet<HandoffStage> = new Set(["stage0_verify", "review_fanout"]);
@@ -142,4 +149,49 @@ export function ownerGoesOnActions(
   }
   const actions = again(latestOfEachRole(readers).filter(answerIsMissing));
   return [goOn, ...(actions.length > 0 ? actions : runStage0Actions(running))];
+}
+
+/**
+ * What stayed open goes back to whoever can change it: a plan to its architect, everything else to one more ordinary
+ * repair, after which the checks and the reviewers look again. Each call starts one round and no more.
+ */
+export function ownerRepairActions(
+  pipeline: HandoffPipelineRecord,
+  stageThreads: readonly HandoffStageThreadRecord[],
+  { openItems, origin }: Extract<HandoffPlannerEvent, { type: "manual.repair" }>,
+): HandoffPlannerAction[] {
+  const resumed: HandoffPipelineRecord = {
+    ...pipeline, status: "running", closingRound: 0, humanStopReason: null, ownerNeed: null, error: null,
+  };
+  const leftStop = {
+    status: "running" as const, closingRound: 0, infrastructureWaits: {}, humanStopReason: null, ownerNeed: null, error: null,
+  };
+  const note = (next: HandoffStage): void => log.info("repair", "What stayed open gets one more round", {
+    runId: pipeline.runId, from: pipeline.stage, next, round: pipeline.fixRound, openItems: openItems.length,
+  });
+  if (origin?.stage === "spec_architect" || origin?.stage === "plan_critic") {
+    const round = latestPlanRevisionRound(stageThreads) + 1;
+    note("spec_architect");
+    return [
+      { type: "mark_status", stage: "spec_architect", ...leftStop },
+      ...spawnSingletonActions({ ...resumed, stage: "spec_architect" }, "spec_architect", "pm-readonly", "spec-architect", round, {
+        planRevisionRound: round, blockers: openItems,
+      }),
+    ];
+  }
+  const nodeId = origin?.nodeId ?? null;
+  const tasks = effectiveWaveTasks(pipeline);
+  const done = finishedTaskIds(pipeline, stageThreads);
+  // A repair that names no task would go to the checks past the tasks nobody has done yet.
+  if (origin?.stage === "wave_exec" && nodeId === null && tasks.some((task) => !done.includes(task.nodeId))) {
+    note("wave_exec");
+    return [
+      { type: "mark_status", stage: "wave_exec", ...leftStop },
+      ...progressWaveExecution({ ...resumed, stage: "wave_exec" }, stageThreads),
+    ];
+  }
+  const waveIndex = nodeId === null ? null : tasks.find((task) => task.nodeId === nodeId)?.waveIndex ?? pipeline.currentWaveIndex;
+  note("fixer");
+  return spawnFixerActions(resumed, stageThreads, pipeline.fixRound + 1, openItems, undefined, false, { nodeId, waveIndex })
+    .map((action) => (action.type === "mark_status" ? { ...action, ...leftStop } : action));
 }

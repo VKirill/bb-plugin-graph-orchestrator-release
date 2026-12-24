@@ -75,11 +75,16 @@ export {
   type FrictionLogRecord,
 } from "./repositories/autonomy-ledger-sqlite-repo";
 export {
+  createFastCoderSelfCheck,
+  type FastCoderSelfCheckDeps,
+} from "./services/fast-self-check-service";
+export {
   boundedPrompt,
   createHandoffDriverService,
   hostCheckIsDue,
   type HandoffDriverService,
   type ConnectedHandoffDriverDeps,
+  type FastCoderSelfCheckResult,
   type HandoffDriverServiceDeps,
   type HandoffDriverSettings,
   type HandoffStage0CheckInput,

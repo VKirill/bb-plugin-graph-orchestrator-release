@@ -61,6 +61,7 @@ function setUp(overrides: Partial<HandoffPipelineRecord> = {}, accepted: () => R
   const starts: Start[] = [];
   const known = new Map<string, string>();
   let checks = 0;
+  const notices: string[] = [];
   let startsLeft = Number.POSITIVE_INFINITY;
   const newDriver = () => createHandoffDriverService({
     handoffRepo: repo,
@@ -78,13 +79,15 @@ function setUp(overrides: Partial<HandoffPipelineRecord> = {}, accepted: () => R
         return { ok: true, role, threadId, reused: old !== undefined, policyEnforcement: "stock-advisory", via: "stock-sqlite-key" };
       },
     },
-    coreBridgeService: { notifyThread: async () => ({ delivered: true, via: "vk-system-notice" }), publishRealtime: () => undefined } as never,
+    coreBridgeService: { notifyThread: async (notice: object) => {
+      notices.push(JSON.stringify(notice));
+      return { delivered: true, via: "vk-system-notice" };
+    }, publishRealtime: () => undefined } as never,
     autonomyLedgerRepo: { listAcceptedFindings: () => [...accepted()].map((findingId, index) => ({ number: "A" + String(index + 1), findingId, text: "" })), recordRunOutcome: () => undefined, getTrackRecord: () => null, recordFrictionEntries: () => undefined } as never,
     runStage0Check: async () => {
       checks += 1;
       return { ok: true, summary: "green" };
     },
-    takeOutTaskFiles: async (_pipeline, { stuck }) => ({ branchName: "feat/run-open-" + stuck.join("-"), files: [] }),
     nowFn: () => (now += 1),
   });
   let driver = newDriver();
@@ -110,7 +113,7 @@ function setUp(overrides: Partial<HandoffPipelineRecord> = {}, accepted: () => R
   /** The one agent at work on exactly these cards. */
   const repairOf = (ids: string) => running("fixer").find(({ stageKey }) => cardsOfRepair(stageKey)?.nodeIds.join("+") === ids)!;
   return {
-    repo, starts, records, handIn, repairOf,
+    repo, starts, records, handIn, repairOf, notices,
     driver: () => driver,
     pipeline: () => repo.getPipelineById(pipelineId)!,
     checks: () => checks,
@@ -369,6 +372,16 @@ it("loses no card when the machine goes away under several repairs at once", asy
 });
 
 describe("a card without repairs left", () => {
+  /** Nobody else is started, no file leaves the run, and the owner is told what is still open. */
+  function expectLeftToTheOwner(env: ReturnType<typeof setUp>): void {
+    expect(env.repairs()).toEqual([]);
+    expect(env.pipeline()).toMatchObject({ status: "awaiting_human", humanStopReason: "no_progress", ownerNeed: null });
+    expect(env.notices.at(-1)).toContain("one is still there");
+    expect(env.pipeline().setAside ?? []).toEqual([]);
+    expect(env.pipeline().waveTasks.map(({ nodeId }) => nodeId)).toEqual(["K1", "K2", "K3"]);
+    expect(env.starts.map(({ stage }) => stage)).not.toContain("merge_judge");
+  }
+
   /** K1 was repaired twice, K2 has its first finding now. */
   async function k1UsedUp(overrides: Partial<HandoffPipelineRecord> = {}) {
     const env = setUp(overrides);
@@ -379,7 +392,7 @@ describe("a card without repairs left", () => {
     return env;
   }
 
-  it("waits for the others and leaves the run once these are accepted", async () => {
+  it("waits for the others, gets one fresh look and then the owner, and stays in the run", async () => {
     const env = await k1UsedUp();
     await env.reviewed([["K1", "one is still there", "F1"], ["K2", "two"]]);
     expect(env.repairs()).toEqual(["K2"]);
@@ -387,10 +400,10 @@ describe("a card without repairs left", () => {
     expect(env.pipeline().setAside ?? []).toEqual([]);
     await env.repaired("K2");
     await env.reviewed([["K1", "one is still there", "F1"]]);
-    expect(env.pipeline().setAside).toMatchObject([{ stuck: ["K1"], branchName: "feat/run-open-K1" }]);
-    expect(env.pipeline().waveTasks.map(({ nodeId }) => nodeId)).toEqual(["K2", "K3"]);
-    await env.reviewed([]);
-    expect(env.pipeline().status).toBe("completed");
+    expect([env.pipeline().stage, env.starts.at(-1)!.model]).toEqual(["recovery_architect", "spec-architect"]);
+    await env.handIn(env.starts.at(-1)!.threadId, { status: "pass", prevention: { stage: "structure", how: "The type forbids it." } });
+    await env.reviewed([["K1", "one is still there", "F1"]]);
+    expectLeftToTheOwner(env);
   });
 
   it("does not use up the repairs of the others", async () => {
@@ -404,19 +417,18 @@ describe("a card without repairs left", () => {
     expect([first, env.starts.at(-1)!.model]).toEqual(["code-worker", "fixer-strong"]);
     await env.repaired("K2");
     await env.reviewed([["K1", "one is still there", "F1"], ["K2", "two is still there"]]);
-    expect(env.repairs()).toEqual([]);
-    expect(env.pipeline().setAside).toMatchObject([{ stuck: ["K1", "K2"] }]);
-    expect(env.pipeline().waveTasks.map(({ nodeId }) => nodeId)).toEqual(["K3"]);
+    // The rounds of the run are spent too, so nobody has another look.
+    expectLeftToTheOwner(env);
+    expect(env.notices.at(-1)).toContain("two is still there");
   });
 
-  it("gets one fresh look and then the judge in the owner's folder, where no files can be taken out", async () => {
+  it("gets one fresh look and then the owner also in the owner's folder", async () => {
     const env = await k1UsedUp({ runWorkspace: { mode: "shared", sourcePath: "/work/project" } as never });
     await env.reviewed([["K1", "one is still there", "F1"]]);
     expect(env.pipeline().stage).toBe("recovery_architect");
     await env.handIn(env.starts.at(-1)!.threadId, { status: "pass", prevention: { stage: "structure", how: "The type forbids it." } });
     await env.reviewed([["K1", "one is still there", "F1"]]);
-    expect(env.repairs()).toEqual([]);
-    expect(env.pipeline().stage).toBe("merge_judge");
+    expectLeftToTheOwner(env);
   });
 
   it("is not started when a place gets free", async () => {
@@ -438,7 +450,9 @@ describe("a card without repairs left", () => {
     expect(env.repairs()).toEqual(["K1"]);
     await env.repaired("K1");
     await env.reviewed([["K1", "one is still there", "F2"]]);
-    expect(env.pipeline().setAside).toMatchObject([{ stuck: ["K1"] }]);
+    // The repair of the whole change was one of the two repairs of K1.
+    expect(env.repairs()).toEqual([]);
+    expect(env.pipeline().stage).toBe("recovery_architect");
   });
 });
 

@@ -555,8 +555,11 @@ describe("v1.9.0 recovery architect r3: infrastructure waits", () => {
 
       const continued = await harness.driver.continuePipeline({ runId: "run_r3_continue_origin" });
       expect(continued.ok).toBe(true);
-      const entry = continued.pipeline?.closingHistory?.at(-1);
-      expect(entry).toMatchObject({ originStage: "wave_exec", originNodeId: "node-a" });
+      // The repair stays with its wave node, so the dependent task still starts after it.
+      expect(continued.pipeline).toMatchObject({ stage: "fixer", status: "running", fixRound: 2, closingRound: 0 });
+      expect(continued.pipeline?.closingHistory ?? []).toEqual([]);
+      expect(harness.handoffRepo.listStageThreads(pipeline.pipelineId).find((record) => record.stageKey === "fixer:r2"))
+        .toMatchObject({ status: "running", nodeId: "node-a" });
     } finally {
       harness.close();
     }

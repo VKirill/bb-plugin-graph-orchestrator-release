@@ -314,7 +314,7 @@ export function registerHandoffCli(bb: BbPluginApi, deps: HandoffCliDeps): void 
         }),
 
         continue: cliCommand({
-          summary: "Continue an awaiting-human handoff pipeline with one autonomous closing round",
+          summary: "Continue an awaiting-human handoff pipeline with a repair round",
           positionals: [{ name: "runId", description: "Handoff run ID", required: true }] as const,
           options: {
             answer: { type: "string", description: "What the owner answers to the question of the run, in their own words" },
@@ -329,7 +329,7 @@ export function registerHandoffCli(bb: BbPluginApi, deps: HandoffCliDeps): void 
                   code: result.reasonCode,
                 });
               }
-              return { exitCode: 0, stdout: "Continued " + runId + " with a closing round (" + result.reasonCode + ")\n" };
+              return { exitCode: 0, stdout: "Continued " + runId + " (" + result.reasonCode + ")\n" };
             } finally {
               endOp();
             }

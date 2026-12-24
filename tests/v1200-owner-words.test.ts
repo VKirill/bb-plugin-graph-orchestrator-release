@@ -12,7 +12,7 @@ import { computeDiscoveryBriefSha } from "@/src/modules/pm-room";
 import {
   createCodeIntelRepo, createPmHostClientRepo, createPmRoomService, createPmSqliteRepo, createSettingsKvRepo, createSettingsService,
 } from "@/src/modules/pm-room/server";
-import { driverWithAgents } from "./fixtures/driver";
+import { driverWithAgents, GOAL_THAT_NEEDS_A_PLAN } from "./fixtures/driver";
 import { cardInMemory } from "./support/project-card";
 
 const cleanups: Array<() => unknown> = [];
@@ -32,7 +32,7 @@ describe("the words of the owner", () => {
   }
 
   it("reach whoever plans, reads the plan and measures the result, but no coder", async () => {
-    const env = await started({ routeKind: "feature", goal: "Repair the price in src/price.ts.", parallelResearchEnabled: false });
+    const env = await started({ routeKind: "feature", goal: "Repair the price in src/price.ts, api/list.ts and web/page.ts.", parallelResearchEnabled: false });
     const heading = (context: HandoffPromptContext, stage: Parameters<typeof buildStagePrompt>[0], change: object = {}) =>
       buildStagePrompt(stage, { ...env.pipeline(), ...change }, context).includes(HEADING);
 
@@ -42,11 +42,13 @@ describe("the words of the owner", () => {
     expect(env.pipeline().routePlan?.reviewers).toEqual(["code-critic"]);
     expect(heading({ criticKind: "code-critic" }, "review_fanout")).toBe(true);
     const both = { routePlan: { ...env.pipeline().routePlan!, reviewers: ["spec-critic", "code-critic", "security-critic"] } };
-    expect(["spec-critic", "code-critic", "security-critic"].filter((criticKind) => heading({ criticKind }, "review_fanout", both))).toEqual(["spec-critic"]);
+    // The one reviewer of the code reads the goal itself, so it gets the words also beside a reviewer of the specification.
+    expect(["spec-critic", "code-critic", "security-critic"].filter((criticKind) => heading({ criticKind }, "review_fanout", both)))
+      .toEqual(["spec-critic", "code-critic"]);
     for (const stage of ["wave_exec", "fixer", "research_fanout", "merge_judge"] as const) expect(heading({}, stage)).toBe(false);
     // The items of a closing round are its only measure.
     expect(heading({ criticKind: "code-critic" }, "review_fanout", { closingRound: 1 })).toBe(false);
-    expect(handoffReviewCriticKindsForRoute("feature")).toContain("spec-critic");
+    expect(handoffReviewCriticKindsForRoute("feature")).toEqual(["code-critic"]);
   });
 
   it("reach the coder that takes the whole request, because no plan and maybe no reviewer comes between", async () => {
@@ -65,7 +67,7 @@ describe("the words of the owner", () => {
   });
 
   it("are missing in a run without them and in one stored before they existed", async () => {
-    const env = await started({ ownerWords: undefined, routeKind: "feature", parallelResearchEnabled: false });
+    const env = await started({ ownerWords: undefined, routeKind: "feature", goal: GOAL_THAT_NEEDS_A_PLAN, parallelResearchEnabled: false });
     expect(env.pipeline().ownerWords).toBeNull();
     expect(env.prompt("spec_architect")).not.toContain(HEADING);
 

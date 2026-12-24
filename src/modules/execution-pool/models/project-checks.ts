@@ -8,7 +8,7 @@ import {
 } from "@/src/contracts/project-checks-schemas";
 
 const MANIFEST_NAMES = new Set([
-  "package.json", "composer.json", "Makefile", "makefile", "GNUmakefile", "Cargo.toml", "go.mod",
+  "package.json", "composer.json", "Makefile", "makefile", "GNUmakefile", "Cargo.toml", "go.mod", "Package.swift",
   "pyproject.toml", "pytest.ini", "tox.ini", "setup.cfg", "mypy.ini", ".mypy.ini", "ruff.toml", ".ruff.toml",
 ]);
 const PYTHON_MANIFESTS = ["pyproject.toml", "pytest.ini", "tox.ini", "setup.cfg", "mypy.ini", ".mypy.ini", "ruff.toml", ".ruff.toml"] as const;
@@ -18,6 +18,8 @@ const FOREIGN_FOLDER = /^(?:\..*|node_modules|vendor|third[_-]?party|reference|d
 /** Such tests open windows, start programs or call real services. */
 const WHOLE_PRODUCT = /(?:^|[\/_-])(?:e2e|integration|real|smoke)(?:$|[\/_-])/i;
 const DEEPEST_MANIFEST = 5;
+/** Where a check leaves what it has built, by its name. */
+export const BUILDS_INTO: Readonly<Record<string, string>> = { "cargo-test": "target/", "swift-test": ".build/", "swift-build": ".build/" };
 
 const lastPart = (file: string): string => file.slice(file.lastIndexOf("/") + 1);
 export const folderOfFile = (file: string): string => file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : ".";
@@ -121,6 +123,45 @@ function reachedFrom(script: string, scripts: Scripts, runner: RegExp): string[]
     for (const next of [...around, ...calledBy(scripts.get(name)!, scripts, runner)]) found.add(next);
   }
   return [...found];
+}
+
+/**
+ * Whether two checks must not run at the same time: they build into the same place of one folder, or one of them is a
+ * build that writes what the tests or the linter of its folder read.
+ */
+export function checksWaitForEachOther(left: ProjectCheck, right: ProjectCheck): boolean {
+  if (left.folder !== right.folder) return false;
+  const output = BUILDS_INTO[left.name];
+  if (output !== undefined && output === BUILDS_INTO[right.name]) return true;
+  const readsBuilds = ({ kind }: ProjectCheck): boolean => kind !== "typecheck";
+  return (left.kind === "build" && readsBuilds(right)) || (right.kind === "build" && readsBuilds(left));
+}
+
+/** After these a later command can run although an earlier one failed, or a failure is not the script's. */
+const HIDES_A_FAILURE = /\|\||[;|`<>\n]|\$\(|(?<!&)&(?!&)/;
+const CALL_OF_A_SCRIPT = /^(npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:(?:-s|--silent)\s+)?([\w:.-]+)(?:\s+(?:-s|--silent))?$/;
+const stepsOf = (text: string): string[] => text.split("&&").map((step) => step.trim());
+
+/** Whether this script cannot pass unless `target` was run and passed. In doubt it says no. */
+function surelyRuns(script: string, target: string, scripts: Scripts, runsPre: boolean, seen = new Set<string>()): boolean {
+  if (seen.has(script)) return false;
+  seen.add(script);
+  if (runsPre && scripts.has("pre" + script) && surelyRuns("pre" + script, target, scripts, runsPre, seen)) return true;
+  const text = scripts.get(script)!;
+  if (HIDES_A_FAILURE.test(text)) return false;
+  const steps = stepsOf(text);
+  // Another folder has its own scripts and files.
+  if (steps.some((step) => /^cd\s/.test(step))) return false;
+  const calls = steps.some((step) => {
+    const [, runner, name] = CALL_OF_A_SCRIPT.exec(step) ?? [];
+    // Only npm and bun start "pre" scripts by themselves.
+    return name !== undefined && scripts.has(name) && (name === target || surelyRuns(name, target, scripts, runner === "npm" || runner === "bun", seen));
+  });
+  if (calls) return true;
+  // The same commands written out. A "pre" or "post" script of the target would be left out that way.
+  const wanted = scripts.get(target)!;
+  return !HIDES_A_FAILURE.test(wanted) && !scripts.has("pre" + target) && !scripts.has("post" + target) &&
+    stepsOf(wanted).every((step) => steps.includes(step));
 }
 
 /** `whole` null: the four scripts of the top folder ran before v1.20.0 whatever they call and repair, and still do. */
@@ -313,7 +354,7 @@ export function findProjectChecks({ files, texts, environmentOf, systemPython = 
   }
   const madeBy = (folder: string, kind: ProjectCheckKind): boolean => checks.has(idOf("make-" + kind, folder));
 
-  // Rust and Go
+  // Rust, Swift and Go
   for (const folder of foldersWith("Cargo.toml")) {
     const source = inFolder(folder, "Cargo.toml");
     const isWorkspace = (place: string): boolean => tableOf(texts.get(inFolder(place, "Cargo.toml")), "workspace") !== null;
@@ -324,6 +365,26 @@ export function findProjectChecks({ files, texts, environmentOf, systemPython = 
     }
     const argv = ["cargo", "test", "--locked", ...(isWorkspace(folder) ? ["--workspace"] : [])];
     add({ name: "cargo-test", kind: "test", folder, argv, command: argv.join(" "), source, definition: null });
+  }
+  for (const folder of foldersWith("Package.swift")) {
+    const source = inFolder(folder, "Package.swift");
+    // A line that is switched off declares nothing. An address holds two strokes as well.
+    const text = texts.get(source)!.replace(/^\s*\/\/.*$/gm, "");
+    const hasTests = /\.testTarget\s*\(/.test(text);
+    // The tests build everything first.
+    const [name, kind] = hasTests ? ["swift-test", "test"] as const : ["swift-build", "build"] as const;
+    if (madeBy(folder, kind)) continue;
+    if (/\.(?:iOS|tvOS|watchOS|visionOS)\s*\(/.test(text) && !/\.macOS\s*\(/.test(text)) {
+      skip(name, folder, source + " is written for phones and the like, which a Mac cannot run by itself");
+      continue;
+    }
+    const isPinned = /\.package\s*\(\s*(?:name\s*:[^,]*,\s*)?(?:url|id)\s*:/.test(text);
+    if (isPinned && !known.has(inFolder(folder, "Package.resolved"))) {
+      skip(name, folder, "\"swift " + kind + "\" would write " + inFolder(folder, "Package.resolved") + ", which is not in git; a check must not add files");
+      continue;
+    }
+    const argv = ["swift", kind, ...(isPinned ? ["--force-resolved-versions"] : [])];
+    add({ name, kind, folder, argv, command: argv.join(" "), source, definition: null });
   }
   for (const folder of foldersWith("go.mod")) {
     const source = inFolder(folder, "go.mod");
@@ -423,6 +484,17 @@ export function findProjectChecks({ files, texts, environmentOf, systemPython = 
     skip("pytest", folder, found.slice(0, 3).join(", ") + (found.length > 3 ? " and " + String(found.length - 3) + " more" : "") +
       (found.length === 1 ? " is" : " are") + " written for pytest, and nothing in the project tells how to run " + (found.length === 1 ? "it" : "them"));
   }
+  // A linter that the tests run first anyway does not have to run a second time beside them.
+  for (const [folder, manifest] of packages) {
+    const source = inFolder(folder, "package.json");
+    const [test, lint] = [checks.get(idOf("test", folder)), checks.get(idOf("lint", folder))];
+    if (test?.source !== source || lint?.source !== source) continue;
+    const scripts = new Map(Object.entries(objectAt(manifest, "scripts")).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+    const scriptOf = ({ script }: DeclaredCheck): string => script!.slice(0, script!.length - (folder === "." ? 0 : folder.length + 1));
+    if (surelyRuns(scriptOf(test), scriptOf(lint), scripts, test.argv[0] === "npm" || test.argv[0] === "bun")) {
+      checks.set(lint.id, { ...lint, coveredBy: test.id });
+    }
+  }
   return { checks: [...checks.values()], notChecked: [...notChecked.values()], definitions, relied, problem };
 }
 
@@ -440,7 +512,9 @@ export function checksOfARun(start: DeclaredChecks, now: DeclaredChecks): Pick<D
   const toWeigh = (id: string, folder: string, what: string): void => {
     notChecked.set(id, { id, folder, reason: "the change itself " + what });
   };
-  for (const before of start.checks) {
+  for (const declared of start.checks) {
+    // What the start says about who runs it says nothing about the scripts as they are now.
+    const { coveredBy: _coveredBy, ...before } = declared;
     const { id, folder, script } = before;
     const after = checks.get(id);
     const why = notChecked.get(id)?.reason;
@@ -464,6 +538,43 @@ export function checksOfARun(start: DeclaredChecks, now: DeclaredChecks): Pick<D
   }
   for (const part of start.notChecked) if (!checks.has(part.id) && !notChecked.has(part.id)) notChecked.set(part.id, part);
   return { checks: [...checks.values()], notChecked: [...notChecked.values()] };
+}
+
+/** A single command of a test runner that names no commit yet, so the one to compare with can be put behind it. */
+const TAKES_A_COMMIT = /^(?:vitest\s+(?:run|--run)\b.*\s--changed|jest\b.*\s--changedSince)$/;
+
+/**
+ * The checks with the whole tests of a package replaced by its "test:changed", compared with `baseCommit`. Only where
+ * the start of the run declares that script in the same words, and where the commit can safely be added: otherwise the
+ * tests run whole. For rounds that are followed by a run of everything.
+ */
+export function scopedToChange(
+  checks: readonly DeclaredCheck[], start: Pick<DeclaredChecks, "definitions">, now: Pick<DeclaredChecks, "definitions">, baseCommit: string,
+): DeclaredCheck[] {
+  const scoped = new Set<string>();
+  const result = checks.map((check): DeclaredCheck => {
+    const { id, name, folder, argv, source, script, startArgv } = check;
+    const suffix = folder === "." ? "" : "@" + folder;
+    const text = now.definitions.get("test:changed" + suffix)?.text.trim();
+    if (name !== "test" || script !== "test" + suffix || lastPart(source) !== "package.json" || text === undefined ||
+      text !== start.definitions.get("test:changed" + suffix)?.text.trim() || HIDES_A_FAILURE.test(text) || /&/.test(text) || !TAKES_A_COMMIT.test(text)) return check;
+    scoped.add(id);
+    const manager = argv[0]!;
+    return {
+      ...check,
+      // npm keeps what stands behind "--" for the script; the others would hand the two strokes on to it.
+      argv: [manager, "run", "test:changed", ...(manager === "npm" ? ["--"] : []), baseCommit],
+      command: manager + " run test:changed",
+      // A failure is still compared with the whole tests of the start: nothing has changed there to pick tests by.
+      startArgv: startArgv === null ? (check.mayFailBefore ? null : argv) : startArgv,
+    };
+  });
+  // "pretest" does not run before "test:changed", so the linter runs by itself again.
+  return result.map((check) => {
+    if (check.coveredBy === undefined || !scoped.has(check.coveredBy)) return check;
+    const { coveredBy: _coveredBy, ...alone } = check;
+    return alone;
+  });
 }
 
 /** The same list as the setup shows it. */

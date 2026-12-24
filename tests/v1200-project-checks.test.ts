@@ -87,6 +87,22 @@ describe("the checks a project declares", () => {
       .toEqual(["composer-typecheck: composer run-script phpstan", "composer-test: composer run-script test"]);
   });
 
+  it("knows Swift: the tests where there are some, the build where there are none, and nothing that would write into the project", () => {
+    const swift = (inside: string) => "// swift-tools-version: 5.10\nimport PackageDescription\nlet package = Package(name: \"A\", " + inside + ")\n";
+    const mac = "platforms: [.macOS(.v14)], ", tests = "targets: [.executableTarget(name: \"A\"), .testTarget(name: \"ATests\")]", none = "targets: [.executableTarget(name: \"A\")]\n// .testTarget(name: \"Later\")\n";
+    expect(commands(declared({ "Package.swift": swift(mac + tests) }))).toEqual(["swift-test: swift test"]);
+    expect(commands(declared({ "mac/Package.swift": swift(mac + none) }))).toEqual(["swift-build@mac: swift build"]);
+    expect(commands(declared({ "Package.swift": swift("platforms: [.iOS(.v17), .macOS(.v14)], " + tests) }))).toEqual(["swift-test: swift test"]);
+    expect(declared({ "Package.swift": swift("platforms: [.iOS(.v17)], " + tests) })).toMatchObject({ checks: [], notChecked: [{ id: "swift-test", reason: expect.stringContaining("written for phones") }] });
+    const pinned = { "Package.swift": swift("dependencies: [.package(url: \"https://example.com/b.git\", from: \"1.0.0\")], " + tests) };
+    expect(declared(pinned).notChecked).toMatchObject([{ id: "swift-test", reason: expect.stringContaining("would write Package.resolved") }]);
+    expect(commands(declared(pinned, ["Package.resolved"]))).toEqual(["swift-test: swift test --force-resolved-versions"]);
+    // A package of the project itself has nothing to pin.
+    expect(commands(declared({ "Package.swift": swift("dependencies: [.package(path: \"../b\")], " + tests) }))).toEqual(["swift-test: swift test"]);
+    // What the project says itself stands above it.
+    expect(commands(declared({ "Package.swift": swift(tests), Makefile: "test:\n\tswift test --parallel\n" }))).toEqual(["make-test: make test"]);
+  });
+
   it("runs Python the way the project does, without leaving files behind", () => {
     const pyproject = "[dependency-groups]\ndev = [\"pytest>=8\", \"ruff>=0.14,<1\"]\n[tool.pytest.ini_options]\n[tool.ruff]\n[tool.mypy]\nfiles = [\"src\"]\n";
     const found = declared({ "api/pyproject.toml": pyproject, "api/tests/pytest.ini": "[pytest]\n" }, ["api/uv.lock", "api/tests/test_a.py"]);
@@ -249,6 +265,7 @@ function stage0(found: Partial<DeclaredChecks & { elsewhere: string[] }>, now: S
 }
 const GO = declared({ "api/go.mod": "module x\n" });
 const TOP = declared({ "package.json": scripts({ test: "vitest run" }) });
+const THREE_FOLDERS = declared({ "api/go.mod": "module a\n", "bot/go.mod": "module b\n", "web/go.mod": "module w\n" });
 
 describe("what the checks of a run say", () => {
   it("runs a check in its folder", async () => {
@@ -279,9 +296,11 @@ describe("what the checks of a run say", () => {
   });
 
   it("stops going into folders when the time for them is used up", async () => {
-    const { result, calls } = stage0(GO, { ...OK, durationMs: 16 * 60_000 });
-    expect((await result).summary).toMatch(/not-checked=go-test@api reason=.*no time was left/);
-    expect(calls).toHaveLength(1);
+    const { result, calls } = stage0(THREE_FOLDERS, { ...OK, durationMs: 16 * 60_000 });
+    const { summary } = await result;
+    for (const id of ["go-vet@web", "go-test@web"]) expect(summary).toMatch(new RegExp("not-checked=" + id + " reason=.*no time was left"));
+    // Four run side by side, and nothing more starts once one of them has used the time up.
+    expect(calls.map(({ folder }) => folder).sort()).toEqual(["api", "api", "bot", "bot"]);
   });
 
   it("names a declared check that is skipped in every run, and a project without any only as such", async () => {
@@ -394,6 +413,9 @@ describe("the edges of a check", () => {
     const reasons = async (files: Record<string, string>) => (await inspectProjectChecksOnHost({ workspacePath: repository(files).root })).notChecked.map(({ reason }) => reason).join();
     expect(await reasons(cargo)).toMatch(/does not ignore|not installed/);
     expect(await reasons({ ...cargo, ".gitignore": "/target\n" })).not.toContain("does not ignore");
+    const swift = { "Package.swift": "let package = Package(name: \"A\", targets: [.testTarget(name: \"ATests\")])\n" };
+    expect(await reasons(swift)).toMatch(/builds into \.build\/, which git does not ignore|not installed/);
+    expect(await reasons({ ...swift, ".gitignore": ".build/\n" })).not.toContain("does not ignore");
   });
 
   it("takes a program Make cannot start for no fault of the code, also without a start to compare with", async () => {
@@ -404,8 +426,9 @@ describe("the edges of a check", () => {
   });
 
   it("counts the time on the starting code as well", async () => {
-    const { result, calls } = stage0(GO, { ...RED, durationMs: 60_000 }, { ...RED, durationMs: 15 * 60_000 });
-    expect((await result).summary).toMatch(/not-checked=go-test@api reason=.*took 16 minutes/);
-    expect(calls).toHaveLength(1);
+    // The four that run side by side take four minutes themselves; only with their runs on the starting code is it too long.
+    const { result, calls } = stage0(THREE_FOLDERS, { ...RED, durationMs: 60_000 }, { ...RED, durationMs: 15 * 60_000 });
+    expect((await result).summary).toMatch(/not-checked=go-test@web reason=.*took \d+ minutes/);
+    expect(calls).toHaveLength(4);
   });
 });

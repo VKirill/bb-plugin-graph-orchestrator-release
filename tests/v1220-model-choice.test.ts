@@ -13,9 +13,9 @@ const makers = (models: ReturnType<typeof modelsForOpenRoles>) =>
 
 describe("models for whoever has chosen none", () => {
   it.each([
-    ["two companies: one writes, the other reads", [claude, codex], { talk: ["claude-code"], code: ["claude-code"], check: ["codex"], texts: ["claude-code"] }],
+    ["two companies: one writes, the other reads and takes the stronger repair", [claude, codex], { talk: ["claude-code"], code: ["claude-code", "codex"], check: ["codex"], texts: ["claude-code"] }],
     ["one company: it does everything", [codex], { talk: ["codex"], code: ["codex"], check: ["codex"], texts: ["codex"] }],
-    ["neither of the two known best", [devin, codex], { talk: ["devin"], code: ["devin"], check: ["codex"], texts: ["devin"] }],
+    ["neither of the two known best", [devin, codex], { talk: ["devin"], code: ["devin", "codex"], check: ["codex"], texts: ["devin"] }],
     ["nobody is signed in: BB decides", [], { talk: [null], code: [null], check: [null], texts: [null] }],
   ])("%s", (_name, usable, expected) => {
     expect(makers(modelsForOpenRoles(open, usable))).toEqual(expected);
@@ -29,33 +29,36 @@ describe("models for whoever has chosen none", () => {
     expect(filled["code-critic"]).toMatchObject({ providerId: "claude-code" });
   });
 
-  it.each(ROLE_GROUPS.code)("whoever writes is followed by all who write, so one other company can read them: only %s chosen", (role) => {
+  it.each(ROLE_GROUPS.code)("whoever writes is followed by all who write but the stronger repair, so another company can read them: only %s chosen", (role) => {
     const mine = { providerId: "codex", model: "gpt-6-sol", reasoningLevel: "medium", serviceTier: "fast" };
     const models = { ...open, [role]: mine };
     const now = { ...models, ...modelsForOpenRoles(models, [claude, codex]) };
-    expect(makers(now)).toEqual({ talk: ["claude-code"], code: ["codex"], check: ["claude-code"], texts: ["claude-code"] });
-    for (const writing of ROLE_GROUPS.code) expect(now[writing]).toEqual(mine);
+    const strongIsMine = role === "fixer-strong";
+    expect(makers(now)).toEqual({ talk: ["claude-code"], code: strongIsMine ? ["codex"] : ["codex", "claude-code"], check: ["claude-code"], texts: ["claude-code"] });
+    for (const writing of ROLE_GROUPS.code.filter((name) => strongIsMine || name !== "fixer-strong")) expect(now[writing]).toEqual(mine);
     expect(codeCanBeReadByAnother(now)).toBe(true);
   });
 
-  it("the stronger repair thinks more with the chosen model where that one is known to, and never less", () => {
+  it("with one company the stronger repair thinks more with the chosen model where that one is known to, and never less", () => {
     const strong = (reasoningLevel: string, model = codex.model) =>
-      modelsForOpenRoles({ ...open, "code-worker": { providerId: "codex", model, reasoningLevel } }, [claude, { ...codex, efforts: [...efforts, "max"] }])["fixer-strong"]!.reasoningLevel;
+      modelsForOpenRoles({ ...open, "code-worker": { providerId: "codex", model, reasoningLevel } }, [{ ...codex, efforts: [...efforts, "max"] }])["fixer-strong"]!.reasoningLevel;
     expect([strong("low"), strong("max"), strong("low", "gpt-6-sol")]).toEqual(["xhigh", "max", "low"]);
   });
 
-  it("a mix of writers that nobody else can read is shown, whichever of them it is", () => {
+  it("writers that nobody else can read are shown, and a writer of another company counts as a reader", () => {
     const [mine, theirs] = [{ ...codex, reasoningLevel: "high" }, { ...claude, reasoningLevel: "high" }].map(({ providerId, model, reasoningLevel }) => ({ providerId, model, reasoningLevel }));
     for (const role of ["frontend-worker", "fixer", "fixer-strong"] as const) {
       const models = { ...open, "code-worker": theirs!, [role]: mine! };
-      expect(codeCanBeReadByAnother({ ...models, ...modelsForOpenRoles(models, [claude, codex]) })).toBe(false);
-      expect(codeCanBeReadByAnother({ ...models, ...modelsForOpenRoles(models, [claude, codex]), "spec-critic": theirs! })).toBe(true);
+      expect(codeCanBeReadByAnother({ ...models, ...modelsForOpenRoles(models, [claude, codex]) })).toBe(true);
     }
+    const allTheirs = Object.fromEntries(MODEL_ROLES.map((role) => [role, theirs!]));
+    expect(codeCanBeReadByAnother(allTheirs)).toBe(false);
+    expect(codeCanBeReadByAnother({ ...allTheirs, "spec-critic": mine! })).toBe(true);
   });
 
-  it("thinks hard where the model can, and takes what the model offers where it cannot", () => {
+  it("thinks as much as the work asks where the model can, and takes what the model offers where it cannot", () => {
     const filled = modelsForOpenRoles(open, [claude, codex]);
-    expect([filled["code-worker"], filled["fixer-strong"], filled["code-critic"]].map((model) => model?.reasoningLevel)).toEqual(["high", "xhigh", "high"]);
+    expect([filled["code-worker"], filled["fixer-strong"], filled["code-critic"]].map((model) => model?.reasoningLevel)).toEqual(["medium", "xhigh", "medium"]);
     expect(modelsForOpenRoles(open, [devin])["fixer-strong"]?.reasoningLevel).toBe("medium");
   });
 
@@ -98,12 +101,18 @@ describe("what BB is asked", () => {
   });
 
   const mine = { providerId: "codex", model: codex.model, reasoningLevel: "low" };
-  it("the provider of the chosen writer too, so that the stronger repair knows how much more it can think", async () => {
+  it("a second company takes the stronger repair of a chosen writer and reads it, so only that one is asked", async () => {
     const catalog = catalogOf(["claude-code", "codex", "devin"], { "claude-code": claude, codex, devin });
     const filled = await createModelChoiceService({ catalog }).fillOpenRoles({ ...open, "code-worker": mine }, null);
-    expect([filled["fixer"], filled["fixer-strong"]]).toEqual([mine, { ...mine, reasoningLevel: "xhigh" }]);
+    expect([filled["fixer"], filled["fixer-strong"]]).toEqual([mine, { providerId: "claude-code", model: claude.model, reasoningLevel: "xhigh" }]);
     expect([filled["code-critic"]?.providerId, filled["pm-readonly"]?.providerId]).toEqual(["claude-code", "claude-code"]);
-    expect(catalog.readRecommendedModel.mock.calls.map(([providerId]) => providerId)).toEqual(["claude-code", "codex"]);
+    expect(catalog.readRecommendedModel.mock.calls.map(([providerId]) => providerId)).toEqual(["claude-code"]);
+
+    // With no second company the writer's own provider is asked, so that the repair knows how much more it can think.
+    const alone = catalogOf(["codex"], { codex });
+    const single = await createModelChoiceService({ catalog: alone }).fillOpenRoles({ ...open, "code-worker": mine }, null);
+    expect(single["fixer-strong"]).toEqual({ ...mine, reasoningLevel: "xhigh" });
+    expect(alone.readRecommendedModel.mock.calls.map(([providerId]) => providerId)).toEqual(["codex"]);
 
     // Listing the models starts a program, and with that repair chosen nobody needs the answer.
     const again = catalogOf(["claude-code", "codex"], { "claude-code": claude, codex });
@@ -119,9 +128,9 @@ describe("what BB is asked", () => {
       return [filled["code-worker"], filled["fixer"], filled["fixer-strong"], filled["code-critic"]].map((model) => model?.providerId);
     };
     expect(await writers(["claude-code"], { "claude-code": claude })).toEqual(["claude-code", "claude-code", "claude-code", "claude-code"]);
-    expect(await writers(["claude-code", "devin"], { "claude-code": claude, devin })).toEqual(["claude-code", "claude-code", "claude-code", "devin"]);
+    expect(await writers(["claude-code", "devin"], { "claude-code": claude, devin })).toEqual(["claude-code", "claude-code", "devin", "devin"]);
     // Signed in, but its list of models did not come: that says nothing about the choice.
-    expect(await writers(["claude-code", "codex"], { "claude-code": claude, codex: new Error("timeout") })).toEqual(["codex", "codex", "codex", "claude-code"]);
+    expect(await writers(["claude-code", "codex"], { "claude-code": claude, codex: new Error("timeout") })).toEqual(["codex", "codex", "claude-code", "claude-code"]);
   });
 
   it("a provider that does not answer is passed over", async () => {

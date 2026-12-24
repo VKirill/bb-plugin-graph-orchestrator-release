@@ -1,10 +1,10 @@
 import type { HandoffRouteKind } from "@/src/contracts/handoff-schemas";
-import type { InspectProjectChecksHostOutput, ProjectCheckKind } from "@/src/contracts/project-checks-schemas";
+import type { InspectProjectChecksHostOutput, ProjectCheck, ProjectCheckKind } from "@/src/contracts/project-checks-schemas";
 import {
   CAUSED_BY_CHANGE_BLOCKER_PREFIX, ENVIRONMENT_BLOCKER_PREFIX, isEnvironmentFailureText,
 } from "./autonomy-and-feedback";
 import { formatStage0ChangeManifest } from "./handoff-prompts";
-import { labelOfCheck } from "./project-checks";
+import { checksWaitForEachOther, labelOfCheck } from "./project-checks";
 import { redactForOutside } from "@/src/shared/redaction";
 import { SECRET_FORMS } from "@/src/shared/secret-forms";
 
@@ -17,6 +17,16 @@ const TIME_LIMITS: Record<ProjectCheckKind, { timeoutMs: number; rerunTimeoutMs:
 };
 /** For everything below the top folder together: a change may touch twenty packages. */
 const TIME_FOR_SUBFOLDERS_MS = 15 * 60_000;
+const MOST_CHECKS_AT_ONCE = 4;
+
+/** How the checks were run side by side, for the log of whoever called. */
+export interface Stage0ParallelReport {
+  /** Ids of checks that had to wait for each other; a check that waited for nobody is in none. */
+  waited: string[][];
+  /** Checks that did not run by themselves because another one ran them. */
+  covered: { id: string; by: string }[];
+  checks: { id: string; durationMs: number }[];
+}
 
 export interface Stage0CheckAttemptSummary {
   exitCode: number | null;
@@ -177,6 +187,7 @@ export interface RunStage0DeterministicChecksInput {
    * tell a fault of the machine from a fault of the change. Null when there is no such code to run on.
    */
   runOnStartingCode?: Stage0StartingCodeRunner;
+  onParallelRun?: (report: Stage0ParallelReport) => void;
 }
 
 export type Stage0StartingCodeRunner = (input: Stage0RunCommandInput) => Promise<Stage0CommandExecutionResult | null>;
@@ -626,6 +637,155 @@ async function runCommitRangeSecretScan(
   };
 }
 
+/**
+ * Runs a few checks at once, in the order of the list wherever they have to wait for each other. A runner that throws
+ * stops new ones; the running ones are waited for, so nothing still works in the folder afterwards.
+ */
+async function runSideBySide<T>(checks: readonly ProjectCheck[], run: (check: ProjectCheck) => Promise<T>): Promise<Map<string, T>> {
+  const results = new Map<string, T>();
+  const pending = [...checks];
+  const running = new Map<ProjectCheck, Promise<void>>();
+  const failures: unknown[] = [];
+  do {
+    for (let at = 0; failures.length === 0 && at < pending.length && running.size < MOST_CHECKS_AT_ONCE;) {
+      const check = pending[at]!;
+      if ([...running.keys(), ...pending.slice(0, at)].some((other) => checksWaitForEachOther(check, other))) {
+        at += 1;
+        continue;
+      }
+      pending.splice(at, 1);
+      running.set(check, run(check).then(
+        (result) => { results.set(check.id, result); },
+        (error: unknown) => { failures.push(error); },
+      ).finally(() => running.delete(check)));
+    }
+    if (running.size > 0) await Promise.race(running.values());
+  } while (running.size > 0 || (failures.length === 0 && pending.length > 0));
+  if (failures.length > 0) throw failures[0];
+  return results;
+}
+
+function waitingGroups(checks: readonly ProjectCheck[]): string[][] {
+  let groups: ProjectCheck[][] = [];
+  for (const check of checks) {
+    const joined = groups.filter((group) => group.some((other) => checksWaitForEachOther(check, other)));
+    groups = [...groups.filter((group) => !joined.includes(group)), [...joined.flat(), check]];
+  }
+  return groups.filter((group) => group.length > 1).map((group) => group.map(({ id }) => id));
+}
+
+/** What one check has to say. Kept apart so that the evidence has the order of the list, not the order of the ends. */
+interface CheckOutcome {
+  evidence: Stage0EvidenceCheck[];
+  notes: string[];
+  summary?: Stage0CheckExecutionSummary;
+  blocker?: string;
+  /** It could tell whether it passes. */
+  answered: boolean;
+}
+
+async function runProjectCheck(
+  check: ProjectCheck,
+  runCommand: Stage0CommandRunner,
+  runOnStartingCode: Stage0StartingCodeRunner | undefined,
+  spent: { inSubfoldersMs: number },
+): Promise<CheckOutcome> {
+  const evidence: Stage0EvidenceCheck[] = [];
+  const notes: string[] = [];
+  const unanswered = (reason: string): CheckOutcome => {
+    notes.push(formatNotCheckedLine(check.id, reason));
+    return { evidence, notes, answered: false };
+  };
+  const { timeoutMs, rerunTimeoutMs } = TIME_LIMITS[check.kind];
+  const label = labelOfCheck(check);
+  if (check.folder !== "." && spent.inSubfoldersMs >= TIME_FOR_SUBFOLDERS_MS) {
+    return unanswered("the checks of the other folders took " + String(Math.round(spent.inSubfoldersMs / 60_000)) + " minutes, and no time was left for this one");
+  }
+  const execution = await runCommandWithTimeoutRerun(
+    runCommand, check.argv, timeoutMs, rerunTimeoutMs, check.folder === "." ? undefined : check.folder,
+  );
+  const res = execution.effective;
+  if (check.folder !== ".") spent.inSubfoldersMs += execution.attempts.reduce((sum, attempt) => sum + attempt.durationMs, 0);
+  const passed = !res.timedOut && res.exitCode === 0;
+  const tail = (res.stderrSnippet + "\n" + res.stdoutSnippet).trim().slice(-420);
+  const { command } = check;
+  evidence.push({ name: check.id, command, attempts: execution.attempts });
+  if (!passed && (res.launched === false || (check.mayFailBefore && MISSING_TOOL_RE.test(res.stderrSnippet + res.stdoutSnippet)))) {
+    return unanswered("this machine cannot start \"" + command + "\": " + (singleLine(tail).slice(-200) || "the program is missing"));
+  }
+  if (/^(?:pytest|unittest)/.test(check.name) && res.exitCode === PYTHON_FOUND_NO_TESTS) {
+    return unanswered(label + " found no tests");
+  }
+  // The four scripts of the top folder are compared as before, also when the start has none.
+  const startArgv = check.startArgv ?? (check.mayFailBefore ? null : check.argv);
+  const origin = !passed && startArgv !== null && (check.mayFailBefore || couldNotFinish(res))
+    ? await compareWithStartingCode(runOnStartingCode, {
+        argv: startArgv, timeoutMs: check.mayFailBefore ? rerunTimeoutMs : execution.rerunTimeoutMs ?? timeoutMs,
+        ...(check.folder === "." ? {} : { folder: check.folder }),
+      }, res)
+    : null;
+  if (origin !== null) {
+    evidence.push({ name: check.id + "-on-starting-code", command, attempts: [origin.attempt] });
+    if (check.folder !== ".") spent.inSubfoldersMs += origin.attempt.durationMs;
+  }
+  if (origin?.tooSlow === true) {
+    // Neither a defect nor a reason to stop: no fixer and no owner makes these tests faster in this run.
+    return unanswered(label + " needs more than " +
+      String(Math.round(rerunTimeoutMs / 1000)) + " s here, also on the starting code, so it says nothing about the change");
+  }
+  if (check.mayFailBefore && origin?.failsToo === true) {
+    // Nobody kept it green before, so its old faults are not this change's.
+    return unanswered(label + " does not pass on the starting code either, so it cannot tell whether the change is right; now it says: " + singleLine(tail).slice(-300));
+  }
+  if (!passed && check.mayFailBefore && origin === null && !res.timedOut && (couldNotFinish(res) || (check.argv[0] === "make" && MAKE_LACKS_A_PROGRAM_RE.test(res.stderrSnippet)))) {
+    // Nobody promised that it runs here, and there is no starting code to ask. A fixer cannot install what is missing.
+    return unanswered(label + " could not do its work on this machine: " + singleLine(tail).slice(-300));
+  }
+  const summary: Stage0CheckExecutionSummary = {
+    id: check.id,
+    label,
+    passed,
+    exitCode: res.exitCode,
+    timedOut: res.timedOut,
+    command,
+    attempts: execution.attempts,
+    ...(passed ? {} : { errorSnippet: tail }),
+  };
+  if (passed) return { evidence, notes, summary, answered: true };
+  const failure = res.timedOut
+    ? timeoutDescription(label, execution) +
+      "; the command did not complete, so this is timeout evidence rather than a test failure" +
+      (tail === "" ? "." : ": " + tail)
+    : `Stage-0 ${label} failed (exit ${String(res.exitCode)}): ${tail || "non-zero exit"}`;
+  return { evidence, notes, summary, blocker: (origin?.explanation ?? "") + failure, answered: true };
+}
+
+/**
+ * The type check and the linter of a coder's copy, while the coder can still repair. Only a command that ran and failed
+ * counts, and only when it does not fail on the starting code too; everything else is left to the checks of the run.
+ */
+export async function runFastSelfCheck(input: {
+  checks: readonly ProjectCheck[];
+  runCommand: Stage0CommandRunner;
+  runOnStartingCode?: Stage0StartingCodeRunner;
+}): Promise<{ ok: boolean; blockers: string[]; summary: string }> {
+  const quick = input.checks.filter(({ kind }) => kind === "typecheck" || kind === "lint");
+  const blockers = await runSideBySide(quick, async (check) => {
+    const place = check.folder === "." ? {} : { folder: check.folder };
+    const timeoutMs = TIME_LIMITS[check.kind].timeoutMs;
+    const res = await input.runCommand({ argv: check.argv, timeoutMs, ...place });
+    if (res.exitCode === 0 || res.launched === false || couldNotFinish(res) || MISSING_TOOL_RE.test(res.stderrSnippet + res.stdoutSnippet)) return null;
+    if (check.mayFailBefore && check.startArgv !== null) {
+      const base = await input.runOnStartingCode?.({ argv: check.startArgv, timeoutMs, ...place }).catch(() => null) ?? null;
+      if (base === null || base.timedOut || base.exitCode !== 0) return null;
+    }
+    const tail = (res.stderrSnippet + "\n" + res.stdoutSnippet).trim().slice(-1200);
+    return redactForOutside(labelOfCheck(check) + " failed (exit " + String(res.exitCode) + "): " + (tail || "non-zero exit"));
+  });
+  const failed = quick.flatMap(({ id }) => blockers.get(id) ?? []);
+  return { ok: failed.length === 0, blockers: failed, summary: quick.map(({ id }) => id).join(", ") || "no quick check declared" };
+}
+
 export async function runStage0DeterministicChecks(
   input: RunStage0DeterministicChecksInput,
 ): Promise<Stage0DeterministicChecksResult> {
@@ -640,20 +800,19 @@ export async function runStage0DeterministicChecks(
     notes: evidenceNotes,
   });
 
-  const headRes = await input.runCommand({
-    argv: ["git", "rev-parse", "--short", "HEAD"],
-    timeoutMs: 10000,
-  }).catch(() => null);
+  const [headRes, diffExecution, discovery] = await Promise.all([
+    input.runCommand({ argv: ["git", "rev-parse", "--short", "HEAD"], timeoutMs: 10000 }).catch(() => null),
+    runCommandWithTimeoutRerun(input.runCommand, ["git", "diff", "--check"], 30000),
+    // What goes wrong here is told only when the diff is in order, as before.
+    Promise.resolve().then(() => input.findChecks?.()).then(
+      (found) => ({ found, error: null }),
+      (error: unknown) => ({ found: undefined, error: { cause: error } }),
+    ),
+  ]);
   const headStdout = headRes === null || headRes === undefined ? null : completeStdout(headRes);
   if (headRes?.exitCode === 0 && !headRes.timedOut && headStdout !== null && /^[a-f0-9]{4,64}$/i.test(headStdout.trim())) {
     commitSha = headStdout.trim();
   }
-
-  const diffExecution = await runCommandWithTimeoutRerun(
-    input.runCommand,
-    ["git", "diff", "--check"],
-    30000,
-  );
   const diffCheck = diffExecution.effective;
   evidenceChecks.push({
     name: "git-diff-check",
@@ -693,22 +852,18 @@ export async function runStage0DeterministicChecks(
 
   const checkSummaries: Stage0CheckExecutionSummary[] = [];
   const checkBlockers: string[] = [];
-  let declared: Awaited<ReturnType<NonNullable<RunStage0DeterministicChecksInput["findChecks"]>>> =
-    { checks: [], notChecked: [], elsewhere: [], problem: null };
-  if (input.findChecks !== undefined) {
-    try {
-      declared = await input.findChecks();
-    } catch (error) {
-      return {
-        ok: false,
-        blockers: [
-          "Stage-0 could not read the project's checks on host " + input.hostId + ", so they were not run: " +
-            singleLine(error instanceof Error && error.message !== "" ? error.message : String(error)).slice(0, 400),
-        ],
-        summary: evidenceBlock() + "\nStage-0 check discovery failed; project checks were not run.",
-      };
-    }
+  if (discovery.error !== null) {
+    const { cause } = discovery.error;
+    return {
+      ok: false,
+      blockers: [
+        "Stage-0 could not read the project's checks on host " + input.hostId + ", so they were not run: " +
+          singleLine(cause instanceof Error && cause.message !== "" ? cause.message : String(cause)).slice(0, 400),
+      ],
+      summary: evidenceBlock() + "\nStage-0 check discovery failed; project checks were not run.",
+    };
   }
+  const declared = discovery.found ?? { checks: [], notChecked: [], elsewhere: [], problem: null };
   if (declared.problem !== null) {
     return {
       ok: false,
@@ -716,10 +871,7 @@ export async function runStage0DeterministicChecks(
       summary: evidenceBlock() + "\nStage-0 check discovery failed; project checks were not run.",
     };
   }
-  const notChecked = (id: string, reason: string): void => {
-    evidenceNotes.push(formatNotCheckedLine(id, reason));
-  };
-  for (const { id, reason } of declared.notChecked) notChecked(id, reason);
+  for (const { id, reason } of declared.notChecked) evidenceNotes.push(formatNotCheckedLine(id, reason));
   if (declared.checks.length === 0 && declared.notChecked.length === 0) {
     evidenceNotes.push(NO_CHECKS_LINE + " reason=" + (declared.elsewhere.length === 0
       ? "the project declares none" : "the change touches no folder that has one") +
@@ -727,77 +879,44 @@ export async function runStage0DeterministicChecks(
   } else if (declared.elsewhere.length > 0) {
     evidenceNotes.push("STAGE0 other-folders=" + String(declared.elsewhere.length) + " checks of folders this change does not touch were not run");
   }
-  let timeInSubfolders = 0;
-  for (const check of declared.checks) {
-    const { timeoutMs, rerunTimeoutMs } = TIME_LIMITS[check.kind];
-    const label = labelOfCheck(check);
-    if (check.folder !== "." && timeInSubfolders >= TIME_FOR_SUBFOLDERS_MS) {
-      notChecked(check.id, "the checks of the other folders took " + String(Math.round(timeInSubfolders / 60_000)) + " minutes, and no time was left for this one");
+  const spent = { inSubfoldersMs: 0 };
+  // The copy of the starting code is one folder, so comparisons take turns in it.
+  let turn: Promise<unknown> = Promise.resolve();
+  const { runOnStartingCode } = input;
+  const onStartingCode: Stage0StartingCodeRunner | undefined = runOnStartingCode === undefined ? undefined : (command) => {
+    const next = turn.then(() => runOnStartingCode(command));
+    turn = next.catch(() => null);
+    return next;
+  };
+  const runAll = (checks: readonly ProjectCheck[]) =>
+    runSideBySide(checks, (check) => runProjectCheck(check, input.runCommand, onStartingCode, spent));
+  const isCovered = ({ coveredBy }: ProjectCheck): boolean => declared.checks.some(({ id }) => id === coveredBy);
+  const outcomes = await runAll(declared.checks.filter((check) => !isCovered(check)));
+  // A check that was to be run by another one runs by itself when that one could not tell anything.
+  const left = declared.checks.filter((check) => isCovered(check) && outcomes.get(check.coveredBy!)?.answered !== true);
+  for (const [id, outcome] of await runAll(left)) outcomes.set(id, outcome);
+  const covered: Stage0ParallelReport["covered"] = [];
+  for (const { id, coveredBy } of declared.checks) {
+    const outcome = outcomes.get(id);
+    if (outcome === undefined) {
+      covered.push({ id, by: coveredBy! });
+      evidenceNotes.push("STAGE0 covered=" + singleLine(id) + " by=" + singleLine(coveredBy!) + " which runs it as a part of itself");
       continue;
     }
-    const execution = await runCommandWithTimeoutRerun(
-      input.runCommand, check.argv, timeoutMs, rerunTimeoutMs, check.folder === "." ? undefined : check.folder,
-    );
-    const res = execution.effective;
-    if (check.folder !== ".") timeInSubfolders += execution.attempts.reduce((sum, attempt) => sum + attempt.durationMs, 0);
-    const passed = !res.timedOut && res.exitCode === 0;
-    const tail = (res.stderrSnippet + "\n" + res.stdoutSnippet).trim().slice(-420);
-    const { command } = check;
-    evidenceChecks.push({ name: check.id, command, attempts: execution.attempts });
-    if (!passed && (res.launched === false || (check.mayFailBefore && MISSING_TOOL_RE.test(res.stderrSnippet + res.stdoutSnippet)))) {
-      notChecked(check.id, "this machine cannot start \"" + command + "\": " + (singleLine(tail).slice(-200) || "the program is missing"));
-      continue;
-    }
-    if (/^(?:pytest|unittest)/.test(check.name) && res.exitCode === PYTHON_FOUND_NO_TESTS) {
-      notChecked(check.id, label + " found no tests");
-      continue;
-    }
-    // The four scripts of the top folder are compared as before, also when the start has none.
-    const startArgv = check.startArgv ?? (check.mayFailBefore ? null : check.argv);
-    const origin = !passed && startArgv !== null && (check.mayFailBefore || couldNotFinish(res))
-      ? await compareWithStartingCode(input.runOnStartingCode, {
-          argv: startArgv, timeoutMs: check.mayFailBefore ? rerunTimeoutMs : execution.rerunTimeoutMs ?? timeoutMs,
-          ...(check.folder === "." ? {} : { folder: check.folder }),
-        }, res)
-      : null;
-    if (origin !== null) {
-      evidenceChecks.push({ name: check.id + "-on-starting-code", command, attempts: [origin.attempt] });
-      if (check.folder !== ".") timeInSubfolders += origin.attempt.durationMs;
-    }
-    if (origin?.tooSlow === true) {
-      // Neither a defect nor a reason to stop: no fixer and no owner makes these tests faster in this run.
-      notChecked(check.id, label + " needs more than " +
-        String(Math.round(rerunTimeoutMs / 1000)) + " s here, also on the starting code, so it says nothing about the change");
-      continue;
-    }
-    if (check.mayFailBefore && origin?.failsToo === true) {
-      // Nobody kept it green before, so its old faults are not this change's.
-      notChecked(check.id, label + " does not pass on the starting code either, so it cannot tell whether the change is right; now it says: " + singleLine(tail).slice(-300));
-      continue;
-    }
-    if (!passed && check.mayFailBefore && origin === null && !res.timedOut && (couldNotFinish(res) || (check.argv[0] === "make" && MAKE_LACKS_A_PROGRAM_RE.test(res.stderrSnippet)))) {
-      // Nobody promised that it runs here, and there is no starting code to ask. A fixer cannot install what is missing.
-      notChecked(check.id, label + " could not do its work on this machine: " + singleLine(tail).slice(-300));
-      continue;
-    }
-    checkSummaries.push({
-      id: check.id,
-      label,
-      passed,
-      exitCode: res.exitCode,
-      timedOut: res.timedOut,
-      command,
-      attempts: execution.attempts,
-      ...(passed ? {} : { errorSnippet: tail }),
+    evidenceChecks.push(...outcome.evidence);
+    evidenceNotes.push(...outcome.notes);
+    if (outcome.summary !== undefined) checkSummaries.push(outcome.summary);
+    if (outcome.blocker !== undefined) checkBlockers.push(outcome.blocker);
+  }
+  if (declared.checks.length > 0) {
+    input.onParallelRun?.({
+      waited: waitingGroups(declared.checks.filter((check) => !isCovered(check))),
+      covered,
+      checks: declared.checks.flatMap(({ id }) => {
+        const attempts = outcomes.get(id)?.evidence.flatMap((check) => check.attempts);
+        return attempts === undefined ? [] : [{ id, durationMs: attempts.reduce((sum, attempt) => sum + attempt.durationMs, 0) }];
+      }),
     });
-    if (!passed) {
-      const failure = res.timedOut
-        ? timeoutDescription(label, execution) +
-          "; the command did not complete, so this is timeout evidence rather than a test failure" +
-          (tail === "" ? "." : ": " + tail)
-        : `Stage-0 ${label} failed (exit ${String(res.exitCode)}): ${tail || "non-zero exit"}`;
-      checkBlockers.push((origin?.explanation ?? "") + failure);
-    }
   }
   // The worktree secret scan runs after the project checks so files the checks themselves
   // create (reports, snapshots, generated configs) are scanned before delivery stages them.
@@ -953,7 +1072,11 @@ export async function runStage0DeterministicChecks(
       // A branch that still stands at the first commit of the project has no commits of its own to look through.
       if (baseShort !== null) {
         const range = baseShort + ".." + headSha;
-        const branchSecretScan = await runCommitRangeSecretScan(input.runCommand, range, input.scanSecrets);
+        const [branchSecretScan, branchNumstat] = await Promise.all([
+          runCommitRangeSecretScan(input.runCommand, range, input.scanSecrets),
+          // Only the manifest reads it, so a failure here must not cost the result of the scan.
+          cleanTree ? input.runCommand({ argv: ["git", "diff", "--numstat", range], timeoutMs: 15000 }).catch(() => null) : null,
+        ]);
         evidenceChecks.push(...branchSecretScan.evidence);
         if (branchSecretScan.blockers.length > 0) {
           return {
@@ -962,22 +1085,16 @@ export async function runStage0DeterministicChecks(
             summary: evidenceBlock() + "\n" + branchSecretScan.summaryLine,
           };
         }
-        if (cleanTree) {
-          const branchNumstat = await input.runCommand({
-            argv: ["git", "diff", "--numstat", range],
-            timeoutMs: 15000,
-          });
-          if (branchNumstat.exitCode === 0 && branchNumstat.stdoutTruncated === true) {
-            truncationNotes.push("committed-branch numstat");
-          }
-          if (
-            branchNumstat.exitCode === 0 &&
-            branchNumstat.stdoutTruncated !== true &&
-            branchNumstat.stdoutSnippet.trim() !== ""
-          ) {
-            numstatStdout = branchNumstat.stdoutSnippet;
-            commitRange = range;
-          }
+        if (branchNumstat?.exitCode === 0 && branchNumstat.stdoutTruncated === true) {
+          truncationNotes.push("committed-branch numstat");
+        }
+        if (
+          branchNumstat?.exitCode === 0 &&
+          branchNumstat.stdoutTruncated !== true &&
+          branchNumstat.stdoutSnippet.trim() !== ""
+        ) {
+          numstatStdout = branchNumstat.stdoutSnippet;
+          commitRange = range;
         }
       }
     }

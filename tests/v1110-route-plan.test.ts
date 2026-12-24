@@ -12,6 +12,7 @@ import type { ReviewChange, ReviewChangeFile } from "@/src/contracts/run-workspa
 import {
   buildHierarchicalStagePrompt,
   buildRoutePlan,
+  CARD_MAX_FILES,
   changeStayedTiny,
   classifyRepoPath,
   evaluateHandoffAutoTriage,
@@ -32,6 +33,8 @@ import { complete } from "./fixtures/forms";
 import { wholeProject } from "./fixtures/sections";
 
 const ZONES = ["migrations/**", "**/billing/**", "auth/**", "AGENTS.md"];
+/** How the one reviewer is told to look for attacks as well. */
+const SECURITY_CHECK = "auth bypass, path traversal";
 
 function triage(goal: string, extra: Partial<Parameters<typeof evaluateHandoffAutoTriage>[0]> = {}) {
   return evaluateHandoffAutoTriage({
@@ -105,11 +108,14 @@ describe("the size of a task", () => {
     expect(decision.reasons.join(" ")).toContain("has to be split");
   });
 
-  it("counts source files only and needs a plan above three, a large route above five", () => {
+  it("counts source files only, keeps one cohesive slice a repair and needs a plan beyond it", () => {
     const files = (count: number) => Array.from({ length: count }, (_, i) => `src/core/part${i}.ts tests/part${i}.test.ts`).join(" ");
     expect(triage("Fix " + files(3)).routeSize).toBe("tiny");
-    expect(triage("Fix " + files(4))).toMatchObject({ routeSize: "normal", effectiveRouteKind: "feature", effectiveParallelResearch: false });
-    expect(triage("Fix " + files(6)).routeSize).toBe("large");
+    expect(triage("Fix " + files(4))).toMatchObject({ routeSize: "normal", effectiveRouteKind: "fix" });
+    expect(triage("Fix " + files(6))).toMatchObject({ routeSize: "large", effectiveRouteKind: "fix" });
+    expect(triage("Fix " + files(CARD_MAX_FILES))).toMatchObject({ effectiveRouteKind: "fix" });
+    expect(triage("Fix " + files(CARD_MAX_FILES + 1))).toMatchObject({ effectiveRouteKind: "feature", effectiveParallelResearch: false });
+    expect(triage("Fix src/core/a.ts, src/api/b.ts and src/web/c.ts")).toMatchObject({ effectiveRouteKind: "feature" });
   });
 
   it("starts one research pass only when the cause or the place is unknown", () => {
@@ -146,14 +152,18 @@ describe("risk of a task", () => {
     expect(matchesRiskZone("db/004.sql", "**")).toBe(false);
   });
 
-  it("adds a security reviewer without a longer route", () => {
+  it("has the one reviewer look for attacks without a longer route", () => {
     const decision = triage("Fix the refund rounding in src/billing/refund.ts.");
     expect(decision).toMatchObject({ effectiveRouteKind: "fix", routeSize: "tiny", riskTier: "high", quickLoopEligible: false });
     const built = buildRoutePlan({
       routeKind: "fix", workType: "backend", size: "tiny", knownPaths: decision.knownPaths ?? [],
       riskTags: decision.signals.highRiskHits, riskZones: ZONES, researchRays: [],
     });
-    expect(built?.reviewers).toEqual(["code-critic", "security-critic"]);
+    expect(built?.reviewers).toEqual(["code-critic"]);
+    const read = buildHierarchicalStagePrompt("review_fanout", pipeline({
+      stage: "review_fanout", routeKind: "fix", riskTier: decision.riskTier, routePlan: built,
+    }), { criticKind: "code-critic" });
+    expect(read).toContain(SECURITY_CHECK);
   });
 
   it("knows tests, documents and lock files", () => {
@@ -169,37 +179,38 @@ describe("the answer to a start", () => {
 
   it("names the stages that come and says why others do not", () => {
     expect(explainRoutePlan("fix", plan({ size: "tiny" }), 0)).toBe(
-      "Stages: coder → project checks → code-critic → judge (only when a check or a reviewer leaves something open, or the change turns out risky) → delivery. " +
-      "Left out: research (nothing in the request is unknown); architect (one small task); " +
-      "security-critic (no named file is a risk; it joins when the real change touches one).",
+      "Stages: coder → project checks → code-critic → delivery. Left out: research (nothing in the request is unknown); architect (one small task).",
+    );
+    expect(explainRoutePlan("feature", plan({ direct: true }), 1)).toBe(
+      "Stages: coder → project checks → code-critic → delivery. Left out: research (nothing in the request is unknown); architect (one cohesive task).",
     );
     expect(explainRoutePlan("feature", plan({ researchRays: ["research-arch"], reviewers: ["spec-critic", "code-critic", "security-critic"] }), 0)).toBe(
-      "Stages: research → architect → coders → project checks → spec-critic + code-critic + security-critic → judge → delivery.",
+      "Stages: research → architect → coders → project checks → spec-critic + code-critic + security-critic → delivery.",
     );
   });
 });
 
-describe("reviewers follow the real change", () => {
-  it("adds a reviewer when the change outgrew the promise and never removes one", () => {
-    expect(reviewersForRoutePlan(plan(), change([{ path: "src/a.ts" }]))).toEqual(["code-critic"]);
-    expect(reviewersForRoutePlan(plan(), change([{ path: "src/a.ts", added: 390, deleted: 20 }]))).toEqual(["spec-critic", "code-critic"]);
-    expect(reviewersForRoutePlan(plan(), change([{ path: "src/a.test.ts", added: 900 }]))).toEqual(["code-critic"]);
-    expect(reviewersForRoutePlan(plan(), change([{ path: "src/login/form.ts" }]))).toEqual(["code-critic", "security-critic"]);
-    expect(reviewersForRoutePlan(plan(), change([{ path: "src/a.ts" }], 301))).toEqual(["spec-critic", "code-critic"]);
-    const large = plan({ size: "large", reviewers: ["spec-critic", "code-critic", "security-critic"] });
-    expect(reviewersForRoutePlan(large, change([{ path: "src/a.ts" }]))).toEqual(large.reviewers);
-    expect(reviewersForRoutePlan(plan(), null)).toEqual(["code-critic"]);
+describe("the reviewers of a run", () => {
+  it("are one, whatever the real change is, and who already read the run stays", () => {
+    for (const reviewChange of [
+      null, change([{ path: "src/a.ts", added: 390, deleted: 20 }]), change([{ path: "src/login/form.ts" }]), change([{ path: "src/a.ts" }], 301),
+    ]) expect(reviewersForRoutePlan(plan(), reviewChange)).toEqual(["code-critic"]);
+    expect(reviewersForRoutePlan(plan(), null, ["security-critic", "spec-critic", "code-critic"]))
+      .toEqual(["spec-critic", "code-critic", "security-critic"]);
   });
 
-  it("starts exactly these reviewers after the checks", () => {
+  it("starts exactly this reviewer after the checks, told to look for attacks where the change is risky", () => {
     const passed = { type: "stage0.completed" as const, ok: true, summary: "green" };
-    const run = (reviewChange: ReviewChange) => spawned(planNextHandoffTransition(
+    const run = (reviewChange: ReviewChange) => planNextHandoffTransition(
       pipeline({ stage: "stage0_verify", routeKind: "fix", routePlan: plan(), reviewChange }), [], passed,
-    ));
-    expect(run(change([{ path: "src/a.ts" }]))).toEqual(["code-critic"]);
-    expect(run(change([{ path: "src/billing/a.ts" }]))).toEqual(["code-critic", "security-critic"]);
-    expect(spawned(planNextHandoffTransition(pipeline({ stage: "stage0_verify" }), [], passed)))
-      .toEqual(["spec-critic", "code-critic", "security-critic"]);
+    );
+    const asked = (reviewChange: ReviewChange) => run(reviewChange)
+      .flatMap((action) => (action.type === "spawn_threads" ? action.threads : [])).map((thread) => thread.prompt).join();
+    expect(spawned(run(change([{ path: "src/a.ts" }])))).toEqual(["code-critic"]);
+    expect(spawned(run(change([{ path: "src/billing/a.ts" }])))).toEqual(["code-critic"]);
+    expect(asked(change([{ path: "src/billing/a.ts" }]))).toContain(SECURITY_CHECK);
+    expect(asked(change([{ path: "src/a.ts" }]))).not.toContain(SECURITY_CHECK);
+    expect(spawned(planNextHandoffTransition(pipeline({ stage: "stage0_verify" }), [], passed))).toEqual(["code-critic"]);
   });
 
   it("skips the review of a trusted tiny fix only while the change is known and tiny", () => {
@@ -221,12 +232,15 @@ describe("reviewers follow the real change", () => {
   });
 
   it("makes the only reviewer answer for the goal", () => {
-    const prompt = (routePlan: HandoffRoutePlan | null, criticKind: string) =>
-      buildHierarchicalStagePrompt("review_fanout", pipeline({ stage: "review_fanout", routePlan }), { criticKind });
+    const earlier = (modelRole: string) => ({ stage: "review_fanout", modelRole }) as HandoffStageThreadRecord;
+    const prompt = (routePlan: HandoffRoutePlan | null, criticKind: string, upstreamStageThreads: HandoffStageThreadRecord[] = []) =>
+      buildHierarchicalStagePrompt("review_fanout", pipeline({ stage: "review_fanout", routePlan }), { criticKind, upstreamStageThreads });
     expect(prompt(plan(), "code-critic")).toContain("you also answer for the goal");
-    expect(prompt(plan({ reviewers: ["code-critic", "security-critic"] }), "security-critic")).not.toContain("you also answer for the goal");
-    expect(prompt(plan({ reviewers: ["spec-critic", "code-critic"] }), "code-critic")).not.toContain("you also answer for the goal");
-    expect(prompt(plan({ reviewers: ["visual-critic"] }), "visual-critic")).toContain("you also answer for the goal");
+    // A run that an earlier version started keeps its several reviewers, and only one of them answers for the goal.
+    const several = [earlier("spec-critic"), earlier("code-critic"), earlier("security-critic")];
+    expect(prompt(plan(), "security-critic", several)).not.toContain("you also answer for the goal");
+    expect(prompt(plan(), "code-critic", several)).not.toContain("you also answer for the goal");
+    expect(prompt(plan(), "visual-critic", [earlier("visual-critic")])).toContain("you also answer for the goal");
     expect(prompt(null, "code-critic")).not.toContain("you also answer for the goal");
   });
 });
@@ -246,13 +260,22 @@ describe("the plan of a normal task", () => {
     expect(next(plan({ size: "normal" }), [task("one", ["src/a.ts", "tests/a.test.ts"])])).toEqual(["code-worker"]);
   });
 
-  it("is reviewed first when it is split, risky, open-ended or part of a larger route", () => {
-    expect(next(plan({ size: "normal" }), [task("one", ["src/a.ts"]), task("two", ["src/b.ts"])])).toEqual(["plan-critic"]);
+  it("is checked by the program alone when it is merely split or large", () => {
+    expect(next(plan({ size: "normal" }), [task("one", ["src/a.ts"]), task("two", ["src/b.ts"])])).toEqual(["code-worker", "code-worker"]);
+    expect(next(plan({ size: "normal" }), [task("one", [])])).toEqual(["code-worker"]);
+    expect(next(plan({ size: "large" }), [task("one", ["src/a.ts"])])).toEqual(["code-worker"]);
+  });
+
+  it("is reviewed first when it is risky, long or has no route plan", () => {
     expect(next(plan({ size: "normal" }), [task("one", ["src/billing/a.ts"])])).toEqual(["plan-critic"]);
+    expect(next(plan({ size: "normal" }), [0, 1, 2].map((wave) => ({
+      ...task("t" + String(wave), ["src/" + String(wave) + ".ts"]), waveIndex: wave, dependsOn: wave === 0 ? [] : ["t" + String(wave - 1)],
+    })))).toEqual(["plan-critic"]);
+    expect(spawned(planNextHandoffTransition(
+      pipeline({ routePlan: plan({ size: "normal" }), riskTier: "high" }), [architectPassed([task("one", ["src/a.ts"])])], { type: "manual.resume" },
+    ))).toEqual(["plan-critic"]);
     // A pattern hides the size, so the architect has to name the files first.
     expect(next(plan({ size: "normal" }), [task("one", ["src/**"])])).toEqual(["spec-architect"]);
-    expect(next(plan({ size: "normal" }), [task("one", [])])).toEqual(["plan-critic"]);
-    expect(next(plan({ size: "large" }), [task("one", ["src/a.ts"])])).toEqual(["plan-critic"]);
     expect(next(null, [task("one", ["src/a.ts"])])).toEqual(["plan-critic"]);
   });
 
@@ -345,16 +368,15 @@ describe("a stored run", () => {
     });
     expect(started).toMatchObject({ ok: true, pipeline: { stage: "wave_exec", routePlan: { size: "large", fromCards: true } } });
     expect(started.message).toBe(
-      "Stages: one coder per card (3) → project checks → spec-critic + code-critic → judge (only when a check or a reviewer leaves something open, or the change turns out risky) → delivery. " +
-      "Left out: research (the cards name the files); architect (the cards are the plan); " +
-      "security-critic (no named file is a risk; it joins when the real change touches one).",
+      "Stages: one coder per card (3) → project checks → code-critic → delivery. " +
+      "Left out: research (the cards name the files); architect (the cards are the plan).",
     );
     expect(env.roles).toEqual(["code-worker", "code-worker"]);
     await env.idle(1);
     await env.idle(2);
     expect(env.roles).toHaveLength(3);
     await env.idle(3);
-    expect(env.roles.slice(3)).toEqual(["spec-critic", "code-critic"]);
+    expect(env.roles.slice(3)).toEqual(["code-critic"]);
     expect(env.repo.getPipelineByRunId("run-tiny")?.waveTasks.map((entry) => entry.doneWhen)).toEqual([
       ["K1.1 Works [check: npm test]"], ["K2.1 Works [check: npm test]"], ["K3.1 Works [check: npm test]"],
     ]);
@@ -368,8 +390,8 @@ describe("a stored run", () => {
       expect(answer).toMatchObject({ ok: false, pipeline: null });
       return answer;
     };
-    const large = { ...card("K1"), files: ["a", "b", "c", "d", "e", "f"].map((name) => "src/" + name + ".ts") };
-    expect((await refused({ cards: [large] })).message).toContain("K1 owns 6 files, the limit is 5");
+    const large = { ...card("K1"), files: Array.from({ length: CARD_MAX_FILES + 1 }, (_, index) => "src/" + String(index) + ".ts") };
+    expect((await refused({ cards: [large] })).message).toContain("K1 owns 21 files, the limit is 20");
     expect((await refused({ cards: [card("K1", ["K9"])] })).message).toContain("unknown dependency K9");
     expect((await refused({ cards: [card("K1", ["K2"]), card("K2", ["K1"])] })).message).toContain("cycle");
     expect((await refused({ cards: [card("K1"), card("K1")] })).message).toContain("duplicate");
@@ -387,7 +409,7 @@ describe("a stored run", () => {
     env.db.prepare("UPDATE handoff_pipelines SET route_plan_json = NULL").run();
     expect(env.repo.getPipelineByRunId("run-tiny")?.routePlan).toBeNull();
     await env.idle(1);
-    expect(env.roles).toEqual(["code-worker", "code-critic", "spec-critic"]);
+    expect(env.roles).toEqual(["code-worker", "code-critic"]);
     env.db.close();
   });
 });

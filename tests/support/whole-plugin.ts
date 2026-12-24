@@ -12,7 +12,11 @@ import { createRunWorkspaceOnHost } from "@/src/modules/execution-pool/server/ho
  * The hub and the machine of a project as they are shipped, with BB's own transport between them. `isAway` makes the
  * machine silent. Chats stand in BB by their id, with the folder they work in; sections as the plugin tells them that keeps them.
  */
-export function wholePlugin(chats: Record<string, { projectId: string; folder: string }> = {}, sections: Record<string, unknown>[] = []) {
+export function wholePlugin(
+  chats: Record<string, { projectId: string; folder: string }> = {}, sections: Record<string, unknown>[] = [],
+  /** A newer BB, which can connect the working copy of a run; without it no run with a copy of its own starts. */
+  { connectsCopies = false }: { connectsCopies?: boolean } = {},
+) {
   const dataDir = mkdtempSync(join(tmpdir(), "go-"));
   const machine = experimental_createHostEntryHarness(hostEntry, { experimental_paths: { dataDir, tempDir: dataDir } });
   /**
@@ -22,10 +26,13 @@ export function wholePlugin(chats: Record<string, { projectId: string; folder: s
    */
   const state = { isAway: false, isMute: false, said: {} as Record<string, string[]>, atWork: [] as string[], withCard: [] as string[], busy: [] as string[], stop: async (): Promise<void> => undefined };
   const stopped: string[] = [];
+  /** What the hub asked of the machine, in order. */
+  const asked: { method: string; input: unknown }[] = [];
   const host = createFakePluginHost({
     dataDir, pluginId: "graph-orchestrator", agentSkillIds: SKILLS_OF_PLUGIN,
     experimental_callHostRpc: async ({ method, input }) => {
       if (state.isAway) throw new Error("host is offline");
+      asked.push({ method, input });
       // As shipped, the copies of runs lie in the home folder: here that of whoever runs the tests, and nobody would clear them away.
       if (method === "createRunWorkspace") {
         return createRunWorkspaceOnHost(input as Parameters<typeof createRunWorkspaceOnHost>[0], { worktreesRoot: join(dataDir, ".graph-orchestrator", "worktrees") });
@@ -37,7 +44,11 @@ export function wholePlugin(chats: Record<string, { projectId: string; folder: s
     if (state.isMute) throw new Error("BB is starting");
     return { id: threadId, status: state.busy.includes(threadId) ? "active" : "idle", projectId: chats[threadId]?.projectId ?? null, environmentId: chats[threadId] === undefined ? null : "env:" + threadId } as never;
   });
+  /** The folders BB has connected, by the id it gave each. */
+  const copies = new Map<string, string>();
   host.harness.sdk.stub("environments.get", async ({ environmentId }: { environmentId: string }) => {
+    const copy = copies.get(environmentId);
+    if (copy !== undefined) return { id: environmentId, projectId: "P", path: copy, hostId: "host", isGitRepo: true, branchName: null, status: "ready" } as never;
     const chat = chats[environmentId.slice("env:".length)]!;
     return { id: environmentId, projectId: chat.projectId, path: chat.folder, hostId: "host", isGitRepo: true, branchName: null } as never;
   });
@@ -65,9 +76,23 @@ export function wholePlugin(chats: Record<string, { projectId: string; folder: s
     events: { list: async ({ threadId }: { threadId: string }) => (state.said[threadId] ?? []).map((text, index) => (
       { seq: index + 1, createdAt: 1000 + index, type: "client/turn/requested", data: { initiator: "user", senderThreadId: null, input: [{ type: "text", text }] } })) } };
   let onDeleted: (payload: unknown) => Promise<void> = async () => undefined;
+  let onIdle: (payload: unknown) => Promise<void> = async () => undefined;
   registerPluginServer({
-    ...host.bb, events: { on(event: string, handler: (payload: unknown) => Promise<void>) { if (event === "thread.deleted") onDeleted = handler; } },
-    sdk: { threads, hosts: { get: async ({ hostId }: { hostId: string }) => ({ id: hostId, status: state.isAway ? "disconnected" : "connected" }) }, environments: { get: (args: never) => sdk.environments.get(args) }, plugins: { callRpc: (args: never) => sdk.plugins.callRpc(args) } },
+    ...host.bb, events: { on(event: string, handler: (payload: unknown) => Promise<void>) {
+      if (event === "thread.deleted") onDeleted = handler;
+      if (event === "thread.idle") onIdle = handler;
+    } },
+    sdk: { threads, hosts: { get: async ({ hostId }: { hostId: string }) => ({ id: hostId, status: state.isAway ? "disconnected" : "connected" }) }, environments: {
+      get: (args: never) => sdk.environments.get(args),
+      ...(connectsCopies ? {
+        list: async () => [],
+        experimental_create: async ({ provider }: { provider: { inputs: { path: string } } }) => {
+          const id = "env-copy-" + String(copies.size + 1);
+          copies.set(id, provider.inputs.path);
+          return { id, path: provider.inputs.path, hostId: "host", status: "ready" };
+        },
+      } : {}),
+    }, plugins: { callRpc: (args: never) => sdk.plugins.callRpc(args) } },
   } as never);
   const agentOf = async (threadId: string, hostId = "host", providerId = "claude-code"): Promise<{ tools: unknown[]; skills: string[]; instructions?: string | null }> => {
     const { projectId, folder } = chats[threadId]!;
@@ -78,7 +103,9 @@ export function wholePlugin(chats: Record<string, { projectId: string; folder: s
     } as never) as { tools: unknown[]; skills: string[]; instructions?: string | null };
   };
   return {
-    state, prompts, stopped, bb: host.bb,
+    state, prompts, stopped, asked, bb: host.bb,
+    /** BB says that the turn of a chat has ended. */
+    endChat: (threadId: string, lastAssistantText = "Done.") => onIdle({ thread: { id: threadId }, lastAssistantText }),
     /** What BB hears when it asks about a message before an agent gets it. By default the owner writes into a chat that is there already. */
     send: async (threadId: string, text: string, more: Parameters<typeof makeMessageDispatchHookContext>[0] = {}) =>
       host.harness.inspection.registrations.hooks["message.dispatch"]!(makeMessageDispatchHookContext({

@@ -128,19 +128,21 @@ describe("risk of the real change", () => {
 
   it("counts moved files and files beyond the list", () => {
     const moved = change(["src/gate.ts"], { otherPaths: ["src/auth/gate.ts"], otherPathCount: 1 });
-    expect(reviewersForRoutePlan(plan(), moved)).toEqual(["code-critic", "security-critic"]);
+    expect(reviewersForRoutePlan(plan(), moved)).toEqual(["code-critic"]);
     expect(riskTierOfRun({ riskTier: "low", routePlan: plan(), reviewChange: moved })).toBe("high");
     expect(changeStayedTiny(plan(), change(["src/gate.ts"], { otherPaths: ["src/old.ts"], otherPathCount: 1 }))).toBe(true);
     const unseen = change(["src/a.ts"], { fileCount: 1500, otherPaths: ["src/b.ts"], otherPathCount: 1499 });
-    expect(reviewersForRoutePlan(plan(), unseen)).toEqual(["spec-critic", "code-critic", "security-critic"]);
+    expect(changeStayedTiny(plan(), unseen)).toBe(false);
+    expect(reviewersForRoutePlan(plan(), unseen)).toEqual(["code-critic"]);
   });
 
-  it("adds a code reviewer when a change of styles also holds logic", () => {
+  it("has one reviewer for a change of styles, with or without logic", () => {
     const styles = buildRoutePlan({
       routeKind: "fix", workType: "frontend-design", size: "tiny", knownPaths: ["src/a.css"], riskTags: [], riskZones: [], researchRays: [],
     })!;
-    expect(reviewersForRoutePlan(styles, change(["src/a.css", "src/a.test.ts"]))).toEqual(["visual-critic"]);
-    expect(reviewersForRoutePlan(styles, change(["src/a.css", "src/main.ts"]))).toEqual(["code-critic", "visual-critic"]);
+    expect(styles.reviewers).toEqual(["code-critic"]);
+    expect(reviewersForRoutePlan(styles, change(["src/a.css", "src/a.test.ts"]))).toEqual(["code-critic"]);
+    expect(reviewersForRoutePlan(styles, change(["src/a.css", "src/main.ts"]))).toEqual(["code-critic"]);
   });
 });
 
@@ -175,7 +177,7 @@ describe("the start of a run", () => {
       ...start, routeKind: "docs", workType: "research-docs", cards: [card("K1", { files: ["README.md", "src/auth.ts"], workType: "backend" })],
     });
     expect(pipeline).toMatchObject({ routeKind: "feature", workType: "backend", riskTier: "high" });
-    expect(pipeline?.routePlan?.reviewers).toEqual(["code-critic", "security-critic"]);
+    expect(pipeline?.routePlan?.reviewers).toEqual(["code-critic"]);
     db.close();
   });
 

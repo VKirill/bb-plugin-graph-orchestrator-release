@@ -15,13 +15,13 @@ export interface WorkTypeProfile {
 export const WORK_TYPE_PROFILES: Readonly<Record<HandoffWorkType, WorkTypeProfile>> = {
   backend: {
     workerModelRole: "code-worker",
-    criticModelRoles: ["spec-critic", "code-critic", "security-critic"],
+    criticModelRoles: ["code-critic"],
     recommendedSkills: ["ast-grep-outline", "ci-testing"],
     requiresStage0Build: true,
   },
   "frontend-design": {
     workerModelRole: "frontend-worker",
-    criticModelRoles: ["spec-critic", "code-critic", "visual-critic"],
+    criticModelRoles: ["code-critic"],
     recommendedSkills: ["modern-web-guidance", "ui-review"],
     requiresStage0Build: true,
   },
@@ -33,7 +33,7 @@ export const WORK_TYPE_PROFILES: Readonly<Record<HandoffWorkType, WorkTypeProfil
   },
   "marketing-ads": {
     workerModelRole: "marketing-strategist",
-    criticModelRoles: ["spec-critic", "content-editor"],
+    criticModelRoles: ["content-editor"],
     recommendedSkills: ["google", "writing-in-style", "ru-text"],
     requiresStage0Build: false,
   },
@@ -49,6 +49,7 @@ export function resolveWorkerModelRoleForWorkType(workType: HandoffWorkType): st
   return WORK_TYPE_PROFILES[workType].workerModelRole;
 }
 
+/** At most one critic per run. */
 export function resolveCriticModelRolesForPipeline(
   routeKind: HandoffRouteKind,
   workType: HandoffWorkType,
@@ -57,14 +58,10 @@ export function resolveCriticModelRolesForPipeline(
     return [...WORK_TYPE_PROFILES[workType].criticModelRoles];
   }
   if (routeKind === "fix") {
-    return workType === "frontend-design"
-      ? ["code-critic", "visual-critic"]
-      : ["code-critic", "spec-critic"];
+    return ["code-critic"];
   }
   if (routeKind === "docs") {
-    return workType === "marketing-ads"
-      ? ["spec-critic", "content-editor"]
-      : ["spec-critic"];
+    return workType === "marketing-ads" ? ["content-editor"] : ["spec-critic"];
   }
   return [];
 }

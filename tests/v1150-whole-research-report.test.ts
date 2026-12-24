@@ -249,7 +249,10 @@ describe("v1.15.0 the planners read the reports", () => {
     });
     expect(prompt.length).toBeLessThanOrEqual(MAX_STAGE_PROMPT_CHARS);
     expect(prompt).toContain(GOAL);
-    expect(prompt).toContain("HANDOFF_WAVE_TASKS");
+    expect(prompt).toContain("waveTasks, the whole plan");
+    // Only an agent without the tool needs the lines.
+    expect(prompt).not.toContain("HANDOFF_WAVE_TASKS");
+    expect(buildHierarchicalStagePrompt("spec_architect", pipeline(), { supportsStageResultTool: false })).toContain("HANDOFF_WAVE_TASKS");
     expect(prompt).toContain("critic-note");
     expect(prompt).not.toContain("background shortened");
     const lengths = ["arch", "patterns", "deps"].map((name) => carried(prompt, name).length);

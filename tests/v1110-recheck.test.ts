@@ -167,15 +167,16 @@ describe("half an answer", () => {
   });
 });
 
-describe("the judge that stands in for a silent reviewer", () => {
-  it("gets what that reviewer had found before the repair", () => {
-    const { roles, prompt } = plan(run({ fixRound: 1, waveTasks: ["K1", "K2", "K3", "K4", "K5", "K6", "K7"].map((id) => task(id, { prompt: "p".repeat(2400) })) }), [
+describe("a silent reviewer", () => {
+  it("is nobody: the run waits for the owner and names who did not read it", () => {
+    const { roles, marks, actions } = plan(run({ fixRound: 1 }), [
       checks("r0"), review("r0", "spec-critic", ["K1.1 loses the last row"]), review("r0", "code-critic"),
       record("fixer", "fixer:r1"), checks("r1"), ...silent("r1", "spec-critic"), review("r1", "code-critic"),
     ]);
-    expect(roles).toEqual(["merge-judge"]);
-    expect(blockersIn(prompt)[0]).toMatch(/^- F1 K1\.1 loses the last row \[found by spec-critic in an earlier round/);
-    expect(prompt).toContain("spec-critic review unavailable");
+    expect(roles).toEqual([]);
+    expect(marks).toEqual([expect.objectContaining({ status: "awaiting_human", humanStopReason: "no_progress" })]);
+    expect(actions.flatMap((action) => (action.type === "notify_parent" ? [action.body] : [])).join())
+      .toContain("spec-critic gave no verdict, so nobody has reviewed what it was to read");
   });
 
   it("knows its closing items and the missing review also for documents and when it is replaced", () => {
@@ -201,8 +202,9 @@ describe("a plan", () => {
     const revision = plan(planning({ waveTasks: [tooLarge] }), [architect("spec_architect", { waveTasks: [tooLarge] }), architect("spec_architect:r1", {})]);
     expect(revision.threads.map((thread) => thread.stageKey)).toEqual(["spec_architect:r2"]);
     expect(revision.prompt).toContain("K1 is 3000 characters long");
+    // The caller's own tasks are a plan already, and a harmless one needs no reviewer.
     const given = plan(planning({ waveTasks: [task("K1"), task("K2")] }), [architect("spec_architect", {})]);
-    expect(given.roles).toEqual(["plan-critic"]);
+    expect(given.roles).toEqual(["code-worker", "code-worker"]);
   });
 
   it("with one unreadable task is no plan, because its part of the goal would be lost", () => {
@@ -213,11 +215,12 @@ describe("a plan", () => {
   it("gets a full first review even after a program had sent it back", () => {
     const good = [task("K1"), task("K2")];
     const records = [architect("spec_architect", { waveTasks: [task("K1", { dependsOn: ["K9"] })] }), architect("spec_architect:r1", { waveTasks: good })];
-    const { roles, prompt } = plan(planning(), records);
+    // Only a risky plan still has a reviewer.
+    const { roles, prompt } = plan(planning({ riskTier: "high" }), records);
     expect(roles).toEqual(["plan-critic"]);
     expect(prompt).not.toContain("verify ONLY");
     const critic = record("plan_critic", "plan_critic:r1", { modelRole: "plan-critic", verdict: "fail", blockers: ["K2 misses the export"] });
-    const second = plan(planning({ waveTasks: good }), [...records, critic, architect("spec_architect:r2", { verdict: "blocked", blockers: [NO_VERDICT] }), architect("spec_architect:r3", { waveTasks: good })]);
+    const second = plan(planning({ waveTasks: good, riskTier: "high" }), [...records, critic, architect("spec_architect:r2", { verdict: "blocked", blockers: [NO_VERDICT] }), architect("spec_architect:r3", { waveTasks: good })]);
     expect(second.prompt).toContain("verify ONLY");
     expect(blockersIn(second.prompt)).toEqual(["- K2 misses the export"]);
   });
@@ -248,7 +251,7 @@ describe("the points of sixty cards", () => {
     const nodeId = prefix + String(index + 100);
     return task(nodeId, { doneWhen: Array.from({ length: 5 }, () => "words ".repeat(30).trim()) });
   });
-  const reviewPrompt = (tasks: HandoffWaveTask[]) => plan(run({ waveTasks: tasks }), [checks("r0"), review("r0", "code-critic")]).prompt;
+  const reviewPrompt = (tasks: HandoffWaveTask[]) => plan(run({ waveTasks: tasks }), [checks("r0")]).prompt;
 
   it("keep every number whole while only their texts are shortened", () => {
     const tasks = sixty("card-");
@@ -268,14 +271,27 @@ describe("the points of sixty cards", () => {
 });
 
 describe("who answers for the goal", () => {
-  it("is the visual reviewer when only a security reviewer stands beside it", () => {
-    const change = {
-      patchPath: ".graph-orchestrator/change.patch", baseCommit: "a".repeat(40), tree: "b".repeat(40), round: "r0", fileCount: 1, added: 1, deleted: 0,
-      files: [{ path: "src/login.css", added: 1, deleted: 0, omitted: false }],
-    };
-    const { threads } = plan(run({ routeKind: "fix", workType: "frontend-design", reviewChange: change }, ["security-critic", "visual-critic"]), [checks("r0")]);
-    const answers = threads.filter((thread) => thread.prompt.includes("Answer each number under Points that must be true in the field points")).map((thread) => thread.modelRole);
-    expect(answers).toEqual(["visual-critic"]);
+  const change = {
+    patchPath: ".graph-orchestrator/change.patch", baseCommit: "a".repeat(40), tree: "b".repeat(40), round: "r0", fileCount: 1, added: 1, deleted: 0,
+    files: [{ path: "src/login.css", added: 1, deleted: 0, omitted: false }],
+  };
+  const answering = (threads: ReturnType<typeof plan>["threads"]) =>
+    threads.filter((thread) => thread.prompt.includes("Answer each number under Points that must be true in the field points")).map((thread) => thread.modelRole);
+  const styled = { routeKind: "fix", workType: "frontend-design", reviewChange: change };
+
+  it("is the one reviewer of a new run", () => {
+    const { roles, threads } = plan(run(styled), [checks("r0")]);
+    expect(roles).toEqual(["code-critic"]);
+    expect(answering(threads)).toEqual(["code-critic"]);
+  });
+
+  it("is the visual reviewer when only a security reviewer stands beside it in an older run", () => {
+    const { roles, threads } = plan(run({ ...styled, fixRound: 1 }, ["security-critic", "visual-critic"]), [
+      checks("r0"), review("r0", "security-critic"), review("r0", "visual-critic", ["src/login.css:1 hides the button"]),
+      record("fixer", "fixer:r1"), checks("r1"),
+    ]);
+    expect(roles).toEqual(["security-critic", "visual-critic"]);
+    expect(answering(threads)).toEqual(["visual-critic"]);
   });
 });
 
@@ -351,6 +367,6 @@ describe("files named in a request", () => {
     expect(plan(pipeline, [worker]).actions.some((action) => action.type === "run_host_stage0")).toBe(true);
     expect(plan({ ...pipeline, stage: "stage0_verify" }, [worker, checks("r0")]).roles).toContain("code-critic");
     const texts = run({ workType: "marketing-ads", routePlan: null, stage: "wave_exec", waveTasks: [task("K1", { ownsPaths: ["posts/a.md"] })] });
-    expect(plan(texts, [worker]).roles).toEqual(["spec-critic", "content-editor"]);
+    expect(plan(texts, [worker]).roles).toEqual(["content-editor"]);
   });
 });

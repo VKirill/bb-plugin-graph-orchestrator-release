@@ -1,20 +1,19 @@
-/** Takes the answer of the judge. */
+/** Takes the answer of the judge. No new run asks one; a run that an earlier version left here ends through it. */
 import type {
   HandoffMergeLane,
   HandoffPipelineRecord,
   HandoffStageThreadRecord,
 } from "@/src/contracts/handoff-schemas";
 import { failPipelineActions, humanStopActions, recordFailureReason } from "./actions";
-import { activeClosingRound, closingRoundsUsed } from "./closing-rounds";
-import { collectReviewEvidence, numberClosingItems } from "./findings";
+import { activeClosingRound } from "./closing-rounds";
+import { collectReviewEvidence } from "./findings";
 import { spawnBoundedStageRetryActions } from "./infrastructure";
 import { spawnMergeJudgeActions } from "./judge-start";
-import { firstOwnerNeed, inferStopReasonFromItems, openItemsForTheOwner } from "./owner-stops";
-import { closingNoProgressStreak, spawnClosingFixerActions } from "./repairs";
+import { firstOwnerNeed, inferStopReasonFromItems, openItemsForTheOwner, repairsStoppedActions } from "./owner-stops";
 import { finishGreenActions } from "./review-stage";
 import { answerIsMissing, NO_VERDICT_RETRY_TEXT } from "./reviewers";
 import { findStageThread, requiresStage0Verification, singletonStageKey } from "./stage-keys";
-import { type HandoffPlannerAction, type HandoffPlannerEvent, MAX_CLOSING_ROUNDS } from "./types";
+import type { HandoffPlannerAction, HandoffPlannerEvent } from "./types";
 import { uniqueStrings } from "./verdict-text";
 
 function derivedMergeLane(record: HandoffStageThreadRecord): HandoffMergeLane {
@@ -115,29 +114,5 @@ export function progressMergeJudge(
     return finishGreenActions(pipeline, record.summary ?? "green merge verdict auto-advanced safely");
   }
 
-  const closingRound = activeClosingRound(pipeline);
-  const usedClosingRounds = closingRoundsUsed(pipeline);
-  const fromProgram = new Set([...stage0OpenItems, ...(openItemsFromEvidence.length > 0 ? [] : openItems)]);
-  const isFinding = (item: string): boolean => !fromProgram.has(item);
-  // Compared in the form in which the round before stored them, or the same item said twice would look like a change.
-  const noProgressStreak = closingRound > 0
-    ? closingNoProgressStreak(pipeline, numberClosingItems(pipeline, stageThreads, openItems, isFinding))
-    : 0;
-  const capReached = usedClosingRounds >= MAX_CLOSING_ROUNDS;
-  if (capReached || noProgressStreak >= 2) {
-    const reasonText = capReached
-      ? "Closing rounds stopped after round c" + String(usedClosingRounds) + " because the four-round cap was reached with open items remaining."
-      : "Closing rounds stopped because the judge's open items did not shrink or change for two consecutive rounds.";
-    // Remaining human stop: measured progress really stopped after autonomous closing rounds.
-    return humanStopActions(
-      pipeline,
-      "no_progress",
-      null,
-      "Autonomous closing rounds stopped without progress",
-      reasonText + openItemsForTheOwner(openItems),
-      "error",
-    );
-  }
-
-  return spawnClosingFixerActions(pipeline, stageThreads, openItems, undefined, undefined, isFinding);
+  return repairsStoppedActions(pipeline, openItems, "The merge judge left items open.");
 }

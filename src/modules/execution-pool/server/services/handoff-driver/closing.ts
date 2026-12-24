@@ -1,4 +1,4 @@
-/** Pause, continue, and the closing rounds after an answer of the owner. */
+/** Pause, continue, and the repair that follows an answer of the owner. */
 import {
   type HandoffPauseOrResumeCallInput,
   type HandoffPauseOrResumeInput,
@@ -10,12 +10,10 @@ import {
 } from "@/src/contracts/handoff-schemas";
 import { baseStageKeyOf, REPEATED_AFTER_A_STOP, STARTED_AGAIN_ON_THE_MACHINE } from "@/src/contracts/stage-keys";
 import {
+  closingRoundsUsed,
   ENVIRONMENT_BLOCKER_PREFIX,
   formatNotCheckedLine,
-  MAX_CLOSING_ROUNDS,
-  numberClosingItems,
   OWNER_ACCEPTED_CHECK,
-  startClosingRound,
 } from "@/src/modules/execution-pool";
 import { questionNobodyShowed, unfinishedOfStage } from "../../../models/handoff/owner-goes-on";
 import { answersThatCount, openOwnerNeeds } from "../../../models/handoff/owner-stops";
@@ -45,53 +43,32 @@ interface ContinueInput {
 export function createClosing(run: DriverParts): ClosingPart {
   const { handoffRepo, nowFn, deps } = run;
 
+  /**
+   * What stayed open gets one ordinary repair. The method has kept its older name for its callers; no closing round
+   * starts any more, and a run that was in one leaves it here.
+   */
   async function startClosingRoundAndSpawnFixer(
     pipeline: HandoffPipelineRecord,
     openItems: readonly string[],
     origin?: { stage: HandoffPipelineRecord["stage"]; nodeId?: string | null },
   ): Promise<HandoffPipelineRecord> {
-    const numbered = numberClosingItems(pipeline, handoffRepo.listStageThreads(pipeline.pipelineId), openItems);
-    const closingPipeline = startClosingRound(pipeline, numbered, origin);
-    const updated = handoffRepo.updatePipelineState({
-      pipelineId: pipeline.pipelineId,
-      stage: "fixer",
-      status: "running",
-      closingRound: closingPipeline.closingRound ?? 0,
-      closingHistory: closingPipeline.closingHistory ?? [],
-      infrastructureWaits: {},
-      humanStopReason: null,
-      ownerNeed: null,
-      error: null,
-      completedAt: null,
-    });
-    // The new round replaces whatever the stopped stage still wanted to start.
+    // The repair replaces whatever the stopped stage still wanted to start.
     handoffRepo.clearPendingSpawn(pipeline.pipelineId);
-    run.publishPipelineUpdated(pipeline.pipelineId);
-    const refreshed = handoffRepo.getPipelineById(pipeline.pipelineId) ?? updated ?? {
-      ...closingPipeline,
-      stage: "fixer" as const,
-      status: "running" as const,
-      error: null,
-    };
-    const followupActions = (await run.planOwedWork(pipeline.pipelineId, { type: "manual.resume" }))?.actions ?? [];
-    const closingRound = refreshed.closingRound ?? 0;
-    const titledActions = closingRound > 0
-      ? followupActions.map((action) => action.type === "spawn_threads" && action.stage === "fixer"
-        ? {
-            ...action,
-            threads: action.threads.map((thread) => ({
-              ...thread,
-              title: pipeline.title + " — closing round c" + String(closingRound) + "/" + String(MAX_CLOSING_ROUNDS),
-            })),
-          }
-        : action)
-      : followupActions;
-    await run.executeActions(refreshed, titledActions);
-    return handoffRepo.getPipelineById(pipeline.pipelineId) ?? refreshed;
+    run.logger.info("closing", "Open items go to an ordinary round; no closing round starts", {
+      pipelineId: pipeline.pipelineId, runId: pipeline.runId, stage: pipeline.stage, originStage: origin?.stage ?? null,
+      historicalClosingRounds: closingRoundsUsed(pipeline), openItems: openItems.length,
+    });
+    const work = await run.planOwedWork(pipeline.pipelineId, {
+      type: "manual.repair", openItems, ...(origin === undefined ? {} : { origin }),
+    });
+    if (work !== null) await run.executeActions(work.pipeline, work.actions);
+    return handoffRepo.getPipelineById(pipeline.pipelineId) ?? pipeline;
   }
 
   function collectContinueOpenItems(pipeline: HandoffPipelineRecord, stopped: OpenWork | undefined): string[] {
-    const latestClosing = [...(pipeline.closingHistory ?? [])].sort((a, b) => b.round - a.round)[0];
+    // The items of a closing round of an earlier version count only while the run still stands in it: nothing newer
+    // is written after them, so they would otherwise come back with every later repair.
+    const latestClosing = (pipeline.closingHistory ?? []).find((entry) => entry.round === (pipeline.closingRound ?? 0));
     const stageThreads = handoffRepo.listStageThreads(pipeline.pipelineId);
     // The items of a round for one coder's task end with that task.
     const isOver = latestClosing?.originNodeId !== undefined &&

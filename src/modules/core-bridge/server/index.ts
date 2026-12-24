@@ -1,6 +1,7 @@
 export {
   CORE_BRIDGE_MIGRATION_STATEMENTS,
   createBbRuntimeRepo,
+  extractThreadTokenUsage,
   KV_PAYLOAD_MAX_BYTES,
   KvPayloadTooLargeError,
   probeBbRuntime,
@@ -31,6 +32,7 @@ export {
   type SpawnKeyedThreadResult,
   type ThreadCompletionSnapshot,
   type ThreadKeyRecord,
+  type ThreadTokenUsageSummary,
   type UpdateThreadPluginMetadataParams,
 } from "./repositories/bb-runtime-repo";
 export { type MessageOnItsWay, onMessageOnItsWay, type Passage } from "./repositories/chat-session-repo";

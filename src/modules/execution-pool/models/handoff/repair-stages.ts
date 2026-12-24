@@ -1,28 +1,26 @@
 /** Takes the result of a repair. */
 import type { HandoffPipelineRecord, HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
 import { repairedWaveNodeIds } from "@/src/contracts/task-progress";
-import { idsOfSetAside, SET_ASIDE_AFTER_REPAIRS } from "../set-aside";
-import { humanStopActions, recordFailureReason, spawnSingletonActions } from "./actions";
+import { idsOfSetAside } from "../set-aside";
+import { recordFailureReason, spawnSingletonActions } from "./actions";
 import { cardRepairsOfRound, progressCardRepairs, repairByCardActions } from "./card-repairs";
-import { activeClosingRound, closingRoundOpenItems, closingRoundsUsed } from "./closing-rounds";
-import { runStage0Actions, spawnMergeJudgeActions } from "./judge-start";
-import { ownerOnlyStopActions } from "./owner-stops";
-import { mayRepairAgain, repairsOfOneTask } from "./repair-counts";
+import { activeClosingRound, closingRoundOpenItems } from "./closing-rounds";
+import { runStage0Actions } from "./judge-start";
+import { ownerOnlyStopActions, repairsStoppedActions } from "./owner-stops";
+import { mayRepairAgain, MOST_REPAIRS_OF_A_CARD } from "./repair-counts";
 import {
   canSpawnRecoveryArchitect,
-  closingNoProgressStreak,
-  spawnClosingFixerActions,
   spawnFixerActions,
   spawnRecoveryArchitectActions,
 } from "./repairs";
 import { findStageThread, latestPlanRevisionRound, singletonStageKey } from "./stage-keys";
-import { type HandoffPlannerAction, type HandoffTransitionRuntimeContext, MAX_CLOSING_ROUNDS } from "./types";
+import type { HandoffPlannerAction, HandoffTransitionRuntimeContext } from "./types";
 import { uniqueStrings } from "./verdict-text";
 import {
   latestWaveRecordsByNode,
+  progressAfterWaveExecution,
   progressWaveExecution,
-  waveClosingRecoveryActions,
-  waveSetAsideActions,
+  waveRepairsStoppedActions,
 } from "./wave-stage";
 
 function closingFixerOpenItems(record: HandoffStageThreadRecord): string[] {
@@ -74,12 +72,12 @@ export function progressFixer(
     }
     const ofCards = cardRepairsOfRound(stageThreads, pipeline.fixRound);
     if (ofCards.length > 0) {
-      return progressCardRepairs(pipeline, stageThreads, ofCards, SET_ASIDE_AFTER_REPAIRS, acceptedFindingIds, reviews);
+      return progressCardRepairs(pipeline, stageThreads, ofCards, MOST_REPAIRS_OF_A_CARD, acceptedFindingIds, reviews);
     }
     const origin = pendingWaveRepair(pipeline, stageThreads);
     // The server stopped between the decision and the start of the agents.
     const byCard = origin !== undefined ? null : repairByCardActions(
-      { ...pipeline, fixRound: pipeline.fixRound - 1 }, stageThreads, SET_ASIDE_AFTER_REPAIRS, acceptedFindingIds, reviews,
+      { ...pipeline, fixRound: pipeline.fixRound - 1 }, stageThreads, MOST_REPAIRS_OF_A_CARD, acceptedFindingIds, reviews,
     );
     if (byCard !== null) return byCard;
     return spawnFixerActions(
@@ -114,13 +112,10 @@ export function progressFixer(
         // Remaining human stop: the wave closing fixer needs owner-only input or hit a No-Go boundary.
         return waveOwnerStop;
       }
-      return waveClosingRecoveryActions(
+      return waveRepairsStoppedActions(
         pipeline,
-        stageThreads,
         fixerItems,
-        "Closing fixer for wave node " + (closingEntry.originNodeId ?? "unknown") + " did not pass: " +
-          recordFailureReason(record),
-        closingEntry.originNodeId ?? null,
+        "The closing repair of wave node " + (closingEntry.originNodeId ?? "unknown") + " did not pass.",
       );
     }
     if (closingEntry?.originStage === "spec_architect" || closingEntry?.originStage === "plan_critic") {
@@ -154,80 +149,20 @@ export function progressFixer(
       const blockers = closingFixerOpenItems(record);
       const planOwnerStop = ownerOnlyStopActions(pipeline, [record], closingEntry.originStage, "Plan", () => blockers);
       if (planOwnerStop !== null) return planOwnerStop;
-      const stopReason = closingRoundsUsed(pipeline) >= MAX_CLOSING_ROUNDS
-        ? "cap_reached" as const
-        : closingNoProgressStreak(pipeline, blockers) >= 2
-          ? "no_progress" as const
-          : null;
-      if (stopReason !== null) {
-        const reasonText = stopReason === "cap_reached"
-          ? "Plan closing recovery stopped because the four-round closing cap was reached with open items remaining: " +
-            blockers.slice(0, 4).join("; ")
-          : "Plan closing recovery stopped because the same open items did not shrink or change for two consecutive closing rounds: " +
-            blockers.slice(0, 4).join("; ");
-        return humanStopActions(
-          pipeline,
-          "no_progress",
-          null,
-          "Plan revision stopped without progress",
-          reasonText,
-          "warn",
-        ).map((action) =>
-          action.type === "mark_status" ? { ...action, stage: closingEntry.originStage! } : action
-        );
-      }
-      return spawnClosingFixerActions(
-        pipeline,
-        stageThreads,
-        blockers,
-        recordFailureReason(record),
-        { stage: closingEntry.originStage },
-      );
+      return repairsStoppedActions(pipeline, blockers, "The plan is still open after the closing repair.")
+        .map((action) => action.type === "mark_status" ? { ...action, stage: closingEntry.originStage! } : action);
     }
     if (record.status === "failed" || record.status === "archived") {
-      return spawnMergeJudgeActions(
+      return repairsStoppedActions(
         pipeline,
-        uniqueStrings([
-          ...closingRoundOpenItems(pipeline),
-          ...record.blockers,
-          "closing fixer ended abnormally: " + recordFailureReason(record),
-        ]),
+        uniqueStrings([...closingRoundOpenItems(pipeline), ...record.blockers]),
+        "The closing repair ended abnormally: " + recordFailureReason(record),
       );
     }
-    if (record.status === "completed" && !closingPassed) {
+    if (!closingPassed) {
       const blockers = closingFixerOpenItems(record);
-      const ownerStop = ownerOnlyStopActions(pipeline, [record], "merge_judge", "Closing work", () => blockers);
-      if (ownerStop !== null) {
-        return ownerStop;
-      }
-      const stopReason = closingRoundsUsed(pipeline) >= MAX_CLOSING_ROUNDS
-        ? "cap_reached" as const
-        : closingNoProgressStreak(pipeline, blockers) >= 2
-          ? "no_progress" as const
-          : null;
-      if (stopReason !== null) {
-        const reasonText = stopReason === "cap_reached"
-          ? "Closing recovery stopped because the four-round closing cap was reached with open items remaining: " +
-            blockers.slice(0, 4).join("; ")
-          : "Closing recovery stopped because the same open items did not shrink or change for two consecutive closing rounds: " +
-            blockers.slice(0, 4).join("; ");
-        return humanStopActions(
-          pipeline,
-          "no_progress",
-          null,
-          "Autonomous closing rounds stopped without progress",
-          reasonText,
-          "error",
-        ).map((action) =>
-          action.type === "mark_status" ? { ...action, stage: "merge_judge" as const } : action
-        );
-      }
-      return spawnClosingFixerActions(
-        pipeline,
-        stageThreads,
-        blockers,
-        recordFailureReason(record),
-      );
+      return ownerOnlyStopActions(pipeline, [record], "fixer", "Closing work", () => blockers) ??
+        repairsStoppedActions(pipeline, blockers, "Items stay open after the closing repair.");
     }
     return runStage0Actions(pipeline);
   }
@@ -244,23 +179,10 @@ export function progressFixer(
         { nodeId: record.nodeId, waveIndex: record.waveIndex },
       );
     }
-    if (record.nodeId !== null) {
-      // Wave work agents can continue: hand the node to a closing round instead of failing the run.
-      return waveClosingRecoveryActions(
-        pipeline,
-        stageThreads,
-        uniqueStrings([...record.blockers, "fixer for wave node " + record.nodeId + " ended abnormally: " + recordFailureReason(record)]),
-        "fixer thread failed at the hard round cap: " + recordFailureReason(record),
-        record.nodeId,
-      );
-    }
-    return spawnMergeJudgeActions(
-      pipeline,
-      uniqueStrings([
-        ...record.blockers,
-        "fixer thread ended abnormally at the hard round cap: " + recordFailureReason(record),
-      ]),
-    );
+    const brokeOff = uniqueStrings([...record.blockers, "fixer ended abnormally: " + recordFailureReason(record)]);
+    return record.nodeId !== null
+      ? waveRepairsStoppedActions(pipeline, brokeOff, "The repair of wave node " + record.nodeId + " broke off and no repair is left.")
+      : repairsStoppedActions(pipeline, brokeOff, "The repair broke off and no repair is left.");
   }
   if (record.verdict === "pass" && record.blockers.length === 0) {
     if (record.nodeId !== null) {
@@ -270,7 +192,7 @@ export function progressFixer(
         ...progressWaveExecution(resumedPipeline, stageThreads),
       ];
     }
-    return runStage0Actions(pipeline);
+    return progressAfterWaveExecution(pipeline, stageThreads);
   }
   const blockers = uniqueStrings([
     ...record.blockers,
@@ -287,13 +209,9 @@ export function progressFixer(
     // Remaining human stop: the fixer reported owner-only input or a No-Go boundary.
     return fixerOwnerStop;
   }
-  const goOnWithout = record.nodeId !== null && repairsOfOneTask(pipeline, stageThreads, record.nodeId) >= SET_ASIDE_AFTER_REPAIRS
-    ? waveSetAsideActions(pipeline, stageThreads, record.nodeId, blockers)
-    : null;
-  if (canSpawnRecoveryArchitect(pipeline, stageThreads, blockers, record.nodeId, goOnWithout !== null)) {
+  if (canSpawnRecoveryArchitect(pipeline, stageThreads, blockers, record.nodeId)) {
     return spawnRecoveryArchitectActions(pipeline, blockers, recordFailureReason(record), waveOrigin);
   }
-  if (goOnWithout !== null) return goOnWithout;
   if (mayRepairAgain(pipeline, stageThreads, record.nodeId)) {
     return spawnFixerActions(
       pipeline,
@@ -305,18 +223,9 @@ export function progressFixer(
       { nodeId: record.nodeId, waveIndex: record.waveIndex },
     );
   }
-  if (record.nodeId !== null) {
-    // The regular fixer budget is spent but the node is still wave work: keep its origin in a closing round
-    // so the repaired node returns to wave execution and dependent tasks still run.
-    return waveClosingRecoveryActions(
-      pipeline,
-      stageThreads,
-      blockers,
-      "fixer budget for wave node " + record.nodeId + " exhausted: " + recordFailureReason(record),
-      record.nodeId,
-    );
-  }
-  return spawnMergeJudgeActions(pipeline, blockers);
+  return record.nodeId !== null
+    ? waveRepairsStoppedActions(pipeline, blockers, "Wave node " + record.nodeId + " has no repair left.")
+    : repairsStoppedActions(pipeline, blockers, "Items stay open after the repairs.");
 }
 
 export function progressRecoveryArchitect(
@@ -341,7 +250,7 @@ export function progressRecoveryArchitect(
         ...progressWaveExecution(resumedPipeline, stageThreads),
       ];
     }
-    return runStage0Actions(pipeline);
+    return progressAfterWaveExecution(pipeline, stageThreads);
   }
   const blockers = uniqueStrings([
     ...record.blockers,
@@ -358,14 +267,7 @@ export function progressRecoveryArchitect(
     // Remaining human stop: recovery needs owner-only input or hit a No-Go boundary.
     return recoveryOwnerStop;
   }
-  if (record.nodeId !== null) {
-    return waveClosingRecoveryActions(
-      pipeline,
-      stageThreads,
-      blockers,
-      "recovery architect for wave node " + record.nodeId + " did not pass: " + recordFailureReason(record),
-      record.nodeId,
-    );
-  }
-  return spawnMergeJudgeActions(pipeline, blockers);
+  return record.nodeId !== null
+    ? waveRepairsStoppedActions(pipeline, blockers, "The recovery architect for wave node " + record.nodeId + " did not pass.")
+    : repairsStoppedActions(pipeline, blockers, "The recovery architect did not pass.");
 }

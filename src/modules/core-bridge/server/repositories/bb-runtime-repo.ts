@@ -212,6 +212,18 @@ export interface ThreadCompletionSnapshot {
   stopAttempted?: boolean;
   stopConfirmed?: boolean;
   stopError?: string | null;
+  /** Read for an idle chat only; absent when BB holds no token events for it. */
+  tokenUsage?: ThreadTokenUsageSummary;
+}
+
+export interface ThreadTokenUsageSummary {
+  totalTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  tokenUsageEvents: number;
+  contextWindowEvents: number;
+  /** True when contextWindowEvents >> tokenUsageEvents (e.g. Pi multi-step loops where provider reports only turn-end totals). */
+  underReportedLikely: boolean;
 }
 
 export interface ResolveThreadWorkspaceParams {
@@ -389,6 +401,57 @@ type VkHook = (...args: unknown[]) => unknown;
 
 function asFn(value: unknown): VkHook | undefined {
   return typeof value === "function" ? (value as VkHook) : undefined;
+}
+
+const TOKEN_USAGE_EVENT = "thread/tokenUsage/updated";
+const CONTEXT_WINDOW_EVENT = "thread/contextWindowUsage/updated";
+/** BB gives at most 100 events a page. */
+const EVENTS_PER_PAGE = 100;
+/** A chat longer than this many pages is left without numbers rather than with too small ones. */
+const MAX_USAGE_EVENT_PAGES = 200;
+
+/**
+ * The tokens a chat has used, from its stored events, oldest first. Each event carries the total of its session,
+ * and a reload or a compaction starts a new session: a total that drops keeps what was counted before it.
+ */
+export function extractThreadTokenUsage(events: readonly unknown[]): ThreadTokenUsageSummary | undefined {
+  const count = (value: unknown): number =>
+    typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+  const earlier = { totalTokens: 0, cacheReadTokens: 0, outputTokens: 0 };
+  let session = { totalTokens: 0, cacheReadTokens: 0, outputTokens: 0 };
+  let tokenUsageEvents = 0;
+  let contextWindowEvents = 0;
+  for (const event of events) {
+    const row = asRecord(event);
+    if (row?.["type"] === CONTEXT_WINDOW_EVENT) {
+      contextWindowEvents += 1;
+      continue;
+    }
+    if (row?.["type"] !== TOKEN_USAGE_EVENT) continue;
+    const total = asRecord(asRecord(asRecord(row["data"])?.["tokenUsage"])?.["total"]);
+    if (typeof total?.["totalTokens"] !== "number") continue;
+    const totalTokens = count(total["totalTokens"]);
+    if (totalTokens < session.totalTokens) {
+      earlier.totalTokens += session.totalTokens;
+      earlier.cacheReadTokens += session.cacheReadTokens;
+      earlier.outputTokens += session.outputTokens;
+    }
+    session = {
+      totalTokens,
+      cacheReadTokens: count(total["cacheReadInputTokens"] ?? total["cachedInputTokens"]),
+      outputTokens: count(total["outputTokens"]),
+    };
+    tokenUsageEvents += 1;
+  }
+  if (tokenUsageEvents === 0) return undefined;
+  return {
+    totalTokens: earlier.totalTokens + session.totalTokens,
+    cacheReadTokens: earlier.cacheReadTokens + session.cacheReadTokens,
+    outputTokens: earlier.outputTokens + session.outputTokens,
+    tokenUsageEvents,
+    contextWindowEvents,
+    underReportedLikely: contextWindowEvents >= 5 && contextWindowEvents >= tokenUsageEvents * 4,
+  };
 }
 
 /**
@@ -1628,6 +1691,47 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     }
   }
 
+  async function readThreadTokenUsage(
+    threads: Record<string, unknown>,
+    threadId: string,
+    signal: AbortSignal | undefined,
+  ): Promise<ThreadTokenUsageSummary | undefined> {
+    const listEvents = asFn(asRecord(threads["events"])?.["list"]);
+    if (listEvents === undefined) return undefined;
+    try {
+      const events: unknown[] = [];
+      let afterSeq: number | undefined;
+      for (let page = 0; page < MAX_USAGE_EVENT_PAGES; page += 1) {
+        const rows = normalizeToArray(await listEvents({
+          threadId,
+          types: [TOKEN_USAGE_EVENT, CONTEXT_WINDOW_EVENT],
+          order: "asc",
+          limit: EVENTS_PER_PAGE,
+          ...(afterSeq === undefined ? {} : { afterSeq }),
+          ...(signal === undefined ? {} : { signal }),
+        }));
+        events.push(...rows);
+        const lastSeq = asRecord(rows.at(-1))?.["seq"];
+        if (rows.length < EVENTS_PER_PAGE || typeof lastSeq !== "number" || lastSeq <= (afterSeq ?? -1)) {
+          const usage = extractThreadTokenUsage(events);
+          if (usage !== undefined) {
+            logger.debug("tokenDelta", "Token use of a finished chat", { threadId, ...usage });
+          }
+          return usage;
+        }
+        afterSeq = lastSeq;
+      }
+      logger.debug("tokenDelta", "Token use not counted: the chat has too many events", { threadId });
+      return undefined;
+    } catch (error) {
+      logger.debug("tokenDelta", "Token events could not be read", {
+        threadId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return undefined;
+    }
+  }
+
   async function readThreadCompletionSnapshot(
     threadId: string,
     signal: AbortSignal | undefined,
@@ -1701,7 +1805,11 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
             output = null;
           }
         }
-        return { threadId, state: "idle", output, error: null, ...activityFields };
+        const tokenUsage = await readThreadTokenUsage(threads, threadId, signal);
+        return {
+          threadId, state: "idle", output, error: null, ...activityFields,
+          ...(tokenUsage === undefined ? {} : { tokenUsage }),
+        };
       }
       if (
         status === "active" ||

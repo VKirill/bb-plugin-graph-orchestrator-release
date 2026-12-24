@@ -1,5 +1,8 @@
 # ADR-015: Accepted Cards Do Not Wait for a Stuck One
 
+> [!NOTE]
+> **Superseded in part by [ADR-037](ADR-037-deep-overhaul-model-inversion-and-lean-loop.md).** No new run sets a card aside. A card with findings after its repairs stops the run for the owner, and the accepted cards wait with it. What follows describes runs of earlier versions; naming the card of a finding is still used.
+
 - **Date:** 2026-12-22
 - **Release:** v1.14.0
 - **Builds on:** [ADR-011](ADR-011-own-working-copy-and-reviewed-change.md), [ADR-012](ADR-012-task-cards-and-route-by-files.md), [ADR-013](ADR-013-stage-results-as-a-form.md)

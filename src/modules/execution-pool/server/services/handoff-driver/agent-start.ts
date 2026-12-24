@@ -3,15 +3,16 @@ import type { HandoffPipelineRecord, HandoffStageThreadRecord } from "@/src/cont
 import { baseStageKeyOf } from "@/src/contracts/stage-keys";
 import {
   type HandoffPlannerAction,
+  measureStagePromptSections,
   readsPlanFile,
   stableHandoffThreadKey,
   stageAgentAccess,
 } from "@/src/modules/execution-pool";
 import { STAGE_FORM_VERSION } from "@/src/contracts/stage-result-schemas";
-import { independentReader, JUDGING_ROLES, type RoleModel } from "@/src/shared/model-maker";
+import { independentReader, JUDGING_ROLES, makerOfModel, type RoleModel } from "@/src/shared/model-maker";
 import { authorsUnderReview, READERS_OF_CODE } from "../../../models/independent-review";
 import { sectionOfRun } from "../../../models/project-notes";
-import { chatOfTheAuthor, OWN_WORK_NOTE } from "../../../models/repair-in-own-chat";
+import { findAuthorChat, OWN_WORK_NOTE } from "../../../models/repair-in-own-chat";
 import { hasFilesToTakeOut } from "../../../models/set-aside";
 import type { DriverParts } from "./parts";
 import { boundedPrompt, boundedTitle, normalizeError } from "./shared";
@@ -82,16 +83,30 @@ export function createAgentStart(run: DriverParts): AgentStartPart {
     if (run.coreBridgeService.continueThread === undefined || records.some(({ stageKey }) => stageKey === thread.stageKey)) return false;
     const pipeline = handoffRepo.getPipelineById(pipelineId);
     const wanted = pipeline === null ? null : await deps.resolveRoleModel?.(thread.modelRole, sectionOfRun(pipeline)) ?? null;
-    const author = chatOfTheAuthor(thread, records, wanted);
-    if (author === null) return false;
+    const found = findAuthorChat(thread, records, wanted);
+    const context = { pipelineId, stageKey: thread.stageKey, modelRole: thread.modelRole };
+    logger.debug("warmRepair", "Looked for the chat of the author", {
+      ...context, threadId: found.chat?.threadId ?? null, skipReason: found.skipped, wanted,
+    });
+    const author = found.chat;
+    if (author === null) {
+      if (thread.modelRole === "fixer-strong") {
+        logger.info("warmRepair", "A cold chat of the stronger model takes the repair", { ...context, skipReason: found.skipped });
+      }
+      return false;
+    }
     // Written down first: a server that stops in between must not send the task a second time. A chat that never got it
     // is replaced by the sweep.
     const { createdAt } = handoffRepo.handChatOver(author.threadId, {
       pipelineId, stage: "fixer", stageKey: thread.stageKey, threadId: author.threadId, role: thread.role, modelRole: thread.modelRole,
       providerId: author.providerId, model: author.model, waveIndex: thread.waveIndex, nodeId: thread.nodeId,
     });
+    const warmPrompt = boundedPrompt(OWN_WORK_NOTE + "\n\n" + thread.prompt);
+    logger.debug("promptBudget", "[FIX] [HandoffPrompts.build] Warm repair prompt sizes", {
+      pipelineId, stage: "fixer", stageKey: thread.stageKey, ...measureStagePromptSections(warmPrompt),
+    });
     const taken = await run.coreBridgeService.continueThread({
-      threadId: author.threadId, text: boundedPrompt(OWN_WORK_NOTE + "\n\n" + thread.prompt), metadata: { stage: "fixer" },
+      threadId: author.threadId, text: warmPrompt, metadata: { stage: "fixer" },
     });
     if (!taken) {
       // Only the chat itself can tell whether the task or just the answer to it was lost.
@@ -100,12 +115,13 @@ export function createAgentStart(run: DriverParts): AgentStartPart {
         (chat.state === "idle" && (chat.lastActivityAt ?? 0) < createdAt));
       if (hasNotBegun) {
         handoffRepo.takeChatBack(author.threadId, thread.stageKey);
+        logger.debug("warmRepair", "The author's chat did not take the repair", { ...context, threadId: author.threadId, skipReason: "continue_failed" });
         return false;
       }
     }
     handoffRepo.clearPendingSpawn(pipelineId, thread.stageKey);
     run.publishPipelineUpdated(pipelineId);
-    logger.info("repairInOwnChat", "The author of the card repairs it", { pipelineId, stageKey: thread.stageKey, threadId: author.threadId });
+    logger.info("warmRepair", "The author repairs in the warm chat", { ...context, threadId: author.threadId, providerId: author.providerId, model: author.model });
     return true;
   }
 
@@ -137,7 +153,23 @@ export function createAgentStart(run: DriverParts): AgentStartPart {
     if (reader === null) {
       logger.warn("independentReader", "Every judge in the settings is trained by the maker of the coder", { pipelineId, modelRole, authors });
     }
+    logReaderFlip(pipeline, modelRole, reader ?? own, authors);
     return reader === own ? null : reader;
+  }
+
+  /** Says when a later round is read by another company than the round before, as after the stronger repair. */
+  function logReaderFlip(pipeline: HandoffPipelineRecord, modelRole: string, reader: RoleModel, authors: readonly string[]): void {
+    const round = "r" + String(pipeline.fixRound);
+    const before = handoffRepo.listStageThreads(pipeline.pipelineId)
+      .filter(record => record.stage === "review_fanout" && record.modelRole === modelRole && record.stageKey.split(":")[1] !== round)
+      .at(-1);
+    if (before === undefined) return;
+    const from = makerOfModel(before.providerId, before.model);
+    const to = makerOfModel(reader.providerId, reader.model);
+    if (from === null || from === to) return;
+    logger.info("independentReader", "[ModelChoice.resolve] Another company reads this round than the one before", {
+      pipelineId: pipeline.pipelineId, modelRole, round: pipeline.fixRound, from, to, providerId: reader.providerId, model: reader.model, authors,
+    });
   }
 
   async function executeSpawnThreads(
@@ -199,6 +231,10 @@ export function createAgentStart(run: DriverParts): AgentStartPart {
       if (action.stage === "fixer" && !savedBefore && await repairInOwnChat(pipeline.pipelineId, thread)) continue;
       const place = placeOf(thread.modelRole);
       const reader = action.stage === "review_fanout" ? await independentReaderFor(pipeline.pipelineId, thread.modelRole) : null;
+      const prompt = boundedPrompt(place.told(thread.prompt));
+      logger.debug("promptBudget", "[FIX] [HandoffPrompts.build] Stage prompt sizes", {
+        pipelineId: pipeline.pipelineId, stage: action.stage, stageKey: thread.stageKey, ...measureStagePromptSections(prompt),
+      });
       const outcome = await executionPoolService.spawnRoleThread({
         ...(reader === null ? {} : {
           providerId: reader.providerId, model: reader.model,
@@ -212,7 +248,7 @@ export function createAgentStart(run: DriverParts): AgentStartPart {
         modelRole: thread.modelRole,
         threadKey: thread.threadKey,
         title: boundedTitle(thread.title),
-        prompt: boundedPrompt(place.told(thread.prompt)),
+        prompt,
         access: stageAgentAccess(action.stage, thread.modelRole, pipeline),
         stage: action.stage,
         runId: pipeline.runId,

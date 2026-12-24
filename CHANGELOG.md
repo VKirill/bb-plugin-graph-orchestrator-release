@@ -6,6 +6,39 @@ Format: `[version] — YYYY-MM-DD` · Every release MUST update this file and re
 
 ---
 
+## [1.24.1] — 2026-12-24
+
+### Why this release exists
+The first big plan the owner started by himself was a program for the Mac, written in Swift. The orchestrator said truthfully that the project has no checks, so agents only read the code and no program ever built it.
+
+Building that program took 8 hours, 193 agent threads and more than 83M tokens. One strong coder with one review by another model did the same specification in about 22 minutes. So stages that cost much and added little were removed. See [ADR-037](docs/adr/ADR-037-deep-overhaul-model-inversion-and-lean-loop.md), with all measurements. **The new way of a run has not been measured on a live run yet.**
+
+### Added
+- **Projects in Swift are checked by the program:** `swift test` builds everything and runs the tests, `swift build` where there are none. Nothing is written into the project: what a build leaves behind has to be ignored by git, and dependencies have to be pinned.
+- **A coder hears of a type or lint error before its result is taken,** while it can still repair it in the same chat.
+- **Tokens are counted over every session of a chat,** and stage timing (`stageTiming`) is logged on stage completion (with event token counts attached when the hub's reconcile sweep reads them).
+- **1,000 generated runs check** that a run always ends, keeps repairs bounded, delivers only what passed checks and review (unless earned quick-loop), and never starts running work twice.
+
+### Changed
+- **One reviewer of another company reads a run,** against the owner's words first, instead of two to four that found the same things. See [ADR-037](docs/adr/ADR-037-deep-overhaul-model-inversion-and-lean-loop.md).
+- **A usual model writes and the author repairs.** Models nobody chose work at medium effort on code. The author repairs in the chat it wrote in; what that does not solve goes to a strong model of another company (on a multi-card run, a stuck card repeating the same blocker after its two repairs may get one fresh-context recovery look before stopping).
+- **A cohesive task goes straight to one coder,** a card holds up to 20 files instead of 5, and a plan is reviewed only when a wrong one would cost much.
+- **A big plan builds up to three independent parts at once.**
+- **Checks run side by side,** and after a repair a reviewer reads only what changed.
+- **Agents get much shorter first messages,** 4.5–7.4 KB instead of 15.5–25.2 KB.
+- **A project with code is connected only when a check of it can run.** The setup writes missing commands into `.orchestrator/checks.json`.
+
+### Fixed
+- **A result is no longer refused for a long text.** It is cut at a sentence. 31 of 245 results had been refused, mostly by a limit nobody was told.
+- **An agent that ends without its result is asked for it once,** instead of the stage counting as blocked; the reminder also includes the `HANDOFF_STATUS:` fallback lines for providers without the plugin tool.
+- **UI, triage, schema and setup copy now match the single unified reviewer** instead of promising a separate security reviewer.
+- **A machine that keeps dropping and coming back no longer gets a new agent every time.**
+
+### Removed
+- **The merge judge, the closing rounds and setting a stuck card aside,** for new runs. After its repairs a run stops and shows what is open. Older runs are read as before.
+
+---
+
 ## [1.24.0] — 2026-12-24
 
 ### Why this release exists

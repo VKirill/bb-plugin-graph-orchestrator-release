@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { type BigPlan, type PlanPart, type PlanPartInput, planPartInputSchema, WHOLE_PRODUCT } from "@/src/contracts/big-plan-schemas";
 import {
-  ASK_OWNER_AGAIN_AFTER_MS, goalOfPart, isSettled, MACHINE_IS_AWAY_FOR_MS, messageForOwner, messageToAgent, MOST_TIMES_ASKED, MOST_TIMES_TOLD, nextSteps, PART_NOTES,
+  ASK_OWNER_AGAIN_AFTER_MS, goalOfPart, isSettled, MACHINE_IS_AWAY_FOR_MS, messageForOwner, messageToAgent, MOST_AT_WORK, MOST_TIMES_ASKED, MOST_TIMES_TOLD, nextSteps, PART_NOTES,
   partsOfNewPlan, type PlanStep, problemOfParts, type RunState, runIdOf, TELL_AGAIN_AFTER_MS, withMoreParts, withWholeAhead,
 } from "@/src/modules/big-plan";
 
@@ -36,21 +36,21 @@ describe("what a big plan does next", () => {
   const B = input("B", { dependsOn: ["A"] });
   const free = input("C");
 
-  it("begins with one build part, what is asked from the owner, and one thing for the agent of the chat", () => {
+  it("begins with every build part nothing stands before, what is asked from the owner, and one thing for the agent of the chat", () => {
     const outside = (id: string) => input(id, { kind: "outside" });
     const owner = (id: string) => input(id, { kind: "owner" });
-    expect(next(plan([A, B, free, outside("S1"), outside("S2"), owner("K1"), owner("K2"), input("D", { dependsOn: ["K1"] })]))).toEqual(["start A#1", "S1:working for agent", "K1:working for owner", "K2:working for owner", "tell S1 do", "ask K1+K2"]);
+    expect(next(plan([A, B, free, outside("S1"), outside("S2"), owner("K1"), owner("K2"), input("D", { dependsOn: ["K1"] })]))).toEqual(["start A#1", "start C#1", "S1:working for agent", "K1:working for owner", "K2:working for owner", "tell S1 do", "ask K1+K2"]);
   });
 
   it.each<[string, Partial<RunState>, string[]]>([
-    ["at work", {}, []],
-    ["paused by the owner", { status: "paused" }, []],
-    ["done, and the next one begins in the same moment", { status: "completed" }, ["A:done", "start B#1"]],
-    ["failed once", { status: "failed" }, ["start A#2"]],
+    ["at work", {}, ["start C#1"]],
+    ["paused by the owner", { status: "paused" }, ["start C#1"]],
+    ["done, and the next one begins in the same moment", { status: "completed" }, ["A:done", "start B#1", "start C#1"]],
+    ["failed once", { status: "failed" }, ["start A#2", "start C#1"]],
     ["asks something: the agent of the chat hears it first, and the rest goes on", { status: "awaiting_human", humanStopReason: "owner_input", ownerNeed: "Blue or green?" }, ["A:stuck for agent", "start C#1", "tell A question"]],
-    ["stopped with remarks, and repairing may help", { status: "awaiting_human" }, ["continue A"]],
+    ["stopped with remarks, and repairing may help", { status: "awaiting_human" }, ["continue A", "start C#1"]],
     ["stopped, and repairing no longer helps", { status: "awaiting_human", humanStopReason: "no_progress", canContinue: false }, ["A:stuck for agent", "start C#1", "tell A stuck"]],
-    ["waits for its machine", { status: "awaiting_human", humanStopReason: "infrastructure_offline", ownerNeed: "Turn it on" }, []],
+    ["waits for its machine", { status: "awaiting_human", humanStopReason: "infrastructure_offline", ownerNeed: "Turn it on" }, ["start C#1"]],
     ["has waited an hour for its machine", { status: "awaiting_human", humanStopReason: "infrastructure_offline", updatedAt: NOW - 2 * HOUR }, ["A:stuck for agent", "start C#1", "tell A stuck"]],
     ["was closed", { status: "closed" }, ["A:stuck for agent", "start C#1", "tell A stuck"]],
   ])("with a run that is %s", (_name, state, steps) => {
@@ -111,10 +111,13 @@ describe("what a big plan does next", () => {
     expect(next(stuck, asks("1. Blue or green? 2. May it charge the card?"))).toEqual(["A:stuck for agent", "tell A question"]);
   });
 
-  it("begins no third run beside an answered one and the one begun meanwhile", () => {
+  it("fills the free places and no more, also beside an answered one and those begun meanwhile", () => {
     const many = ["A", "B", "C", "D", "E"].map((id) => input(id));
-    expect(next(plan(many, { A: working("A"), B: working("B") }), { A: run(), B: run() })).toEqual([]);
-    expect(next(plan(many, { A: working("A") }), { A: run() })).toEqual([]);
+    const atWork = (...ids: string[]): string[] => next(plan(many, Object.fromEntries(ids.map((id) => [id, working(id)]))), Object.fromEntries(ids.map((id) => [id, run()])));
+    expect(atWork("A")).toEqual(["start B#1", "start C#1"]);
+    expect(atWork("A", "B")).toEqual(["start C#1"]);
+    expect(atWork("A", "B", "C")).toEqual([]);
+    expect(atWork("A", "B", "C", "D")).toEqual([]);
   });
 
   it("gives the agent the next thing while an earlier one waits for the owner", () => {
@@ -160,7 +163,7 @@ describe("what a big plan does next", () => {
     for (const status of ["paused", "closed"] as const) expect(next({ ...plan([A, B]), status })).toEqual([]);
   });
 
-  it("comes to its end whatever happens to its runs, never works on two parts at once and never on one whose ground is missing", () => {
+  it("comes to its end whatever happens to its runs, never works on too many parts at once or on two that write the same files, and never on one whose ground is missing", () => {
     // A small generator: the same histories every time.
     let seed = 7;
     const chance = (): number => { seed = (seed * 48_271) % 2_147_483_647; return seed / 2_147_483_647; };
@@ -169,6 +172,7 @@ describe("what a big plan does next", () => {
       const parts = Array.from({ length: 2 + Math.floor(chance() * 9) }, (_, index) => input("P" + String(index), {
         kind: index === 0 ? "build" : kinds[Math.floor(chance() * kinds.length)]!,
         dependsOn: Array.from({ length: index }, (__, before) => "P" + String(before)).filter(() => chance() < 0.3),
+        ...(chance() < 0.5 ? { ownsPaths: ["src/module-" + String(Math.floor(chance() * 3))] } : {}),
       }));
       let current = plan(parts);
       const runs = new Map<string, RunState>();
@@ -196,7 +200,10 @@ describe("what a big plan does next", () => {
             change(step.partId, { status: "working", waitsFor: null, note: null, runId, attempts: step.attempt, startedAt: now, askedAt: now });
           }
         }
-        expect(current.parts.filter(({ kind, status }) => kind === "build" && status === "working").length).toBeLessThanOrEqual(1);
+        const atWork = current.parts.filter(({ kind, status }) => kind === "build" && status === "working");
+        expect(atWork.length).toBeLessThanOrEqual(MOST_AT_WORK);
+        const written = atWork.flatMap(({ ownsPaths }) => ownsPaths ?? []);
+        expect(new Set(written).size, "story " + String(story)).toBe(written.length);
         // The world goes on: runs end somehow, agent and owner answer some time.
         for (const [runId, state] of runs) {
           if (state.status !== "running" || chance() < 0.5) continue;

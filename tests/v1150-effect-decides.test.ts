@@ -139,19 +139,30 @@ describe("the end of a run without open findings", () => {
     expect(actions.find((action) => action.type === "mark_status")).toMatchObject({ status: "completed" });
   });
 
-  it.each<[string, HandoffPipelineRecord, HandoffStageThreadRecord[]]>([
-    ["payments, access or data are touched", run({ riskTier: "high" }), [checked(), review()]],
-    ["the owner let the run go on without checks", run(), [checked({ summary: "STAGE0 not-checked=accepted-by-owner reason=no vitest" }), review()]],
-    ["there are no checks at all", run(), [review()]],
-  ])("takes a judge when %s", (_name, pipeline, records) => {
-    expect(roles(next(pipeline, records))).toEqual(["merge-judge"]);
+  const completed = (actions: ReturnType<typeof next>) =>
+    actions.flatMap((action) => (action.type === "mark_status" && action.status === "completed" ? [action] : []));
+
+  it("comes without a judge also when payments, access or data are touched, or a reviewer answered in text", () => {
+    for (const [pipeline, reviews] of [[run({ riskTier: "high" }), undefined], [run(), new Map()]] as const) {
+      const actions = next(pipeline, [checked(), review()], reviews);
+      expect(roles(actions)).toEqual([]);
+      expect(completed(actions)).toHaveLength(1);
+    }
   });
 
-  it("takes a judge when a reviewer answered in text, which may be half an answer", () => {
-    expect(roles(next(run(), [checked(), review()], new Map()))).toEqual(["merge-judge"]);
+  it("says what could not be checked when the owner let the run go on without checks", () => {
+    const actions = next(run(), [checked({ summary: "STAGE0 not-checked=accepted-by-owner reason=no vitest" }), review()]);
+    expect(completed(actions)).toHaveLength(1);
+    expect(actions.flatMap((action) => (action.type === "notify_parent" ? [action.body] : [])).join()).toContain("could not be checked");
   });
 
-  it("takes a judge when a run without a route plan turns out to change access", () => {
+  it("runs the checks first when a review passed and no check ran", () => {
+    const actions = next(run(), [review()]);
+    expect(completed(actions)).toEqual([]);
+    expect(actions.map(({ type }) => type)).toContain("run_host_stage0");
+  });
+
+  it("has the one reviewer look for attacks when a run without a route plan turns out to change access", () => {
     const pipeline = run({
       workType: "marketing-ads", routePlan: null, waveTasks: [task("K1", { ownsPaths: ["src/auth/login.ts"] })],
       reviewChange: {
@@ -159,9 +170,10 @@ describe("the end of a run without open findings", () => {
         fileCount: 1, added: 9, deleted: 0, files: [{ path: "src/auth/login.ts", added: 9, deleted: 0 }], otherPaths: [], otherPathCount: 0,
       },
     });
-    const reviews = effectiveReviewCriticKinds(pipeline).map((kind) => record("review_fanout", "review_fanout:r0:" + kind, { modelRole: kind }));
-    expect(reviews.map(({ modelRole }) => modelRole)).toContain("security-critic");
-    expect(roles(next(pipeline, [checked(), ...reviews]))).toEqual(["merge-judge"]);
+    expect(effectiveReviewCriticKinds(pipeline)).toEqual(["code-critic"]);
+    expect(buildHierarchicalStagePrompt("review_fanout", pipeline, { criticKind: "code-critic" })).toContain("auth bypass, path traversal");
+    const asked = next({ ...pipeline, stage: "stage0_verify" }, [checked()]);
+    expect(roles(asked)).toEqual(["code-critic"]);
   });
 
   it("needs a reviewer but no judge when the project declares no checks: the owner heard that at the setup", async () => {

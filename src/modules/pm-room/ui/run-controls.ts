@@ -147,8 +147,10 @@ function goOnFromReview(pipeline: HandoffPipelineRecord, stageThreads: StageReco
   if (readers.some(saidNothing)) {
     return advance("again", "Спросить проверяющих ещё раз", "Не все проверяющие ответили. Их спросят снова.");
   }
-  const isRead = !isReview || (readers.length > 0 &&
-    (pipeline.routePlan?.reviewers ?? []).every((kind) => readers.some(({ modelRole }) => modelRole === kind)));
+  // As in the planner: whoever has read this run reads it again, and a new run has one reader. What a route plan
+  // listed and nobody ever started is not waited for.
+  const isRead = !isReview || (readers.length > 0 && stageThreads.every((record) =>
+    record.stage !== "review_fanout" || readers.some(({ modelRole }) => modelRole === record.modelRole)));
   if (!isRead || !isCheckedSinceLastEdit(stageThreads)) {
     return advance("check", "Проверить ещё раз", "Последние правки ещё никто не проверил, поэтому сначала пройдут проверки.");
   }

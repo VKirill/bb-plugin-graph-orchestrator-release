@@ -1,6 +1,7 @@
 import type { HandoffPipelineRecord } from "@/src/contracts/handoff-schemas";
 import { GREEN_APPROVAL_NEED } from "@/src/contracts/stage-keys";
 import { isMachineFaultBlocker, OWNER_ACCEPTED_CHECK, stripFindingLabel } from "./autonomy-and-feedback";
+import { resolveFixTierBudget } from "./handoff/repair-counts";
 import { newlyUnchecked } from "./stage0-checks";
 
 export { GREEN_APPROVAL_NEED };
@@ -167,7 +168,9 @@ export function evaluateDeliveryClosingProgress(
     pipeline.closingRound ?? 0,
     ...(pipeline.closingHistory ?? []).map((entry) => entry.round),
   );
-  if (closingRound >= maxClosingRounds) {
+  // Every repair of a delivery is an ordinary round. A run may take one more than it has for checks and reviews, so
+  // that a failure after the last of them is still tried once, and a failure that stays cannot go round for ever.
+  if (closingRound >= maxClosingRounds || pipeline.fixRound > resolveFixTierBudget(pipeline).totalBudget) {
     return {
       canStart: false,
       stopReason: "cap_reached",

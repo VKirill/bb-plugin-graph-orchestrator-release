@@ -6,6 +6,8 @@ import {
 } from "@/src/contracts/handoff-schemas";
 import {
   buildHierarchicalStagePrompt,
+  COMPACT_PROJECT_CONTEXT_CHARS,
+  compactProjectContext,
   composeProjectContext,
   MAX_STAGE_PROMPT_CHARS,
   PROJECT_CONTEXT_CHAR_LIMIT,
@@ -125,25 +127,32 @@ describe("the project context in a stage prompt", () => {
     ...overrides,
   });
 
-  it.each([[9, 3000], [9, 4000], [60, 4000]])("keeps the rules whole beside %i findings of %i characters", (count, length) => {
+  it.each([[9, 3000], [9, 4000], [60, 4000]])("keeps the short rules of a repair whole beside %i findings of %i characters", (count, length) => {
     const blockers = Array.from({ length: count }, (_, index) => `F${index + 1} src/${index}.ts:1 `.padEnd(length, "b"));
     const prompt = boundedPrompt(buildHierarchicalStagePrompt("fixer", pipelineWith({ fixRound: 1 }), {
       role: "code-worker", projectContextSummary: context, blockers,
     }));
-    expect(prompt).toContain(`Project passport summary:\n${context}`);
+    expect(prompt).toContain(`Project passport summary:\n${compactProjectContext(context)}`);
     for (let index = 0; index < count; index += 1) expect(prompt).toContain(`F${index + 1} src/${index}.ts:1 b`);
     expect(prompt.length).toBeLessThanOrEqual(MAX_STAGE_PROMPT_CHARS);
   });
 
   // 12,000 is the longest goal a run is started with; the longer one stands for a crowded prompt.
-  it.each([12_000, 60_000])("keeps the rules whole beside a goal of %i characters", (length) => {
+  // Only those that plan, or write from the facts of the project, read all of it.
+  const readsAll = ["research_fanout", "spec_architect", "plan_critic", "content_draft", "content_voice_review", "content_revise", "content_ai_detect"];
+
+  it.each([12_000, 60_000])("keeps what each stage gets of the rules whole beside a goal of %i characters", (length) => {
     expect(context.endsWith(NOTE)).toBe(true);
+    const compact = compactProjectContext(context);
+    expect(compact.length).toBeLessThanOrEqual(COMPACT_PROJECT_CONTEXT_CHARS);
+    // Whole lines only, from the beginning.
+    expect(context).toContain(compact.slice(0, compact.lastIndexOf("\n")));
     for (const stage of handoffStageSchema.options) {
       for (const waveTasks of [[], siblings]) {
         const prompt = buildHierarchicalStagePrompt(stage, pipelineWith({ goal: "g".repeat(length), waveTasks }), {
           role: "critic", projectContextSummary: context, stage0Summary: "z".repeat(5000),
         });
-        expect(prompt, stage).toContain(`Project passport summary:\n${context}`);
+        expect(prompt, stage).toContain(`Project passport summary:\n${readsAll.includes(stage) ? context : compact}`);
         expect(prompt.length).toBeLessThanOrEqual(MAX_STAGE_PROMPT_CHARS);
       }
     }

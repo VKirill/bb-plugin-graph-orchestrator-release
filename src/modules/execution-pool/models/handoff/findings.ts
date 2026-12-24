@@ -25,6 +25,39 @@ import { type HandoffReviewForm, MISSING_STATUS_BLOCKER } from "./types";
 import { uniqueStrings } from "./verdict-text";
 import { validateHandoffWaveTaskGraph } from "./wave-graph";
 
+/** A finding written as text that names an effect which holds nothing; a form keeps those apart already. */
+const NOTED_ITEM_RE = /^(?:\[(?:rare_case|outside_change)\]|(?:rare_case|outside_change)\s*:)/i;
+
+export function isNotedFinding(item: string): boolean {
+  return NOTED_ITEM_RE.test(stripFindingLabel(item.trim()));
+}
+
+/** A place in a file followed by words about it. */
+const PLACE_AND_WORDS_RE = /[\w./-]+:\d+\S*\s.*\p{L}{3}/u;
+
+/**
+ * The same for two entries about one finding: the file, the line and what is wrong there, however the number or the
+ * spaces differ. The scenario behind the dash may be told in other words.
+ */
+export function findingKey(item: string): string {
+  const text = stripFindingLabel(item.trim()).replace(/\s+/g, " ");
+  const problem = text.split(" — ")[0]!;
+  return PLACE_AND_WORDS_RE.test(problem) ? problem : text;
+}
+
+/** One entry per finding, the numbered one when there is one. */
+function withoutRepeats(items: readonly string[]): string[] {
+  const kept = new Map<string, string>();
+  for (const item of items) {
+    const key = findingKey(item);
+    const before = kept.get(key);
+    if (before === undefined || (splitFindingLabel(before).label === null && splitFindingLabel(item).label !== null)) {
+      kept.set(key, item);
+    }
+  }
+  return [...kept.values()];
+}
+
 /** Joins an item with what someone else said about it later. */
 const STILL_OPEN = " | still open: ";
 
@@ -46,7 +79,7 @@ function replayFindings(
   for (let round = 0; round <= wantedRound; round += 1) {
     const { records, blockers } = collectReviewEvidence(stageThreads, { ...pipeline, fixRound: round, closingRound: 0 });
     const reviewersOf = blockers.map(blocker => records
-      .filter(record => !answerIsMissing(record) && record.blockers.some(item => item.trim() === blocker))
+      .filter(record => !answerIsMissing(record) && record.blockers.some(item => findingKey(item) === findingKey(blocker)))
       .map(record => record.modelRole));
     findings = numberFindings(blockers, highest, (index, number) =>
       reviewersOf[index]!.some(reviewer => toldTo.get(number)?.has(reviewer) === true))
@@ -473,19 +506,24 @@ export function collectReviewEvidence(
     );
     suppressed.push(...filtered.suppressed);
     const actionableForRecord: string[] = [];
+    let noted = 0;
     for (const item of filtered.remaining) {
-      if (record.verdict === "pass" && classifyBlockerSeverity(item) === "advisory") {
+      if (isNotedFinding(item)) {
+        advisories.push(item);
+        noted += 1;
+      } else if (record.verdict === "pass" && classifyBlockerSeverity(item) === "advisory") {
         advisories.push(item);
       } else {
         actionableForRecord.push(item);
         blockers.push(item);
       }
     }
-    const onlySuppressedFailures =
+    // A failed answer holds nothing when all of it was accepted by the owner or is only noted.
+    const nothingHolds =
       record.verdict !== "pass" &&
-      filtered.remaining.length === 0 &&
-      filtered.suppressed.length > 0;
-    if (!onlySuppressedFailures && (record.verdict !== "pass" || actionableForRecord.length > 0)) {
+      actionableForRecord.length === 0 &&
+      (noted === 0 ? filtered.suppressed.length > 0 : record.verdict !== "blocked");
+    if (!nothingHolds && (record.verdict !== "pass" || actionableForRecord.length > 0)) {
       clean = false;
       if (actionableForRecord.length === 0) {
         blockers.push(record.modelRole + " did not return a passing verdict");
@@ -494,7 +532,7 @@ export function collectReviewEvidence(
   }
   return {
     records,
-    blockers: uniqueStrings(blockers),
+    blockers: withoutRepeats(uniqueStrings(blockers)),
     advisories: uniqueStrings(advisories),
     suppressed: uniqueStrings(suppressed),
     clean,

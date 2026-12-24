@@ -154,7 +154,9 @@ describe("a section inside a repository that is set up", () => {
 
   it("writes no second set of notes unless the owner wants one, and an idea goes on the page that holds", async () => {
     const { root, bot, plugin } = connected({ ...TOP_NOTES, "AGENTS.md": "# Rules\n" });
-    const setUp = (more: object) => plugin.tool("graph_orchestrator_pm_onboard", { projectId: "P", primaryGoal: "Answer students.", ...more }, "bot") as unknown as Promise<PmOnboardProjectOutput>;
+    // A code project is not set up without a check that can run.
+    const checks = { checks: [{ name: "node", folder: ".", command: [process.execPath, "-e", "0"] }] };
+    const setUp = (more: object) => plugin.tool("graph_orchestrator_pm_onboard", { projectId: "P", primaryGoal: "Answer students.", checks, ...more }, "bot") as unknown as Promise<PmOnboardProjectOutput>;
     const seen = await setUp({ preview: true });
     expect(seen).toMatchObject({ notesAbove: root, agentsFile: { state: "present" } });
     expect(seen.agentsFile.nextStep).toContain("It lies in " + root + " and holds here too, so write no second one.");

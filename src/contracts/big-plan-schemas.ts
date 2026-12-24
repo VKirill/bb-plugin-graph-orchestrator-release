@@ -4,7 +4,7 @@
  */
 import { z } from "zod";
 import { handoffRouteKindSchema, handoffWorkTypeSchema, OWNER_NEED_MAX_CHARS } from "@/src/contracts/handoff-schemas";
-import { ownerWordsSchema } from "@/src/contracts/limits";
+import { MOST_FILES_OF_A_CARD, ownerWordsSchema } from "@/src/contracts/limits";
 
 export const MOST_PARTS = 100;
 /** The part the program adds by itself: the whole product against the words of the owner. */
@@ -33,6 +33,9 @@ export const planPartInputSchema = z.strictObject({
       "outside: what you will do yourself, and how it is checked. owner: what the person does, step by step, in their language, and what they send back. No passwords or keys",
   ),
   doneWhen: z.array(z.string().trim().min(1).max(500)).max(5).default([]).describe("1-5 points that can be checked. For build they go to coder and reviewer"),
+  ownsPaths: z.array(z.string().trim().min(1).max(300)).max(MOST_FILES_OF_A_CARD).optional().describe(
+    "Only for build: files and folders its run changes, when known. Parts that do not wait for each other are built at the same time, except where these overlap",
+  ),
   dependsOn: z.array(partIdSchema).max(MOST_PARTS).default([]).describe("Parts whose result this one needs. Everything else may go on while one of them waits"),
   // Research and posts end in a text that no commit holds, so no later part would ever see it.
   routeKind: handoffRouteKindSchema.exclude(["research"]).default("feature").describe("Only for build"),

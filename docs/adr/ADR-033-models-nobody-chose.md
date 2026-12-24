@@ -1,5 +1,8 @@
 # ADR-033: Models Nobody Chose Are Picked by the Program
 
+> [!NOTE]
+> **Superseded in part by [ADR-037](ADR-037-deep-overhaul-model-inversion-and-lean-loop.md).** Open roles that write or read code now ask for `medium` effort, a fast model is preferred for writing, and the stronger repair goes to a strong model of the second company while the writer's company reads it. Planning, talk and texts keep `high`.
+
 - **Date:** 2026-12-23
 - **Release:** v1.22.0
 - **Extends:** [ADR-001](ADR-001-server-driven-handoff-and-model-inversion.md) (author and reader come from different companies)

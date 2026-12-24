@@ -4,6 +4,7 @@ import type {
   HandoffStageThreadRecord,
   HandoffWaveTask,
 } from "@/src/contracts/handoff-schemas";
+import { createLogger } from "@/src/shared/logger";
 import { riskTagsOfPaths } from "../route-plan";
 import {
   failPipelineActions,
@@ -37,6 +38,8 @@ import {
 } from "./types";
 import { effectiveWaveTasks, validateHandoffWaveTaskGraph } from "./wave-graph";
 import { startWaveExecutionActions } from "./wave-stage";
+
+const log = createLogger("HandoffStateMachine");
 
 const RESEARCH_RAY_TITLES: Readonly<Record<ResearchFanoutRay, string>> = {
   "research-arch": "research · architecture & modules",
@@ -118,14 +121,18 @@ export function progressResearchFanout(
   return startWaveExecutionActions(pipeline, [synthesisTask]);
 }
 
+/** Waves count from 0, so this is the third one. */
+const FIRST_WAVE_THAT_NEEDS_A_CRITIC = 2;
+
+/** The graph check of the program stands for the reviewer of the plan, except where a wrong plan costs much. */
 function planNeedsNoCritic(pipeline: HandoffPipelineRecord, tasks: readonly HandoffWaveTask[]): boolean {
   const plan = pipeline.routePlan ?? null;
-  if (plan === null || plan.size !== "normal" || tasks.length !== 1) {
+  // Without a route plan nothing is known about the run, so it keeps its reviewer.
+  if (plan === null || pipeline.riskTier === "high" || plan.reviewers.includes("security-critic")) {
     return false;
   }
-  const paths = tasks[0]!.ownsPaths;
-  return paths.length > 0 && !paths.some((path) => path.includes("*")) && !plan.reviewers.includes("security-critic") &&
-    riskTagsOfPaths(paths, plan.riskZones).length === 0;
+  return tasks.every((task) => task.waveIndex < FIRST_WAVE_THAT_NEEDS_A_CRITIC) &&
+    riskTagsOfPaths(tasks.flatMap((task) => task.ownsPaths), plan.riskZones).length === 0;
 }
 
 export function progressSpecArchitect(
@@ -254,16 +261,22 @@ export function progressSpecArchitect(
   if (validationErrors.length > 0) {
     return failPipelineActions(pipeline, "invalid spec architect wave task graph: " + validationErrors.join("; "));
   }
-  if (firstPlan && planNeedsNoCritic(pipeline, tasks)) {
-    return startWaveExecutionActions({ ...pipeline, waveTasks: [...tasks] }, tasks);
-  }
   const lost = tasksLostWithoutAWord(pipeline, stageThreads, record, { summary: record.summary, waveTasks: tasks });
+  // An answer in words cannot be sent back, and a form only twice.
+  const lostNotes = lost.length === 0 ? [] : [notifyAction(
+    pipeline, "warn", "The corrected plan left something out",
+    lost.map(({ nodeId, title }) => nodeId + " (" + title + ")").join(", ") + " is not in the plan any more as it was, and nobody said what became of it.",
+  )];
+  // A plan that its reviewer objected to goes back to that reviewer.
+  const wasObjectedTo = stageThreads.some((other) => other.stage === "plan_critic");
+  if (!wasObjectedTo && planNeedsNoCritic(pipeline, tasks)) {
+    log.info("plan", "The checked plan goes to the coders without a plan reviewer", {
+      runId: pipeline.runId, round, taskCount: tasks.length, skippedStage: "plan_critic",
+    });
+    return [...lostNotes, ...startWaveExecutionActions({ ...pipeline, waveTasks: [...tasks] }, tasks)];
+  }
   return [
-    // An answer in words cannot be sent back, and a form only twice.
-    ...(lost.length === 0 ? [] : [notifyAction(
-      pipeline, "warn", "The corrected plan left something out",
-      lost.map(({ nodeId, title }) => nodeId + " (" + title + ")").join(", ") + " is not in the plan any more as it was, and nobody said what became of it.",
-    )]),
+    ...lostNotes,
     {
       type: "mark_status",
       stage: "plan_critic",

@@ -34,7 +34,7 @@ const STEPS: readonly { id: SetupStepId; degree: SetupDegree; isDone(passport: P
   { id: "known", degree: "start", isDone: ({ forOwner, productSummary }) => (forOwner?.goal ?? productSummary) !== "" },
   { id: "saved", degree: "start", isDone: ({ readiness }) => readiness && readiness.isUnderGit && readiness.hasCommits },
   { id: "layout", degree: "start", isDone: ({ structure }) => structure !== null },
-  { id: "checks", degree: "reliable", isDone: ({ readiness }) => readiness && readiness.checks.length > 0 },
+  { id: "checks", degree: "start", isDone: ({ readiness }) => readiness && readiness.checks.length > 0 },
   { id: "rules", degree: "reliable", isDone: ({ hasLayoutRules }) => hasLayoutRules },
   { id: "careful", degree: "reliable", isDone: ({ carefulPaths, carefulAbove }) => carefulPaths.length > 0 || carefulAbove !== null },
   { id: "map", degree: "complete", isDone: ({ hasAgentsFile }) => hasAgentsFile },

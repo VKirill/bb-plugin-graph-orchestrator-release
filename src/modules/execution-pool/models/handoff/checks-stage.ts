@@ -14,7 +14,7 @@ import {
   humanStopActions,
 } from "./actions";
 import { activeClosingRound, closingRoundOpenItems } from "./closing-rounds";
-import { spawnMergeJudgeActions } from "./judge-start";
+import { repairsStoppedActions } from "./owner-stops";
 import { mayRepairAgain } from "./repair-counts";
 import {
   canSpawnRecoveryArchitect,
@@ -22,7 +22,7 @@ import {
   spawnRecoveryArchitectActions,
 } from "./repairs";
 import { progressReviewFanout } from "./review-stage";
-import { effectiveReviewCriticKinds, reviewersToStart, spawnReviewersAction, spawnReviewFanoutActions } from "./reviewers";
+import { effectiveReviewCriticKinds, reviewersToStart, spawnReviewersAction } from "./reviewers";
 import { findStageThread, singletonStageKey } from "./stage-keys";
 import type { HandoffPlannerAction, HandoffPlannerEvent, HandoffTransitionRuntimeContext } from "./types";
 import { uniqueStrings } from "./verdict-text";
@@ -157,10 +157,10 @@ export function progressStage0Verify(
   // Faults of the machine stay in the evidence, but a fixer gets only what it can repair.
   const codeBlockers = effectiveBlockers.filter((item) => !isMachineFaultBlocker(item));
   if (activeClosingRound(pipeline) > 0) {
-    return spawnReviewFanoutActions(
+    return repairsStoppedActions(
       pipeline,
-      stageThreads,
       uniqueStrings([...closingRoundOpenItems(pipeline), ...effectiveBlockers]),
+      "The checks still fail after the repair.",
     );
   }
   if (canSpawnRecoveryArchitect(pipeline, stageThreads, codeBlockers, null)) {
@@ -169,5 +169,5 @@ export function progressStage0Verify(
   if (mayRepairAgain(pipeline, stageThreads, null)) {
     return spawnFixerActions(pipeline, stageThreads, pipeline.fixRound + 1, codeBlockers, error);
   }
-  return spawnMergeJudgeActions(pipeline, effectiveBlockers);
+  return repairsStoppedActions(pipeline, effectiveBlockers, "The checks still fail after the repairs.");
 }

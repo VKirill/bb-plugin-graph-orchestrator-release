@@ -33,11 +33,12 @@ import {
 } from "./handoff/infrastructure";
 import { progressMergeJudge } from "./handoff/judge-stage";
 import { runStage0Actions } from "./handoff/judge-start";
-import { ownerGoesOnActions } from "./handoff/owner-goes-on";
+import { ownerGoesOnActions, ownerRepairActions } from "./handoff/owner-goes-on";
 import { anotherQuestionActions, ownerOnlyStopActions } from "./handoff/owner-stops";
 import { progressPlanCritic, progressResearchFanout, progressSpecArchitect } from "./handoff/planning-stages";
 import { enrichSpawnActionsWithUpstreamContext } from "./handoff/prompt-context";
 import { progressFixer, progressRecoveryArchitect } from "./handoff/repair-stages";
+import { mayRepairAgain } from "./handoff/repair-counts";
 import { spawnFixerActions } from "./handoff/repairs";
 import { progressReviewFanout, reviewsWithOpenQuestions } from "./handoff/review-stage";
 import { answerIsMissing, NO_VERDICT_RETRY_TEXT } from "./handoff/reviewers";
@@ -72,10 +73,10 @@ export {
   type SelectNextWaveTasksToDispatchParams,
   type StructuredHandoffVerdict,
 } from "./handoff/types";
-export { closingRoundsUsed, startClosingRound } from "./handoff/closing-rounds";
+export { closingRoundsUsed } from "./handoff/closing-rounds";
 export { NO_POST_BLOCKER, outcomeOfAnswer } from "./handoff/answer-outcome";
 export { extractStructuredHandoffVerdict, textBeforeHandoffStatus } from "./handoff/verdict-text";
-export { selectNextWaveTasksToDispatch, validateHandoffWaveTaskGraph, WHOLE_REQUEST } from "./handoff/wave-graph";
+export { selectNextWaveTasksToDispatch, validateHandoffWaveTaskGraph, WHOLE_REQUEST, WHOLE_REQUEST_POINT } from "./handoff/wave-graph";
 export {
   DEFAULT_RESEARCH_RAY,
   handoffReviewCriticKindsForRoute,
@@ -242,7 +243,15 @@ function goOnWithWave(resumed: HandoffPipelineRecord, stageThreads: readonly Han
   const open = tasks.filter(({ nodeId }) => !done.includes(nodeId) && !stopped.includes(nodeId));
   if (open.length === 0) {
     // With nothing left to build on it, a blocked task goes to the checks as it is. One that failed is not done and is repaired.
-    const hasFailed = stopped.some((nodeId) => lastWorkOnTask(resumed, stageThreads, nodeId)?.verdict === "fail");
+    const failed = stopped.find((nodeId) => lastWorkOnTask(resumed, stageThreads, nodeId)?.verdict === "fail");
+    const hasFailed = failed !== undefined;
+    // The repairs of the run are used up, but this one the owner asks for.
+    if (failed !== undefined && !mayRepairAgain(resumed, stageThreads, failed) && mayStartAnotherAgent(resumed, stageThreads)) {
+      const last = lastWorkOnTask(resumed, stageThreads, failed)!;
+      const waveIndex = tasks.find(({ nodeId }) => nodeId === failed)?.waveIndex ?? resumed.currentWaveIndex;
+      return [{ type: "mark_status", status: "running", error: null },
+        ...spawnFixerActions(resumed, stageThreads, resumed.fixRound + 1, last.blockers, undefined, false, { nodeId: failed, waveIndex })];
+    }
     return [{ type: "mark_status", status: "running", error: null },
       ...(hasFailed ? progressWaveExecution : progressAfterWaveExecution)({ ...resumed, stage: "wave_exec" }, stageThreads)];
   }
@@ -366,10 +375,13 @@ export function planNextHandoffTransition(
       ),
     ]);
   }
-  if (pipeline.status === "running" && isDelivered(pipeline)) {
+  if ((pipeline.status === "running" || event.type === "manual.repair") && isDelivered(pipeline)) {
     const url = pipeline.pullRequest?.url;
     return completePipelineActions(pipeline, "The hub stopped when the work was delivered already." + (url === undefined ? ""
       : " It waits as " + url + ", and the owner releases it with the button «Выложить» on the card of this run."));
+  }
+  if (event.type === "manual.repair") {
+    return finish(ownerRepairActions(pipeline, stageThreads, event));
   }
   if (event.type === "manual.advance") {
     if (pipeline.status !== "awaiting_human" || pipeline.humanStopReason === "infrastructure_offline") {
@@ -423,7 +435,7 @@ export function planNextHandoffTransition(
     return finish(infrastructureInterruptionActions(pipeline, overlaidThreads, event, runtimeContext));
   }
   if (event.type === "infrastructure.wait_check") {
-    return finish(progressInfrastructureWaitCheck(pipeline, overlaidThreads, event));
+    return finish(progressInfrastructureWaitCheck(pipeline, overlaidThreads, event, runtimeContext));
   }
   // A failed row with a pending host wait is not a verdict. A sibling may still
   // report an owner boundary, but must not advance the wave or fanout.

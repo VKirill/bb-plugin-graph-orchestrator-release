@@ -1,5 +1,8 @@
 # ADR-022: Independence, Accepted Findings and the Reviewers' Folder Are Held by the Program
 
+> [!NOTE]
+> **Superseded in part by [ADR-037](ADR-037-deep-overhaul-model-inversion-and-lean-loop.md).** Code is still read by another company than its last writer, by one reviewer. The author now repairs in its chat also when several cards or the whole change are concerned. The other reader is taken from the models for judging and then from those for writing. New runs have no visual reviewer that starts the product.
+
 - **Date:** 2026-12-23
 - **Release:** v1.20.0
 - **Builds on:** [ADR-001](ADR-001-server-driven-handoff-and-model-inversion.md), [ADR-005](ADR-005-autonomy-envelope-and-finding-ledger.md), [ADR-011](ADR-011-own-working-copy-and-reviewed-change.md), [ADR-019](ADR-019-each-card-has-its-own-repairs.md)

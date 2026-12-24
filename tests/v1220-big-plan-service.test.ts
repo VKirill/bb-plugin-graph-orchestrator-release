@@ -44,7 +44,7 @@ function setUp(extra: Partial<BigPlanServiceDeps> = {}) {
   /** The next starts are refused with these, the last one first. */
   const refusals: string[] = [];
   const deps: BigPlanServiceDeps = {
-    repo, nowFn: () => clock.now, mostClosingRounds: 4, publish: () => undefined,
+    repo, nowFn: () => clock.now, publish: () => undefined,
     logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } as never,
     startRun: async (input, ofPlan) => {
       // What the driver would refuse has to fail here too.
@@ -452,7 +452,8 @@ describe("a big plan", () => {
   describe("the check of the whole", () => {
     const atTheEnd = async () => {
       const env = setUp();
-      await env.service.start({ ...PLAN, parts: [...PLAN.parts, { partId: "bot", title: "Бот", kind: "build", task: "Build the bot.", doneWhen: ["it answers"] }] });
+      // It waits for the cart, so it is left out before any run of it began.
+      await env.service.start({ ...PLAN, parts: [...PLAN.parts, { partId: "bot", title: "Бот", kind: "build", task: "Build the bot.", doneWhen: ["it answers"], dependsOn: ["cart"] }] });
       await env.service.change({ planId: "shop-1", action: "drop", partId: "bot" });
       for (const partId of ["key", "site"]) await env.service.change({ planId: "shop-1", action: "report", partId });
       await env.rest();

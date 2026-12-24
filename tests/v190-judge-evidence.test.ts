@@ -123,6 +123,8 @@ describe("v1.9.0 merge judge latest-round evidence block", () => {
     ];
     const prompt = buildHierarchicalStagePrompt("merge_judge", makePipeline(), {
       projectContextSummary: "invented long passport context " + "x".repeat(20000),
+      // The passport is shortened on its own for a judge, so only another long background still gets cut.
+      stage0Summary: longManifest.repeat(5),
       upstreamStageThreads: [
         makeStageThread({
           stage: "stage0_verify",

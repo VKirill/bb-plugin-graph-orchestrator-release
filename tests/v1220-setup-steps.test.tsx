@@ -26,7 +26,7 @@ describe("how far a project is set up", () => {
     [{ productSummary: "", forOwner: { goal: "Продавать билеты", noGos: [], architecture: "По темам" } }, [], "complete"],
     [{ readiness: { ...READ, hasCommits: false } }, ["saved"], null],
     [{ structure: null }, ["layout"], null],
-    [{ readiness: { ...READ, checks: [] } }, ["checks"], "start"],
+    [{ readiness: { ...READ, checks: [] } }, ["checks"], null],
     [{ hasLayoutRules: false }, ["rules"], "start"],
     [{ carefulPaths: [] }, ["careful"], "start"],
     [{ hasAgentsFile: false }, ["map"], "reliable"],
@@ -60,11 +60,17 @@ describe("the steps on the page of the project", () => {
   it("show what is missing with a request that is ready for the chat, and fold the rest away", async () => {
     const steps = await open({ readiness: { ...READ, checks: [] }, hasAgentsFile: false });
     expect(steps.textContent).toContain("6 из 8");
-    expect(screen.getByRole("progressbar").getAttribute("aria-valuetext")).toBe("Готово 6 из 8, можно начинать");
+    // Without automatic checks the project may not begin yet.
+    expect(screen.getByRole("progressbar").getAttribute("aria-valuetext")).toBe("Готово 6 из 8");
     expect(steps.textContent).toContain("Без них ошибку заметит только проверяющий агент.");
     expect(screen.getByText("Готово: ещё 6 шагов").closest("details")!.open).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Сделать: Включить автоматические проверки" }));
     expect(bb.navigate.toCompose).toHaveBeenCalledWith({ projectId: "P", hostId: "host-P", initialPrompt: asParts(SETUP_STEP_PROMPTS.checks + "\n\nПапка проекта: /work/P"), focusPrompt: true });
+  });
+
+  it("says the project may begin once only the later steps are missing", async () => {
+    await open({ hasLayoutRules: false });
+    expect(screen.getByRole("progressbar").getAttribute("aria-valuetext")).toBe("Готово 7 из 8, можно начинать");
   });
 
   it("can be put aside and taken back", async () => {

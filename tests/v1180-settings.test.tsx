@@ -71,3 +71,10 @@ it("what was not saved stays on the screen", async () => {
   await screen.findByText("Не удалось сохранить настройки: denied");
   expect((await zones()).value).toBe("src/new/**");
 });
+
+it("describes extra security checks in the single reviewer instead of a separate security reviewer", async () => {
+  render(<OrchestratorSettingsSection />);
+  await zones();
+  expect(screen.getByText(/В таких правках проверяющий дополнительно ищет уязвимости безопасности/)).toBeTruthy();
+  expect(screen.queryByText(/проверяющий безопасность/i)).toBeNull();
+});

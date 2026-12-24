@@ -58,13 +58,17 @@ describe("the owner's shift-left rule in the night review", () => {
   });
 });
 
-it("takes a repair only when it says how its type of mistake is prevented", () => {
-  const problems = (prevention?: unknown) => stageResultProblems(
-    "fixer", stageResultInputSchema.parse({ status: "pass", summary: "Repaired.", prevention }), { waveTasks: [] } as unknown as HandoffPipelineRecord, 0,
+it("takes a repair of a fault only when it says how its type of mistake is prevented", () => {
+  const repair = { nodeId: "K1", title: "K1", prompt: "Repair it.", waveIndex: 0, ownsPaths: ["src/a.ts"], dependsOn: [], repairs: true };
+  const problemsOf = (pipeline: object) => (prevention?: unknown) => stageResultProblems(
+    "fixer", stageResultInputSchema.parse({ status: "pass", summary: "Repaired.", prevention }), pipeline as HandoffPipelineRecord, 0,
   );
+  const problems = problemsOf({ routeKind: "fix", waveTasks: [repair] });
   expect(problems()).toEqual([expect.stringContaining("prevention is missing")]);
   expect(problems({ stage: "check", how: "A test.", whyNotEarlier: "" })).toEqual([expect.stringContaining("whyNotEarlier is missing")]);
   expect([problems(rule), problems({ stage: "structure", how: "A type.", whyNotEarlier: "" })]).toEqual([[], []]);
+  // A repair round after a review may say it and need not.
+  expect(problemsOf({ routeKind: "feature", waveTasks: [{ ...repair, repairs: false }] })()).toEqual([]);
 });
 
 it("reads again a run whose work was undone or never showed up live", () => {

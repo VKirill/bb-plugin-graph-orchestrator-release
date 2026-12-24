@@ -1,5 +1,5 @@
 /** A repair shows the fault first: which tasks owe that, what their evidence is worth, and what is still open. */
-import type { HandoffPipelineRecord, HandoffStageThreadRecord, HandoffWaveTask } from "@/src/contracts/handoff-schemas";
+import type { HandoffPipelineRecord, HandoffStage, HandoffStageThreadRecord, HandoffWaveTask } from "@/src/contracts/handoff-schemas";
 import type { Reproduction, StageResult } from "@/src/contracts/stage-result-schemas";
 import { isCodeTask } from "./handoff/stage-keys";
 import { effectiveWaveTasks } from "./handoff/wave-graph";
@@ -12,6 +12,19 @@ export function repairsFault(pipeline: HandoffPipelineRecord, task: Pick<Handoff
 /** Whether the form of this chat has to hold the evidence. */
 export function owesReproduction(pipeline: HandoffPipelineRecord, { stage, nodeId }: Pick<HandoffStageThreadRecord, "stage" | "nodeId">): boolean {
   return stage === "wave_exec" && effectiveWaveTasks(pipeline).some((task) => task.nodeId === nodeId && repairsFault(pipeline, task));
+}
+
+/**
+ * Whether a passing form of this agent has to say how this type of mistake is kept from coming back. Only a repair of a
+ * reported fault owes that; a repair round after a review may say it and need not.
+ */
+export function owesPrevention(pipeline: HandoffPipelineRecord, stage: HandoffStage, nodeId: string | null | undefined): boolean {
+  if (stage === "recovery_architect") return true;
+  if (stage === "wave_exec") return owesReproduction(pipeline, { stage, nodeId: nodeId ?? null });
+  if (stage !== "fixer" || pipeline.routeKind !== "fix") return false;
+  const tasks = effectiveWaveTasks(pipeline);
+  const own = tasks.filter((task) => task.nodeId === nodeId);
+  return (own.length > 0 ? own : tasks).some((task) => task.repairs === true);
 }
 
 const said = (text: string | undefined): string => (text ?? "").replace(/\s+/g, " ").trim();
