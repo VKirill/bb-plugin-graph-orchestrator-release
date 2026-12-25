@@ -1,6 +1,5 @@
 /** Releases finished work that waits as a pull request. What may be released is decided in models/release.ts. */
-import type { HandoffPipelineRecord } from "@/src/contracts/handoff-schemas";
-import type { RunPullRequest } from "@/src/contracts/run-workspace-schemas";
+import type { RunPullRequest, RunWorkspaceInput } from "@/src/contracts/run-workspace-schemas";
 import {
   mergeMethodOf, PULL_REQUEST_FIELDS, type PullRequestChecks, pullRequestChecksSchema, type PullRequestState,
   pullRequestStateSchema, type ReleaseRefusal, REPOSITORY_FIELDS, repositoryOfPullRequest, repositoryRulesSchema, verdictOnRelease,
@@ -19,8 +18,15 @@ export interface ReleaseServiceDeps {
   waitFn?: (ms: number) => Promise<void>;
 }
 
+/** What a release reads of a finished run. */
+export interface ReleasedRun {
+  runWorkspace?: RunWorkspaceInput | null | undefined;
+  workspaceRoot: string | null;
+  hostId: string | null;
+}
+
 export interface ReleaseService {
-  release(pipeline: HandoffPipelineRecord, pullRequest: RunPullRequest): Promise<ReleaseOutcome>;
+  release(run: ReleasedRun, pullRequest: RunPullRequest): Promise<ReleaseOutcome>;
 }
 
 const ASK_AGAIN_MS = 2000;
@@ -31,7 +37,7 @@ const errorText = (error: unknown): string => (error instanceof Error ? error.me
 export function createReleaseService({ hostCaller, git, waitFn }: ReleaseServiceDeps): ReleaseService {
   const wait = waitFn ?? ((ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); }));
 
-  async function releaseFrom(root: string, hostId: string, pipeline: HandoffPipelineRecord, pullRequest: RunPullRequest): Promise<ReleaseOutcome> {
+  async function releaseFrom(root: string, hostId: string, run: ReleasedRun, pullRequest: RunPullRequest): Promise<ReleaseOutcome> {
     const { url, commit } = pullRequest;
     const gh = async (args: readonly string[]) => {
       const answer = await hostCaller.runZeroLeakWorker({ workspaceRoot: root, argv: ["gh", ...args], timeoutMs: 60_000 }, { hostId, timeoutMs: 65_000 });
@@ -81,7 +87,7 @@ export function createReleaseService({ hostCaller, git, waitFn }: ReleaseService
     }
 
     // Only a branch the run made itself is taken away. One of the owner goes on.
-    const { branchName, delivery } = pipeline.runWorkspace ?? {};
+    const { branchName, delivery } = run.runWorkspace ?? {};
     const isDone = branchName === seen.headRefName && delivery?.settings.deleteBranchAfterMerge === true;
     const behind = await git.settleRelease({
       root, hostId, mainBranch: wanted.mainBranch, merge: seen.mergeCommit?.oid ?? null, runBranch: isDone ? { name: branchName, commit } : null,
@@ -90,11 +96,11 @@ export function createReleaseService({ hostCaller, git, waitFn }: ReleaseService
   }
 
   return {
-    async release(pipeline, pullRequest) {
+    async release(run, pullRequest) {
       // The copy of the run is gone by now, so this happens in the folder it came from.
-      const root = pipeline.runWorkspace?.sourcePath ?? pipeline.workspaceRoot;
-      if (!root || pipeline.hostId === null) return { ok: false, reasonCode: "release_unavailable", details: "the folder of the project is unknown" };
-      return releaseFrom(root, pipeline.hostId, pipeline, pullRequest)
+      const root = run.runWorkspace?.sourcePath ?? run.workspaceRoot;
+      if (!root || run.hostId === null) return { ok: false, reasonCode: "release_unavailable", details: "the folder of the project is unknown" };
+      return releaseFrom(root, run.hostId, run, pullRequest)
         .catch((error: unknown) => ({ ok: false, reasonCode: "release_unavailable", details: errorText(error).slice(0, 400) }));
     },
   };

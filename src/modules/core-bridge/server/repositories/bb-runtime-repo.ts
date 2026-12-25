@@ -19,6 +19,7 @@ import {
   type RoleSpawnResult,
 } from "../../models/session-policy";
 import { createLogger, type StructuredLogger } from "../../../../shared/logger";
+import { mergeModelIdentity } from "../../../../shared/model-maker";
 import { comparableFolder } from "../../../../shared/sections";
 
 /**
@@ -116,6 +117,8 @@ export interface SpawnKeyedThreadResult {
   reused: boolean;
   policyEnforcement: PolicyEnforcementMode;
   via: "vk-spawn-keyed" | "stock-sqlite-key";
+  providerId?: string | null;
+  model?: string | null;
 }
 
 export interface FoundKeyedThread {
@@ -200,6 +203,10 @@ export interface InspectThreadCompletionParams {
   signal?: AbortSignal;
   stopIfActive?: boolean;
   stopIfLastActivityAtOrBeforeMs?: number;
+  /** Verify a text reply against a turn newer than this stage boundary. */
+  replyAfterMs?: number;
+  /** Candidate from thread.idle when threads.output has no text. Not proof of completion. */
+  lastAssistantText?: string | null;
 }
 
 export interface ThreadCompletionSnapshot {
@@ -207,8 +214,12 @@ export interface ThreadCompletionSnapshot {
   state: "running" | "stopping" | "idle" | "failed" | "archived" | "unknown";
   output: string | null;
   error: string | null;
+  providerId?: string | null;
+  model?: string | null;
   lastActivityAt?: number | null;
   activitySignal?: "thread-events" | "unavailable" | "error";
+  /** Absent when not requested or this BB has no event API. */
+  outputConfirmed?: boolean;
   stopAttempted?: boolean;
   stopConfirmed?: boolean;
   stopError?: string | null;
@@ -346,6 +357,8 @@ export interface BbRuntimeRepo {
   ): RegisterSessionPoliciesResult;
   spawnKeyedThread(params: SpawnKeyedThreadParams): Promise<SpawnKeyedThreadResult>;
   findThreadByKey(threadKey: string): Promise<FoundKeyedThread | null>;
+  /** Read-only recovery. Null means a complete search found no live chat; lookup failures reject. */
+  recoverRoleThread(params: { threadKey: string; projectId: string; role: OrchestratorRole }): Promise<string | null>;
   sendSystemNotice(params: SendSystemNoticeParams): Promise<SendSystemNoticeResult>;
   detachToolCall(callId: string, reason?: string): DetachToolCallResult;
   registerIsolatedSchedule(params: RegisterIsolatedScheduleParams): RegisterIsolatedScheduleResult;
@@ -823,6 +836,11 @@ export function createBbRuntimeRepo(bb: BbPluginApi, options?: BbRuntimeRepoOpti
               return { tools: [...composerCfg.tools], skills: [...(composerCfg.skills ?? [])], ...(instructions === undefined ? {} : { instructions }) };
             }
           }
+          // A helper that another chat or plugin started has no part in the orchestrator.
+          if (isChildThread) {
+            logger.debug("registerSessionPolicies", "Unrelated child thread gets no tools", { threadId, projectId, tools: [] });
+            return { tools: [], skills: [] };
+          }
           return { tools: [...pluginToolNames], skills: [] };
         });
       } catch (error) {
@@ -1057,7 +1075,7 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
       const vkWirePolicy = toVkWireRequiredSessionPolicy(
         spawnOptions["experimental_vkRequiredSessionPolicy"],
         params.access,
-        metadata["stage"] !== undefined,
+        metadata["stage"] !== undefined || metadata["v2Stage"] !== undefined,
       );
       // Only Claude Code takes a prepared agent, and only there can a shell be withheld.
       const readingAgent =
@@ -1153,6 +1171,7 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
       if (extracted === null) {
         throw new Error("experimental_vkSpawnKeyed returned no thread id");
       }
+      const actualModel = extractThreadModel(raw);
       try {
         saveThreadKey({
           threadKey: params.threadKey,
@@ -1169,6 +1188,8 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
         reused: extracted.reused,
         policyEnforcement: effectivePolicyEnforcement,
         via: "vk-spawn-keyed",
+        ...(actualModel.providerId === null ? {} : { providerId: actualModel.providerId }),
+        ...(actualModel.model === null ? {} : { model: actualModel.model }),
       };
     }
 
@@ -1193,11 +1214,14 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
         if (isOtherProject || existingRecord.role !== params.role) {
           throw new Error("The thread key " + params.threadKey + " belongs to other work, in chat " + existingRecord.threadId);
         }
+        const actualModel = extractThreadModel(chat);
         return {
           threadId: existingRecord.threadId,
           reused: true,
           policyEnforcement: existingRecord.policyEnforcement,
           via: "stock-sqlite-key",
+          ...(actualModel.providerId === null ? {} : { providerId: actualModel.providerId }),
+          ...(actualModel.model === null ? {} : { model: actualModel.model }),
         };
       }
     }
@@ -1294,12 +1318,15 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     if (extracted === null) {
       throw new Error("threads.spawn returned no thread id");
     }
+    const actualModel = extractThreadModel(spawned);
     await recordStockThread(extracted.threadId);
     return {
       threadId: extracted.threadId,
       reused: false,
       policyEnforcement,
       via: "stock-sqlite-key",
+      ...(actualModel.providerId === null ? {} : { providerId: actualModel.providerId }),
+      ...(actualModel.model === null ? {} : { model: actualModel.model }),
     };
   }
 
@@ -1649,6 +1676,43 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     return resolved;
   }
 
+  function trimNonEmpty(value: unknown): string | null {
+    return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+  }
+
+  function extractThreadModel(raw: unknown): { providerId: string | null; model: string | null } {
+    const rec = asRecord(raw);
+    const threadObj = asRecord(rec?.["thread"]) ?? rec;
+    if (threadObj === undefined) return { providerId: null, model: null };
+    const execOpts = asRecord(threadObj["executionOptions"]) ?? asRecord(threadObj["defaultExecutionOptions"]);
+    const providerId = trimNonEmpty(threadObj["providerId"]) ?? trimNonEmpty(execOpts?.["providerId"]);
+    const model = trimNonEmpty(threadObj["model"]) ?? trimNonEmpty(execOpts?.["model"]);
+    return { providerId, model };
+  }
+
+  async function readThreadModelInfo(
+    threads: Record<string, unknown>,
+    threadId: string,
+    signal: AbortSignal | undefined,
+    threadObj: Record<string, unknown>,
+  ): Promise<{ providerId: string | null; model: string | null }> {
+    const direct = extractThreadModel(threadObj);
+    if (direct.model !== null) return direct;
+    const getOpts = asFn(threads["defaultExecutionOptions"]);
+    if (getOpts === undefined) return direct;
+    try {
+      const opts = asRecord(await getOpts({
+        threadId,
+        ...(signal === undefined ? {} : { signal }),
+      }));
+      const model = trimNonEmpty(opts?.["model"]);
+      const providerId = direct.providerId ?? trimNonEmpty(opts?.["providerId"]);
+      return { providerId, model };
+    } catch {
+      return direct;
+    }
+  }
+
   function timestampOrNull(value: unknown): number | null {
     if (typeof value === "number" && Number.isFinite(value)) {
       return value;
@@ -1732,9 +1796,34 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     }
   }
 
+  /** Thread output can survive an interrupted turn. Match the last top-level answer to the successful turn itself. */
+  async function completedReply(threadId: string, after: number, signal: AbortSignal | undefined): Promise<string | null> {
+    try {
+      const events = await bb.sdk.threads.events.list({
+        threadId, order: "desc", limit: EVENTS_PER_PAGE,
+        types: ["client/turn/requested", "turn/started", "turn/completed", "item/completed"],
+        ...(signal === undefined ? {} : { signal }),
+      });
+      const [end, ...earlier] = events;
+      if (end?.type !== "turn/completed" || end.data.status !== "completed" || end.scope.kind !== "turn") return null;
+      for (const event of earlier) {
+        if (event.type !== "item/completed" || event.scope.kind !== "turn" || event.scope.turnId !== end.scope.turnId) return null;
+        const item = event.data.item;
+        if (item.type === "agentMessage" && !item.parentToolCallId) {
+          return event.createdAt > after && item.text.trim() ? item.text : null;
+        }
+      }
+    } catch {
+      logger.debug("warmReply", "Could not verify the last assistant message", { threadId });
+    }
+    return null;
+  }
+
   async function readThreadCompletionSnapshot(
     threadId: string,
     signal: AbortSignal | undefined,
+    replyAfterMs?: number,
+    lastAssistantText?: string | null,
   ): Promise<ThreadCompletionSnapshot> {
     const unknown: ThreadCompletionSnapshot = {
       threadId,
@@ -1765,9 +1854,12 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
         signal,
         threadObj["createdAt"],
       );
+      const modelInfo = await readThreadModelInfo(threads, threadId, signal, threadObj);
       const activityFields = {
         lastActivityAt: activity.lastActivityAt,
         activitySignal: activity.signalKind,
+        ...(modelInfo.providerId === null ? {} : { providerId: modelInfo.providerId }),
+        ...(modelInfo.model === null ? {} : { model: modelInfo.model }),
       } as const;
       if (
         (threadObj["archivedAt"] !== null && threadObj["archivedAt"] !== undefined) ||
@@ -1805,9 +1897,19 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
             output = null;
           }
         }
+        const verify = replyAfterMs !== undefined && activity.signalKind !== "unavailable";
+        let outputConfirmed = false;
+        if (verify) {
+          // A poll can see the completed turn before either threads.output or thread.idle has supplied text.
+          const reply = await completedReply(threadId, replyAfterMs, signal);
+          if (!output?.trim()) output = lastAssistantText?.trim() ? lastAssistantText : reply;
+          outputConfirmed = reply !== null && reply.trim() === output?.trim();
+          logger.debug("idleReply", "Checked the latest completed turn", { threadId, outputConfirmed });
+        }
         const tokenUsage = await readThreadTokenUsage(threads, threadId, signal);
         return {
           threadId, state: "idle", output, error: null, ...activityFields,
+          ...(verify ? { outputConfirmed } : {}),
           ...(tokenUsage === undefined ? {} : { tokenUsage }),
         };
       }
@@ -1888,12 +1990,21 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
       };
     }
     const afterStop = await readThreadCompletionSnapshot(threadId, signal);
+    // BB may drop execution details on stop. Keep only the identity, never the pre-stop state or output.
+    const before = extractThreadModel(beforeStop);
+    const { patch } = mergeModelIdentity(before, afterStop);
     const confirmed =
       afterStop.state === "idle" ||
       afterStop.state === "failed" ||
       afterStop.state === "archived";
+    logger.debug("stopActiveThreadAndInspect", "Reconciled the chat identity across stop", {
+      threadId, confirmed, hadProvider: before.providerId !== null, hadModel: before.model !== null,
+      reportedProvider: !!afterStop.providerId, reportedModel: !!afterStop.model,
+    });
     return {
+      ...before,
       ...afterStop,
+      ...patch,
       stopAttempted: true,
       stopConfirmed: confirmed,
       stopError: confirmed ? null : "thread remains active after stop",
@@ -1910,7 +2021,7 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
         params.stopIfLastActivityAtOrBeforeMs,
       );
     }
-    return readThreadCompletionSnapshot(params.threadId, params.signal);
+    return readThreadCompletionSnapshot(params.threadId, params.signal, params.replyAfterMs, params.lastAssistantText);
   }
 
   async function resolveEnvironmentWorkspace(
@@ -2401,6 +2512,21 @@ function buildModelExecutionFields(params: SpawnKeyedThreadParams): Record<strin
     registerSessionPolicies,
     spawnKeyedThread,
     findThreadByKey,
+    async recoverRoleThread(params) {
+      const threads = readThreadsArea(bb);
+      if (!threads) throw new Error("Cannot look up a pending chat before BB is bound");
+      const known = lookupThreadKey(params.threadKey);
+      if (known) {
+        if (known.role !== params.role) throw new Error("The pending chat belongs to another role");
+        return known.threadId;
+      }
+      if (asFn(threads["experimental_vkFindByKey"])) {
+        const match = await findThreadByKey(params.threadKey);
+        if (match) return match.threadId;
+      }
+      // A crash between BB creating the chat and saving its key leaves only its plugin metadata.
+      return recoverStockThread(threads, params.projectId, params);
+    },
     sendSystemNotice,
     detachToolCall,
     registerIsolatedSchedule,

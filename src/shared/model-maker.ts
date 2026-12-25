@@ -25,6 +25,30 @@ export function makerOfModel(providerId: string | null | undefined, model: strin
   return (model ?? "").trim() !== "" ? "model:" + model!.trim().toLowerCase() : null;
 }
 
+/** Merge consecutive BB observations without pairing a new identity with incompatible stale fields. */
+export function mergeModelIdentity(
+  current: { providerId: string | null; model: string | null },
+  actual?: { providerId?: string | null | undefined; model?: string | null | undefined },
+): { patch: { providerId?: string | null; model?: string | null }; clearedStaleModel: boolean; clearedStaleProvider: boolean } {
+  if (actual === undefined) return { patch: {}, clearedStaleModel: false, clearedStaleProvider: false };
+  const providerId = typeof actual.providerId === "string" && actual.providerId.trim() !== "" ? actual.providerId.trim() : null;
+  const model = typeof actual.model === "string" && actual.model.trim() !== "" ? actual.model.trim() : null;
+  const providerChanged = providerId !== null && providerId !== current.providerId;
+  const modelChanged = model !== null && model !== current.model;
+  // A new provider without a model must not inherit the previous provider's model.
+  const clearedStaleModel = providerChanged && model === null && current.model !== null;
+  const clearedStaleProvider =
+    modelChanged &&
+    providerId === null &&
+    current.providerId !== null &&
+    makerOfModel(null, model) !== makerOfModel(current.providerId, null);
+  const patch: { providerId?: string | null; model?: string | null } = {
+    ...(providerChanged ? { providerId } : clearedStaleProvider ? { providerId: null } : {}),
+    ...(modelChanged ? { model } : clearedStaleModel ? { model: null } : {}),
+  };
+  return { patch, clearedStaleModel, clearedStaleProvider };
+}
+
 /** The settings of one role: which model answers for it. */
 export interface RoleModel {
   providerId: string;
@@ -34,15 +58,15 @@ export interface RoleModel {
 }
 
 /** Whoever writes or repairs code. The coder stands first: the others follow the first one that is chosen. */
-export const WRITING_ROLES = ["code-worker", "frontend-worker", "fixer", "fixer-strong"] as const;
+export const WRITING_ROLES = ["coder", "fixer-strong"] as const;
 
-const CRITIC_ROLES = ["code-critic", "spec-critic", "security-critic", "plan-critic", "merge-judge"] as const;
+const CRITIC_ROLES = ["critic"] as const;
 
 /**
- * Where another reader is taken from, in this order: models for judging, then models for writing. The writers are needed
+ * Where another reader is taken from, in this order: the critic, the planner, then the writers. The writers are needed
  * after the stronger repair, which the judges' company wrote: then the first writer's company reads it.
  */
-export const JUDGING_ROLES = [...CRITIC_ROLES, ...WRITING_ROLES] as const;
+export const JUDGING_ROLES = [...CRITIC_ROLES, "planner", ...WRITING_ROLES] as const;
 
 /**
  * The model for a reader of code. The owner's choice for the role stays unless its maker wrote the change; then the first

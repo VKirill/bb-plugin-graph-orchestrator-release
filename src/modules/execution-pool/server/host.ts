@@ -16,11 +16,10 @@ export {
   openReadingCopyOnHost,
   removeRunWorkspaceOnHost,
   restoreReviewedFilesOnHost,
-  takeOutTaskFilesOnHost,
   writeReviewChangeOnHost,
   type RunWorkspaceHostOptions,
 } from "./repositories/run-workspace-host-repo";
-export { inspectCarefulPathsOnHost, inspectProjectChecksOnHost } from "./repositories/project-checks-host-repo";
+export { inspectProjectChecksOnHost } from "./repositories/project-checks-host-repo";
 export { programOf, startOf } from "./repositories/start-command";
-export { readLivePageOnHost } from "./repositories/live-page-host-repo";
-export { findRevertedRunsOnHost } from "./repositories/run-reverts-host-repo";
+export { createV2LessonsHostHandlers, type V2LessonsHostHandlers } from "./handlers/v2-lessons/v2-lessons-host.handler";
+export { appendProjectLessonOnHost, readProjectLessonsOnHost } from "./repositories/lessons-host-repo";

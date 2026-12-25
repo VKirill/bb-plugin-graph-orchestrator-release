@@ -120,6 +120,11 @@ async function deliverScripted(
       inspectRunSource: () => Promise.reject(new Error("no machine here")),
       runZeroLeakWorker: async ({ argv }) => {
         const command = argv.join(" ");
+        const normalizedCommand = command.startsWith("git status --porcelain")
+          ? "git status --porcelain"
+          : command.startsWith("git add -A")
+            ? "git add -A"
+            : command;
         commands.push(command);
         const defaults: Record<string, string> = {
           "git rev-parse --is-inside-work-tree": "true",
@@ -134,9 +139,9 @@ async function deliverScripted(
           timedOut: false,
           durationMs: 1,
           exposedEnvKeys: [],
-          stdoutSnippet: defaults[command] ?? "",
+          stdoutSnippet: defaults[normalizedCommand] ?? "",
           stderrSnippet: "",
-          ...script(command),
+          ...script(normalizedCommand),
         };
       },
     },
@@ -316,7 +321,7 @@ describe("v1.9.0 safe staging", () => {
         hostCaller: {
           ...local,
           runZeroLeakWorker: async (input, options) => {
-            if (writeLateSecret && input.argv.join(" ") === "git add -A") {
+            if (writeLateSecret && input.argv.join(" ").startsWith("git add -A")) {
               writeFileSync(lateFile, "token = " + INVENTED_SECRET + "\n");
             }
             return local.runZeroLeakWorker(input, options);
@@ -824,12 +829,13 @@ describe("v1.9.0 safe staging", () => {
     const { root, git } = makeRepoWithOrigin();
     writeFileSync(join(root, "index.ts"), "export const a = 2;\n");
     const service = realService(root, undefined, PUSH, ({ argv }, result) =>
-      argv.join(" ") === "git add -A" ? { ...result, exitCode: 0, timedOut: true } : result);
+      argv.join(" ").startsWith("git add -A") ? { ...result, exitCode: 0, timedOut: true } : result);
 
     const receipt = await service.deliverAndCleanup({ pipeline: makePipeline(root), stageThreads: [] });
 
     expect(receipt.ok).toBe(false);
-    expect(receipt.error).toContain("git add -A timed out");
+    expect(receipt.error).toContain("git add -A");
+    expect(receipt.error).toContain("timed out");
     expect(git("rev-list", "--count", "HEAD").trim()).toBe("1");
   });
 
@@ -841,7 +847,7 @@ describe("v1.9.0 safe staging", () => {
     git("commit", "-q", "-m", "init");
     writeFileSync(join(root, "shared.txt"), "our edit\n");
     const service = realService(root, ({ argv }) => {
-      if (argv.join(" ") === "git add -A") {
+      if (argv.join(" ").startsWith("git add -A")) {
         writeFileSync(join(root, "late-secret.txt"), "token = " + INVENTED_SECRET + "\n");
       }
       if (argv[0] === "<scan>") {

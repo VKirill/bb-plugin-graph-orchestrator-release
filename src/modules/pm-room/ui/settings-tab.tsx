@@ -1,9 +1,7 @@
-/** The settings that hold here, changed on the spot. What most people need stands first; the rest is folded away. */
+/** The v2 settings screen: 4 model roles, separate repair budgets, languages, and Git delivery policy. */
 import { Fragment, useId, useState } from "react";
-import { MOST_PARALLEL_WORKERS } from "@/src/contracts/limits";
 import type { GitDeliverySettings, OrchestratorSettings } from "@/src/contracts/pm-schemas";
 import { DEFAULT_GIT_DELIVERY } from "../models/settings-changes";
-import { fixRoundsOf, MOST_FIX_ROUNDS, SETTINGS_OF, settingsOfFixRounds, type Thoroughness, thoroughnessOf } from "../models/thoroughness";
 import { baseBranchProblem, branchPrefixProblem, COMMON_BASE_BRANCH_NOTE } from "./branch-name";
 import type { ScreenTarget } from "./composer-target";
 import { DELIVERY_WORDS } from "./delivery-words";
@@ -17,7 +15,6 @@ import { TextSetting } from "./text-setting";
 
 interface Shown { screen: ScreenSettings; settings: OrchestratorSettings; disabled: boolean }
 
-/** Whose settings hold in this project. */
 function SettingsChoice({ screen }: { screen: ScreenSettings }): React.JSX.Element {
   const { own, ownCount, hasCostlyPlaces, folder } = screen;
   const isLocked = screen.saving || screen.isStale || folder === null;
@@ -62,7 +59,7 @@ function SettingsChoice({ screen }: { screen: ScreenSettings }): React.JSX.Eleme
       {own === null || (ownCount === 0 && !hasCostlyPlaces) ? null : isAsked ? (
         <div className="go-sidebar-question" role="group" aria-label="Вернуть общие настройки">
           <p className="go-sidebar-muted">
-            Забыть всё, что настроено только для этого проекта ({values})? {hasCostlyPlaces ? "Отмеченные дорогие места тоже забудутся, и правки в них больше не будут проверять строже. " : ""}Отменить это нельзя.
+            Забыть всё, что настроено только для этого проекта ({values})? Отменить это нельзя.
           </p>
           <div className="go-sidebar-actions-row">
             <button type="button" className="go-sidebar-small-btn" disabled={isLocked} onClick={() => { setIsAsked(false); screen.forgetOwn(); }}>
@@ -78,33 +75,52 @@ function SettingsChoice({ screen }: { screen: ScreenSettings }): React.JSX.Eleme
   );
 }
 
-const THOROUGHNESS: readonly (readonly [Thoroughness, string])[] = [["quick", "Быстро"], ["normal", "Обычно"], ["strict", "Строго"]];
-const WHAT_IS_REPAIRED: Record<Thoroughness, string> = {
-  quick: "Исправляется только то, что мешает сдать работу", normal: "Исправляется только то, что мешает сдать работу", strict: "Исправляется всё, что нашли проверяющие",
-};
-
-function HowToWork({ screen, settings, disabled }: Shown): React.JSX.Element {
+function RepairBudgets({ screen, settings, disabled }: Shown): React.JSX.Element {
   const { own, save } = screen;
-  const thoroughness = thoroughnessOf(settings);
-  const rounds = fixRoundsOf(settings);
-  const isOwnRepair = own?.coderFixAttempts !== undefined || own?.fixerEscalationAttempts !== undefined;
   return (
-    <PanelGroup title="Как работать">
+    <PanelGroup title="Попытки починки">
       <div className="go-panel-card go-set-card">
-        <SettingRow name="Тщательность" says={WHAT_IS_REPAIRED[thoroughness]} isOwn={own?.defaultQualityLoopMode !== undefined} isWide>
-          <Segmented name="Тщательность" value={thoroughness} options={THOROUGHNESS} disabled={disabled} onChange={(wanted) => save(SETTINGS_OF[wanted])} />
-        </SettingRow>
-        <SettingRow name="Кругов исправлений" says="Проверили, исправили, проверили снова. Потом решает агент, а не вы" isOwn={isOwnRepair}>
-          <Stepper name="Кругов исправлений" value={rounds} least={1} most={MOST_FIX_ROUNDS} disabled={disabled} onChange={(wanted) => save(settingsOfFixRounds(wanted))} />
-        </SettingRow>
-        <SettingRow name="Агентов одновременно" says={"До " + String(MOST_PARALLEL_WORKERS) + ". Больше агентов — быстрее, но и расход выше"} isOwn={own?.maxParallelWorkers !== undefined}>
+        <SettingRow
+          name="Починка сборки"
+          says="В том же чате кодера при ошибке сборки или тестов; не тратит круги проверки"
+          isOwn={own?.buildFixAttempts !== undefined}
+        >
           <Stepper
-            name="Агентов одновременно" value={settings.maxParallelWorkers} least={1} most={MOST_PARALLEL_WORKERS} disabled={disabled}
-            onChange={(maxParallelWorkers) => save({ maxParallelWorkers })}
+            name="Починка сборки"
+            value={settings.buildFixAttempts}
+            least={0}
+            most={5}
+            disabled={disabled}
+            onChange={(buildFixAttempts) => save({ buildFixAttempts })}
           />
         </SettingRow>
-        <SettingRow name="Сначала изучать код" says="Если в задаче что-то неясно" isOwn={own?.parallelResearchEnabled !== undefined}>
-          <Switch name="Сначала изучать код" isOn={settings.parallelResearchEnabled ?? true} disabled={disabled} onChange={(parallelResearchEnabled) => save({ parallelResearchEnabled })} />
+        <SettingRow
+          name="Правка кодера"
+          says="Первый круг исправлений после замечаний проверяющего"
+          isOwn={own?.reviewFixAttempts !== undefined}
+        >
+          <Stepper
+            name="Правка кодера"
+            value={settings.reviewFixAttempts}
+            least={0}
+            most={1}
+            disabled={disabled}
+            onChange={(reviewFixAttempts) => save({ reviewFixAttempts })}
+          />
+        </SettingRow>
+        <SettingRow
+          name="Сильный ремонт"
+          says="Второй и последний круг сильной моделью, затем остановка для вас"
+          isOwn={own?.strongFixAttempts !== undefined}
+        >
+          <Stepper
+            name="Сильный ремонт"
+            value={settings.strongFixAttempts}
+            least={0}
+            most={1}
+            disabled={disabled}
+            onChange={(strongFixAttempts) => save({ strongFixAttempts })}
+          />
         </SettingRow>
       </div>
     </PanelGroup>
@@ -165,7 +181,6 @@ function FinishedWork({ screen, settings, disabled }: Shown): React.JSX.Element 
   );
 }
 
-/** For whoever knows git, and for the few cases in which the usual way does not fit. */
 function MoreSettings({ screen, settings, disabled }: Shown): React.JSX.Element {
   const { own, save } = screen;
   const navigate = useOptionalNavigate();
@@ -178,14 +193,15 @@ function MoreSettings({ screen, settings, disabled }: Shown): React.JSX.Element 
   );
   return (
     <>
-      <SettingRow name="Своя копия проекта для каждой работы" says="Работа не мешает вам и другим агентам" isOwn={isOwnGit("worktreeIsolation")}>
+      <SettingRow
+        name="Своя копия проекта для каждой работы"
+        says="Обязательно для запусков: если выключить, новые запуски будут отклоняться, чтобы не менять основную папку проекта"
+        isOwn={isOwnGit("worktreeIsolation")}
+      >
         <Switch
           name="Своя копия проекта для каждой работы" isOn={git.worktreeIsolation === "managed-worktree"} disabled={disabled}
           onChange={(isOn) => save({ gitDelivery: { worktreeIsolation: isOn ? "managed-worktree" : "shared-checkout" } })}
         />
-      </SettingRow>
-      <SettingRow name="Сдавать без вашего «да»" says="Если проверяющие ничего не нашли" isOwn={own?.allowGreenAutoAdvance !== undefined}>
-        <Switch name="Сдавать без вашего «да»" isOn={settings.allowGreenAutoAdvance} disabled={disabled} onChange={(allowGreenAutoAdvance) => save({ allowGreenAutoAdvance })} />
       </SettingRow>
       {toggle("autoCleanupWorktree", "Удалять копию после сдачи")}
       {toggle("deleteBranchAfterMerge", "Удалять ветку после слияния")}
@@ -197,25 +213,21 @@ function MoreSettings({ screen, settings, disabled }: Shown): React.JSX.Element 
       <TextSetting
         label="Основная ветка" mark={<OwnMark shown={isOwnGit("baseBranch")} />} disabled={disabled}
         {...(own === null ? { value: git.baseBranch, note: COMMON_BASE_BRANCH_NOTE } : {
-          // The common "main" says nothing about this project, so it is not shown as its main branch.
           value: isOwnGit("baseBranch") || git.baseBranch !== DEFAULT_GIT_DELIVERY.baseBranch ? git.baseBranch : "",
           placeholder: "какую назовёт проект",
           note: "Проект называет её сам. Впишите другую, только если работа должна уходить туда.",
         })}
         problemOf={baseBranchProblem} onCommit={(baseBranch) => save({ gitDelivery: { baseBranch } })}
       />
-      {own === null ? null : <p className="go-sidebar-muted">Остальные настройки у всех проектов общие. Они на странице настроек плагина.</p>}
       {navigate === null ? null : <button type="button" className="go-sidebar-small-btn" onClick={() => navigate.experimental_toSettings()}>Все настройки плагина</button>}
     </>
   );
 }
 
-/** `children` are folded at the end; they do not wait for the settings. Mount it with the target as its key: what is typed or asked here belongs to one folder. */
 export function SettingsTab({ target, children }: { target: ScreenTarget | null; children?: React.ReactNode }): React.JSX.Element {
   const screen = useScreenSettings(target);
   const { settings, own, saving, error, savedNotice } = screen;
   const isUnknown = settings === null;
-  /** What stands open or is half typed belongs to the settings it was begun for. When others hold here, it is gone. */
   const scope = own === null ? "common" : "own";
   const shown: Shown | null = isUnknown ? null : { screen, settings, disabled: saving || screen.isStale || (own !== null && screen.folder === null) };
   return (
@@ -233,7 +245,12 @@ export function SettingsTab({ target, children }: { target: ScreenTarget | null;
       {saving ? <p className="go-sidebar-muted" role="status">Сохраняем…</p> : null}
       {!saving && savedNotice !== "" ? <p className="go-sidebar-notice" role="status">{savedNotice}</p> : null}
       {shown === null ? null : (
-        <Fragment key={scope}><HowToWork {...shown} /><ModelSettings {...shown} /><Languages {...shown} /><FinishedWork {...shown} /></Fragment>
+        <Fragment key={scope}>
+          <ModelSettings {...shown} />
+          <RepairBudgets {...shown} />
+          <FinishedWork {...shown} />
+          <Languages {...shown} />
+        </Fragment>
       )}
       <div className="go-panel-card go-panel-folds">
         {shown === null ? null : <Fold title="Дополнительно">{() => <MoreSettings key={scope} {...shown} />}</Fold>}
@@ -241,4 +258,9 @@ export function SettingsTab({ target, children }: { target: ScreenTarget | null;
       </div>
     </div>
   );
+}
+
+/** Mounted directly in BB's plugin settings section. */
+export function SettingsSection(): React.JSX.Element {
+  return <SettingsTab target={null} />;
 }

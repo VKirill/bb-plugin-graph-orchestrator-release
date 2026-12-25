@@ -1,5 +1,4 @@
-import type { ReviewFinding, StageResult } from "@/src/contracts/stage-result-schemas";
-import { tasksByFinding } from "@/src/modules/execution-pool";
+import type { FindingEffect, ReviewFinding, StageResult } from "@/src/contracts/stage-result-schemas";
 import type { Defect, Place } from "./cases";
 
 /**
@@ -46,9 +45,11 @@ function defectOf(finding: ReviewFinding, defects: readonly Defect[]): string | 
   return hits.reduce<{ id: string; gap: number } | null>((best, hit) => (best === null || hit.gap < best.gap ? hit : best), null)?.id ?? null;
 }
 
-/** Asked of the plugin itself, so that a changed rule is tried along with the instructions. */
+const EFFECTS_THAT_HOLD_NOTHING: ReadonlySet<FindingEffect> = new Set(["rare_case", "outside_change"]);
+
+/** A harmless effect holds nothing, and neither does a number that says the owner accepted the finding earlier. */
 export function holdsTheRun(finding: ReviewFinding): boolean {
-  return tasksByFinding({ status: "fail", summary: "one finding", blockers: [], findings: [finding] }).size > 0;
+  return !EFFECTS_THAT_HOLD_NOTHING.has(finding.effect) && finding.number?.startsWith("A") !== true;
 }
 
 export interface DefectScore {

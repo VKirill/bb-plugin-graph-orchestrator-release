@@ -8,9 +8,6 @@ import {
   type Stage0CommandExecutionResult,
 } from "@/src/modules/execution-pool";
 import { inspectProjectChecksOnHost } from "@/src/modules/execution-pool/server/host";
-import { createPmRoomService } from "@/src/modules/pm-room/server";
-import { cardInMemory } from "./support/project-card";
-import { inspectRepoGroundingOnHost } from "@/src/modules/pm-room/server/host";
 import { checksOf } from "@/tests/fixtures/project-checks";
 
 const scripts = (entries: Record<string, string>, more: Record<string, unknown> = {}): string => JSON.stringify({ scripts: entries, ...more });
@@ -218,24 +215,16 @@ describe("the checks of a run, read on the machine", () => {
   });
 });
 
-describe("what the passport says about the checks", () => {
+describe("what readinessOf says about the checks", () => {
   it("shows the same list, with git and its commits", async () => {
     const { root } = repository({ "package.json": scripts({ test: "jest --watch" }), ".orchestrator/checks.json": own("luau") });
-    const passport = async (folder: string) => {
-      const service = createPmRoomService({
-        projectCardService: cardInMemory(),
-        settingsService: { getSettings: async () => ({ slopFreeZones: [] }), getCommonSettings: async () => ({ slopFreeZones: [] }), getProjectSettings: async () => ({ isOwn: false, changes: {}, carefulPaths: [] }) }, coreBridgeService: { kvGet: async () => null },
-        callHost: { inspectRepoGrounding: inspectRepoGroundingOnHost },
-        readReadiness: async ({ workspaceRoot }: { workspaceRoot: string }) => readinessOf(await inspectProjectChecksOnHost({ workspacePath: workspaceRoot })),
-      } as never);
-      return (await service.getProjectPassport({ projectId: "proj-invented", workspaceRoot: folder, hostId: "host-invented" })).readiness;
-    };
-    expect(await passport(root)).toEqual({
+    const readiness = async (folder: string) => readinessOf(await inspectProjectChecksOnHost({ workspacePath: folder }));
+    expect(await readiness(root)).toEqual({
       isUnderGit: true, hasCommits: true, isMainBranchOnServer: false,
       checks: [{ name: "luau", kind: "test", folder: ".", command: expect.stringMatching(/ -e 0$/) as string, source: ".orchestrator/checks.json" }],
       notChecked: ["test: \"test\" of package.json does not run by itself: it waits for changes and never ends (watch mode)"],
     });
-    expect(await passport(folderWith({ "index.php": "x" }))).toEqual({ isUnderGit: false, hasCommits: false, isMainBranchOnServer: false, checks: [], notChecked: [] });
+    expect(await readiness(folderWith({ "index.php": "x" }))).toEqual({ isUnderGit: false, hasCommits: false, isMainBranchOnServer: false, checks: [], notChecked: [] });
   });
 
   it("says when the top manifest cannot be read", () => {

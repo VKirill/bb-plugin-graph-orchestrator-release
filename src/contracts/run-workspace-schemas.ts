@@ -270,8 +270,6 @@ export const livePageSchema = z.strictObject({
   url: z.url({ protocol: /^https?$/ }).max(1000).refine(hasNoLogin, "leave a login out of the address"),
   expect: z.string().trim().min(1).max(300).describe("Text the page contains only after this change, word for word"),
 });
-export const readLivePageHostInputSchema = livePageSchema;
-export type ReadLivePageHostInput = z.infer<typeof readLivePageHostInputSchema>;
 
 export const livePageAnswerSchema = z.strictObject({
   /** absent: the page was read and does not have the text. unknown: nobody can say, for example when nothing answered. */
@@ -281,12 +279,6 @@ export const livePageAnswerSchema = z.strictObject({
   detail: z.string().max(400),
 });
 export type LivePageAnswer = z.infer<typeof livePageAnswerSchema>;
-
-/** Runs whose delivered commits were undone in the history of a folder. */
-export const findRevertedRunsHostInputSchema = z.strictObject({
-  workspacePath: absolutePathSchema,
-});
-export type FindRevertedRunsHostInput = z.infer<typeof findRevertedRunsHostInputSchema>;
 
 /** The commit that undid the work of a run, and what it says about the reason. */
 export const runRevertSchema = z.strictObject({
@@ -307,35 +299,6 @@ export const runPullRequestSchema = z.strictObject({
   releasedAt: z.number().int().nonnegative().nullable(),
 });
 export type RunPullRequest = z.infer<typeof runPullRequestSchema>;
-
-export const findRevertedRunsHostOutputSchema = z.strictObject({
-  ok: z.boolean(),
-  error: z.string().nullable(),
-  runs: z.array(runRevertSchema.extend({ runId: z.string().min(1).max(200) })).max(200),
-});
-export type FindRevertedRunsHostOutput = z.infer<typeof findRevertedRunsHostOutputSchema>;
-
-/** Takes the files of tasks that left the run out of its copy and keeps the whole state before that on a branch. */
-export const takeOutTaskFilesHostInputSchema = z.strictObject({
-  workspacePath: absolutePathSchema,
-  /** The files go back to this commit. */
-  baseCommit: commitSchema,
-  /** Files and folders of those tasks in lower case, relative to the project folder. */
-  roots: z.array(z.string().min(1).max(500)).min(1).max(2000),
-  /** Wanted name; a number is added when it is taken by other work. */
-  branchName: startRefSchema,
-  runId: z.string().min(1).max(160),
-});
-export type TakeOutTaskFilesHostInput = z.infer<typeof takeOutTaskFilesHostInputSchema>;
-
-export const takeOutTaskFilesHostOutputSchema = z.strictObject({
-  ok: z.boolean(),
-  error: z.string().nullable(),
-  branchName: z.string().nullable(),
-  /** Files of those tasks that differed from the start, relative to the repository. */
-  files: z.array(z.string()),
-});
-export type TakeOutTaskFilesHostOutput = z.infer<typeof takeOutTaskFilesHostOutputSchema>;
 
 export const restoreReviewedFilesHostInputSchema = z.strictObject({
   workspacePath: absolutePathSchema,
@@ -381,16 +344,6 @@ export const runWorkspaceSchema = z.strictObject({
     /** Somebody chose the base branch. Otherwise it is what could be found out at the start, and delivery asks again. */
     isBaseNamed: z.boolean().default(false),
     defaultBranch: z.string().nullable(),
-    /**
-     * Of a run that is a part of a big plan. `part`: its work goes into the branch of the plan and is sent nowhere.
-     * `whole`: it brings that branch to its end, so everything on it is delivered the way the settings say.
-     */
-    ofPlan: z.enum(["part", "whole"]).nullable().default(null),
-    /**
-     * Where the plan was made from, on its last run. All of it goes into that branch or nowhere: what only that one holds came
-     * along. And the last run answers for all parts, so it is compared with that commit.
-     */
-    planBeganAt: z.strictObject({ branch: z.string().min(1), commit: z.string().min(1) }).nullable().default(null),
   }).nullable().default(null),
   /** Set once the work is delivered, right before the folder is taken away. A second delivery would find none, so the run can only end. */
   deliveredAt: z.number().int().nonnegative().nullable().default(null),

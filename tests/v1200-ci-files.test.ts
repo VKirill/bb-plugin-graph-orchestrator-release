@@ -1,11 +1,15 @@
 import { expect, it } from "vitest";
-import { classifyRepoPath, riskTagsOfPaths } from "@/src/modules/execution-pool";
+import { goesLiveOnPush, isWorkflowFile, WORKFLOW_FOLDER } from "@/src/modules/execution-pool";
 
-it.each([".github/workflows/test.yml", ".github/workflows/e2e.test.yaml", ".gitlab-ci.yml", "tests/.github/workflows/run.yml"])("%s is watched like a release, whatever it is called", (path) => {
-  expect(classifyRepoPath(path)).toBe("code");
-  expect(riskTagsOfPaths([path])).toContain("deploy/infra");
-});
+it("recognizes workflow yaml files and detects deploy triggers on main while ignoring CI tests", () => {
+  expect(WORKFLOW_FOLDER).toBe(".github/workflows");
+  expect(isWorkflowFile("deploy.yml")).toBe(true);
+  expect(isWorkflowFile("release.YAML")).toBe(true);
+  expect(isWorkflowFile("README.md")).toBe(false);
 
-it("tests beside them stay tests", () => {
-  expect(["tests/ci.test.ts", "e2e/login.spec.ts"].map(classifyRepoPath)).toEqual(["test", "test"]);
+  const deploy = "name: Deploy\non:\n  push:\n    branches: [main]\njobs:\n  ship:\n    steps:\n      - name: Upload\n        run: ./deploy.sh\n";
+  const ciTest = "name: Tests\non: push\njobs:\n  test:\n    steps:\n      - name: Run unit tests\n        run: npm test\n";
+
+  expect(goesLiveOnPush("deploy.yml", deploy, "main")).toBe(true);
+  expect(goesLiveOnPush("test.yml", ciTest, "main")).toBe(false);
 });

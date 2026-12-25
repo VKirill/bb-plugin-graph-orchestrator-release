@@ -25,20 +25,13 @@ import type {
   WriteReviewChangeHostOutput,
   AddRunPassportHostInput,
   AddRunPassportHostOutput,
-  FindRevertedRunsHostInput,
-  FindRevertedRunsHostOutput,
-  LivePageAnswer,
-  ReadLivePageHostInput,
   SplitCommitByCardsHostInput,
   SplitCommitByCardsHostOutput,
-  TakeOutTaskFilesHostInput,
-  TakeOutTaskFilesHostOutput,
   OpenReadingCopyHostInput,
   OpenReadingCopyHostOutput,
   WriteRunPlanHostInput,
   WriteRunPlanHostOutput,
 } from "@/src/contracts/run-workspace-schemas";
-import type { InspectCarefulPathsHostInput, InspectCarefulPathsHostOutput } from "@/src/contracts/careful-places-schemas";
 import type { InspectProjectChecksHostInput, InspectProjectChecksHostOutput } from "@/src/contracts/project-checks-schemas";
 import { SECRET_SCAN_DIFF_ARGS, unpushedSecretScanArgs } from "../../models/stage0-checks";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
@@ -49,7 +42,6 @@ import {
 import {
   addRunPassportOnHost,
   splitCommitByCardsOnHost,
-  takeOutTaskFilesOnHost,
   createRunWorkspaceOnHost,
   inspectRunSourceOnHost,
   removeRunWorkspaceOnHost,
@@ -59,9 +51,14 @@ import {
   writeRunPlanOnHost,
   type RunWorkspaceHostOptions,
 } from "./run-workspace-host-repo";
-import { inspectCarefulPathsOnHost, inspectProjectChecksOnHost } from "./project-checks-host-repo";
-import { findRevertedRunsOnHost } from "./run-reverts-host-repo";
-import { readLivePageOnHost } from "./live-page-host-repo";
+import { inspectProjectChecksOnHost } from "./project-checks-host-repo";
+import { appendProjectLessonOnHost, readProjectLessonsOnHost } from "./lessons-host-repo";
+import type {
+  AppendProjectLessonHostInput,
+  AppendProjectLessonHostOutput,
+  ReadProjectLessonsHostInput,
+  ReadProjectLessonsHostOutput,
+} from "@/src/contracts/v2-schemas";
 
 export interface ExecutionHostCallOptions {
   hostId: string;
@@ -107,7 +104,6 @@ export interface ExecutionHostCaller {
     input: InspectProjectChecksHostInput,
     options: ExecutionHostCallOptions,
   ): Promise<InspectProjectChecksHostOutput>;
-  inspectCarefulPaths(input: InspectCarefulPathsHostInput, options: ExecutionHostCallOptions): Promise<InspectCarefulPathsHostOutput>;
   openReadingCopy(
     input: OpenReadingCopyHostInput,
     options: ExecutionHostCallOptions,
@@ -120,22 +116,18 @@ export interface ExecutionHostCaller {
     input: AddRunPassportHostInput,
     options: ExecutionHostCallOptions,
   ): Promise<AddRunPassportHostOutput>;
-  findRevertedRuns(
-    input: FindRevertedRunsHostInput,
-    options: ExecutionHostCallOptions,
-  ): Promise<FindRevertedRunsHostOutput>;
-  readLivePage(
-    input: ReadLivePageHostInput,
-    options: ExecutionHostCallOptions,
-  ): Promise<LivePageAnswer>;
   splitCommitByCards(
     input: SplitCommitByCardsHostInput,
     options: ExecutionHostCallOptions,
   ): Promise<SplitCommitByCardsHostOutput>;
-  takeOutTaskFiles(
-    input: TakeOutTaskFilesHostInput,
+  appendProjectLesson(
+    input: AppendProjectLessonHostInput,
     options: ExecutionHostCallOptions,
-  ): Promise<TakeOutTaskFilesHostOutput>;
+  ): Promise<AppendProjectLessonHostOutput>;
+  readProjectLessons(
+    input: ReadProjectLessonsHostInput,
+    options: ExecutionHostCallOptions,
+  ): Promise<ReadProjectLessonsHostOutput>;
 }
 
 export interface ExecutionHostClientRepoOptions {
@@ -474,22 +466,18 @@ export function createExecutionHostClientRepo(
       (input, call) => client.call("checkArchitecture", input, call)),
     inspectProjectChecks: hostMethod("inspectProjectChecks", inspectProjectChecksOnHost,
       (input, call) => client.call("inspectProjectChecks", input, call)),
-    inspectCarefulPaths: hostMethod("inspectCarefulPaths", inspectCarefulPathsOnHost,
-      (input, call) => client.call("inspectCarefulPaths", input, call)),
     openReadingCopy: hostMethod("openReadingCopy", openReadingCopyOnHost,
       (input, call) => client.call("openReadingCopy", input, call)),
     writeRunPlan: hostMethod("writeRunPlan", writeRunPlanOnHost,
       (input, call) => client.call("writeRunPlan", input, call)),
     addRunPassport: hostMethod("addRunPassport", addRunPassportOnHost,
       (input, call) => client.call("addRunPassport", input, call)),
-    findRevertedRuns: hostMethod("findRevertedRuns", findRevertedRunsOnHost,
-      (input, call) => client.call("findRevertedRuns", input, call)),
-    readLivePage: hostMethod("readLivePage", readLivePageOnHost,
-      (input, call) => client.call("readLivePage", input, call)),
     splitCommitByCards: hostMethod("splitCommitByCards", splitCommitByCardsOnHost,
       (input, call) => client.call("splitCommitByCards", input, call)),
-    takeOutTaskFiles: hostMethod("takeOutTaskFiles", takeOutTaskFilesOnHost,
-      (input, call) => client.call("takeOutTaskFiles", input, call)),
+    appendProjectLesson: hostMethod("appendProjectLesson", appendProjectLessonOnHost,
+      (input, call) => client.call("appendProjectLesson", input, call)),
+    readProjectLessons: hostMethod("readProjectLessons", readProjectLessonsOnHost,
+      (input, call) => client.call("readProjectLessons", input, call)),
     probeWorkerProcess(
       input: ProbeWorkerProcessHostCallInput,
       callOptions: ExecutionHostCallOptions,

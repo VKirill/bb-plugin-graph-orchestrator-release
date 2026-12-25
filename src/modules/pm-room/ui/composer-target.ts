@@ -1,5 +1,5 @@
 import type { PluginComposerApi } from "@get-bb/plugin-sdk/app";
-import type { PmGetProjectPassportOutput, PmWorkspaceTarget } from "@/src/contracts/pm-schemas";
+import type { PmWorkspaceTarget } from "@/src/contracts/pm-schemas";
 
 export interface ExtractedComposerWorkspaceTarget {
   projectId: string | null;
@@ -110,19 +110,16 @@ export function keyOfTarget(target: ScreenTarget | null): string | null {
   ]);
 }
 
-/** How a target goes into a call. Folder and machine found by the passport of the same target complete it. */
+/** How a target goes into a call. */
 export function placeOfTarget(
   target: ScreenTarget,
-  passport?: Pick<PmGetProjectPassportOutput, "workspaceRoot" | "hostId"> | null,
 ): PmWorkspaceTarget {
-  const workspaceRoot = cleanString(passport?.workspaceRoot) ?? target.workspaceRoot;
-  const hostId = cleanString(passport?.hostId) ?? target.hostId;
   return {
     projectId: target.projectId,
     ...(target.threadId === null ? {} : { threadId: target.threadId }),
     ...(target.environmentId === null ? {} : { environmentId: target.environmentId }),
     ...(target.sectionFolderId === null ? {} : { sectionFolderId: target.sectionFolderId }),
-    ...(workspaceRoot === null ? {} : { workspaceRoot }),
-    ...(hostId === null ? {} : { hostId }),
+    ...(target.workspaceRoot === null ? {} : { workspaceRoot: target.workspaceRoot }),
+    ...(target.hostId === null ? {} : { hostId: target.hostId }),
   };
 }

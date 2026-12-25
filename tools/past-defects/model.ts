@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
 import { z } from "zod";
 import { stageResultInputSchema, type StageResult } from "@/src/contracts/stage-result-schemas";
-import { stageResultParameters } from "@/src/modules/execution-pool";
 
 /**
  * Reads files of its folder and nothing else: no shell, no settings, memory, hooks or servers of the person who starts it.
@@ -20,9 +19,15 @@ export function commandFor(options: { model: string; effort: string | undefined;
   return template.map((part) => values[part] ?? part);
 }
 
-/** The form a reviewer of a run gets. Claude Code refuses a schema that names its dialect. */
+/** The form of a reviewer: a verdict and findings. Claude Code refuses a schema that names its dialect. */
 export function answerSchema(): string {
-  const { $schema: _dialect, ...schema } = stageResultParameters("review_fanout");
+  const { status, summary, findings } = stageResultInputSchema.shape;
+  const form = z.strictObject({
+    status: status.describe("pass: you found nothing. fail: you hand in findings. blocked: you could not do the review"),
+    summary,
+    findings: findings.unwrap(),
+  });
+  const { $schema: _dialect, ...schema } = z.toJSONSchema(form, { io: "input" });
   return JSON.stringify(schema);
 }
 

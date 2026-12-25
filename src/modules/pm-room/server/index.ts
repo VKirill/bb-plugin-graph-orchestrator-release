@@ -1,12 +1,4 @@
 export {
-  PM_ROOM_MIGRATION_STATEMENTS,
-  createPmSqliteRepo,
-  type PmSqliteRepo,
-  type PmSqliteRepoOptions,
-  type RecordApprovedBriefHandoffParams,
-  type RecordApprovedBriefHandoffResult,
-} from "./repositories/pm-sqlite-repo";
-export {
   COMPOSER_DEFAULT_KV_KEY,
   composerThreadKvKey,
   createSettingsKvRepo,
@@ -25,47 +17,18 @@ export {
   type SettingsServiceOptions,
 } from "./services/settings-service";
 export {
-  createCodeIntelRepo,
-  type CodeIntelProbeParams,
-  type CodeIntelProbeResult,
-  type CodeIntelRepo,
-  type CodeIntelRepoOptions,
-} from "./repositories/code-intel-repo";
-export {
   createPmHostClientRepo,
-  type PmArtifactExistsInput,
   type PmHostCallOptions,
   type PmHostCaller,
   type PmHostClientRepoOptions,
 } from "./repositories/pm-host-client-repo";
-export {
-  createPmRoomService,
-  type PmApproveDiscoveryBriefServiceInput,
-  type PmGetProjectPassportServiceInput,
-  type PmGetWorldModelServiceInput,
-  type PmGroundProjectServiceInput,
-  type PmOnboardProjectServiceInput,
-  type PmRequestAbcChoiceServiceInput,
-  type PmSaveIdeaOrMilestoneServiceInput,
-  type PmRoomService,
-  type PmRoomServiceOptions,
-} from "./services/pm-room-service";
+export { createSectionService, type SectionService } from "./services/section-service";
+export { type NamedPlace, type ProjectPlace, resolveProjectPlace } from "./services/project-place";
 export {
   createPmRpcHandlers,
-  type PmOnboardingRpcHandlers,
   type PmRpcHandlerOptions,
   type PmRpcHandlers,
 } from "./handlers/pm-rpc";
-export {
-  PM_ONBOARDING_TOOL_NAMES,
-  PM_TOOL_NAMES,
-  registerPmTools,
-  type PmToolName,
-  type PmToolsOptions,
-} from "./handlers/pm-tools";
 export { createProviderCatalogRepo, type ProviderCatalogRepo } from "./repositories/provider-catalog-repo";
 export { createModelChoiceService, type ModelChoiceService } from "./services/model-choice-service";
-export { createProjectCardSqliteRepo, PROJECT_CARD_MIGRATION_STATEMENTS, type ProjectCardSqliteRepo } from "./repositories/project-card-sqlite-repo";
-export { cardFrom, type CardLines, findWords, type FoundWords, type NotesForCard, readAddress, type StoredCardItem } from "../models/project-card";
-export { createProjectCardService, type FromChats, type ProjectCardService } from "./services/project-card-service";
-export { createPassportForScreens, type PassportForScreens } from "./services/passport-for-screens";
+export { createPmHostHandlers } from "./handlers/pm-host";

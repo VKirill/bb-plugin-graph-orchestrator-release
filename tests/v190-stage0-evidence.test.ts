@@ -201,169 +201,94 @@ describe("v1.9.0 Stage-0 workspace evidence and timeout reruns", () => {
   });
 
   it("runs Stage-0 in the pipeline environment worktree instead of the shared checkout", async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), "go-v190-stage0-server-"));
-    const eventHandlers = new Map<string, (payload: unknown) => Promise<void> | void>();
+    const { createRunStage0Service } = await import("@/src/modules/execution-pool/server");
     const hostCalls: Array<{ workspaceRoot: string; argv: string[]; timeoutMs: number }> = [];
-    let spawnCounter = 0;
-    const host = createFakePluginHost({ pluginId: "graph-orchestrator", dataDir });
-    const patchedBb = {
-      ...host.bb,
-      events: {
-        on(event: string, handler: (payload: unknown) => Promise<void> | void) {
-          eventHandlers.set(event, handler);
+    const stage0 = createRunStage0Service({
+      executionHost: {
+        inspectProjectChecks: async () => ({
+          isUnderGit: true,
+          hasCommits: true,
+          isMainBranchOnServer: false,
+          ...checksOf(packageJsonWithScripts({ typecheck: "tsc --noEmit" })),
+        }),
+        runZeroLeakWorker: async (workerInput) => {
+          hostCalls.push({
+            workspaceRoot: workerInput.workspaceRoot,
+            argv: [...workerInput.argv],
+            timeoutMs: workerInput.timeoutMs ?? 0,
+          });
+          const cmd = workerInput.argv.join(" ");
+          const base = {
+            launched: true,
+            timedOut: false,
+            durationMs: 1,
+            exposedEnvKeys: [],
+            stdoutSnippet: "",
+            stderrSnippet: "",
+          };
+          if (cmd === "git merge-base HEAD main") return { ...base, exitCode: 0, stdoutSnippet: "d4e5f67" };
+          if (cmd === "git rev-parse --short HEAD") return { ...base, exitCode: 0, stdoutSnippet: "abc1234\n" };
+          if (cmd === "git rev-parse --abbrev-ref HEAD") return { ...base, exitCode: 0, stdoutSnippet: "handoff/test-branch\n" };
+          if (cmd === "git diff --numstat HEAD") return { ...base, exitCode: 0, stdoutSnippet: "3\t1\tsrc/example.ts\n" };
+          return { ...base, exitCode: 0 };
         },
-      },
-      hosts: {
-        ...host.bb.hosts,
-        experimental_client: () => ({
-          call: async (method: string, input: unknown) => {
-            if (method === "locateSections") return { sections: (input as { folders: string[] }).folders.map((folder) => ({ folder, top: null })) };
-            if (method === "inspectRunSource") {
-              // These tests are about the source folder itself, so the run gets no copy of its own.
-              return {
-                kind: "not-a-repository", repoRoot: null, branch: null, headCommit: null,
-                changedFiles: [], changedFileCount: 0, unfinishedOperation: null,
-              };
-            }
-            if (method === "inspectRepoGrounding") {
-              const groundingInput = input as { workspaceRoot: string };
-              return {
-                canonicalWorkspaceRoot: groundingInput.workspaceRoot,
-                hasSourceFiles: true,
-                hasPackageOrBuildManifest: true,
-                detectedStacks: ["typescript"],
-                entryPoints: [],
-                symbols: [],
-                astGrepAvailable: false,
-                inspectedFileCount: 1,
-                productMapMarkdown: null,
-                architectureMarkdown: null,
-                inFlightMarkdown: null,
-                adrFiles: [],
-                roadmapMarkdown: null,
-                ideasMarkdown: null,
-                rulesMarkdown: null,
-                packageJsonRaw: packageJsonWithScripts({ typecheck: "tsc --noEmit" }),
-                aiFactoryDescriptionMarkdown: null,
-                aiFactoryArchitectureMarkdown: null,
-                aiFactoryRoadmapMarkdown: null,
-              };
-            }
-            if (method === "inspectProjectChecks") {
-              return { isUnderGit: true, hasCommits: true, ...checksOf(packageJsonWithScripts({ typecheck: "tsc --noEmit" })) };
-            }
-            if (method === "runZeroLeakWorker") {
-              const workerInput = input as {
-                workspaceRoot: string;
-                argv: string[];
-                timeoutMs: number;
-                secretScanMode?: string;
-              };
-              hostCalls.push({
-                workspaceRoot: workerInput.workspaceRoot,
-                argv: [...workerInput.argv],
-                timeoutMs: workerInput.timeoutMs,
-              });
-              const cmd = workerInput.argv.join(" ");
-              if (workerInput.secretScanMode !== undefined) {
-                return {
-                  ...commandResult(),
-                  secretScan: {
-                    findings: [],
-                    findingCount: 0,
-                    findingsTruncated: false,
-                    scanErrors: [],
-                    scanErrorCount: 0,
-                    scanErrorsTruncated: false,
-                    scannedUntrackedFiles: 0,
-                  },
-                };
-              }
-              if (cmd === "git merge-base HEAD main") return commandResult({ stdoutSnippet: "d4e5f67" });
-              if (cmd === "git rev-parse --short HEAD") {
-                return commandResult({ stdoutSnippet: "abc1234\n" });
-              }
-              if (cmd === "git rev-parse --abbrev-ref HEAD") {
-                return commandResult({ stdoutSnippet: "handoff/test-branch\n" });
-              }
-              if (cmd === "git diff --numstat HEAD") {
-                return commandResult({ stdoutSnippet: "3\t1\tsrc/example.ts\n" });
-              }
-              return commandResult();
-            }
-            throw new Error("Unexpected host method: " + method);
-          },
+        scanAddedSecrets: async () => ({
+          ok: true,
+          findings: [],
+          findingCount: 0,
+          findingsTruncated: false,
+          scanErrors: [],
+          scanErrorCount: 0,
+          scanErrorsTruncated: false,
+          scannedUntrackedFiles: 0,
+          timedOut: false,
+          durationMs: 1,
+        }),
+        writeReviewChange: async () => ({ ok: true, change: null, error: null }),
+        restoreReviewedFiles: async () => ({ ok: true, files: [], error: null, savedAs: null }),
+        checkArchitecture: async () => ({
+          state: "none",
+          problem: null,
+          count: 0,
+          countBefore: null,
+          added: [],
+          addedCount: 0,
+          emptyAreas: [],
+          uncoveredFiles: 0,
         }),
       },
-      sdk: {
-        ...host.bb.sdk,
-        threads: {
-          ...host.bb.sdk.threads,
-          spawn: async () => {
-            spawnCounter += 1;
-            return { thread: { id: "thr_stage0_worker_" + String(spawnCounter) } };
-          },
-        },
-        environments: {
-          ...host.bb.sdk.environments,
-          get: async ({ environmentId }: { environmentId: string }) => ({
-            id: environmentId,
-            path: "/pipeline-worktree",
-            hostId: "host_test",
-            isGitRepo: true,
-            branchName: "handoff/test-branch",
-          }),
-        },
-      },
-    };
+      openStartingCode: () => ({ commit: null, run: async () => null, close: async () => undefined }),
+      resolveEnvironmentWorkspace: async () => ({
+        projectId: "proj_v190",
+        workspacePath: "/pipeline-worktree",
+        hostId: "host_test",
+      }),
+      resolveHostOfFolder: async () => "host_test",
+    });
 
-    try {
-      registerPluginServer(patchedBb as unknown as typeof host.bb);
-      const callRpc = async <T>(method: string, input: unknown): Promise<T> =>
-        await host.harness.behavior.callRpc(method, input) as T;
-      const started = await callRpc<{ ok: boolean }>("handoffStartPipeline", {
+    const result = await stage0.execute({
+      run: {
+        pipelineId: "run_v190_stage0_workspace",
         runId: "run_v190_stage0_workspace",
         projectId: "proj_v190",
+        routeKind: "fix",
+        title: "Verify Stage-0 workspace evidence",
+        parentThreadId: null,
         environmentId: "env_pipeline_worktree",
         workspaceRoot: "/shared-checkout",
         hostId: "host_test",
-        routeKind: "fix",
-        workType: "backend",
-        title: "Verify Stage-0 workspace evidence",
-        goal: "Keep Stage-0 inside the pipeline worktree.",
-        waveTasks: [{
-          nodeId: "stage0-node",
-          title: "Implement the slice",
-          prompt: "Implement the assigned slice.",
-          waveIndex: 0,
-          ownsPaths: ["src/example.ts"],
-          dependsOn: [],
-        }],
-      });
-      expect(started.ok).toBe(true);
-      expect(spawnCounter).toBe(1);
+        fixRound: 0,
+        runWorkspace: null,
+        reviewChange: null,
+      },
+      stageKey: "stage0:r0",
+    });
 
-      const idleHandler = eventHandlers.get("thread.idle");
-      expect(idleHandler).toBeDefined();
-      await idleHandler!({
-        thread: { id: "thr_stage0_worker_1" },
-        lastAssistantText: "HANDOFF_STATUS: pass\nHANDOFF_SUMMARY: Slice complete.\nHANDOFF_BLOCKERS: []",
-      });
-
-      expect(hostCalls.length).toBeGreaterThan(0);
-      expect(hostCalls.every((call) => call.workspaceRoot === "/pipeline-worktree")).toBe(true);
-      expect(hostCalls.some((call) => call.workspaceRoot === "/shared-checkout")).toBe(false);
-
-      const status = await callRpc<{
-        stageThreads: Array<{ stage: string; verdict: string | null; summary: string | null }>;
-      }>("handoffGetStatus", { runId: "run_v190_stage0_workspace" });
-      const stage0Row = status.stageThreads.find((row) => row.stage === "stage0_verify");
-      expect(stage0Row?.verdict).toBe("pass");
-      expect(stage0Row?.summary).toContain("STAGE0 cwd=/pipeline-worktree commit=abc1234 source=environment-worktree");
-      expect(stage0Row?.summary).toContain("STAGE0 check=typecheck cmd=npm run typecheck exit=0");
-    } finally {
-      await host.harness.lifecycle.dispose();
-      rmSync(dataDir, { recursive: true, force: true });
-    }
+    expect(hostCalls.length).toBeGreaterThan(0);
+    expect(hostCalls.every((call) => call.workspaceRoot === "/pipeline-worktree")).toBe(true);
+    expect(hostCalls.some((call) => call.workspaceRoot === "/shared-checkout")).toBe(false);
+    expect(result.ok).toBe(true);
+    expect(result.summary).toContain("STAGE0 cwd=/pipeline-worktree commit=abc1234 source=environment-worktree");
+    expect(result.summary).toContain("STAGE0 check=typecheck cmd=npm run typecheck exit=0");
   });
 });

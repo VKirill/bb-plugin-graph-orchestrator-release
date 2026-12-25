@@ -4,18 +4,22 @@ export {
   type ExecutionHostCaller,
   type ExecutionHostClientRepoOptions,
 } from "./repositories/execution-host-client-repo";
-export { createGeminiDecisionsRepo, type GeminiDecisionsRepo } from "./repositories/gemini-decisions-repo";
 export {
-  createShadowDecisionsSqliteRepo,
-  SHADOW_DECISIONS_MIGRATION_STATEMENTS,
-  type ShadowDecisionsSqliteRepo,
-} from "./repositories/shadow-decisions-sqlite-repo";
-export { createShadowDecisionsService, type ShadowDecisionsService } from "./services/shadow-decisions-service";
+  createV2RunsSqliteRepo,
+  type NewV2Run,
+  type NewV2Stage,
+  type V2RunPatch,
+  type V2RunsSqliteRepo,
+  type V2RunsSqliteRepoOptions,
+  type V2StagePatch,
+} from "./repositories/v2-runs-sqlite-repo";
 export {
-  createExecutionPoolService,
-  type ExecutionPoolService,
-  type ExecutionPoolServiceDeps,
-} from "./services/execution-pool-service";
+  createV2LessonsSqliteRepo,
+  type NewV2Lesson,
+  type V2LessonsFilter,
+  type V2LessonsSqliteRepo,
+  type V2LessonsSqliteRepoOptions,
+} from "./repositories/v2-lessons-sqlite-repo";
 export {
   createGitDeliveryService,
   type DeliverPipelineInput,
@@ -23,7 +27,7 @@ export {
   type GitDeliveryServiceDeps,
   type CommittedCheck,
 } from "./services/git-delivery-service";
-export { createReleaseService, type ReleaseOutcome, type ReleaseService, type ReleaseServiceDeps } from "./services/release-service";
+export { createReleaseService, type ReleasedRun, type ReleaseOutcome, type ReleaseService, type ReleaseServiceDeps } from "./services/release-service";
 export {
   createRunWorkspaceService,
   type PreparedRunWorkspace,
@@ -32,80 +36,14 @@ export {
   type RunWorkspaceService,
   type RunWorkspaceServiceDeps,
 } from "./services/run-workspace-service";
-export { createProjectContextService, type ProjectContext } from "./services/project-context-service";
-export {
-  createLearningLoopService,
-  type LearningLoopDistillerPort,
-  type LearningLoopMemoryPort,
-  type LearningLoopPmHostPort,
-  type LearningLoopService,
-  type LearningLoopServiceDeps,
-  type RecordRunLearningInput,
-  type RecordRunLearningResult,
-} from "./services/learning-loop-service";
-export {
-  HANDOFF_MIGRATION_STATEMENTS,
-  HANDOFF_NOTICE_OUTBOX_MIGRATION_STATEMENTS,
-  HANDOFF_PENDING_SPAWN_MIGRATION_STATEMENTS,
-  HANDOFF_RESEARCH_FANOUT_MIGRATION_STATEMENTS,
-  HANDOFF_DROPPED_CHATS_MIGRATION_STATEMENTS,
-  HANDOFF_STAGE_RESULT_MIGRATION_STATEMENTS,
-  HANDOFF_TWO_TIER_MIGRATION_STATEMENTS,
-  createHandoffSqliteRepo,
-  type CompleteHandoffStageThreadInput,
-  type CreateHandoffPipelineInput,
-  type HandoffNoticeOutboxRecord,
-  type HandoffSpawnRecoveryState,
-  type HandoffSqliteRepo,
-  type HandoffSqliteRepoOptions,
-  type InsertHandoffStageThreadInput,
-  type ListHandoffPipelinesInput,
-  type RecordHandoffNoticeOutboxAttemptInput,
-  type RecordHandoffSpawnRecoveryFailureInput,
-  type UpdateHandoffPipelineStateInput,
-  type UpsertHandoffNoticeOutboxInput,
-} from "./repositories/handoff-sqlite-repo";
-export {
-  HANDOFF_V160_MIGRATION_STATEMENTS,
-  LEDGER_BY_SECTION_MIGRATION_STATEMENTS,
-  createAutonomyLedgerSqliteRepo,
-  type AutonomyLedgerSqliteRepo,
-  type AutonomyLedgerSqliteRepoOptions,
-  type FindingDecisionRecord,
-  type FrictionLogRecord,
-} from "./repositories/autonomy-ledger-sqlite-repo";
-export {
-  createFastCoderSelfCheck,
-  type FastCoderSelfCheckDeps,
-} from "./services/fast-self-check-service";
-export {
-  boundedPrompt,
-  createHandoffDriverService,
-  hostCheckIsDue,
-  type HandoffDriverService,
-  type ConnectedHandoffDriverDeps,
-  type FastCoderSelfCheckResult,
-  type HandoffDriverServiceDeps,
-  type HandoffDriverSettings,
-  type HandoffStage0CheckInput,
-  type HandoffStage0CheckResult,
-} from "./services/handoff-driver-service";
-export {
-  createHandoffRpcHandlers,
-  handoffRpcContract,
-  handoffRpcEndpoints,
-  type HandoffRpcContract,
-  type HandoffRpcHandlers,
-  type HandoffRpcHandlersDeps,
-} from "./handlers/handoff-rpc";
-export {
-  HANDOFF_TOOL_NAMES,
-  registerHandoffTools,
-  type HandoffToolName,
-  type HandoffToolsDeps,
-} from "./handlers/handoff-tools";
-export {
-  registerHandoffCli,
-  type HandoffCliDeps,
-} from "./handlers/handoff-cli";
+export { createRunStage0Service, type RunStage0Service, type RunStage0ServiceDeps } from "./services/run-stage0/run-stage0.service";
+export type { RunStage0Input, RunStage0Result, Stage0RunView } from "./services/run-stage0/run-stage0.dto";
 export { sectionOfRun } from "../models/project-notes";
+export type * from "./_shared/v2-ports";
+export { createV2DriverService } from "./services/v2-driver/v2-driver.service";
+export { type V2Driver, type V2DriverDeps, type V2StageTool, v2RunCopies, v2RunTargetOf } from "./services/v2-driver/v2-driver.dto";
+export { createV2LessonsService } from "./services/v2-lessons/v2-lessons.service";
+export type { V2LessonsService, V2LessonsServiceDeps } from "./services/v2-lessons/v2-lessons.dto";
+export { registerV2Tools, V2_PM_TOOL_NAMES, type V2PmToolName, type V2ToolsDeps } from "./handlers/v2-tools/v2-tools.handler";
+export { createV2RpcHandlers, type V2RpcHandlers, type V2RpcHandlersDeps } from "./handlers/v2-rpc/v2-rpc.handler";
+export { registerV2Cli, type V2CliDeps } from "./handlers/v2-cli/v2-cli.handler";

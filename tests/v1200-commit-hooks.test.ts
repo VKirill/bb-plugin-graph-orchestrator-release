@@ -7,11 +7,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { handoffPipelineRecordSchema, type HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
 import { classifyDeliveryFailure, HOOKED_COMMIT_FAILED_MARKER, HOOKED_COMMIT_UNKNOWN_MARKER, newlyUnchecked, verdictOnCommit } from "@/src/modules/execution-pool";
 import {
-  type CommittedCheck, createExecutionHostClientRepo, createGitDeliveryService, type HandoffStage0CheckResult,
+  type CommittedCheck, createExecutionHostClientRepo, createGitDeliveryService, type RunStage0Result,
 } from "@/src/modules/execution-pool/server";
 import { writeReviewChangeOnHost } from "@/src/modules/execution-pool/server/host";
 import { DEFAULT_GIT_DELIVERY_SETTINGS } from "@/src/modules/pm-room/server";
-import { driverWithAgents, RECEIPT } from "./fixtures/driver";
 import { projectWithServer } from "./support/projects";
 import { readyRun } from "./support/ready-run";
 
@@ -105,46 +104,10 @@ describe("a commit whose content the project's own hook changed", () => {
 
 const machine = "[environment] Stage-0 test could not run: no browser";
 
-describe("the checks of the run on such a commit", () => {
-  /** Ends a run whose first checks passed; `again` is what the checks say about the commit. */
-  async function verdict(again: HandoffStage0CheckResult[], firstSummary = "STAGE0 check=test exit=0"): Promise<{ answer: CommittedCheck; runs: number }> {
-    let answer: CommittedCheck | undefined;
-    let runs = 0;
-    const env = driverWithAgents({
-      runStage0Check: () => {
-        runs += 1;
-        return Promise.resolve(runs === 1 ? { ok: true, summary: firstSummary } : again[runs - 2]!);
-      },
-      deliverAndCleanup: async ({ checkCommitted }) => {
-        answer ??= await checkCommitted!();
-        return RECEIPT;
-      },
-    });
-    cleanups.push(env.close);
-    await env.start({ workspaceRoot: "/copy" });
-    await env.handIn("wave_exec:w0:main");
-    await env.handIn("review_fanout:r0:code-critic", { findings: [] });
-    if (env.pipeline().status === "running") await env.handIn("merge_judge:r0", { lane: "green" });
-    return { answer: answer!, runs: runs - 1 };
-  }
-  it("tell a fault of the code from a machine that cannot say", async () => {
-    expect((await verdict([{ ok: true }])).answer).toEqual({ kind: "passed" });
-    expect((await verdict([{ ok: false, blockers: ["[caused-by-change] src/a.ts:3 broken", machine] }])).answer).toEqual({ kind: "failed", reason: "[caused-by-change] src/a.ts:3 broken" });
-    expect((await verdict([{ ok: false, error: "stage0_infrastructure_wait: asleep" }])).answer).toMatchObject({ kind: "unknown" });
-    expect((await verdict([{ ok: false, blockers: [machine] }])).answer).toMatchObject({ kind: "unknown" });
-    expect((await verdict([{ ok: true, summary: "STAGE0 not-checked=test reason=its tool is gone" }])).answer).toEqual({ kind: "unknown", reason: "STAGE0 not-checked=test reason=its tool is gone" });
-  });
-
-  it("run twice when they may have failed by chance, and leave out what the owner went on without", async () => {
-    expect(await verdict([{ ok: false, blockers: ["Stage-0 test failed: ECONNRESET"] }, { ok: true }])).toEqual({ answer: { kind: "passed" }, runs: 2 });
-    expect((await verdict([{ ok: false, blockers: [machine] }], "STAGE0 not-checked=accepted-by-owner reason=no browser")).answer).toEqual({ kind: "passed" });
-  });
-});
-
 describe("the verdict on a commit, beside what the run went on without", () => {
   const accepted = "STAGE0 check=lint exit=0\nSTAGE0 not-checked=accepted-by-owner reason=no browser";
   const lint = "STAGE0 not-checked=lint reason=its tool is gone";
-  it.each<[string, HandoffStage0CheckResult, string, CommittedCheck["kind"]]>([
+  it.each<[string, RunStage0Result, string, CommittedCheck["kind"]]>([
     ["all passed", { ok: true, summary: "STAGE0 check=lint exit=0" }, accepted, "passed"],
     ["another check fell silent", { ok: true, summary: lint }, accepted, "unknown"],
     ["the accepted one fails again", { ok: false, blockers: [machine] }, accepted, "passed"],

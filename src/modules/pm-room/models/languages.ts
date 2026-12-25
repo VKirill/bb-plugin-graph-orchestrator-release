@@ -4,7 +4,7 @@ import type { OrchestratorSettings } from "@/src/contracts/pm-schemas";
 export type LanguageSettings = Partial<Pick<OrchestratorSettings, "docsLanguage" | "chatLanguage" | "technicalTerms">>;
 
 const DOCS_BY_THE_CHAT = {
-  en: "Write ALL repository and system artifacts (AGENTS.md, .orchestrator/wiki/*.md, .orchestrator/patches/*.md, .agents/skills/*/SKILL.md, specs, ADRs, commit messages, code comments, and tool arguments like primaryGoal/noGos/initialMilestones) strictly in concise English (~2x fewer tokens than Cyrillic). Never create or change AGENTS.md without the owner's yes: show a draft or a list of corrections first.",
+  en: "Write ALL repository and system artifacts (AGENTS.md, .orchestrator/wiki/*.md, .orchestrator/patches/*.md, .agents/skills/*/SKILL.md, specs, ADRs, commit messages, code comments, and the title and goal of a run) strictly in concise English (~2x fewer tokens than Cyrillic). Never create or change AGENTS.md without the owner's yes: show a draft or a list of corrections first.",
   ru: "Write repository and system docs (AGENTS.md, .orchestrator/wiki/*.md, specs, ADRs) in concise Russian.",
   auto: "Match repository and system docs to the repository's existing language (defaulting to concise English when unspecified to save tokens).",
 } as const;
@@ -33,7 +33,7 @@ export function languagePolicy(settings: LanguageSettings = {}): string {
 
 /** Said when only the machine of the chat can tell whose settings hold in its folder. */
 export const ASK_FOR_THE_LANGUAGE =
-  "This folder may have languages of its own. Call graph_orchestrator_pm_passport before your first reply: `languages` in its answer goes before the policy above " +
+  "This folder may have languages of its own. Call graph_orchestrator_run_status before your first reply: `languages` in its answer goes before the policy above " +
   "(chatLanguage for your replies, docsLanguage for documents, auto as they are written already; technicalTerms: translate them, mixed with the English term in brackets, or keep them).";
 
 const DOCS_IN_A_RUN = {

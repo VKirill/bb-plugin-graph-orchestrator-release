@@ -1,7 +1,13 @@
 /** What the tabs of the side panel are built of. */
 import { useState } from "react";
 import { plural } from "./run-words";
-import type { Step } from "./run-phases";
+
+export interface Step {
+  key: string;
+  title: string;
+  state: "done" | "now" | "ahead";
+  note?: string;
+}
 
 export function PanelGroup({ title, side, children }: { title: string; side?: React.ReactNode; children: React.ReactNode }): React.JSX.Element {
   return (

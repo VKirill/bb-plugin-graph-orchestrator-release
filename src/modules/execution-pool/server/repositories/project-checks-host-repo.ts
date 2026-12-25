@@ -2,9 +2,6 @@
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import {
-  type InspectCarefulPathsHostInput, inspectCarefulPathsHostInputSchema, type InspectCarefulPathsHostOutput,
-} from "@/src/contracts/careful-places-schemas";
-import {
   type InspectProjectChecksHostInput, inspectProjectChecksHostInputSchema, type InspectProjectChecksHostOutput, OWN_CHECKS_FILE,
   type ProjectCheck, type UncheckedPart,
 } from "@/src/contracts/project-checks-schemas";
@@ -12,7 +9,6 @@ import { readContainedText, resolveContainedPath } from "@/src/shared/contained-
 import { redactForOutside } from "@/src/shared/redaction";
 import { BUILDS_INTO, checksOfARun, type DeclaredChecks, declaresChecks, findProjectChecks, folderAroundTests, folderOfFile, isPythonTest, liesIn, type PythonEnvironment, scopedToChange } from "../../models/project-checks";
 import { git, gitBytes, gitCommitOrNull, type GitCallOptions, runGit, splitNul } from "./git-commands";
-import { filesOfZone } from "../../models/route-plan";
 import { programOf } from "./start-command";
 
 const MOST_MANIFESTS = 300;
@@ -115,22 +111,6 @@ async function hasServerBranch(workspace: string, call: GitCallOptions): Promise
 async function filesOf(workspace: string, isUnderGit: boolean, call: GitCallOptions): Promise<string[]> {
   return isUnderGit ? [...new Set(splitNul(await git(workspace, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], call)))]
     : filesBelow(workspace);
-}
-
-const SHOWN_FILES = 8;
-
-/** For which files a path would raise the checks of a run, by the same rule that a run goes by. */
-export async function inspectCarefulPathsOnHost(
-  input: InspectCarefulPathsHostInput, options: { signal?: AbortSignal | undefined } = {},
-): Promise<InspectCarefulPathsHostOutput> {
-  const { workspacePath, paths } = inspectCarefulPathsHostInputSchema.parse(input);
-  const call: GitCallOptions = { signal: options.signal, timeoutMs: LOOK_MS };
-  const workspace = await realpath(workspacePath);
-  const files = await filesOf(workspace, await isInRepository(workspace, call), call);
-  return paths.map((asked) => {
-    const covered = filesOfZone(files, asked);
-    return { path: asked, fileCount: covered.length, files: covered.slice(0, SHOWN_FILES) };
-  });
 }
 
 export async function inspectProjectChecksOnHost(

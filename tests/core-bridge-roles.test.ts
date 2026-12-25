@@ -135,7 +135,7 @@ describe("roles of agents and the end of the plugin", () => {
     });
     try {
       registerPluginServer(host.bb);
-      const syncPromise = host.harness.behavior.callRpc("memorySyncWiki", { projectId: "proj-w4", workspaceRoot: workspace, hostId: "host_slow" });
+      const syncPromise = host.harness.behavior.callRpc("projectSettingsGet", { projectId: "proj-w4", workspaceRoot: workspace, hostId: "host_slow" });
 
       await hostEntered;
       const timedOutDrain = await experimental_vkLifecycle.drain({ timeoutMs: 30 });

@@ -4,6 +4,8 @@ export {
   isTrustedOperatorCaller,
   requireOperator,
   resolveRuntimeMode,
+  standingOfCaller,
+  type CallerStanding,
   type CapabilityProbeSummary,
   type RuntimeMode,
   type RuntimeProbeShape,

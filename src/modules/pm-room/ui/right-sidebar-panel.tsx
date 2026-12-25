@@ -1,14 +1,12 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   experimental_useActiveComposer,
-  experimental_useAppPanel,
   experimental_useThread,
   useBbContext,
   useComposer,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
 import type {
-  ExperimentalPanelController,
   ExperimentalThreadState,
   ExperimentalThreadTabProps,
   PluginComposerApi,
@@ -16,37 +14,22 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "@/src/contracts/rpc";
 import { composerBelongsTo, keyOfTarget, targetOfScreen } from "./composer-target";
-import { MorningDigest, Playbooks } from "./panel-extras";
-import { NowTab } from "./panel-now";
-import { Fold } from "./panel-parts";
-import { ProjectTab } from "./panel-project";
-import { newOnCard } from "./project-card-words";
-import { useProjectPassport } from "./project-passport";
+import { V2RunCardView } from "./graph-orch-directive-card";
+import { useV2Lessons, useV2Runs } from "./runs";
 import { readSettingsAhead } from "./settings-store";
 import { SettingsTab } from "./settings-tab";
 import { TabBar } from "./tab-bar";
-import { useAction } from "./target-data";
-import { writeToChat } from "./write-to-chat";
 
 export const GRAPH_ORCHESTRATOR_SIDEBAR_TAB_ID = "graph-orchestrator-panel";
 export const GRAPH_ORCHESTRATOR_NEW_THREAD_ACTION_ID = "graph-orchestrator-new-thread";
 
-type SidebarTabId = "now" | "project" | "settings";
+type SidebarTabId = "runs" | "lessons" | "settings";
 
-/** The first one opens: whoever looks here in the middle of a talk wants to know what is going on. */
 const SIDEBAR_TABS: readonly { id: SidebarTabId; label: string }[] = [
-  { id: "now", label: "Сейчас" },
-  { id: "project", label: "Проект" },
+  { id: "runs", label: "Работы" },
+  { id: "lessons", label: "Уроки" },
   { id: "settings", label: "Настройки" },
 ];
-
-function useOptionalAppPanel(): ExperimentalPanelController | null {
-  try {
-    return experimental_useAppPanel();
-  } catch {
-    return null;
-  }
-}
 
 function useOptionalThreadState(threadId: string): ExperimentalThreadState | null {
   try {
@@ -56,7 +39,6 @@ function useOptionalThreadState(threadId: string): ExperimentalThreadState | nul
   }
 }
 
-/** The message field of this screen. In the panel of a chat BB gives its own field, even while another one has the caret. */
 function useComposerOfScreen(screen: { projectId: string | null; threadId: string | null }): PluginComposerApi | null {
   const active = experimental_useActiveComposer();
   let own: PluginComposerApi | null = null;
@@ -68,6 +50,67 @@ function useComposerOfScreen(screen: { projectId: string | null; threadId: strin
   return [own, active].find((composer) => composerBelongsTo(screen, composer)) ?? null;
 }
 
+function RunsListTab({ projectId }: { projectId: string }): React.JSX.Element {
+  const { data, error, loading, refresh } = useV2Runs(projectId);
+  const runs = data ?? [];
+  if (loading && data === null) return <p className="go-sidebar-muted">Загружаем работы…</p>;
+  if (error !== "") {
+    return (
+      <div className="go-sidebar-error" role="alert">
+        {error} <button type="button" className="go-sidebar-small-btn" onClick={() => void refresh()}>Обновить</button>
+      </div>
+    );
+  }
+  if (runs.length === 0) {
+    return (
+      <div className="go-sidebar-empty">
+        <strong>Работ пока нет</strong>
+        <p>Опишите задачу в чате, и здесь появятся запуски этого проекта.</p>
+      </div>
+    );
+  }
+  return (
+    <div className="go-panel-tab">
+      {runs.slice(0, 10).map((run) => (
+        <V2RunCardView key={run.runId} runId={run.runId} />
+      ))}
+    </div>
+  );
+}
+
+function LessonsTab({ projectId }: { projectId: string }): React.JSX.Element {
+  const { data, error, loading, refresh } = useV2Lessons(projectId);
+  const lessons = data ?? [];
+  if (loading && data === null) return <p className="go-sidebar-muted">Загружаем уроки…</p>;
+  if (error !== "") {
+    return (
+      <div className="go-sidebar-error" role="alert">
+        {error} <button type="button" className="go-sidebar-small-btn" onClick={() => void refresh()}>Обновить</button>
+      </div>
+    );
+  }
+  if (lessons.length === 0) {
+    return (
+      <div className="go-sidebar-empty">
+        <strong>Уроков пока нет</strong>
+        <p>После сдачи работы с исправленными багами здесь появится короткий урок для будущих кодеров.</p>
+      </div>
+    );
+  }
+  return (
+    <div className="go-panel-tab">
+      <ul className="go-lessons-list">
+        {lessons.map((item) => (
+          <li key={item.runId} className="go-panel-card">
+            <p>{item.lesson}</p>
+            <small className="go-sidebar-muted">{item.runId}</small>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 const AFTER_THE_FIRST_TAB_MS = 300;
 
 function GraphOrchestratorSidebarView(props: {
@@ -75,75 +118,52 @@ function GraphOrchestratorSidebarView(props: {
   threadId: string | null;
   isLoading?: boolean;
 }): React.JSX.Element {
-  // A chat always has a project. Without this every tab would speak of all projects and change what holds in all of them.
   const isProjectUnknown = props.threadId !== null && props.projectId === null;
-  const [activeTab, setActiveTab] = useState<SidebarTabId>("now");
+  const [activeTab, setActiveTab] = useState<SidebarTabId>("runs");
   const idBase = useId();
   const composer = useComposerOfScreen(props);
   const target = targetOfScreen(props, composer);
-  const passport = useProjectPassport(target);
   const rpc = useRpc<typeof rpcContract>();
   const settingsKey = keyOfTarget(target);
   const latest = useRef(target);
   latest.current = target;
+
   useEffect(() => {
     const timer = setTimeout(() => readSettingsAhead(rpc, latest.current), AFTER_THE_FIRST_TAB_MS);
     return () => clearTimeout(timer);
   }, [rpc, settingsKey]);
-  const panel = useOptionalAppPanel();
-  const prompt = useAction(keyOfTarget(target), "Не удалось написать в чат");
-
-  const writePrompt = useCallback((text: string, options?: { autoSubmit?: boolean }) => {
-    const closeMobilePanel = (): void => {
-      if (panel !== null && typeof window !== "undefined" && window.innerWidth < 900) {
-        try {
-          panel.close();
-        } catch {
-          // Best-effort close on narrow viewports.
-        }
-      }
-    };
-    void prompt.run("prompt", async () => composer === null
-      ? { ok: false, error: "На этом экране нет поля ввода этого чата." }
-      : writeToChat(composer, text, { send: options?.autoSubmit === true, onWritten: closeMobilePanel }));
-  }, [composer, panel, prompt]);
-  const news = newOnCard(passport.data?.card ?? null);
-  const tabs = SIDEBAR_TABS.map((tab) => (tab.id === "project" && news > 0 ? { ...tab, count: { value: news, says: tab.label + ", новых записей: " + String(news) } } : tab));
-  const writes = { promptAvailable: composer !== null, onPrompt: writePrompt };
 
   return (
     <div className="go-sidebar-panel" role="region" aria-label="Граф-оркестратор">
       <TabBar<SidebarTabId>
-        label="Разделы граф-оркестратора" tabs={tabs} active={activeTab} idBase={idBase} panelId={idBase + "-panel"}
-        onSelect={setActiveTab} className="go-sidebar-tabs" tabClass="go-sidebar-tab" activeTabClass="go-sidebar-tab-on"
+        label="Разделы граф-оркестратора"
+        tabs={SIDEBAR_TABS}
+        active={activeTab}
+        idBase={idBase}
+        panelId={idBase + "-panel"}
+        onSelect={setActiveTab}
+        className="go-sidebar-tabs"
+        tabClass="go-sidebar-tab"
+        activeTabClass="go-sidebar-tab-on"
       />
 
-      {prompt.error !== "" ? <div className="go-sidebar-error" role="alert">{prompt.error}</div> : null}
-      {prompt.notice !== "" ? <p className="go-sidebar-notice" role="status">{prompt.notice}</p> : null}
-
-      <div
-        className="go-sidebar-body"
-        role="tabpanel"
-        id={idBase + "-panel"}
-        aria-labelledby={idBase + "-tab-" + activeTab}
-      >
-        {isProjectUnknown ? <p className="go-sidebar-muted" role="status">{props.isLoading === true
-          ? "Узнаём, к какому проекту относится этот чат…"
-          : "Не удалось узнать, к какому проекту относится этот чат. Закройте панель и откройте её снова."}</p> : null}
+      <div className="go-sidebar-body" role="tabpanel" id={idBase + "-panel"} aria-labelledby={idBase + "-tab-" + activeTab}>
+        {isProjectUnknown ? (
+          <p className="go-sidebar-muted" role="status">
+            {props.isLoading === true
+              ? "Узнаём, к какому проекту относится этот чат…"
+              : "Не удалось узнать, к какому проекту относится этот чат."}
+          </p>
+        ) : null}
         {!isProjectUnknown && target === null && activeTab !== "settings" ? (
           <div className="go-sidebar-empty">
             <strong>Проект не выбран</strong>
-            <p>Выберите проект в BB, и панель покажет, что в нём делается и что дальше.</p>
+            <p>Выберите проект в BB, и панель покажет его работы и уроки.</p>
           </div>
         ) : null}
-        {target !== null && activeTab === "now" ? <NowTab projectId={target.projectId} threadId={props.threadId} passport={passport.data} {...writes} /> : null}
-        {target !== null && activeTab === "project" ? <ProjectTab target={target} reading={passport} {...writes} /> : null}
-        {!isProjectUnknown && activeTab === "settings" ? (
-          <SettingsTab key={keyOfTarget(target)} target={target}>
-            <Fold title="Утренняя сводка">{() => <MorningDigest projectId={props.projectId} />}</Fold>
-            <Fold title="Сценарии-плейбуки">{() => <Playbooks />}</Fold>
-          </SettingsTab>
-        ) : null}
+        {target !== null && activeTab === "runs" ? <RunsListTab projectId={target.projectId} /> : null}
+        {target !== null && activeTab === "lessons" ? <LessonsTab projectId={target.projectId} /> : null}
+        {!isProjectUnknown && activeTab === "settings" ? <SettingsTab key={keyOfTarget(target)} target={target} /> : null}
       </div>
     </div>
   );
@@ -153,9 +173,9 @@ export function ThreadRightSidebarPanel(props: ExperimentalThreadTabProps): Reac
   const page = useBbContext();
   const threadState = useOptionalThreadState(props.threadId);
   const composer = useComposerOfScreen({ projectId: null, threadId: props.threadId });
-  // The page may show another chat beside this panel; its project says nothing about this one.
   const projectId = threadState?.status === "ready"
-    ? threadState.thread.projectId : composer?.scope.projectId ?? (page.threadId === props.threadId ? page.projectId : null);
+    ? threadState.thread.projectId
+    : composer?.scope.projectId ?? (page.threadId === props.threadId ? page.projectId : null);
   return <GraphOrchestratorSidebarView projectId={projectId} threadId={props.threadId} isLoading={threadState?.status === "loading"} />;
 }
 

@@ -5,7 +5,6 @@ import { createFakePluginHost, makeMessageDispatchHookContext } from "@get-bb/pl
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import hostEntry from "@/host";
 import registerPluginServer from "@/server";
-import { SKILLS_OF_PLUGIN } from "./skills-of-plugin";
 import { createRunWorkspaceOnHost } from "@/src/modules/execution-pool/server/host";
 
 /**
@@ -29,7 +28,7 @@ export function wholePlugin(
   /** What the hub asked of the machine, in order. */
   const asked: { method: string; input: unknown }[] = [];
   const host = createFakePluginHost({
-    dataDir, pluginId: "graph-orchestrator", agentSkillIds: SKILLS_OF_PLUGIN,
+    dataDir, pluginId: "graph-orchestrator", agentSkillIds: [],
     experimental_callHostRpc: async ({ method, input }) => {
       if (state.isAway) throw new Error("host is offline");
       asked.push({ method, input });

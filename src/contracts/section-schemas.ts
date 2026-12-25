@@ -40,22 +40,3 @@ export const locateSectionsHostOutputSchema = z.strictObject({
   sections: z.array(sectionPlaceSchema.nullable()),
 });
 export type LocateSectionsHostOutput = z.infer<typeof locateSectionsHostOutputSchema>;
-
-export const findConnectedHostInputSchema = locateSectionsHostInputSchema;
-export type FindConnectedHostInput = LocateSectionsHostInput;
-export const findConnectedHostOutputSchema = z.strictObject({
-  /** Those of the folders asked for which the setup has written what they are for, there or at the top of their repository. */
-  connected: z.array(folderSchema),
-});
-export type FindConnectedHostOutput = z.infer<typeof findConnectedHostOutputSchema>;
-
-/** A section that is set up, for the owner to choose. */
-export const connectedSectionSchema = z.strictObject({
-  /** As BB shows it, with the sections around it: "Сайты / Торты". */
-  name: z.string().min(1),
-  hostId: z.string().min(1),
-  folder: folderSchema,
-});
-export type ConnectedSection = z.infer<typeof connectedSectionSchema>;
-export const listConnectedSectionsInputSchema = z.strictObject({ projectId: z.string().min(1) });
-export const listConnectedSectionsOutputSchema = z.array(connectedSectionSchema);

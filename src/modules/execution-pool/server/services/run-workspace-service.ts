@@ -1,19 +1,23 @@
 import { createHash } from "node:crypto";
-import { type HandoffPipelineRecord, type HandoffRouteKind, type HandoffSetAside, type HandoffWorkType, hasEnded } from "@/src/contracts/handoff-schemas";
-import type { GitDeliverySettings } from "@/src/contracts/pm-schemas";
+import type { RouteKind } from "@/src/contracts/common-schemas";
+import { gitDeliverySettingsSchema, type GitDeliverySettings } from "@/src/contracts/pm-schemas";
 import type { SectionOrProject } from "@/src/contracts/section-schemas";
+import { LESSONS_FILE } from "@/src/contracts/v2-schemas";
 import {
   BASELINE_COPY_SUFFIX,
   READING_COPY_SUFFIX,
   runWorkspaceSchema,
   type CreateRunWorkspaceHostOutput,
   type InspectRunSourceHostOutput,
+  type ReviewChange,
   type RunWorkspace,
+  type RunWorkspaceInput,
   type UncommittedChangesMode,
 } from "@/src/contracts/run-workspace-schemas";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import {
-  buildFeatureBranchName, chooseBaseBranch, endsInText, folderOfCommand, pathRootsOf, renderPlanFile, sanitizeGitBranchSegment, shouldIsolateWorktree, type Stage0StartingCodeRunner, UNSET_BASE_BRANCH,
+  buildFeatureBranchName, chooseBaseBranch, endsInText, folderOfCommand, sanitizeGitBranchSegment,
+  sectionOfRun, shouldAutoCleanupWorktreeAfterDelivery, shouldIsolateWorktree, type Stage0StartingCodeRunner, UNSET_BASE_BRANCH,
 } from "@/src/modules/execution-pool";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
 import type { ExecutionHostCaller } from "../repositories/execution-host-client-repo";
@@ -22,32 +26,42 @@ const INSPECT_TIMEOUT_MS = 30000;
 const CREATE_TIMEOUT_MS = 300000;
 const REMOVE_TIMEOUT_MS = 240000;
 const RESTORE_TIMEOUT_MS = 120000;
+/** Such a run does nothing by itself any more, so its copy may go. */
+const ENDED_STATUSES: ReadonlySet<string> = new Set(["completed", "failed", "closed"]);
+
+/**
+ * What the copy of a run needs to know about it. `pipelineId` is the key the run is stored under; a run of v2 passes its
+ * runId there.
+ */
+export interface RunWorkspaceTarget {
+  pipelineId: string;
+  runId: string;
+  projectId: string;
+  title: string;
+  hostId: string | null;
+  environmentId: string | null;
+  /** The folder agents work in. */
+  workspaceRoot: string | null;
+  sectionFolder?: string | null | undefined;
+  runWorkspace?: RunWorkspaceInput | null | undefined;
+  reviewChange?: ReviewChange | null | undefined;
+  delivery?: { ok: boolean; pushed: boolean; mergedToBase: boolean } | null | undefined;
+}
 
 export interface PrepareRunWorkspaceInput {
   runId: string;
   /** Whose settings say how the run works and how it is delivered. */
   section: SectionOrProject;
-  routeKind: HandoffRouteKind;
-  workType?: HandoffWorkType;
+  routeKind: RouteKind;
+  workType?: string;
   title: string;
   taskText: string;
   sourcePath: string | null;
   hostId: string | null;
   uncommittedChanges?: UncommittedChangesMode | undefined;
   startRef?: string | undefined;
-  /** Files the task cards name; the run is refused when the starting point does not have them. */
+  /** Files the task names; the run is refused when the starting point does not have them. */
   expectedPaths?: readonly string[] | undefined;
-  /** Set for a run of a big plan. It starts from the branch of the plan and always has a copy of its own. */
-  ofPlan?: PlaceInPlan | undefined;
-}
-
-export interface PlaceInPlan {
-  branch: string;
-  /** The last run: with it the branch of the plan is finished. */
-  isWhole: boolean;
-  /** Where the plan began. */
-  baseBranch: string;
-  startCommit: string;
 }
 
 export type PreparedRunWorkspace =
@@ -75,11 +89,11 @@ export interface ReleaseFinishedRunWorkspacesResult {
 
 export interface RunWorkspaceServiceDeps {
   coreBridgeService: Pick<CoreBridgeService, "connectWorkingCopy" | "disconnectWorkingCopy">;
-  hostCaller: Pick<ExecutionHostCaller, "inspectRunSource" | "createRunWorkspace" | "removeRunWorkspace" | "restoreReviewedFiles" | "runZeroLeakWorker" | "takeOutTaskFiles" | "writeRunPlan" | "openReadingCopy">;
+  hostCaller: Pick<ExecutionHostCaller, "inspectRunSource" | "createRunWorkspace" | "removeRunWorkspace" | "restoreReviewedFiles" | "runZeroLeakWorker" | "writeRunPlan" | "openReadingCopy">;
   getGitDeliverySettings: (section: SectionOrProject) => Promise<GitDeliverySettings> | GitDeliverySettings;
   /** The main branch the owner named for this section, when it has settings of its own. */
   baseBranchOfProject?: (section: SectionOrProject) => Promise<string | null>;
-  listRunsWithCopy: (projectId?: string) => HandoffPipelineRecord[];
+  listRunsWithCopy: (projectId?: string) => (RunWorkspaceTarget & { status: string })[];
   markRunWorkspaceRemoved: (pipelineId: string) => void;
   storeReadingCopy: (pipelineId: string, copy: ReadingCopy | null) => void;
   logger?: StructuredLogger;
@@ -89,7 +103,7 @@ export interface RunWorkspaceServiceDeps {
 export type ReadingCopy = NonNullable<RunWorkspace["readingCopy"]>;
 
 export interface StartingCode {
-  /** The commit it is. The last run of a plan answers for all parts, so for it that is the code before the plan. */
+  /** The commit the run started from, or null when it has no copy of its own. */
   commit: string | null;
   run: Stage0StartingCodeRunner;
   close(): Promise<void>;
@@ -103,29 +117,27 @@ export interface RestoredFiles {
 
 export interface RunWorkspaceService {
   /** Runs commands on the code a run started from. The copy for it appears on first use; `close` removes it. */
-  openStartingCode(pipeline: HandoffPipelineRecord): StartingCode;
+  openStartingCode(run: RunWorkspaceTarget): StartingCode;
   prepare(input: PrepareRunWorkspaceInput): Promise<PreparedRunWorkspace>;
   /** Stores the plan as a file in the run's own copy. Throws when that did not work. */
-  writePlan(pipeline: HandoffPipelineRecord): Promise<void>;
-  /** Takes the files of tasks that left the run out of its copy; a branch keeps the work. Throws when that did not work. */
-  takeOutTaskFiles(pipeline: HandoffPipelineRecord, entry: HandoffSetAside): Promise<{ branchName: string; files: string[] }>;
+  writePlan(run: RunWorkspaceTarget, planText: string): Promise<void>;
   /** Puts the run's own copy back to the checked files. Throws when that did not work. */
-  restoreReviewedFiles(pipeline: HandoffPipelineRecord, tree: string): Promise<RestoredFiles>;
+  restoreReviewedFiles(run: RunWorkspaceTarget, tree: string): Promise<RestoredFiles>;
   /** Lays the files under review out for the reviewers, or null when they have to read in the run's own copy. */
-  openReadingCopy(pipeline: HandoffPipelineRecord): Promise<ReadingCopy | null>;
+  openReadingCopy(run: RunWorkspaceTarget): Promise<ReadingCopy | null>;
   /** Names the files of the copy that differ from the checked ones and leaves them alone. */
-  findUncheckedFiles(pipeline: HandoffPipelineRecord, tree: string): Promise<string[]>;
-  release(pipeline: HandoffPipelineRecord): Promise<RunWorkspaceReleaseResult>;
-  releaseFinished(options?: { projectId?: string; dryRun?: boolean }): Promise<ReleaseFinishedRunWorkspacesResult>;
+  findUncheckedFiles(run: RunWorkspaceTarget, tree: string): Promise<string[]>;
+  release(run: RunWorkspaceTarget): Promise<RunWorkspaceReleaseResult>;
+  releaseFinished(options?: { projectId?: string; dryRun?: boolean; automatic?: boolean }): Promise<ReleaseFinishedRunWorkspacesResult>;
 }
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Plans and briefs that the orchestrator writes itself; agents need them, so they are no reason to ask. */
-function isOrchestratorFile(file: string): boolean {
-  return /(?:^|\/)\.orchestrator\//.test(file);
+/** The mirror of the lessons, which the orchestrator writes itself: no reason to ask, and left where it is. */
+function isLessonsFile(file: string): boolean {
+  return file === LESSONS_FILE || file.endsWith("/" + LESSONS_FILE);
 }
 
 function slugOf(runId: string): string {
@@ -181,31 +193,23 @@ export function createRunWorkspaceService(deps: RunWorkspaceServiceDeps): RunWor
     const { sourcePath, hostId } = input;
     const policy = await deps.getGitDeliverySettings(input.section);
     const ofProject = await deps.baseBranchOfProject?.(input.section) ?? null;
-    const askedBranches = [...new Set([ofProject, policy.baseBranch, input.startRef ?? null, input.ofPlan?.baseBranch ?? null].filter((branch) => branch !== null))];
+    const askedBranches = [...new Set([ofProject, policy.baseBranch, input.startRef ?? null].filter((branch) => branch !== null))];
     /** What was settled at the start is written down for every run, also where nothing could be found out about branches. */
-    const unseen = { settings: policy, isBaseNamed: policy.baseBranch !== UNSET_BASE_BRANCH, defaultBranch: null, ofPlan: null, planBeganAt: null };
+    const unseen = { settings: policy, isBaseNamed: policy.baseBranch !== UNSET_BASE_BRANCH, defaultBranch: null };
     const deliveryFrom = (found: InspectRunSourceHostOutput): { delivery: NonNullable<RunWorkspace["delivery"]> } | { problem: string } => {
       const exists = (branch: string): boolean => found.existingBranches.includes(branch);
       const base = chooseBaseBranch({
         ofProject, common: policy.baseBranch, defaultBranch: found.defaultBranch, exists,
-        // The run begins at the branch it was told, whatever is open in the folder. The branch of a plan is never a main one.
-        startBranch: input.ofPlan?.baseBranch ?? (input.startRef !== undefined && exists(input.startRef) ? input.startRef : found.branch),
+        // The run begins at the branch it was told, whatever is open in the folder.
+        startBranch: input.startRef !== undefined && exists(input.startRef) ? input.startRef : found.branch,
       });
       if ("problem" in base) return base;
-      const delivery = { settings: { ...policy, baseBranch: base.branch }, isBaseNamed: base.isNamed, defaultBranch: found.defaultBranch, planBeganAt: null };
-      if (input.ofPlan === undefined) return { delivery: { ...delivery, ofPlan: null } };
-      // The next part builds on what is in the branch, so work that no commit holds would be missing there.
-      if (input.ofPlan.isWhole) return { delivery: { ...delivery, ofPlan: "whole", planBeganAt: { branch: input.ofPlan.baseBranch, commit: input.ofPlan.startCommit }, settings: { ...delivery.settings, autoCommit: true } } };
-      return { delivery: {
-        ...delivery, isBaseNamed: true, ofPlan: "part",
-        // Its work lies in the branch of the plan then. Twenty folders and branches of parts would tell nobody anything.
-        settings: { ...policy, autoCommit: true, deliveryTarget: "merge-to-main-and-push", baseBranch: input.ofPlan.branch, autoCleanupWorktree: true, deleteBranchAfterMerge: true },
-      } };
+      return { delivery: { settings: { ...policy, baseBranch: base.branch }, isBaseNamed: base.isNamed, defaultBranch: found.defaultBranch } };
     };
-    if (input.ofPlan === undefined && !shouldIsolateWorktree(input.routeKind, input.workType, policy)) {
+    if (!shouldIsolateWorktree(input.routeKind, input.workType, policy)) {
       const reason = policy.worktreeIsolation === "managed-worktree"
         ? "runs of this kind do not change code" : "own working copies are switched off in the settings";
-      const found = sourcePath === null || hostId === null || endsInText(input.routeKind, input.workType) ? null
+      const found = sourcePath === null || hostId === null || endsInText(input.routeKind) ? null
         : await deps.hostCaller.inspectRunSource({ sourcePath, branches: askedBranches }, { hostId, timeoutMs: INSPECT_TIMEOUT_MS }).catch(() => null);
       const chosen = found?.kind === "repository" ? deliveryFrom(found) : { delivery: unseen };
       return "problem" in chosen ? refused("base_branch_missing", chosen.problem) : shared(sourcePath, reason, input.startRef, chosen.delivery);
@@ -240,7 +244,7 @@ export function createRunWorkspaceService(deps: RunWorkspaceServiceDeps): RunWor
 
     let uncommittedChanges = input.uncommittedChanges;
     if (uncommittedChanges === undefined && source.changedFileCount > 0) {
-      const foreign = source.changedFiles.filter((file) => !isOrchestratorFile(file));
+      const foreign = source.changedFiles.filter((file) => !isLessonsFile(file));
       if (foreign.length > 0 || source.changedFileCount > source.changedFiles.length) {
         return refused(
           "uncommitted_changes",
@@ -252,7 +256,6 @@ export function createRunWorkspaceService(deps: RunWorkspaceServiceDeps): RunWor
           source.changedFiles, source.changedFileCount,
         );
       }
-      uncommittedChanges = input.startRef === undefined ? "include" : "leave";
     }
     uncommittedChanges ??= "leave";
 
@@ -275,7 +278,7 @@ export function createRunWorkspaceService(deps: RunWorkspaceServiceDeps): RunWor
         "paths_not_found",
         "The starting point does not have " + copy.missingPaths.slice(0, 10).join(", ") +
           (copy.missingPaths.length > 10 ? " and " + String(copy.missingPaths.length - 10) + " more" : "") +
-          ". Nothing was started. Correct the paths; files that a card creates belong in its newFiles.",
+          ". Nothing was started. Correct the paths.",
       );
     }
     if (!copy.ok || copy.workspacePath === null) {
@@ -323,19 +326,19 @@ export function createRunWorkspaceService(deps: RunWorkspaceServiceDeps): RunWor
     };
   }
 
-  function openStartingCode(pipeline: HandoffPipelineRecord): StartingCode {
-    const workspace = pipeline.runWorkspace ?? null;
-    const hostId = pipeline.hostId;
-    const id = "run-" + createHash("sha256").update(pipeline.runId).digest("hex").slice(0, 12) + BASELINE_COPY_SUFFIX;
+  function openStartingCode(run: RunWorkspaceTarget): StartingCode {
+    const workspace = run.runWorkspace ?? null;
+    const hostId = run.hostId;
+    const id = "run-" + createHash("sha256").update(run.runId).digest("hex").slice(0, 12) + BASELINE_COPY_SUFFIX;
     let opened: Promise<CreateRunWorkspaceHostOutput | null> | null = null;
-    const commit = workspace?.mode === "own" ? workspace.delivery?.planBeganAt?.commit ?? workspace.baseCommit ?? null : null;
+    const commit = workspace?.mode === "own" ? workspace.baseCommit ?? null : null;
     async function open(): Promise<CreateRunWorkspaceHostOutput | null> {
       const sourcePath = workspace?.sourcePath ?? null;
       if (hostId === null || sourcePath === null || commit === null) return null;
       const copy = await deps.hostCaller.createRunWorkspace({
         sourcePath, slug: id, branchName: "graph-orchestrator/" + id, startRef: commit, uncommittedChanges: "leave",
       }, { hostId, timeoutMs: CREATE_TIMEOUT_MS });
-      if (!copy.ok) logger.warn("openStartingCode", "No copy of the starting code", { runId: pipeline.runId, error: copy.error });
+      if (!copy.ok) logger.warn("openStartingCode", "No copy of the starting code", { runId: run.runId, error: copy.error });
       return copy.ok ? copy : null;
     }
     return {
@@ -358,71 +361,48 @@ export function createRunWorkspaceService(deps: RunWorkspaceServiceDeps): RunWor
           { hostId, timeoutMs: REMOVE_TIMEOUT_MS },
         ).catch((error) => ({ removed: false, reason: errorText(error) }));
         if (!removal.removed) {
-          logger.warn("openStartingCode", "The copy of the starting code stays", { runId: pipeline.runId, reason: removal.reason });
+          logger.warn("openStartingCode", "The copy of the starting code stays", { runId: run.runId, reason: removal.reason });
         }
       },
     };
   }
 
-  async function compareWithReviewed(pipeline: HandoffPipelineRecord, tree: string, checkOnly: boolean): Promise<RestoredFiles> {
-    if (pipeline.hostId === null || pipeline.workspaceRoot === null) {
+  async function compareWithReviewed(run: RunWorkspaceTarget, tree: string, checkOnly: boolean): Promise<RestoredFiles> {
+    if (run.hostId === null || run.workspaceRoot === null) {
       throw new Error("the place of the working copy is unknown");
     }
     const { ok, error, files, savedAs } = await deps.hostCaller.restoreReviewedFiles(
-      { workspacePath: pipeline.workspaceRoot, tree, checkOnly },
-      { hostId: pipeline.hostId, timeoutMs: RESTORE_TIMEOUT_MS },
+      { workspacePath: run.workspaceRoot, tree, checkOnly },
+      { hostId: run.hostId, timeoutMs: RESTORE_TIMEOUT_MS },
     );
     if (!ok) throw new Error(error ?? "unknown error");
     return { files, savedAs };
   }
 
-  async function writePlan(pipeline: HandoffPipelineRecord): Promise<void> {
-    if (pipeline.hostId === null || pipeline.workspaceRoot === null) return;
+  async function writePlan(run: RunWorkspaceTarget, planText: string): Promise<void> {
+    if (run.hostId === null || run.workspaceRoot === null) return;
     const { ok, error } = await deps.hostCaller.writeRunPlan(
-      { workspacePath: pipeline.workspaceRoot, planText: renderPlanFile(pipeline.waveTasks) },
-      { hostId: pipeline.hostId, timeoutMs: INSPECT_TIMEOUT_MS },
+      { workspacePath: run.workspaceRoot, planText }, { hostId: run.hostId, timeoutMs: INSPECT_TIMEOUT_MS },
     );
     if (!ok) throw new Error("the plan could not be stored in the run's own copy: " + (error ?? "unknown error"));
   }
 
-  async function takeOutTaskFiles(
-    pipeline: HandoffPipelineRecord, entry: HandoffSetAside,
-  ): Promise<{ branchName: string; files: string[] }> {
-    const { baseCommit, branchName: runBranch } = pipeline.runWorkspace ?? {};
-    if (pipeline.hostId === null || pipeline.workspaceRoot === null || !baseCommit) {
-      throw new Error("the place of the working copy is unknown");
-    }
-    const ids = entry.stuck.map(sanitizeGitBranchSegment).join("-").slice(0, 60);
-    const { ok, error, branchName, files } = await deps.hostCaller.takeOutTaskFiles({
-      workspacePath: pipeline.workspaceRoot,
-      baseCommit,
-      roots: pathRootsOf(entry.tasks),
-      branchName: (runBranch ?? "graph-orchestrator/" + slugOf(pipeline.runId)) + "-open-" + ids,
-      runId: pipeline.runId,
-    }, { hostId: pipeline.hostId, timeoutMs: RESTORE_TIMEOUT_MS });
-    if (!ok || branchName === null) {
-      throw new Error("the files of " + entry.tasks.map((task) => task.nodeId).join(", ") +
-        " could not be taken out of the run's copy: " + (error ?? "unknown error"));
-    }
-    return { branchName, files };
-  }
-
-  async function restoreReviewedFiles(pipeline: HandoffPipelineRecord, tree: string): Promise<RestoredFiles> {
-    const restored = await compareWithReviewed(pipeline, tree, false);
+  async function restoreReviewedFiles(run: RunWorkspaceTarget, tree: string): Promise<RestoredFiles> {
+    const restored = await compareWithReviewed(run, tree, false);
     if (restored.files.length > 0) {
       logger.warn("restoreReviewedFiles", "Files changed after the checks were put back", {
-        runId: pipeline.runId, files: restored.files.slice(0, 20), fileCount: restored.files.length, savedAs: restored.savedAs,
+        runId: run.runId, files: restored.files.slice(0, 20), fileCount: restored.files.length, savedAs: restored.savedAs,
       });
     }
     return restored;
   }
 
-  async function findUncheckedFiles(pipeline: HandoffPipelineRecord, tree: string): Promise<string[]> {
-    return (await compareWithReviewed(pipeline, tree, true)).files;
+  async function findUncheckedFiles(run: RunWorkspaceTarget, tree: string): Promise<string[]> {
+    return (await compareWithReviewed(run, tree, true)).files;
   }
 
-  async function openReadingCopy(pipeline: HandoffPipelineRecord): Promise<ReadingCopy | null> {
-    const { hostId, workspaceRoot, reviewChange, runWorkspace } = pipeline;
+  async function openReadingCopy(run: RunWorkspaceTarget): Promise<ReadingCopy | null> {
+    const { hostId, workspaceRoot, reviewChange, runWorkspace } = run;
     if (runWorkspace?.mode !== "own" || !reviewChange || hostId === null || workspaceRoot === null) return null;
     const known = runWorkspace.readingCopy ?? null;
     try {
@@ -433,52 +413,52 @@ export function createRunWorkspaceService(deps: RunWorkspaceServiceDeps): RunWor
       let environmentId = known?.workspacePath === workspacePath ? known.environmentId : null;
       if (environmentId === null) {
         const connected = await deps.coreBridgeService.connectWorkingCopy({
-          projectId: pipeline.projectId, hostId, path: workspacePath, name: "go-" + sanitizeGitBranchSegment(pipeline.title).slice(0, 18) + "-review",
+          projectId: run.projectId, hostId, path: workspacePath, name: "go-" + sanitizeGitBranchSegment(run.title).slice(0, 18) + "-review",
         });
         if (!connected.ok || connected.environmentId === null) throw new Error(connected.error ?? "BB did not connect it");
         environmentId = connected.environmentId;
       }
       const copy: ReadingCopy = { environmentId, worktreePath, workspacePath, tree: reviewChange.tree };
-      deps.storeReadingCopy(pipeline.pipelineId, copy);
+      deps.storeReadingCopy(run.pipelineId, copy);
       return copy;
     } catch (error) {
       // The run's own copy is put back to the checked files after a review, so reading there is second best and no stop.
-      logger.warn("openReadingCopy", "Reviewers read in the run's own copy", { runId: pipeline.runId, error: errorText(error) });
+      logger.warn("openReadingCopy", "Reviewers read in the run's own copy", { runId: run.runId, error: errorText(error) });
       return null;
     }
   }
 
   /** Nothing in it is worth keeping, so it goes whatever becomes of the run's own copy. Null once nothing is left of it. */
-  async function dropReadingCopy(pipeline: HandoffPipelineRecord): Promise<string | null> {
-    const { repoRoot, readingCopy, worktreePath: ownCopy } = pipeline.runWorkspace ?? {};
+  async function dropReadingCopy(run: RunWorkspaceTarget): Promise<string | null> {
+    const { repoRoot, readingCopy, worktreePath: ownCopy } = run.runWorkspace ?? {};
     // One that BB never connected is not written down. It stands beside the run's copy all the same.
-    const worktreePath = readingCopy?.worktreePath ?? (pipeline.reviewChange && ownCopy ? ownCopy + READING_COPY_SUFFIX : null);
-    if (!repoRoot || worktreePath === null || pipeline.hostId === null) return null;
+    const worktreePath = readingCopy?.worktreePath ?? (run.reviewChange && ownCopy ? ownCopy + READING_COPY_SUFFIX : null);
+    if (!repoRoot || worktreePath === null || run.hostId === null) return null;
     const { removed, reason } = await deps.hostCaller.removeRunWorkspace(
-      { repoRoot, worktreePath, discard: true }, { hostId: pipeline.hostId, timeoutMs: REMOVE_TIMEOUT_MS },
+      { repoRoot, worktreePath, discard: true }, { hostId: run.hostId, timeoutMs: REMOVE_TIMEOUT_MS },
     ).catch((error) => ({ removed: false, reason: errorText(error) }));
     if (!removed) return "the folder of the reviewers stays: " + (reason ?? "the machine kept it");
     if (!readingCopy) return null;
     const disconnected = await deps.coreBridgeService.disconnectWorkingCopy({ environmentId: readingCopy.environmentId });
     if (!disconnected.ok) return "BB kept its connection to the folder of the reviewers: " + (disconnected.error ?? "unknown error");
-    deps.storeReadingCopy(pipeline.pipelineId, null);
+    deps.storeReadingCopy(run.pipelineId, null);
     return null;
   }
 
-  async function release(pipeline: HandoffPipelineRecord): Promise<RunWorkspaceReleaseResult> {
-    const workspace = pipeline.runWorkspace ?? null;
+  async function release(run: RunWorkspaceTarget): Promise<RunWorkspaceReleaseResult> {
+    const workspace = run.runWorkspace ?? null;
     if (workspace === null || workspace.mode !== "own" || (workspace.removedAt ?? null) !== null) {
       return { released: false, reason: "the run has no working copy of its own" };
     }
     // A run whose copy is gone is never looked at again, so its own copy goes last.
-    const left = await dropReadingCopy(pipeline);
+    const left = await dropReadingCopy(run);
     if (left !== null) {
-      logger.warn("release", "Working copy was kept", { runId: pipeline.runId, reason: left });
+      logger.warn("release", "Working copy was kept", { runId: run.runId, reason: left });
       return { released: false, reason: left };
     }
     const repoRoot = workspace.repoRoot ?? null;
     const worktreePath = workspace.worktreePath ?? null;
-    if (pipeline.hostId === null || repoRoot === null || worktreePath === null) {
+    if (run.hostId === null || repoRoot === null || worktreePath === null) {
       return { released: false, reason: "the place of the working copy is unknown" };
     }
     let reason: string | null;
@@ -486,48 +466,79 @@ export function createRunWorkspaceService(deps: RunWorkspaceServiceDeps): RunWor
       // The machine decides: it refuses while the copy holds work that no commit has.
       const removal = await deps.hostCaller.removeRunWorkspace(
         { repoRoot, worktreePath },
-        { hostId: pipeline.hostId, timeoutMs: REMOVE_TIMEOUT_MS },
+        { hostId: run.hostId, timeoutMs: REMOVE_TIMEOUT_MS },
       );
       reason = removal.removed ? null : removal.reason ?? "the machine kept the folder";
     } catch (error) {
       reason = errorText(error);
     }
-    if (reason === null && pipeline.environmentId !== null) {
-      const disconnected = await deps.coreBridgeService.disconnectWorkingCopy({ environmentId: pipeline.environmentId });
+    if (reason === null && run.environmentId !== null) {
+      const disconnected = await deps.coreBridgeService.disconnectWorkingCopy({ environmentId: run.environmentId });
       if (!disconnected.ok) reason = "BB kept its connection: " + (disconnected.error ?? "unknown error");
     }
     if (reason !== null) {
-      logger.warn("release", "Working copy was kept", { runId: pipeline.runId, reason });
+      logger.warn("release", "Working copy was kept", { runId: run.runId, reason });
       return { released: false, reason };
     }
-    deps.markRunWorkspaceRemoved(pipeline.pipelineId);
+    deps.markRunWorkspaceRemoved(run.pipelineId);
     return { released: true, reason: null };
   }
 
   async function releaseFinished(
-    options: { projectId?: string; dryRun?: boolean } = {},
+    options: { projectId?: string; dryRun?: boolean; automatic?: boolean } = {},
   ): Promise<ReleaseFinishedRunWorkspacesResult> {
     const result: ReleaseFinishedRunWorkspacesResult = {
       scanned: 0, cleaned: 0, keptActive: 0, cleanedEnvironmentIds: [], errors: [],
     };
-    for (const pipeline of deps.listRunsWithCopy(options.projectId)) {
+    for (const run of deps.listRunsWithCopy(options.projectId)) {
+      if (run.runWorkspace?.mode !== "own" || (run.runWorkspace.removedAt ?? null) !== null) {
+        continue;
+      }
       result.scanned += 1;
-      if (!hasEnded(pipeline.status)) {
+      if (!ENDED_STATUSES.has(run.status)) {
         result.keptActive += 1;
         continue;
       }
+      if (options.automatic === true) {
+        const storedDelivery = run.runWorkspace.delivery?.settings;
+        const policy = storedDelivery !== undefined
+          ? gitDeliverySettingsSchema.parse(storedDelivery)
+          : await deps.getGitDeliverySettings(sectionOfRun({
+              projectId: run.projectId,
+              hostId: run.hostId,
+              workspaceRoot: run.workspaceRoot,
+              section: run.sectionFolder ? { folder: run.sectionFolder, top: null } : null,
+            }));
+        if (!policy.autoCleanupWorktree) {
+          result.keptActive += 1;
+          continue;
+        }
+        if (run.status === "failed") {
+          result.keptActive += 1;
+          continue;
+        }
+        if (run.status === "completed") {
+          const delivered = run.delivery !== null && run.delivery !== undefined
+            ? shouldAutoCleanupWorktreeAfterDelivery(policy, run.delivery)
+            : (run.runWorkspace.deliveredAt ?? null) !== null;
+          if (!delivered) {
+            result.keptActive += 1;
+            continue;
+          }
+        }
+      }
       if (options.dryRun !== true) {
-        const { released, reason } = await release(pipeline);
+        const { released, reason } = await release(run);
         if (!released) {
-          result.errors.push(pipeline.runId + ": " + String(reason));
+          result.errors.push(run.runId + ": " + String(reason));
           continue;
         }
       }
       result.cleaned += 1;
-      result.cleanedEnvironmentIds.push(pipeline.environmentId ?? pipeline.runId);
+      result.cleanedEnvironmentIds.push(run.environmentId ?? run.runId);
     }
     return result;
   }
 
-  return { prepare, openStartingCode, writePlan, takeOutTaskFiles, restoreReviewedFiles, openReadingCopy, findUncheckedFiles, release, releaseFinished };
+  return { prepare, openStartingCode, writePlan, restoreReviewedFiles, openReadingCopy, findUncheckedFiles, release, releaseFinished };
 }

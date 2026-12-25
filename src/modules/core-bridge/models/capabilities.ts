@@ -86,6 +86,8 @@ export interface VkCallerInfo {
   threadId?: string;
   userId?: string;
   pluginId?: string;
+  /** How the VK build of BB knows the kind: a proof it verified, or only what the request claimed. */
+  evidence?: string;
   source: "vk" | "stock" | "unknown";
 }
 
@@ -116,6 +118,10 @@ function callerInfoFromRecord(caller: Record<string, unknown>, source: "vk" | "s
   if (pluginId !== undefined) {
     info.pluginId = pluginId;
   }
+  const evidence = toOptionalString(caller["evidence"]);
+  if (evidence !== undefined) {
+    info.evidence = evidence;
+  }
   return info;
 }
 
@@ -123,6 +129,7 @@ const TRUSTED_OPERATOR_CALLER_KINDS = new Set([
   "client",
   "owner",
   "owner-ui",
+  "owner-cli",
   "unverified-owner",
 ]);
 
@@ -136,6 +143,21 @@ export function isTrustedOperatorCaller(caller: VkCallerInfo): boolean {
  */
 export function requireOperator(ctx: unknown): void {
   if (!isTrustedOperatorCaller(extractVkCaller(ctx))) throw new Error("operator_caller_forbidden");
+}
+
+/**
+ * How surely a plugin call is the owner's own act. `unproven`: nothing tells, which is every client on stock BB, and on
+ * the VK build a command line outside an agent session or a request without marks.
+ */
+export type CallerStanding = "owner-app" | "owner-cli" | "agent" | "other-plugin" | "unproven";
+
+export function standingOfCaller(caller: VkCallerInfo): CallerStanding {
+  const kind = caller.kind.trim().toLowerCase();
+  if (kind === "plugin") return "other-plugin";
+  if (caller.source !== "vk") return "unproven";
+  if (kind === "owner-ui") return "owner-app";
+  if (kind === "owner-cli") return "owner-cli";
+  return kind === "agent-thread" ? "agent" : "unproven";
 }
 
 export function extractVkCaller(ctx: unknown): VkCallerInfo {

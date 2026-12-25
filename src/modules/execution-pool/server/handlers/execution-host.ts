@@ -19,20 +19,13 @@ import type {
   WriteReviewChangeHostOutput,
   AddRunPassportHostInput,
   AddRunPassportHostOutput,
-  FindRevertedRunsHostInput,
-  FindRevertedRunsHostOutput,
-  LivePageAnswer,
-  ReadLivePageHostInput,
   SplitCommitByCardsHostInput,
   SplitCommitByCardsHostOutput,
-  TakeOutTaskFilesHostInput,
-  TakeOutTaskFilesHostOutput,
   OpenReadingCopyHostInput,
   OpenReadingCopyHostOutput,
   WriteRunPlanHostInput,
   WriteRunPlanHostOutput,
 } from "@/src/contracts/run-workspace-schemas";
-import type { InspectCarefulPathsHostInput, InspectCarefulPathsHostOutput } from "@/src/contracts/careful-places-schemas";
 import type { InspectProjectChecksHostInput, InspectProjectChecksHostOutput } from "@/src/contracts/project-checks-schemas";
 import type { StructuredLogger } from "@/src/shared/logger";
 import {
@@ -47,13 +40,10 @@ import {
   writeReviewChangeOnHost,
   addRunPassportOnHost,
   splitCommitByCardsOnHost,
-  takeOutTaskFilesOnHost,
   openReadingCopyOnHost,
   writeRunPlanOnHost,
 } from "../repositories/run-workspace-host-repo";
-import { inspectCarefulPathsOnHost, inspectProjectChecksOnHost } from "../repositories/project-checks-host-repo";
-import { findRevertedRunsOnHost } from "../repositories/run-reverts-host-repo";
-import { readLivePageOnHost } from "../repositories/live-page-host-repo";
+import { inspectProjectChecksOnHost } from "../repositories/project-checks-host-repo";
 
 export interface ExecutionHostHandlerOptions {
   logger?: StructuredLogger;
@@ -63,6 +53,7 @@ export interface ExecutionHostHandlerContext {
   signal?: AbortSignal;
 }
 
+/** The lessons of a project are read and written by handlers of their own, under handlers/v2-lessons. */
 export interface ExecutionHostHandlers {
   runZeroLeakWorker(
     input: RunZeroLeakWorkerHostCallInput,
@@ -93,7 +84,6 @@ export interface ExecutionHostHandlers {
   ): Promise<WriteReviewChangeHostOutput>;
   checkArchitecture(input: CheckArchitectureHostInput, context?: ExecutionHostHandlerContext): Promise<CheckArchitectureHostOutput>;
   inspectProjectChecks(input: InspectProjectChecksHostInput, context?: ExecutionHostHandlerContext): Promise<InspectProjectChecksHostOutput>;
-  inspectCarefulPaths(input: InspectCarefulPathsHostInput, context?: ExecutionHostHandlerContext): Promise<InspectCarefulPathsHostOutput>;
   openReadingCopy(
     input: OpenReadingCopyHostInput,
     context?: ExecutionHostHandlerContext,
@@ -106,22 +96,10 @@ export interface ExecutionHostHandlers {
     input: AddRunPassportHostInput,
     context?: ExecutionHostHandlerContext,
   ): Promise<AddRunPassportHostOutput>;
-  findRevertedRuns(
-    input: FindRevertedRunsHostInput,
-    context?: ExecutionHostHandlerContext,
-  ): Promise<FindRevertedRunsHostOutput>;
-  readLivePage(
-    input: ReadLivePageHostInput,
-    context?: ExecutionHostHandlerContext,
-  ): Promise<LivePageAnswer>;
   splitCommitByCards(
     input: SplitCommitByCardsHostInput,
     context?: ExecutionHostHandlerContext,
   ): Promise<SplitCommitByCardsHostOutput>;
-  takeOutTaskFiles(
-    input: TakeOutTaskFilesHostInput,
-    context?: ExecutionHostHandlerContext,
-  ): Promise<TakeOutTaskFilesHostOutput>;
 }
 
 export function createExecutionHostHandlers(
@@ -158,9 +136,6 @@ export function createExecutionHostHandlers(
     async inspectProjectChecks(input, context) {
       return inspectProjectChecksOnHost(input, { signal: context?.signal });
     },
-    async inspectCarefulPaths(input, context) {
-      return inspectCarefulPathsOnHost(input, { signal: context?.signal });
-    },
     async openReadingCopy(input, context) {
       return openReadingCopyOnHost(input, { logger: options?.logger, signal: context?.signal });
     },
@@ -170,17 +145,8 @@ export function createExecutionHostHandlers(
     async addRunPassport(input, context) {
       return addRunPassportOnHost(input, { logger: options?.logger, signal: context?.signal });
     },
-    async findRevertedRuns(input, context) {
-      return findRevertedRunsOnHost(input, { signal: context?.signal });
-    },
-    async readLivePage(input, context) {
-      return readLivePageOnHost(input, { signal: context?.signal });
-    },
     async splitCommitByCards(input, context) {
       return splitCommitByCardsOnHost(input, { logger: options?.logger, signal: context?.signal });
-    },
-    async takeOutTaskFiles(input, context) {
-      return takeOutTaskFilesOnHost(input, { logger: options?.logger, signal: context?.signal });
     },
   };
 }

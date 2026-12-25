@@ -159,6 +159,28 @@ describe("core-bridge stock-bb-0.52 runtime", () => {
     }
   });
 
+  it("gives a helper of another chat none of the plugin's tools", async () => {
+    const { logger, lines } = captureServiceLogs();
+    const { dataDir, host } = makeStockHost();
+    try {
+      let configure: (context: unknown) => { tools: string[] } = () => ({ tools: ["not registered"] });
+      const agents = new Proxy(host.bb.agents, {
+        get: (target, key) => (key === "configure" ? (provider: typeof configure) => { configure = provider; } : Reflect.get(target, key) as unknown),
+      });
+      const bb = new Proxy(host.bb, { get: (target, key) => (key === "agents" ? agents : Reflect.get(target, key) as unknown) });
+      createCoreBridgeService(bb, { logger }).registerRolePolicies({
+        pluginToolNames: ["graph_orchestrator_run_start"],
+        resolveComposerConfig: (_threadId, context) => (context?.isChildThread === true ? null : { tools: ["graph_orchestrator_run_start"] }),
+      });
+      const chat = (parentThreadId: string | null) => configure({ thread: { id: "thr_chat", parentThreadId }, project: { id: "proj" }, pluginMetadata: {} });
+      expect(chat("thr_other_parent").tools).toEqual([]);
+      expect(chat(null).tools).toEqual(["graph_orchestrator_run_start"]);
+      expect(lines().some((line) => line.includes("Unrelated child thread gets no tools"))).toBe(true);
+    } finally {
+      await disposeHost(dataDir, host);
+    }
+  });
+
   it("falls back to prefixed thread send and stock-noop detach", async () => {
     const { logger, lines } = captureServiceLogs();
     const { dataDir, host, sent } = makeStockHost();

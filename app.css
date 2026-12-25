@@ -4534,3 +4534,59 @@ button.go-panel-line {
   }
 }
 /* settings: end */
+
+/* Graph Orchestrator v2 4-step card & lessons list */
+.go-v2-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  margin: 10px 0;
+  padding: 0;
+}
+
+.go-v2-step {
+  font-size: 12px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--bb-border, rgba(128, 128, 128, 0.25));
+  opacity: 0.7;
+}
+
+.go-v2-step-done {
+  opacity: 1;
+  border-color: var(--bb-success, #22c55e);
+}
+
+.go-v2-step-active {
+  opacity: 1;
+  font-weight: 600;
+  border-color: var(--bb-accent, #3b82f6);
+}
+
+.go-v2-step-blocked {
+  opacity: 1;
+  font-weight: 600;
+  border-color: var(--bb-warning, #f59e0b);
+}
+
+.go-directive-legacy {
+  opacity: 0.85;
+}
+
+.go-directive-lesson {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--bb-surface-subtle, rgba(128, 128, 128, 0.08));
+  font-size: 13px;
+}
+
+.go-lessons-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}

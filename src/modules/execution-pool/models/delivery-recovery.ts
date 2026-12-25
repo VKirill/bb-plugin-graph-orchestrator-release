@@ -1,8 +1,6 @@
-import type { HandoffPipelineRecord } from "@/src/contracts/handoff-schemas";
+import type { RunWorkspaceInput } from "@/src/contracts/run-workspace-schemas";
 import { GREEN_APPROVAL_NEED } from "@/src/contracts/stage-keys";
-import { isMachineFaultBlocker, OWNER_ACCEPTED_CHECK, stripFindingLabel } from "./autonomy-and-feedback";
-import { resolveFixTierBudget } from "./handoff/repair-counts";
-import { newlyUnchecked } from "./stage0-checks";
+import { isMachineFaultBlocker, newlyUnchecked, OWNER_ACCEPTED_CHECK } from "./stage0-checks";
 
 export { GREEN_APPROVAL_NEED };
 
@@ -15,12 +13,6 @@ export interface DeliveryFailureClassification {
   ownerNeed: string | null;
 }
 
-export interface DeliveryClosingProgressDecision {
-  canStart: boolean;
-  stopReason: "cap_reached" | "no_progress" | null;
-  repeatedRoundCount: number;
-}
-
 /** Marks a git step that did not run to completion, so delivery is safe to repeat. */
 export const TRANSIENT_GIT_STEP_MARKER = "transient git step failure";
 
@@ -30,9 +22,6 @@ export const WORKING_COPY_FAULT_MARKER = "the reviewed files could not be put ba
 /** Both begin the message, because what follows quotes the output of a check, which may name any other fault. */
 export const HOOKED_COMMIT_FAILED_MARKER = "the project's commit hooks changed the checked files, and the checks fail on the result";
 export const HOOKED_COMMIT_UNKNOWN_MARKER = "the project's commit hooks changed the checked files, and the result could not be checked";
-
-/** Git leaves files in peace that somebody is working on, and the branch of a plan is open in a folder with such files. */
-export const PLAN_BRANCH_BLOCKED_MARKER = "the branch of the plan could not take this part";
 
 const OWNER_ONLY_FAILURE_RE =
   /authentication failed|auth(?:entication|orization)? (?:failure|failed|required|error)|unauthorized|not authorized|permission denied|access denied|forbidden|\b403\b|could not read username|missing (?:credential|credentials|token|secret)|(?:credential|credentials|token|secret) (?:missing|required|not configured)|ssh key|deploy key|write access|protected[- ]branch|branch protection|repository rule|policy (?:denies|forbids|requires|rejects|blocks)/i;
@@ -88,18 +77,6 @@ export function classifyDeliveryFailure(rawMessage: string): DeliveryFailureClas
       ),
     };
   }
-  if (message.startsWith(PLAN_BRANCH_BLOCKED_MARKER)) {
-    return {
-      kind: "owner-only",
-      retryOnce: false,
-      openItem,
-      ownerNeed: bounded(
-        "The part is finished and checked, but the branch of the plan could not take it, because files in a folder that has this branch open are in the way. " +
-          "Commit them, move them away or open another branch there; then the part can be delivered as it is. Evidence: " + message,
-        800,
-      ),
-    };
-  }
   if (message.startsWith(HOOKED_COMMIT_FAILED_MARKER)) {
     return { kind: "agent-fixable", retryOnce: false, openItem, ownerNeed: null };
   }
@@ -149,60 +126,6 @@ export function classifyDeliveryFailure(rawMessage: string): DeliveryFailureClas
   };
 }
 
-function normalizeProgressText(value: string): string {
-  return singleLine(stripFindingLabel(value.trim())).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-}
-
-function openItemsMatch(left: string, right: string): boolean {
-  return normalizeProgressText(left) === normalizeProgressText(right);
-}
-
-export function evaluateDeliveryClosingProgress(
-  pipeline: HandoffPipelineRecord,
-  nextOpenItem: string,
-  maxClosingRounds = 4,
-): DeliveryClosingProgressDecision {
-  // closingRound returns to 0 after a repaired wave node, so the cap is measured against the ledger too.
-  const closingRound = Math.max(
-    0,
-    pipeline.closingRound ?? 0,
-    ...(pipeline.closingHistory ?? []).map((entry) => entry.round),
-  );
-  // Every repair of a delivery is an ordinary round. A run may take one more than it has for checks and reviews, so
-  // that a failure after the last of them is still tried once, and a failure that stays cannot go round for ever.
-  if (closingRound >= maxClosingRounds || pipeline.fixRound > resolveFixTierBudget(pipeline).totalBudget) {
-    return {
-      canStart: false,
-      stopReason: "cap_reached",
-      repeatedRoundCount: 0,
-    };
-  }
-  const history = [...(pipeline.closingHistory ?? [])].sort((a, b) => b.round - a.round);
-  let repeatedRoundCount = 0;
-  for (const entry of history) {
-    if (entry.round > closingRound) {
-      continue;
-    }
-    if (entry.openItems.some((item) => openItemsMatch(item, nextOpenItem))) {
-      repeatedRoundCount += 1;
-      continue;
-    }
-    break;
-  }
-  if (repeatedRoundCount >= 2) {
-    return {
-      canStart: false,
-      stopReason: "no_progress",
-      repeatedRoundCount,
-    };
-  }
-  return {
-    canStart: true,
-    stopReason: null,
-    repeatedRoundCount,
-  };
-}
-
 /** `unknown`: the checks gave no answer, so nobody can say anything about the content. */
 export type CommittedCheck = { kind: "passed" } | { kind: "failed" | "unknown"; reason: string };
 
@@ -221,12 +144,32 @@ export function verdictOnCommit(
 }
 
 /** Its work is where it belongs, and its folder is gone or about to go. Whatever happens now, such a run can only end. */
-export function isDelivered({ runWorkspace }: Pick<HandoffPipelineRecord, "runWorkspace">): boolean {
+export function isDelivered({ runWorkspace }: { runWorkspace?: RunWorkspaceInput | null | undefined }): boolean {
   return runWorkspace?.mode === "own" && (runWorkspace.deliveredAt ?? runWorkspace.removedAt ?? null) !== null;
 }
 
+/** True once worktree cleanup began OR remote delivery (push, merge, or opened GitHub PR) has already been persisted. */
+export function isDeliveryConfirmed(run: {
+  runWorkspace?: RunWorkspaceInput | null | undefined;
+  delivery?: {
+    ok: boolean;
+    skipped: boolean;
+    pushed: boolean;
+    mergedToBase: boolean;
+    prUrl: string | null;
+    pullRequest?: { url: string } | null | undefined;
+  } | null | undefined;
+}): boolean {
+  if (isDelivered(run)) return true;
+  const delivery = run.delivery;
+  if (delivery === null || delivery === undefined || !delivery.ok || delivery.skipped) return false;
+  return delivery.pushed || delivery.mergedToBase || delivery.prUrl !== null || (delivery.pullRequest?.url ?? null) !== null;
+}
+
 /** The run stands at its very end: the work is checked, and it needs a yes or a cleared way, no more repairs. */
-export function onlyDeliveryIsLeft({ status, ownerNeed, error }: Pick<HandoffPipelineRecord, "status" | "ownerNeed" | "error">): boolean {
+export function onlyDeliveryIsLeft(
+  { status, ownerNeed, error }: { status: string; ownerNeed?: string | null | undefined; error: string | null },
+): boolean {
   if (status !== "awaiting_human" || (ownerNeed ?? null) === null) return false;
   return ownerNeed === GREEN_APPROVAL_NEED || (error !== null && classifyDeliveryFailure(error).ownerNeed === ownerNeed);
 }

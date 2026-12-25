@@ -2,8 +2,18 @@
  * A section may be a folder inside a repository, such as "shop/apps/bot". What it has itself comes first, everything
  * else comes from the top of that repository. Pure: the hub and the machine of the project decide it the same way.
  */
-import type { ProjectNotes } from "@/src/contracts/pm-schemas";
 import { OWN_RULES_PAGE } from "@/src/contracts/run-workspace-schemas";
+
+/** What is written about a project in one folder, as far as this decision reads it. */
+export interface ProjectNotes {
+  productMapMarkdown: string | null;
+  architectureMarkdown: string | null;
+  aiFactoryDescriptionMarkdown: string | null;
+  aiFactoryArchitectureMarkdown: string | null;
+  rulesMarkdown: string | null;
+  /** Rules that stand in the files of AI Factory. */
+  aiFactoryRules: { file: string; markdown: string }[];
+}
 
 /** `way` leads from the section to the folder of the notes: "" for the section itself. */
 export interface NotesInFolder<Notes> { notes: Notes; way: string }

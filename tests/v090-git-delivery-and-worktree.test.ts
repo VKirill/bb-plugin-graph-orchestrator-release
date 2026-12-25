@@ -89,7 +89,6 @@ describe("v0.9.0 Git/GitHub delivery policy, native BB worktree isolation, and a
 
     expect(shouldIsolateWorktree("feature", "backend", DEFAULT_GIT_DELIVERY_SETTINGS)).toBe(true);
     expect(shouldIsolateWorktree("research", "research-docs", DEFAULT_GIT_DELIVERY_SETTINGS)).toBe(false);
-    expect(shouldIsolateWorktree("docs", "content-post", DEFAULT_GIT_DELIVERY_SETTINGS)).toBe(false);
 
     // Safety guard: commit-only (not pushed, not merged) must NOT destroy the worktree.
     expect(

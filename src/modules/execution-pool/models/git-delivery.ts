@@ -1,16 +1,11 @@
 import { createHash } from "node:crypto";
-import type {
-  HandoffPipelineRecord,
-  HandoffRouteKind,
-  HandoffStageThreadRecord,
-  HandoffWaveTask,
-  HandoffWorkType,
-} from "@/src/contracts/handoff-schemas";
+import type { RouteKind } from "@/src/contracts/common-schemas";
 import type { GitDeliverySettings } from "@/src/contracts/pm-schemas";
+import type { ReviewChange, RunWorkspaceInput } from "@/src/contracts/run-workspace-schemas";
+import type { SectionPlace } from "@/src/contracts/section-schemas";
 import { redactForProject } from "@/src/shared/redaction";
 import { joinRelated } from "./join-related";
-import { handoffOwnsPathsOverlap } from "./route-plan";
-import { pathRootsOf } from "./set-aside";
+import { handoffOwnsPathsOverlap, ownedPathRoot } from "./owned-paths";
 
 export interface GitDeliveryReceipt {
   ok: boolean;
@@ -30,6 +25,49 @@ export interface GitDeliveryReceipt {
   error?: string;
 }
 
+/** One part of a run that gets a commit of its own when the work is divided. */
+export interface DeliveryCard {
+  nodeId: string;
+  title: string;
+  /** Files and folders it owns, relative to the project folder. */
+  ownsPaths: string[];
+  waveIndex: number;
+}
+
+/** What delivery reads of a run. */
+export interface DeliveryRunView {
+  runId: string;
+  projectId: string;
+  routeKind: RouteKind;
+  workType?: string | undefined;
+  title: string;
+  goal: string;
+  /** The parts of the run, in the order of the plan. */
+  waveTasks?: readonly DeliveryCard[] | undefined;
+  hostId: string | null;
+  /** The folder agents worked in. */
+  workspaceRoot: string | null;
+  /** Whose settings hold. Left out for a run that only knows its folder. */
+  section?: SectionPlace | null | undefined;
+  runWorkspace?: RunWorkspaceInput | null | undefined;
+  reviewChange?: ReviewChange | null | undefined;
+}
+
+/** What delivery reads of one stage: what it says in the pull request, and whether the checked files are still the last ones. */
+export interface DeliveryStageView {
+  /** The checks of the program are "stage0_verify"; reviews are "review_fanout". */
+  stage: string;
+  stageKey: string;
+  role: string;
+  providerId: string | null;
+  model: string | null;
+  status: string;
+  verdict?: string | null | undefined;
+  summary?: string | null | undefined;
+  createdAt: number;
+  completedAt: number | null;
+}
+
 const MAX_BRANCH_SLUG_CHARS = 42;
 const MAX_RUN_NAME_CHARS = 80;
 
@@ -43,7 +81,7 @@ export function sanitizeGitBranchSegment(raw: string): string {
   return ascii === "" ? "task" : ascii;
 }
 
-export function normalizeBranchPrefix(prefix: string, routeKind: HandoffRouteKind): string {
+export function normalizeBranchPrefix(prefix: string, routeKind: RouteKind): string {
   const cleaned = prefix
     .trim()
     .replace(/^\/+|\/+$/g, "")
@@ -71,7 +109,7 @@ function branchNameOfRun(runId: string): string {
 
 export function buildFeatureBranchName(
   prefix: string,
-  routeKind: HandoffRouteKind,
+  routeKind: RouteKind,
   title: string,
   runId: string,
 ): string {
@@ -84,7 +122,7 @@ export function buildFeatureBranchName(
 }
 
 export function buildConventionalCommitMessage(
-  routeKind: HandoffRouteKind,
+  routeKind: RouteKind,
   title: string,
   runId: string,
   details: {
@@ -119,20 +157,20 @@ export interface CardCommit {
  * which of them wrote which line. Empty when there is nothing to divide.
  */
 export function cardCommitsOf(
-  pipeline: Pick<HandoffPipelineRecord, "waveTasks" | "routeKind" | "runId">,
+  run: Pick<DeliveryRunView, "waveTasks" | "routeKind" | "runId">,
   passportPath: string | null,
 ): CardCommit[] {
-  const inOrder = [...pipeline.waveTasks].sort((left, right) => left.waveIndex - right.waveIndex);
-  const groups = joinRelated<HandoffWaveTask[]>(
+  const inOrder = [...run.waveTasks ?? []].sort((left, right) => left.waveIndex - right.waveIndex);
+  const groups = joinRelated<DeliveryCard[]>(
     inOrder.map(task => [task]),
     (left, right) => left.some(a => right.some(b => handoffOwnsPathsOverlap(a.ownsPaths, b.ownsPaths))),
     group => group.flat(),
   );
   const commits = groups.flatMap((cards) => {
-    const roots = pathRootsOf(cards);
+    const roots = [...new Set(cards.flatMap((card) => card.ownsPaths.map(ownedPathRoot)).filter((root) => root !== ""))];
     return roots.length === 0 ? [] : [{
       roots,
-      message: buildConventionalCommitMessage(pipeline.routeKind, cards.map(({ title }) => title).join("; "), pipeline.runId, {
+      message: buildConventionalCommitMessage(run.routeKind, cards.map(({ title }) => title).join("; "), run.runId, {
         cards, passportPath, onlyFor: cards.map(({ nodeId }) => nodeId),
       }),
     }];
@@ -140,21 +178,21 @@ export function cardCommitsOf(
   return commits.length < 2 ? [] : commits;
 }
 
-/** Research and posts end in a text. Nothing of them is committed or sent. */
-export function endsInText(routeKind: HandoffRouteKind, workType: HandoffWorkType | undefined): boolean {
-  return routeKind === "research" || workType === "content-post";
+/** Research ends in a text. Nothing of it is committed or sent. */
+export function endsInText(routeKind: RouteKind): boolean {
+  return routeKind === "research";
 }
 
 export function shouldIsolateWorktree(
-  routeKind: HandoffRouteKind,
-  workType: HandoffWorkType | undefined,
+  routeKind: RouteKind,
+  workType: string | undefined,
   policy: GitDeliverySettings | undefined,
 ): boolean {
   if (policy === undefined || policy.worktreeIsolation !== "managed-worktree") {
     return false;
   }
   // Asked before the plan exists, so it goes by what the route may write, not by what the request sounds like.
-  if (endsInText(routeKind, workType)) return false;
+  if (endsInText(routeKind)) return false;
   return workType !== "research-docs" || routeKind !== "docs";
 }
 
@@ -170,8 +208,8 @@ export function shouldAutoCleanupWorktreeAfterDelivery(
 }
 
 export function buildPrBody(input: {
-  pipeline: HandoffPipelineRecord;
-  stageThreads: readonly HandoffStageThreadRecord[];
+  pipeline: Pick<DeliveryRunView, "runId" | "routeKind" | "workType" | "goal">;
+  stageThreads: readonly DeliveryStageView[];
   branchName: string;
   baseBranch: string;
 }): string {
@@ -185,11 +223,6 @@ export function buildPrBody(input: {
     `### Goal`,
     redactForProject(input.pipeline.goal).slice(0, 1200),
     ``,
-    ...(input.pipeline.setAside ?? []).flatMap((entry) => [
-      `**Not in this change:** ${entry.tasks.map((task) => `${task.nodeId} (${task.title})`).join(", ")}; findings stayed open.` +
-        (entry.branchName === null ? "" : ` The work is on the local branch \`${entry.branchName}\`.`),
-      ``,
-    ]),
     `### Verification Ledger`,
   ];
   for (const stage of input.stageThreads) {
@@ -201,8 +234,8 @@ export function buildPrBody(input: {
 }
 
 export function buildPrReviewComment(input: {
-  pipeline: HandoffPipelineRecord;
-  stageThreads: readonly HandoffStageThreadRecord[];
+  pipeline: Pick<DeliveryRunView, "runId">;
+  stageThreads: readonly DeliveryStageView[];
 }): string {
   const lines = [
     `### Graph Orchestrator Evidence Summary (\`${input.pipeline.runId}\`)`,

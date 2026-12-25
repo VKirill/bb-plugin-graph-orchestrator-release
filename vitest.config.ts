@@ -1,11 +1,35 @@
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vitest/config";
 import { directImports } from "./tests/support/direct-imports.ts";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
+
+// A temp directory inside this repository lets git tests that probe non-repo folders walk up into the real .git
+// and check out branches or commit owner work (e.g. when a runner sets TMPDIR="$PWD/node_modules/.cache").
+const repoRoot = realpathSync(root);
+const isInsideRepo = (candidate: string | undefined): boolean => {
+  if (!candidate) return false;
+  let resolved: string;
+  try {
+    resolved = realpathSync(candidate);
+  } catch {
+    resolved = path.resolve(candidate);
+  }
+  const rel = path.relative(repoRoot, resolved);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+};
+for (const key of ["TMPDIR", "TEMP", "TMP"] as const) {
+  if (isInsideRepo(process.env[key])) {
+    delete process.env[key];
+  }
+}
+if (isInsideRepo(tmpdir())) {
+  throw new Error("Refusing to run Vitest with os.tmpdir() inside the repository: " + tmpdir());
+}
 
 if (process.platform === "win32") {
   // The git on the PATH of Windows is a small program that starts the real one: 31 ms a call instead of 20, 9,000 times.

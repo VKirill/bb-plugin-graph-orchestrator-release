@@ -182,7 +182,7 @@ describe("v1.9.0 bounded worker output", () => {
 
     if (truncated === "status") {
       expect(receipt.ok).toBe(true);
-      expect(commands).toContain("git add -A");
+      expect(commands.some(cmd => cmd.startsWith("git add -A"))).toBe(true);
       expect(commands.some(cmd => cmd.startsWith("git commit "))).toBe(true);
       return;
     }

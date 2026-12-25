@@ -1,9 +1,6 @@
-import type { HandoffRouteKind } from "@/src/contracts/handoff-schemas";
+import type { RouteKind } from "@/src/contracts/common-schemas";
 import type { InspectProjectChecksHostOutput, ProjectCheck, ProjectCheckKind } from "@/src/contracts/project-checks-schemas";
-import {
-  CAUSED_BY_CHANGE_BLOCKER_PREFIX, ENVIRONMENT_BLOCKER_PREFIX, isEnvironmentFailureText,
-} from "./autonomy-and-feedback";
-import { formatStage0ChangeManifest } from "./handoff-prompts";
+import { formatStage0ChangeManifest } from "./change-manifest";
 import { checksWaitForEachOther, labelOfCheck } from "./project-checks";
 import { redactForOutside } from "@/src/shared/redaction";
 import { SECRET_FORMS } from "@/src/shared/secret-forms";
@@ -18,6 +15,35 @@ const TIME_LIMITS: Record<ProjectCheckKind, { timeoutMs: number; rerunTimeoutMs:
 /** For everything below the top folder together: a change may touch twenty packages. */
 const TIME_FOR_SUBFOLDERS_MS = 15 * 60_000;
 const MOST_CHECKS_AT_ONCE = 4;
+
+/** A blocker that only the machine or its owner can resolve: no repair of the change helps. */
+export const ENVIRONMENT_BLOCKER_PREFIX = "[environment] ";
+export const CAUSED_BY_CHANGE_BLOCKER_PREFIX = "[caused-by-change] ";
+
+/** The machine gave no answer. */
+export const MACHINE_FAULT_RE =
+  /could not read (?:package\.json|the project's checks) on host|secret scan could not run|ENOSPC|ENOMEM|stage0_unavailable/i;
+
+/** The command could not do its work. The machine may lack something, but the change may be the reason too. */
+export const COMMAND_FAULT_RE =
+  /ERR_CHILD_PROCESS_STDIO_MAXBUFFER|maxBuffer length exceeded|spawn\s+\S+\s+ENOENT|command not found|ENOSPC|ENOMEM/i;
+
+export function isEnvironmentFailureText(text: string): boolean {
+  return MACHINE_FAULT_RE.test(text) || COMMAND_FAULT_RE.test(text);
+}
+
+/** Stands in the line of a check that gave no answer when the owner has let the run go on without it. */
+export const OWNER_ACCEPTED_CHECK = "accepted-by-owner";
+
+/** A blocker that quotes the output of a project check: a failing test can name any of these faults. */
+const PROJECT_CHECK_BLOCKER_RE = /^(?:\[infra-ci\] )?Stage-0 [^\n]{1,80}? (?:failed \(exit|timed out after) /;
+
+/** A blocker no fixer can repair: proven on the starting code, or a fault of the machine itself. */
+export function isMachineFaultBlocker(blocker: string): boolean {
+  return blocker.startsWith(ENVIRONMENT_BLOCKER_PREFIX) ||
+    (!blocker.startsWith(CAUSED_BY_CHANGE_BLOCKER_PREFIX) && !PROJECT_CHECK_BLOCKER_RE.test(blocker) &&
+      MACHINE_FAULT_RE.test(blocker));
+}
 
 /** How the checks were run side by side, for the log of whoever called. */
 export interface Stage0ParallelReport {
@@ -170,7 +196,7 @@ export function unpushedSecretScanArgs(
 }
 
 export interface RunStage0DeterministicChecksInput {
-  routeKind?: HandoffRouteKind;
+  routeKind?: RouteKind;
   workspaceRoot: string;
   hostId: string;
   workspaceSource: Stage0WorkspaceSource;
@@ -758,32 +784,6 @@ async function runProjectCheck(
       (tail === "" ? "." : ": " + tail)
     : `Stage-0 ${label} failed (exit ${String(res.exitCode)}): ${tail || "non-zero exit"}`;
   return { evidence, notes, summary, blocker: (origin?.explanation ?? "") + failure, answered: true };
-}
-
-/**
- * The type check and the linter of a coder's copy, while the coder can still repair. Only a command that ran and failed
- * counts, and only when it does not fail on the starting code too; everything else is left to the checks of the run.
- */
-export async function runFastSelfCheck(input: {
-  checks: readonly ProjectCheck[];
-  runCommand: Stage0CommandRunner;
-  runOnStartingCode?: Stage0StartingCodeRunner;
-}): Promise<{ ok: boolean; blockers: string[]; summary: string }> {
-  const quick = input.checks.filter(({ kind }) => kind === "typecheck" || kind === "lint");
-  const blockers = await runSideBySide(quick, async (check) => {
-    const place = check.folder === "." ? {} : { folder: check.folder };
-    const timeoutMs = TIME_LIMITS[check.kind].timeoutMs;
-    const res = await input.runCommand({ argv: check.argv, timeoutMs, ...place });
-    if (res.exitCode === 0 || res.launched === false || couldNotFinish(res) || MISSING_TOOL_RE.test(res.stderrSnippet + res.stdoutSnippet)) return null;
-    if (check.mayFailBefore && check.startArgv !== null) {
-      const base = await input.runOnStartingCode?.({ argv: check.startArgv, timeoutMs, ...place }).catch(() => null) ?? null;
-      if (base === null || base.timedOut || base.exitCode !== 0) return null;
-    }
-    const tail = (res.stderrSnippet + "\n" + res.stdoutSnippet).trim().slice(-1200);
-    return redactForOutside(labelOfCheck(check) + " failed (exit " + String(res.exitCode) + "): " + (tail || "non-zero exit"));
-  });
-  const failed = quick.flatMap(({ id }) => blockers.get(id) ?? []);
-  return { ok: failed.length === 0, blockers: failed, summary: quick.map(({ id }) => id).join(", ") || "no quick check declared" };
 }
 
 export async function runStage0DeterministicChecks(

@@ -60,11 +60,11 @@ export function readSettingsAhead(rpc: ReturnType<typeof useRpc<typeof rpcContra
 
 /** `shownIn` is the section whose screen showed the common settings as what holds there. */
 export async function changeCommonSettings(
-  rpc: ReturnType<typeof useRpc<typeof rpcContract>>, changes: SettingsUpdateInput, known: SettingsGetOutput | null, shownIn: ProjectSettingsOutput["section"] = null,
+  rpc: ReturnType<typeof useRpc<typeof rpcContract>>, changes: SettingsUpdateInput, shownIn: ProjectSettingsOutput["section"] = null,
 ): Promise<SettingsGetOutput> {
   const now = await rpc.call("settingsUpdate", { ...changes, ...(shownIn === null ? {} : { shownIn }) });
   if ("reasonCode" in now) throw new Error("здесь уже включили свои настройки, теперь они и показаны. Проверьте значение и измените его ещё раз");
-  return { ...now, envCatalogStatus: known?.envCatalogStatus ?? {} };
+  return now;
 }
 
 export function useScreenSettings(target: ScreenTarget | null): ScreenSettings {
@@ -107,7 +107,7 @@ export function useScreenSettings(target: ScreenTarget | null): ScreenSettings {
   };
   const changeCommon = (changes: SettingsUpdateInput, shownIn: ProjectSettingsOutput["section"]): void => change("save", async () => {
     try {
-      await common.write(() => changeCommonSettings(rpc, changes, common.data, shownIn), (now) => now);
+      await common.write(() => changeCommonSettings(rpc, changes, shownIn), (now) => now);
     } catch (error) {
       // Whatever stood in the way, the screen has to show what holds.
       void refreshProject();

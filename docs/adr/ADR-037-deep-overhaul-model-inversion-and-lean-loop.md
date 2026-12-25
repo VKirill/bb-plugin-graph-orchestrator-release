@@ -7,7 +7,11 @@
 
 ## Status
 
-Accepted. The owner asked to rethink the orchestrator from first principles, on real runs and real files: more effect without more resources, and to say which stages are not needed at all.
+Superseded by [ADR-038](ADR-038-v2-lean-programming-orchestrator.md). The owner asked to rethink the orchestrator from first principles, on real runs and real files: more effect without more resources, and to say which stages are not needed at all.
+
+### Post-Release Empirical Benchmark (`v1.24.1` on Peintik)
+
+Running `v1.24.1` on the same Peintik `docs/SPEC.md` cut wall time from `489.2 min` to **`84 min`**, threads from `193` to **`53`**, and tokens from `83.35M+` to **`77.15M`** (including **`27.66M`** Opus+Astra tokens and `19,838` Swift LOC), but still looped 5 rounds on `CopyWriter.swift` and finished slower and far more expensive than solo Opus (`21.7 min`, `2` threads, `4.43M` tokens). That measurement motivated the full v2 architectural simplification in [ADR-038](ADR-038-v2-lean-programming-orchestrator.md).
 
 ## Context
 

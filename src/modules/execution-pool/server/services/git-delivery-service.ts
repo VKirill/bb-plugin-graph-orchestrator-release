@@ -1,7 +1,7 @@
-import type { HandoffPipelineRecord, HandoffStageThreadRecord } from "@/src/contracts/handoff-schemas";
 import { gitDeliverySettingsSchema, type GitDeliverySettings } from "@/src/contracts/pm-schemas";
-import { deliveredCommitRef, RUN_PASSPORT_DIR, type RunPullRequest, uncheckedCommitRef } from "@/src/contracts/run-workspace-schemas";
+import { deliveredCommitRef, RUN_PASSPORT_DIR, type RunPullRequest, type RunWorkspaceInput, uncheckedCommitRef } from "@/src/contracts/run-workspace-schemas";
 import type { SectionOrProject } from "@/src/contracts/section-schemas";
+import { LESSONS_FILE } from "@/src/contracts/v2-schemas";
 import type { CoreBridgeService } from "@/src/modules/core-bridge/server";
 import {
   type CommittedCheck,
@@ -19,20 +19,27 @@ import {
   HOOKED_COMMIT_UNKNOWN_MARKER,
   TRANSIENT_GIT_STEP_MARKER,
   UNSET_BASE_BRANCH,
+  type DeliveryRunView,
+  type DeliveryStageView,
   type GitDeliveryReceipt,
   type MainBranch,
 } from "@/src/modules/execution-pool";
 import { createLogger, type StructuredLogger } from "@/src/shared/logger";
 import { redactForProject } from "@/src/shared/redaction";
-import { PLAN_BRANCH_BLOCKED_MARKER } from "../../models/delivery-recovery";
 import { sectionOfRun } from "../../models/project-notes";
 import type { ExecutionHostCaller } from "../repositories/execution-host-client-repo";
+import type { RunWorkspaceTarget } from "./run-workspace-service";
+
+/** The run to deliver: what delivery reads of it, and what taking its copy away needs. */
+export type DeliveryRun = DeliveryRunView & RunWorkspaceTarget;
 
 export interface DeliverPipelineInput {
-  pipeline: HandoffPipelineRecord;
-  stageThreads: readonly HandoffStageThreadRecord[];
+  pipeline: DeliveryRun;
+  stageThreads: readonly DeliveryStageView[];
   /** Goes into the commit of a run with its own copy, when the project keeps passports. */
   passport?: { path: string; text: string } | null;
+  /** Synchronous: no await between the last check and dispatching a publication command. */
+  requireActive?: () => void;
   /** Runs the checks on what was committed. Without it, content that commit hooks have changed is not sent. */
   checkCommitted?: () => Promise<CommittedCheck>;
   /**
@@ -51,7 +58,7 @@ export interface GitDeliveryServiceDeps {
   hostCaller: Pick<ExecutionHostCaller, "runZeroLeakWorker" | "inspectRunSource"> & Partial<Pick<ExecutionHostCaller, "scanAddedSecrets" | "addRunPassport" | "splitCommitByCards">>;
   getGitDeliverySettings: (section: SectionOrProject) => Promise<GitDeliverySettings> | GitDeliverySettings;
   /** Removes the run's own working copy after its work was delivered. */
-  releaseRunWorkspace?: (pipeline: HandoffPipelineRecord) => Promise<{ released: boolean; reason: string | null }>;
+  releaseRunWorkspace?: (run: RunWorkspaceTarget) => Promise<{ released: boolean; reason: string | null }>;
   logger?: StructuredLogger;
 }
 
@@ -76,6 +83,11 @@ export interface GitDeliveryService {
   settleRelease(place: ReleasedWork): Promise<string | null>;
 }
 
+/**
+ * Everything but the lessons the orchestrator keeps in the folder of the project. In a run that works in that folder they
+ * belong to no commit of the run. A reviewed tree is committed as it is: what it holds, the owner chose to include.
+ */
+const WITHOUT_LESSONS = ["--", ":(top)", ":(top,exclude,glob)**/" + LESSONS_FILE];
 const EMPTY_TREE_SHA1 = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const EMPTY_TREE_SHA256 = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
 const GIT_OID_RE = /^[0-9a-f]{40,64}$/i;
@@ -276,7 +288,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
     if (fileGate !== null) {
       return { kind: "refused", reason: fileGate + "; nothing was staged or committed" };
     }
-    const stage = commitTree === null ? ["git", "add", "-A"] : ["git", "read-tree", commitTree];
+    const stage = commitTree === null ? ["git", "add", "-A", ...WITHOUT_LESSONS] : ["git", "read-tree", commitTree];
     const stageRes = await runCmd(workspaceRoot, hostId, stage, 15000);
     if (stageRes.exitCode !== 0) {
       throw new Error(gitStepFailure(stage.join(" "), stageRes));
@@ -456,6 +468,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
     hostId: string,
     branch: string,
     baseBranch: string,
+    requireActive: DeliverPipelineInput["requireActive"],
     options?: { setUpstream?: boolean; commit?: string },
   ): Promise<{ ok: true; commit: string | null } | { ok: false; error: string }> {
     const setUpstream = options?.setUpstream === true;
@@ -468,6 +481,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
       if (scanned.alreadySent) return { ok: true, commit };
       source = commit + ":refs/heads/" + branch;
     }
+    requireActive?.();
     const pushRes = await push(workspaceRoot, hostId, source === branch ? [...(setUpstream ? ["-u"] : []), "origin", branch] : ["origin", source], 60000);
     if (pushRes.exitCode !== 0) {
       return {
@@ -511,8 +525,11 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
    * Moves a branch forward to a later commit. A folder that has it open moves along, and git refuses that when it would
    * touch edits or ignored files there. Null when the branch holds the commit now, otherwise why not.
    */
-  async function moveForward(root: string, hostId: string, branch: string, commit: string, from: string): Promise<string | null> {
+  async function moveForward(
+    root: string, hostId: string, branch: string, commit: string, from: string, requireActive?: () => void,
+  ): Promise<string | null> {
     const folder = await folderOfBranch(root, hostId, branch);
+    requireActive?.();
     const moved = folder === null
       ? await moveBranch(root, hostId, branch, commit, from)
       : await runCmd(folder, hostId, [
@@ -581,15 +598,17 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
     runCommit: string,
     baseBranch: string,
     message: string,
+    requireActive: DeliverPipelineInput["requireActive"],
   ): Promise<{ kind: "merged"; commit: string } | { kind: "refused"; reason: string } | { kind: "failed"; reason: string }> {
     const baseRef = "refs/heads/" + baseBranch;
     let base = await resolveOid(root, hostId, baseRef + "^{commit}");
     if (base === null) {
       base = await resolveOid(root, hostId, "refs/remotes/origin/" + baseBranch + "^{commit}");
       if (base === null) return { kind: "failed", reason: "the base branch " + baseBranch + " does not exist" };
+      requireActive?.();
       await requireMovedBranch(root, hostId, baseBranch, base, null);
     }
-    // Runs that end at the same time move the same branch, such as parts of a big plan. Whoever comes second merges again.
+    // Runs that end at the same time move the same branch. Whoever comes second merges again.
     for (let attempt = 1; ; attempt += 1) {
       if (await isAncestor(root, hostId, runCommit, base)) {
         // Merged by an earlier attempt. The commit that brought it in is sent, not what the owner added since.
@@ -599,6 +618,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
         const broughtInByMerge = next !== null && await resolveOid(root, hostId, next + "^1") !== runCommit;
         return { kind: "merged", commit: broughtInByMerge ? next : runCommit };
       }
+      requireActive?.();
       const merged = await runCmd(root, hostId, ["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", base, runCommit], 60000);
       const [tree = "", ...conflicts] = merged.stdout.split(/\r?\n/).filter(Boolean);
       if (merged.exitCode === 1 && conflicts.length > 0) {
@@ -608,7 +628,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
       if (merged.exitCode !== 0 || !GIT_OID_RE.test(tree)) throw new Error(gitStepFailure("git merge-tree", merged));
       const commit = await requireGit(root, hostId, ["commit-tree", tree, "-p", base, "-p", runCommit, "-m", message]);
 
-      const reason = await moveForward(root, hostId, baseBranch, commit, base);
+      const reason = await moveForward(root, hostId, baseBranch, commit, base, requireActive);
       if (reason === null) return { kind: "merged", commit };
       const latest: string | null = await resolveOid(root, hostId, baseRef + "^{commit}");
       // A branch that stands where it stood was not taken by somebody else: its folder refuses the work, and would again.
@@ -660,18 +680,20 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
    * overwritten. Returns null on success, otherwise why the run keeps its own branch.
    */
   async function joinStartBranch(
-    own: NonNullable<HandoffPipelineRecord["runWorkspace"]>,
+    own: RunWorkspaceInput,
     workspaceRoot: string,
     hostId: string,
     runBranch: string,
     runCommit: string,
     startBranch: string,
+    requireActive: DeliverPipelineInput["requireActive"],
   ): Promise<string | null> {
     const sourcePath = own.sourcePath ?? workspaceRoot;
     const startRef = "refs/heads/" + startBranch;
     const checkedOut = await runCmd(sourcePath, hostId, ["git", "symbolic-ref", "--quiet", "HEAD"], 10000);
     // Git itself refuses both commands when the branch moved on or local files would be overwritten. The
     // options undo personal git settings that would hide a refusal or leave conflicts in the folder.
+    requireActive?.();
     const joined = await runCmd(sourcePath, hostId, checkedOut.exitCode === 0 && checkedOut.stdout === startRef
       ? ["git", "merge", "--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore", "refs/heads/" + runBranch]
       : ["git", "fetch", "--no-tags", ".", "refs/heads/" + runBranch + ":" + startRef], 30000);
@@ -704,7 +726,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
   async function divideByCards(
     root: string,
     hostId: string,
-    pipeline: HandoffPipelineRecord,
+    pipeline: DeliveryRun,
     reviewedTree: string,
     message: string,
     passportPath: string | null,
@@ -729,7 +751,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
   }
 
   async function releaseWorkspace(
-    pipeline: HandoffPipelineRecord,
+    pipeline: DeliveryRun,
     policy: GitDeliverySettings,
     outcome: { pushed: boolean; mergedToBase: boolean },
     notes: string[],
@@ -763,7 +785,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
   }
 
   async function deliverAndCleanup(input: DeliverPipelineInput): Promise<GitDeliveryReceipt> {
-    const { pipeline, stageThreads, passport = null } = input;
+    const { pipeline, stageThreads, passport = null, requireActive } = input;
     const fixed = pipeline.runWorkspace?.delivery ?? null;
     let policy = fixed === null ? await deps.getGitDeliverySettings(sectionOfRun(pipeline)) : gitDeliverySettingsSchema.parse(fixed.settings);
     // A run from before v1.20.0 only had the common settings, and the value they come with was meant for no project in particular.
@@ -773,7 +795,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
     let workspaceRoot = pipeline.workspaceRoot;
     let hostId = pipeline.hostId;
 
-    if (endsInText(pipeline.routeKind, pipeline.workType)) {
+    if (endsInText(pipeline.routeKind)) {
       return {
         ok: true,
         skipped: true,
@@ -841,7 +863,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
         ? { name: found.defaultBranch ?? fixed?.defaultBranch ?? null, isCertain: found.isDefaultBranchCertain }
         : { name: fixed?.defaultBranch ?? null, isCertain: false };
       const planFrom = (branch: string, startBranch: string | null) =>
-        planDelivery({ target: policy.deliveryTarget, branch, startBranch, baseBranch: policy.baseBranch, isBaseNamed, main, planBeganAt: fixed?.planBeganAt?.branch ?? null });
+        planDelivery({ target: policy.deliveryTarget, branch, startBranch, baseBranch: policy.baseBranch, isBaseNamed, main });
       policy = { ...policy, baseBranch: planFrom("", null).baseBranch };
       const notes: string[] = [];
       const deliveredCommit = reviewedTree === null
@@ -942,7 +964,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
         const statusRes = await runCmd(
           workspaceRoot,
           hostId,
-          ["git", "status", "--porcelain"],
+          ["git", "status", "--porcelain", ...WITHOUT_LESSONS],
           15000,
         );
         if (statusRes.exitCode !== 0) {
@@ -1011,7 +1033,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
         });
 
         if (deps.hostCaller.scanAddedSecrets === undefined && reviewedTree === null) {
-          const addRes = await runCmd(workspaceRoot, hostId, ["git", "add", "-A"], 15000);
+          const addRes = await runCmd(workspaceRoot, hostId, ["git", "add", "-A", ...WITHOUT_LESSONS], 15000);
           if (addRes.exitCode !== 0) {
             throw new Error(gitStepFailure("git add -A", addRes));
           }
@@ -1073,8 +1095,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
       if (remoteRes.exitCode === null) {
         throw new Error(gitStepFailure("git remote get-url origin", remoteRes));
       }
-      // A part of a big plan is no result yet: a server would only see twenty unfinished states of it.
-      const hasOriginRemote = remoteRes.exitCode === 0 && remoteRes.stdout !== "" && fixed?.ofPlan !== "part";
+      const hasOriginRemote = remoteRes.exitCode === 0 && remoteRes.stdout !== "";
 
       let pushed = false;
       let prUrl: string | null = null;
@@ -1083,8 +1104,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
       let branchDeleted = false;
       let worktreeCleaned = false;
 
-      // With its last run the branch of a big plan has done its part, so nothing goes back into it.
-      const plan = planFrom(activeBranch, fixed?.ofPlan === "whole" ? null : own?.startBranch ?? null);
+      const plan = planFrom(activeBranch, own?.startBranch ?? null);
       let deliveryTarget = plan.target;
       if (plan.note !== null) notes.push(plan.note);
       /** Set once the work went into a branch the owner works on too: only this commit is sent from it. */
@@ -1093,7 +1113,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
         const startBranch = plan.joinInto;
         const runCommit = await resolveOid(workspaceRoot, hostId, "refs/heads/" + activeBranch + "^{commit}");
         if (runCommit === null) throw new Error("branch " + activeBranch + " does not point at a commit");
-        const joined = await joinStartBranch(own, workspaceRoot, hostId, activeBranch, runCommit, startBranch);
+        const joined = await joinStartBranch(own, workspaceRoot, hostId, activeBranch, runCommit, startBranch, requireActive);
         if (joined === null) {
           joinedCommit = runCommit;
           activeBranch = startBranch;
@@ -1118,11 +1138,9 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
           if (!scanned.ok) return fail(scanned.error);
         }
         const merge = await mergeIntoBase(
-          workspaceRoot, hostId, runCommit, policy.baseBranch, `merge: ${pipeline.title.slice(0, 72)} (${pipeline.runId})`,
+          workspaceRoot, hostId, runCommit, policy.baseBranch, `merge: ${pipeline.title.slice(0, 72)} (${pipeline.runId})`, requireActive,
         );
         if (merge.kind === "failed") return fail(merge.reason);
-        // On its own branch the next parts would never see it, and the plan would count it as done.
-        if (merge.kind === "refused" && fixed?.ofPlan === "part") return fail(PLAN_BRANCH_BLOCKED_MARKER + ": " + merge.reason);
         if (merge.kind === "refused") {
           // The owner's own files are in the way, and no agent may move them. The work is safe on its branch.
           deliveryTarget = "push-branch";
@@ -1133,7 +1151,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
           notes.push(`merged ${activeBranch} → ${policy.baseBranch} (${commitSha})`);
           if (hasOriginRemote) {
             const sent = await pushScannedBranch(
-              workspaceRoot, hostId, policy.baseBranch, policy.baseBranch, { commit: merge.commit },
+              workspaceRoot, hostId, policy.baseBranch, policy.baseBranch, requireActive, { commit: merge.commit },
             );
             if (!sent.ok) return fail(sent.error);
             pushed = true;
@@ -1157,7 +1175,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
         if (!hasOriginRemote) {
           notes.push(`local commit on ${activeBranch} (no origin remote configured)`);
         } else {
-          const pushRes = await pushScannedBranch(workspaceRoot, hostId, activeBranch, policy.baseBranch, pushOptions);
+          const pushRes = await pushScannedBranch(workspaceRoot, hostId, activeBranch, policy.baseBranch, requireActive, pushOptions);
           if (!pushRes.ok) {
             return {
               ok: false,
@@ -1182,7 +1200,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
         if (!hasOriginRemote) {
           notes.push(`local commit on ${activeBranch} (PR skipped: no origin remote)`);
         } else {
-          const pushRes = await pushScannedBranch(workspaceRoot, hostId, activeBranch, policy.baseBranch, pushOptions);
+          const pushRes = await pushScannedBranch(workspaceRoot, hostId, activeBranch, policy.baseBranch, requireActive, pushOptions);
           if (!pushRes.ok) {
             return {
               ok: false,
@@ -1215,6 +1233,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
             buildPrBody({ pipeline, stageThreads, branchName: activeBranch, baseBranch: policy.baseBranch }),
             ...(policy.prDraft ? ["--draft"] : []),
           ];
+          requireActive?.();
           const prRes = await runCmd(workspaceRoot, hostId, prArgs, 45000);
           prUrl = prRes.stdoutTruncated ? null : firstUrl(prRes.stdout) ?? firstUrl(prRes.stderr);
           const updatedPr = prRes.exitCode !== 0 && prUrl !== null && /already exists/i.test(prRes.stderr);
@@ -1252,7 +1271,7 @@ export function createGitDeliveryService(deps: GitDeliveryServiceDeps): GitDeliv
         if (!hasOriginRemote) {
           notes.push("origin remote absent; merged cleanly locally");
         } else {
-          const sent = await pushScannedBranch(workspaceRoot, hostId, policy.baseBranch, policy.baseBranch);
+          const sent = await pushScannedBranch(workspaceRoot, hostId, policy.baseBranch, policy.baseBranch, requireActive);
           if (!sent.ok) {
             return {
               ok: false, skipped: false, branchName: activeBranch, baseBranch: policy.baseBranch, commitSha, pushed: false, prUrl: null,

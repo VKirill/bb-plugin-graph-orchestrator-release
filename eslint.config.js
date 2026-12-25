@@ -29,16 +29,31 @@ const LINK_WINDOWS_REFUSES = {
   message: 'Windows refuses this to a plain user. Link folders with "junction".',
 };
 
-/** Agents choose the names of runs freely. A run "shop-tax-fix" once stood under the plan "shop", with its release button. */
-const RUN_OF_A_PLAN_BY_ITS_NAME = {
-  selector: 'CallExpression[callee.property.name=/^(startsWith|includes|indexOf|match)$/]:has(Identifier[name="planId"])',
-  message: "Whether a run belongs to a plan is written in the run. Ask bigPlanOfRun or belongsToPlan.",
-};
-
 const REFERENCE_PATTERN = {
   group: ["**/reference/**", "@/reference/**"],
   message: "reference/ is a quarantined read-only archive and must never be imported.",
 };
+
+const PURE_MODEL_PATTERNS = [
+  {
+    group: [
+      "fs",
+      "fs/*",
+      "node:fs",
+      "node:fs/*",
+      "child_process",
+      "node:child_process",
+      "better-sqlite3",
+      "@get-bb/plugin-sdk",
+      "@get-bb/plugin-sdk/*",
+      "**/reference/**",
+      "@/reference/**",
+    ],
+    message: "Domain models must remain pure (zero I/O and zero BB SDK runtime imports).",
+  },
+  upward("server", "handlers", "services", "repositories", "ui"),
+  CROSS_MODULE_DEEP_IMPORT_PATTERN,
+];
 
 export default [
   {
@@ -82,28 +97,19 @@ export default [
   {
     files: ["src/modules/*/models/**/*.ts"],
     rules: {
+      "no-restricted-imports": ["error", { patterns: PURE_MODEL_PATTERNS }],
+    },
+  },
+  {
+    // What a v2 run does next is decided from its records alone, so the same records always give the same answer.
+    files: ["src/modules/*/models/v2/**/*.ts"],
+    rules: {
       "no-restricted-imports": [
         "error",
         {
           patterns: [
-            {
-              group: [
-                "fs",
-                "fs/*",
-                "node:fs",
-                "node:fs/*",
-                "child_process",
-                "node:child_process",
-                "better-sqlite3",
-                "@get-bb/plugin-sdk",
-                "@get-bb/plugin-sdk/*",
-                "**/reference/**",
-                "@/reference/**",
-              ],
-              message: "Domain models must remain pure (zero I/O and zero BB SDK runtime imports).",
-            },
-            upward("server", "handlers", "services", "repositories", "ui"),
-            CROSS_MODULE_DEEP_IMPORT_PATTERN,
+            ...PURE_MODEL_PATTERNS,
+            { regex: "(^|/)shared/logger$", message: "v2 models return their decision; the service that asked logs it." },
           ],
         },
       ],
@@ -166,7 +172,6 @@ export default [
   {
     files: ["app.tsx", "src/modules/*/ui/**/*.{ts,tsx}"],
     rules: {
-      "no-restricted-syntax": ["error", ...GIT_THAT_THROWS_WORK_AWAY, RUN_OF_A_PLAN_BY_ITS_NAME],
       "no-restricted-imports": [
         "error",
         {

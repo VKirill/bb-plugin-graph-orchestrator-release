@@ -39,9 +39,9 @@ export function createModelChoiceService(options: {
       roles: Object.fromEntries(Object.entries(filled).map(([role, binding]) =>
         [role, binding === null ? null : binding.providerId + "/" + binding.model + " " + binding.reasoningLevel])),
     });
-    const writer = chosenWriter(chosen, ready) ?? filled["code-worker"];
+    const writer = chosenWriter(chosen, ready) ?? filled.coder;
     const strong = filled["fixer-strong"];
-    if ((chosen["fixer-strong"] ?? null) !== null || !writer || !strong) return;
+    if (chosen["fixer-strong"] !== null || !writer || !strong) return;
     const writerMaker = makerOfModel(writer.providerId, writer.model);
     const strongMaker = makerOfModel(strong.providerId, strong.model);
     const escalation = writerMaker === strongMaker ? "" : writer.model + " > " + strong.model;
@@ -73,6 +73,7 @@ export function createModelChoiceService(options: {
     async fillOpenRoles(chosen, hostId) {
       try {
         const ready = inOrderOfTrust(await once("states:" + (hostId ?? ""), () => catalog.listReadyProviders(hostId)));
+        if (ready.length === 0) logger.warn("fillOpenRoles", "No provider of this machine is ready; BB decides the open roles", { hostId });
         const filled = { ...chosen, ...modelsForOpenRoles(chosen, await usableModels(chosen, ready, hostId), ready) };
         tell(chosen, filled, ready);
         return filled;

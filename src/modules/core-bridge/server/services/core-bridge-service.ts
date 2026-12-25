@@ -109,6 +109,7 @@ export interface CoreBridgeService {
     options?: RegisterSessionPoliciesOptions,
   ): { mode: PolicyEnforcementMode; registeredRoles: OrchestratorRole[] };
   spawnRoleThread(params: SpawnRoleThreadParams): Promise<SpawnKeyedThreadResult>;
+  recoverRoleThread: BbRuntimeRepo["recoverRoleThread"];
   getThreadRoleByThreadId(threadId: string): OrchestratorRole | null;
   notifyThread(params: NotifyThreadParams): Promise<SendSystemNoticeResult>;
   detachToolCall(callId: string, reason?: string): { detached: boolean; via: "vk" | "stock-noop" };
@@ -261,6 +262,8 @@ export function createCoreBridgeService(
       }
       return result;
     },
+
+    recoverRoleThread: (params) => runTrackedOperation("recoverRoleThread", () => repo.recoverRoleThread(params)),
 
     async spawnRoleThread(params: SpawnRoleThreadParams) {
       const probe = repo.probe();
